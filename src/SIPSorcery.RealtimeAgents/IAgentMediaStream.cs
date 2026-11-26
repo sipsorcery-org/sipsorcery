@@ -1,10 +1,10 @@
 //-----------------------------------------------------------------------------
-// Filename: IAgentMediaPort.cs
+// Filename: IAgentMediaStream.cs
 //
 // Description: Where an agent plugs into a call. The agent never sees an
-// RTCPeerConnection, a SIP call or a softphone: it sees this port - decoded
-// caller audio in, agent speech out, and optionally DTMF, text and a video
-// track. Adapters bind it to a transport:
+// RTCPeerConnection, a SIP call or a softphone: it sees this two-way stream -
+// decoded caller audio in, agent speech out, and optionally DTMF, text and a
+// video track. Adapters bind it to a transport:
 //
 //  * an RTCPeerConnection (the WebRTCMaxHeadroom shape);
 //  * a SIP call's RTP session (a phone-line voice agent, no video);
@@ -12,16 +12,23 @@
 //    agent answers a call the user can later take over);
 //  * local devices or WAV files, for tests.
 //
-// Formats are the port's business: it decodes whatever the call negotiated
+// Formats are the stream's business: it decodes whatever the call negotiated
 // (G.711 at 8 kHz, Opus at 48 kHz) and says what rate it wants back, and the
 // session resamples to and from its engines.
+//
+// Not to be confused with SIPSorcery's RTP MediaStream / AudioStream, which
+// is one encoded m-line: this is a whole call's decoded media as the agent
+// sees it, and an RTP session adapter wraps the RTP streams to provide it.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
-// 23 Nov 2026  Aaron Clauson   Created, replacing the planned
-//                              Attach(RTCPeerConnection) / Attach(SIP) pair.
+// 23 Nov 2026  Aaron Clauson   Created as IAgentMediaPort, replacing the
+//                              planned Attach(RTCPeerConnection) / Attach(SIP)
+//                              pair.
+// 26 Nov 2026  Aaron Clauson   Renamed to IAgentMediaStream: "port" read as a
+//                              UDP/RTP port.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -34,7 +41,7 @@ using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.RealtimeAgents;
 
-/// <summary>What a media port can carry beyond audio.</summary>
+/// <summary>What an agent media stream can carry beyond audio.</summary>
 [Flags]
 public enum AgentMediaCapabilities
 {
@@ -52,20 +59,20 @@ public enum AgentMediaCapabilities
 }
 
 /// <summary>
-/// The agent's view of one call's media. One port per call; a session attaches
-/// to a port and can detach from it while the call carries on.
+/// The agent's view of one call's media, both ways. One stream per call; a
+/// session attaches to a stream and can detach from it while the call carries on.
 /// </summary>
 /// <remarks>
 /// Pacing: the session sends speech in real time (it owns the playout clock,
 /// barge-in and the avatar's lip-sync lead), so <see cref="SendAudio"/> must
 /// forward promptly and not buffer ahead.
 /// </remarks>
-public interface IAgentMediaPort
+public interface IAgentMediaStream
 {
-    /// <summary>What this port carries besides audio.</summary>
+    /// <summary>What this stream carries besides audio.</summary>
     AgentMediaCapabilities Capabilities { get; }
 
-    /// <summary>The sample rate the port wants agent speech at (e.g. 8000 for G.711, 48000 for Opus).</summary>
+    /// <summary>The sample rate the stream wants agent speech at (e.g. 8000 for G.711, 48000 for Opus).</summary>
     int OutputSampleRateHz { get; }
 
     /// <summary>
@@ -94,7 +101,7 @@ public interface IAgentMediaPort
 
     /// <summary>
     /// Puts an in-process avatar's video on the call, or takes it off with
-    /// null. Returns false when the port has no video
+    /// null. Returns false when the stream has no video
     /// (<see cref="AgentMediaCapabilities.Video"/>), in which case the agent
     /// simply has no face on this call. Engine-hosted avatars send their own
     /// video and never use this.

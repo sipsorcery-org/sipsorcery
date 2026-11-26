@@ -7,7 +7,7 @@
 // can take over (detach: the call carries on without the agent).
 //
 // The same surface whichever pipeline runs underneath (the cascade or a
-// speech-to-speech engine) and whatever the transport (IAgentMediaPort).
+// speech-to-speech engine) and whatever the transport (IAgentMediaStream).
 // AgentSession, the implementation, is the next step; this cut fixes the
 // surface it must provide.
 //
@@ -111,7 +111,7 @@ public sealed class AgentSessionOptions
 
     /// <summary>
     /// The face, if any: an <see cref="IAvatarRenderer"/> (the session puts its
-    /// video on the port) or an engine-hosted <see cref="IAvatarMouth"/>.
+    /// video on the media stream) or an engine-hosted <see cref="IAvatarMouth"/>.
     /// Null for a voice-only agent.
     /// </summary>
     public IAvatarMouth? Avatar { get; init; }
@@ -147,8 +147,8 @@ public interface IAgentSession : IAsyncDisposable
     /// <summary>Raised if the session fails and detaches itself (an engine died), so the host can step in.</summary>
     event Action<Exception>? OnFailed;
 
-    /// <summary>Attaches to <paramref name="port"/>, warms anything not yet warm, says the greeting and starts listening.</summary>
-    Task StartAsync(IAgentMediaPort port, CancellationToken cancellationToken = default);
+    /// <summary>Attaches to <paramref name="media"/>, warms anything not yet warm, says the greeting and starts listening.</summary>
+    Task StartAsync(IAgentMediaStream media, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Says <paramref name="text"/> as it is, interrupting nothing (it is
@@ -169,7 +169,7 @@ public interface IAgentSession : IAsyncDisposable
 
     /// <summary>
     /// Leaves the call: stops speaking, takes the avatar's video off and
-    /// unhooks from the port, which the call keeps. For a person taking over,
+    /// unhooks from the media stream, which the call keeps. For a person taking over,
     /// or the agent's work being done. Final.
     /// </summary>
     Task DetachAsync();

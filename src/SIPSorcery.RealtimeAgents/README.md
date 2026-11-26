@@ -16,8 +16,8 @@ receptionist on a SIP call is an agent with no face, and needs no avatar code.
                         │  state · transcript · tool activity  ◀── host UI               │
                         │  Say · Interrupt · Pause/Resume · Detach  ◀── host controls     │
                         │                                                                │
- IAgentMediaPort        │  cascade:  ISpeechRecognizer ─▶ IChatClient ─▶ ISpeechSynthesizer│
- (a call's media) ─────▶│             (or)  ISpeechToSpeechEngine  (one realtime model)   │──▶ speech ─▶ port
+ IAgentMediaStream      │  cascade:  ISpeechRecognizer ─▶ IChatClient ─▶ ISpeechSynthesizer│
+ (a call's media) ─────▶│             (or)  ISpeechToSpeechEngine  (one realtime model)   │──▶ speech ─▶ stream
   audio · DTMF · text   │                                                                │
   · video track         │  tool calls ─▶ IAgentToolPolicy ─▶ the host's AIFunctions      │──▶ IAvatarMouth
                         └────────────────────────────────────────────────────────────────┘     (face, optional)
@@ -32,7 +32,7 @@ copies have drifted.
 
 | Interface | Contract | Proven by |
 |---|---|---|
-| `IAgentMediaPort` | One call's media: decoded caller audio in, agent speech out; optional DTMF, text, video track. Adapters bind it to a transport. | (new) MaxHeadroom's peer connection; the softphone's relay |
+| `IAgentMediaStream` | One call's media, both ways: decoded caller audio in, agent speech out; optional DTMF, text, video track. Adapters bind it to a transport. | (new) MaxHeadroom's peer connection; the softphone's relay |
 | `IAgentSession` (+ `AgentSessionOptions`) | The host's view: state, transcript, tool activity; Say, Interrupt, Pause/Resume, Detach. | (new) the receptionist's needs |
 | `ISpeechRecognizer` | Caller PCM in; utterance, partial and speech-onset (barge-in) events out. | sherpa-onnx, ElevenLabs batch + realtime |
 | `IChatClient` (Microsoft.Extensions.AI) | The model, for the cascade: history in, streamed reply out, tools. | LLamaSharp, any OpenAI-compatible endpoint |
@@ -40,7 +40,7 @@ copies have drifted.
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
-| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the port. | MaxHeadroom (cartoon, Wav2Lip) |
+| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | MaxHeadroom (cartoon, Wav2Lip) |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
 
 ## Design decisions
@@ -48,12 +48,14 @@ copies have drifted.
 - **Audio first, avatar optional.** No `IAvatarMouth` means a voice agent, attachable to a
   plain SIP call as well as WebRTC. That's the differentiator against LiveKit Agents and
   Pipecat: .NET, and SIP without a media server.
-- **One media port, not one attach method per transport.** The session never sees an
-  `RTCPeerConnection` or a SIP call, only `IAgentMediaPort`. Adapters cover a peer
+- **One media stream, not one attach method per transport.** The session never sees an
+  `RTCPeerConnection` or a SIP call, only `IAgentMediaStream`. Adapters cover a peer
   connection, a SIP RTP session, an app's own media relay (the softphone attaches the
   agent to the relay it already has, so a person can take the call over), and local
-  devices or WAV files for tests. The port decodes whatever the call negotiated and says
+  devices or WAV files for tests. The stream decodes whatever the call negotiated and says
   the rate it wants back; the session resamples (8 kHz G.711, 48 kHz Opus, 16 kHz models).
+  It's a level above SIPSorcery's RTP `MediaStream`, which is one encoded m-line: the RTP
+  session adapter wraps those. (It was `IAgentMediaPort`, but "port" read as a UDP port.)
 - **Two pipeline shapes, one session.** The cascade (recogniser, chat client, synthesiser:
   the local Max stack) and a speech-to-speech engine (lower latency, the likely choice for
   a receptionist) sit behind the same `IAgentSession`. The mouth gets PCM either way.
@@ -73,7 +75,7 @@ copies have drifted.
   rather than dropping it.
 - **The mouth is not the video source.** Engine-hosted avatars (Godot, Unity) own their own
   capture, encode and send; only `IAvatarMouth` crosses into them. In-process renderers
-  implement `IAvatarRenderer`, and the session puts their video on the port.
+  implement `IAvatarRenderer`, and the session puts their video on the media stream.
 - **Cancellation on every async surface.** Barge-in — stopping generation, synthesis,
   playout and the face the instant the caller speaks — can't be retrofitted.
 - **Engines loaded once, sessions per call.** Chat clients and synthesisers are stateless
@@ -88,14 +90,14 @@ copies have drifted.
 
 | Package | Holds |
 |---|---|
-| `SIPSorcery.RealtimeAgents` | These contracts, `AgentSession`, and media-port adapters for SIPSorcery types. |
+| `SIPSorcery.RealtimeAgents` | These contracts, `AgentSession`, and media-stream adapters for SIPSorcery types. |
 | `SIPSorcery.RealtimeAgents.Local` | sherpa-onnx speech in and out, LLamaSharp (native dependencies). |
 | Cloud engine packages | ElevenLabs; a speech-to-speech provider. |
 | Avatars | The cartoon and Wav2Lip, as packages or kept as examples. Check Wav2Lip's licence before packaging: its original weights are, as far as we know, for non-commercial use. |
 | Unity, Godot | Implement `IAvatarMouth` in their own repos. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have
-taken a host app down). The port is kept small and plain so engines could later run in a
+taken a host app down). The media stream is kept small and plain so engines could later run in a
 separate process without changing the session's surface.
 
 ## How we'll know it's general
@@ -110,9 +112,9 @@ Three consumers, no special cases between them:
 
 ## Not in this cut
 
-- **`AgentSession`** itself, and the media-port adapters.
+- **`AgentSession`** itself, and the media-stream adapters.
 - **A turn-taking policy** beyond barge-in (pause lengths, interruption thresholds); it can
   be layered on `OnSpeechStarted` without breaking these contracts.
-- **DTMF to the model.** The port carries DTMF and the host can act on it; whether the
+- **DTMF to the model.** The media stream carries DTMF and the host can act on it; whether the
   session also tells the model about key presses is open.
 - **An MCP surface** over a session's tools.
