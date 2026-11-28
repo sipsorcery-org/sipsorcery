@@ -83,7 +83,7 @@ internal sealed unsafe class BenchEncoder : IDisposable
     {
         _width = width;
         _height = height;
-        Kbps = settings.Kbps > 0 ? settings.Kbps : (int)Math.Round(width * height * FRAME_RATE * AUTO_BITS_PER_PIXEL / 1000);
+        Kbps = settings.Kbps > 0 ? settings.Kbps : (int)Math.Round((double)width * height * FRAME_RATE * AUTO_BITS_PER_PIXEL / 1000);
 
         vpx_codec_iface* iface = vp9_cx_iface.vpx_codec_vp9_cx();
         _cfg = (vpx_codec_enc_cfg_t*)NativeMemory.AllocZeroed((nuint)sizeof(vpx_codec_enc_cfg_t));
