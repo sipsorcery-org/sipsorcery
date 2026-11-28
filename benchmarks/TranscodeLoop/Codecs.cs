@@ -2,6 +2,7 @@
 //   vp8.net - SIPSorcery.VP8, the managed libvpx port (VP8 only, no native code);
 //   av1.net - SIPSorcery.AV1, the managed port of libaom's realtime encoder (AV1, encode only);
 //   h264.net - SIPSorcery.H264, the managed OpenH264 port (H264 Constrained Baseline);
+//   vp9.net - SIPSorcery.VP9, the managed libvpx VP9 port (decoder and realtime encoder);
 //   ffmpeg - SIPSorceryMedia.FFmpeg, FFmpeg's native codecs, if FFmpeg's shared libraries are
 //             on the PATH (or in an FFmpeg\bin\x64 folder above the working directory).
 
@@ -10,6 +11,7 @@ using SIPSorcery.AV1;
 using SIPSorcery.H264;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
 
@@ -20,6 +22,7 @@ internal static class Codecs
     public const string Vp8Net = "vp8.net";
     public const string Av1Net = "av1.net";
     public const string H264Net = "h264.net";
+    public const string Vp9Net = "vp9.net";
     public const string Ffmpeg = "ffmpeg";
 
     /// <summary>Every codec SIPSorcery can carry over RTP, in the order the pickers show them.</summary>
@@ -36,6 +39,7 @@ internal static class Codecs
         _implementations[Vp8Net] = (["VP8"], ["VP8"]);
         _implementations[Av1Net] = ([], ["AV1"]);
         _implementations[H264Net] = (["H264"], ["H264"]);
+        _implementations[Vp9Net] = (["VP9"], ["VP9"]);
         try
         {
             FFmpegInit.Initialise(FfmpegLogLevelEnum.AV_LOG_FATAL);
@@ -73,7 +77,7 @@ internal static class Codecs
                                       or NotSupportedException or ApplicationException)
         {
             _ffmpegNote = ex.Message;
-            log($"ffmpeg not available ({ex.Message}); only vp8.net, av1.net and h264.net can be used");
+            log($"ffmpeg not available ({ex.Message}); only vp8.net, av1.net, h264.net and vp9.net can be used");
         }
     }
 
@@ -181,7 +185,7 @@ internal static class Codecs
     /// <summary>
     /// A new codec instance. SIPSorcery's codecs do both directions in one class; each chain makes
     /// one to decode and one to encode. A bitrate of 0 leaves the implementation's default.
-    /// h264.net's frame skipping is off (av1.net's frame dropping is off by default), so every
+    /// h264.net's frame skipping is off (av1.net's and vp9.net's frame dropping is off by default), so every
     /// frame that reaches an encoder is encoded and a frame missing at page B is one the chain
     /// couldn't keep up with, not one a rate control chose to skip.
     /// </summary>
@@ -190,6 +194,7 @@ internal static class Codecs
         Vp8Net => new Vpx.Net.VP8Codec(),
         Av1Net => bitrateKbps > 0 ? new AV1VideoEncoder(new Av1rt.Av1EncoderOptions { TargetBitrateKbps = bitrateKbps }) : new AV1VideoEncoder(),
         H264Net => new H264Codec { TargetBitrateKbps = Math.Max(0, bitrateKbps), FrameSkip = false },
+        Vp9Net => bitrateKbps > 0 ? new VP9Codec(targetBitrateKbps: bitrateKbps) : new VP9Codec(),
         Ffmpeg => CreateFfmpeg(bitrateKbps),
         _ => throw new ArgumentException($"Unknown codec implementation {impl}"),
     };

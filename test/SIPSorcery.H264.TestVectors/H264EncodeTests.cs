@@ -226,6 +226,57 @@ public class H264EncodeTests
     }
 
     /// <summary>
+    /// With no thread count set, the frame size and processor count pick it, from libwebrtc's
+    /// table for OpenH264 capped at 4: one thread up to 640x480.
+    /// </summary>
+    [Theory]
+    [InlineData(640, 480, 20, 1)]
+    [InlineData(1280, 720, 20, 2)]
+    [InlineData(1280, 720, 2, 1)]
+    [InlineData(1280, 960, 20, 2)]
+    [InlineData(1280, 1024, 6, 3)]
+    [InlineData(1920, 1080, 8, 3)]
+    [InlineData(1920, 1080, 9, 4)]
+    [InlineData(3840, 2160, 20, 4)]
+    [InlineData(1920, 1080, 4, 2)]
+    public void Encode_DefaultThreadsFollowTheFrameSize(int width, int height, int processors, int threads)
+    {
+        Assert.Equal(threads, H264Codec.ThreadsForFrameSize(width, height, processors));
+    }
+
+    /// <summary>
+    /// The default codes a 1280x720 frame on as many threads, a slice each, as the table gives
+    /// this machine, and setting that same count mid-stream does not start a new stream.
+    /// </summary>
+    [Fact]
+    public void Encode_DefaultThreadsCodeASliceEach()
+    {
+        const int width = 1280, height = 720;
+        int threads = H264Codec.ThreadsForFrameSize(width, height, Environment.ProcessorCount);
+        using var encoder = new H264Codec();
+        using var decoder = new H264Codec();
+        Assert.Equal(0, encoder.EncoderThreads);
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (i == 2)
+            {
+                encoder.EncoderThreads = threads;
+            }
+            byte[] au = encoder.EncodeVideo(width, height, I420Frame(width, height, i), VideoPixelFormatsEnum.I420, VideoCodecsEnum.H264);
+            if (au == null)
+            {
+                Assert.NotEqual(0, i);
+                continue;
+            }
+            Assert.Equal(i == 0, IsIdr(au));
+            Assert.Equal(threads, SliceCount(au));
+            Assert.Single(decoder.DecodeVideo(au, VideoPixelFormatsEnum.I420, VideoCodecsEnum.H264));
+            Assert.False(decoder.KeyFrameRequired, $"Frame {i} did not decode cleanly.");
+        }
+    }
+
+    /// <summary>
     /// A thread count set mid-stream starts a new stream with a key frame, the decoder follows
     /// it, and setting the count it already has changes nothing.
     /// </summary>
@@ -732,7 +783,7 @@ public class H264EncodeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => codec.FrameRate = 0);
         Assert.Throws<ArgumentOutOfRangeException>(() => codec.FrameRate = 61);
         Assert.Throws<ArgumentOutOfRangeException>(() => codec.KeyframeIntervalFrames = -1);
-        Assert.Throws<ArgumentOutOfRangeException>(() => codec.EncoderThreads = 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => codec.EncoderThreads = -1);
         Assert.Throws<ArgumentOutOfRangeException>(() => codec.EncoderThreads = 5);
 
         Assert.NotNull(codec.EncodeVideo(176, 144, frame, VideoPixelFormatsEnum.I420, VideoCodecsEnum.H264));

@@ -27,6 +27,7 @@ isn't available.
 | Encoder | Codecs | From | Needs |
 |---|---|---|---|
 | `vp8.net` | VP8 | SIPSorcery.VP8 | Nothing native. |
+| `vp9.net` | VP9 | SIPSorcery.VP9 | Nothing native. |
 | `h264.net` | H264 | SIPSorcery.H264 | Nothing native. |
 | `av1.net` | AV1 | SIPSorcery.AV1 | Nothing native. |
 | `ffmpeg` | VP8, VP9, H264, H265, AV1 | SIPSorceryMedia.FFmpeg | The FFmpeg 8 shared libraries, e.g. `winget install Gyan.FFmpeg.Shared` on Windows. |
@@ -62,5 +63,5 @@ puts its choice in the web socket's query string, `/ws?codec=H264&library=h264.n
 For each connection, `VideoTestPatternSource` passes the frames to that library's
 `IVideoEncoder` and raises the encoded frames, which go straight to
 `RTCPeerConnection.SendVideo`. When the browser asks for a key frame with an
-RTCP PLI or FIR, the example calls `ForceKeyFrame`. h264.net and av1.net also
-send one every two seconds.
+RTCP PLI or FIR, the example calls `ForceKeyFrame`. vp9.net, h264.net and av1.net
+also send one every two seconds.

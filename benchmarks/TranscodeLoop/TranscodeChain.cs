@@ -1,8 +1,8 @@
 // One stream's trip through SIPSorcery:
 //
 //   page A (browser encodes) ══ leg A ══► RTCPeerConnection A (recvonly)
-//        → depacketise → decode (vp8.net | h264.net | ffmpeg) → BGR frame
-//        → encode (vp8.net | av1.net | h264.net | ffmpeg)
+//        → depacketise → decode (vp8.net | h264.net | vp9.net | ffmpeg) → BGR frame
+//        → encode (vp8.net | av1.net | h264.net | vp9.net | ffmpeg)
 //   RTCPeerConnection B (sendonly) ══ leg B ══► page B (browser decodes and shows)
 //
 // Keyframe requests are part of what's tested: page B's PLI/FIR forces a keyframe from our
@@ -23,6 +23,7 @@ using System.Collections.Concurrent;
 using SIPSorcery.H264;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
 
@@ -347,11 +348,11 @@ internal sealed class TranscodeChain : IDisposable
     {
         var codec = Codecs.Codec(_cfg.CodecIn);
         var list = new List<(byte[], int, int)>();
-        if (_decoder is FFmpegVideoEncoder or H264Codec)
+        if (_decoder is FFmpegVideoEncoder or H264Codec or VP9Codec)
         {
             foreach (var raw in _decoder.DecodeVideoFaster(frame, VideoPixelFormatsEnum.Bgr, codec))
             {
-                // FFmpeg's and h264.net's picture is their own, reused on the next decode, so it's
+                // FFmpeg's, h264.net's and vp9.net's picture is their own, reused on the next decode, so it's
                 // copied out, into a frame buffer kept for reuse: a fresh one per frame would be a
                 // large-object allocation 30 times a second, and the GC pauses it caused would be
                 // this app's, not the pipeline's. (vp8.net's decoder allocates its own frames.)
@@ -438,10 +439,10 @@ internal sealed class TranscodeChain : IDisposable
         return new byte[size];
     }
 
-    /// <summary>Back to the pool, if it came from it (only the FFmpeg and h264.net decoders' frames do); others are left to the GC.</summary>
+    /// <summary>Back to the pool, if it came from it (only the FFmpeg, h264.net and vp9.net decoders' frames do); others are left to the GC.</summary>
     private void ReturnFrame(byte[] bgr)
     {
-        if (_decoder is FFmpegVideoEncoder or H264Codec && _framePool.Count < EncodeQueueMax + 4) _framePool.Enqueue(bgr);
+        if (_decoder is FFmpegVideoEncoder or H264Codec or VP9Codec && _framePool.Count < EncodeQueueMax + 4) _framePool.Enqueue(bgr);
     }
 
     // ---- Encode ----
@@ -484,7 +485,7 @@ internal sealed class TranscodeChain : IDisposable
             if (encoded == null || encoded.Length == 0)
             {
                 // The encoder took the frame and gave nothing back: its rate control dropped it
-                // (h264.net's frame skipping and av1.net's frame dropping are off, see
+                // (h264.net's frame skipping and av1.net's and vp9.net's frame dropping are off, see
                 // Codecs.Create, so this is an encoder starting up or one that drops on its own).
                 // Page B counts it as missing too.
                 _encodeNoOutput++;

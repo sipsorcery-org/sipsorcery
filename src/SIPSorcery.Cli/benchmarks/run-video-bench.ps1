@@ -11,9 +11,9 @@
 
       ENCODE  - "video-bench --encoder <e> --codec <c>": the encoder runs flat out on a moving test
                 pattern at the preset's bitrate. achievedFps is its maximum rate (RTP packetisation
-                included). Measured for the managed vp8.net, av1.net and h264.net encoders (h264.net
-                on 1 thread, as libwebrtc runs OpenH264, and on 4, with frame skipping off) and the
-                ffmpeg encoder on H264, VP8, VP9, H265 and AV1. A run where more than 5% of the
+                included). Measured for the managed vp8.net, av1.net, h264.net and vp9.net encoders
+                (h264.net and vp9.net on the threads they pick for the frame size, h264.net with frame
+                skipping off) and the ffmpeg encoder on H264, VP8, VP9, H265 and AV1. A run where more than 5% of the
                 frames give no output (an encoder skipping frames) is reported as n/a: a skipped
                 frame costs almost nothing, so its rate would not be an encode rate.
 
@@ -22,12 +22,17 @@
                 Measured for the FFmpeg decoder on H264, VP8, VP9, H265 and AV1 (clips from the
                 FFmpeg encoder; AV1 clips use a resolution based tile layout), for the managed
                 vp8.net decoder on VP8 (clips from the vp8.net encoder, since it cannot decode
-                FFmpeg's VP8), and for the managed h264.net decoder on the FFmpeg H264 clip (libx264
-                Constrained Baseline), the same clip the FFmpeg H264 decoder gets.
+                FFmpeg's VP8), for the managed h264.net decoder on the FFmpeg H264 clip (libx264
+                Constrained Baseline), the same clip the FFmpeg H264 decoder gets, and for the managed
+                vp9.net decoder on the FFmpeg VP9 clip (libvpx-vp9).
 
     h264.net, the managed OpenH264 port, is for educational use only and is never packaged, so the
     published tool leaves it out. This script publishes the CLI from source with
-    -p:IncludeH264Net=true to measure it; -SkipH264Net leaves it out.
+    -p:IncludeH264Net=true to measure it; -SkipH264Net leaves it out. vp9.net, the managed libvpx VP9
+    port, isn't packaged yet either: -p:IncludeVp9Net=true puts it in, and -SkipVp9Net leaves it out.
+
+    -Codecs limits the encode and decode tables to some codecs (vp8, vp9, h264, h265, av1), to
+    re-measure those columns only.
 
     "webrtc loopback" runs a real WebRTC session in one process, publishing to an in-process WHIP
     receiver, for the PIPELINE table (ffmpeg encoder and decoder, -PipelineCodec):
@@ -82,7 +87,11 @@ param(
     [int]      $Port = 8080,
     [string]   $OutputDir = (Join-Path $PSScriptRoot 'results'),
     # Leaves out the h264.net columns, and builds the CLI as it is published, without SIPSorcery.H264.
-    [switch]   $SkipH264Net
+    [switch]   $SkipH264Net,
+    # Leaves out the vp9.net columns, and builds the CLI without SIPSorcery.VP9.
+    [switch]   $SkipVp9Net,
+    # Only these codecs' encoders and decoders (vp8, vp9, h264, h265, av1); all of them when empty.
+    [string[]] $Codecs = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,7 +102,7 @@ $encodeConfigs = @(
     @{ Label = 'vp8.net';     Encoder = 'vp8.net'; Codec = 'vp8'  },
     @{ Label = 'av1.net';     Encoder = 'av1.net'; Codec = 'av1'  },
     @{ Label = 'h264.net';    Encoder = 'h264.net'; Codec = 'h264' },
-    @{ Label = 'h264.net (4 threads)'; Encoder = 'h264.net'; Codec = 'h264'; Extra = @('--threads', '4') },
+    @{ Label = 'vp9.net';     Encoder = 'vp9.net'; Codec = 'vp9'  },
     @{ Label = 'ffmpeg H264'; Encoder = 'ffmpeg';  Codec = 'h264' },
     @{ Label = 'ffmpeg VP8';  Encoder = 'ffmpeg';  Codec = 'vp8'  },
     @{ Label = 'ffmpeg VP9';  Encoder = 'ffmpeg';  Codec = 'vp9'  },
@@ -109,11 +118,22 @@ $decodeConfigs = @(
     @{ Label = 'H265 (ffmpeg)'; Decoder = 'ffmpeg';  Codec = 'h265'; ClipEncoder = 'ffmpeg'  },
     @{ Label = 'AV1 (ffmpeg)';  Decoder = 'ffmpeg';  Codec = 'av1';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'VP8 (vp8.net)'; Decoder = 'vp8.net'; Codec = 'vp8';  ClipEncoder = 'vp8.net' },
-    @{ Label = 'H264 (h264.net)'; Decoder = 'h264.net'; Codec = 'h264'; ClipEncoder = 'ffmpeg' }
+    @{ Label = 'H264 (h264.net)'; Decoder = 'h264.net'; Codec = 'h264'; ClipEncoder = 'ffmpeg' },
+    @{ Label = 'VP9 (vp9.net)'; Decoder = 'vp9.net'; Codec = 'vp9';  ClipEncoder = 'ffmpeg'  }
 )
 if ($SkipH264Net) {
     $encodeConfigs = @($encodeConfigs | Where-Object { $_.Encoder -ne 'h264.net' })
     $decodeConfigs = @($decodeConfigs | Where-Object { $_.Decoder -ne 'h264.net' })
+}
+if ($SkipVp9Net) {
+    $encodeConfigs = @($encodeConfigs | Where-Object { $_.Encoder -ne 'vp9.net' })
+    $decodeConfigs = @($decodeConfigs | Where-Object { $_.Decoder -ne 'vp9.net' })
+}
+# pwsh -File passes "vp8,vp9" as one string, so split on commas too.
+$Codecs = @($Codecs | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+if ($Codecs.Count -gt 0) {
+    $encodeConfigs = @($encodeConfigs | Where-Object { $Codecs -contains $_.Codec })
+    $decodeConfigs = @($decodeConfigs | Where-Object { $Codecs -contains $_.Codec })
 }
 
 # ---------------------------------------------------------------------------
@@ -125,6 +145,7 @@ $binDir = Join-Path ([System.IO.Path]::GetTempPath()) 'sipsorcery-vbench-bin'
 Write-Host "Publishing CLI (Release) ..." -ForegroundColor Cyan
 $publishArgs = @($proj, '-c', 'Release', '-o', $binDir, '--nologo')
 if (-not $SkipH264Net) { $publishArgs += '-p:IncludeH264Net=true' }
+if (-not $SkipVp9Net) { $publishArgs += '-p:IncludeVp9Net=true' }
 dotnet publish @publishArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Publishing the CLI failed." }
 $exe = Join-Path $binDir 'SIPSorcery.Cli.exe'

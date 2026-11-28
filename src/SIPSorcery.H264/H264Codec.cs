@@ -13,6 +13,7 @@
 // 25 Nov 2026  Claude          Created (D7).
 // 27 Nov 2026  Claude          The encoder (E8).
 // 27 Nov 2026  Claude          EncoderThreads (P5.7).
+// 28 Nov 2026  Claude          EncoderThreads picks the threads by frame size by default.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -45,9 +46,10 @@ namespace SIPSorcery.H264;
 /// concealed.
 /// </para>
 /// <para>
-/// The encoder is set up as libwebrtc sets up OpenH264: camera content, bitrate mode rate
-/// control that may drop a frame to hold the bitrate, and one slice a picture on one thread,
-/// unless <see cref="EncoderThreads"/> asks for more. Every IDR access unit starts with the
+/// The encoder is set up as libwebrtc sets up OpenH264: camera content and bitrate mode rate
+/// control that may drop a frame to hold the bitrate. Each picture is coded on as many threads,
+/// one slice a thread, as its size calls for (see <see cref="EncoderThreads"/>): one up to
+/// 640x480, more for larger frames. Every IDR access unit starts with the
 /// sequence and picture parameter sets, so a receiver can join at any key frame. The stream's
 /// level is the lowest that fits the frame size, frame rate and bitrate; a receiver that
 /// signals level 3.1 still decodes the higher levels of larger frames in practice, as browsers
@@ -59,7 +61,8 @@ namespace SIPSorcery.H264;
 /// The port runs OpenH264's portable C code, with SIMD kernels in place of its assembly. On one
 /// desktop core it encodes camera-like video at about 370 frames a second at 640x480, 120 at
 /// 1280x720 and 50 at 1920x1080, and on four <see cref="EncoderThreads"/> at about 730, 270 and
-/// 120, so one thread keeps up in real time at 1280x720 and 30 frames a second.
+/// 120, so one thread keeps up in real time at 1280x720 and 30 frames a second, and more threads
+/// give larger frames headroom.
 /// </para>
 /// <para>
 /// I420 frames are encoded as they are. NV12 frames have their chroma planes split, and packed
@@ -133,7 +136,9 @@ public sealed unsafe class H264Codec : IVideoEncoder
     private int _targetBitrateKbps;
     private int _frameRate = DEFAULT_FRAME_RATE;
     private int _keyframeIntervalFrames = DEFAULT_KEYFRAME_INTERVAL_FRAMES;
-    private int _encoderThreads = 1;
+    private int _encoderThreads;
+    // The threads _encoder was initialised for.
+    private int _encThreads;
     private bool _frameSkip = true;
     private bool _forceKeyFrame;
 
@@ -256,33 +261,51 @@ public sealed unsafe class H264Codec : IVideoEncoder
 
     /// <summary>
     /// The number of threads the encoder codes a picture on, from 1 to 4, each coding one slice
-    /// of it: the calling thread and up to three thread pool threads. The default, 1, codes one
-    /// slice a picture on the calling thread, as libwebrtc sets OpenH264 up. More threads encode
-    /// a large frame faster but compress a little less well, as no slice predicts from another
-    /// and the edges between slices are not deblocked. The slices start out the same size and
-    /// are resized from picture to picture, as OpenH264 does, so that each thread takes about as
-    /// long, which also means the same frames do not always give the same stream. A small frame
-    /// is coded in fewer slices, on as many threads, as OpenH264 sets them: one slice for 128x96
-    /// (48 macroblocks) or smaller, and no more than its macroblock rows allow. A change starts
-    /// a new stream, with a key frame, from the next frame.
+    /// of it: the calling thread and up to three thread pool threads. 0, the default, picks them
+    /// by frame size and processor count, from the table libwebrtc's H264EncoderImpl has for
+    /// OpenH264 (which it leaves off by default, for one thread) capped at OpenH264's 4: 1 up to
+    /// 640x480, 2 above that with 3 or more processors, 3 above 1280x960 with 6 or more, and 4
+    /// from 1920x1080 with more than 8. More threads encode a large frame faster but compress a
+    /// little less well, as no slice predicts from another and the edges between slices are not
+    /// deblocked. The slices start out the same size and are resized from picture to picture, as
+    /// OpenH264 does, so that each thread takes about as long, which also means the same frames
+    /// do not always give the same stream. A small frame is coded in fewer slices, on as many
+    /// threads, as OpenH264 sets them: one slice for 128x96 (48 macroblocks) or smaller, and no
+    /// more than its macroblock rows allow. A change that changes the threads for the frame size
+    /// starts a new stream, with a key frame, from the next frame.
     /// </summary>
     public int EncoderThreads
     {
         get => _encoderThreads;
         set
         {
-            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, WelsEnc.MAX_THREADS_NUM);
             lock (_lock)
             {
-                if (_encoderThreads != value)
-                {
-                    _encoderThreads = value;
-                    // The encoder is initialised again on the next frame.
-                    _encWidth = _encHeight = 0;
-                }
+                // The encoder is initialised again on the next frame if its threads change.
+                _encoderThreads = value;
             }
         }
+    }
+
+    /// <summary>
+    /// The threads a frame size is encoded on when <see cref="EncoderThreads"/> is 0: libwebrtc's
+    /// table for OpenH264 (H264EncoderImpl's NumberOfThreads), capped at OpenH264's 4 threads where
+    /// libwebrtc gives 1920x1080 and up 8.
+    /// </summary>
+    internal static int ThreadsForFrameSize(int width, int height, int processors)
+    {
+        int pixels = width * height;
+        if (pixels >= 1920 * 1080 && processors > 8)
+        {
+            return WelsEnc.MAX_THREADS_NUM;
+        }
+        if (pixels > 1280 * 960 && processors >= 6)
+        {
+            return 3;
+        }
+        return pixels > 640 * 480 && processors >= 3 ? 2 : 1;
     }
 
     /// <summary>
@@ -732,7 +755,8 @@ public sealed unsafe class H264Codec : IVideoEncoder
             _bsInfo = (SFrameBSInfo*)NativeMemory.AllocZeroed((nuint)sizeof(SFrameBSInfo));
         }
 
-        if (_encWidth == width && _encHeight == height)
+        int threads = _encoderThreads > 0 ? _encoderThreads : ThreadsForFrameSize(width, height, Environment.ProcessorCount);
+        if (_encWidth == width && _encHeight == height && _encThreads == threads)
         {
             return;
         }
@@ -753,7 +777,7 @@ public sealed unsafe class H264Codec : IVideoEncoder
         param.uiMaxNalSize = 0;
         // The same parameter set ids for the whole stream, rather than new ones at each IDR.
         param.eSpsPpsIdStrategy = SPS_LISTING;
-        param.iMultipleThreadIdc = (ushort)_encoderThreads;
+        param.iMultipleThreadIdc = (ushort)threads;
         param.iSpatialLayerNum = 1;
         param.iTemporalLayerNum = 1;
         ref SSpatialLayerConfig layer = ref param.sSpatialLayers[0];
@@ -762,7 +786,7 @@ public sealed unsafe class H264Codec : IVideoEncoder
         layer.fFrameRate = _frameRate;
         layer.iSpatialBitrate = bitrate;
         layer.iMaxSpatialBitrate = UNSPECIFIED_BIT_RATE;
-        uint slices = EncoderSlices(width, height, _encoderThreads);
+        uint slices = EncoderSlices(width, height, threads);
         if (slices > 1)
         {
             // A slice for each thread, resized from picture to picture (bUseLoadBalancing, on by
@@ -784,6 +808,7 @@ public sealed unsafe class H264Codec : IVideoEncoder
         }
         _encWidth = width;
         _encHeight = height;
+        _encThreads = threads;
         // Whatever key frame was asked for, a new stream starts with one.
         _forceKeyFrame = false;
     }

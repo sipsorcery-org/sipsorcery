@@ -323,7 +323,9 @@ Sample test results are shown below. They were generated with [`run-video-bench.
 - `sipsorcery webrtc video-bench` times one encoder or decoder alone, in-process, as fast as it will go. It gives the encode and decode tables: each figure is the maximum rate of that component on its own, so they are not achievable together in one call.
 - `sipsorcery webrtc loopback` runs a real WebRTC session in one process. It gives the WebRTC pipeline table: the transport ceiling with no codec, and the maximum rate an app can send at (encode), receive at (decode), or do both in a full call.
 
-The `h264.net` columns are the managed [H.264 port](src/SIPSorcery.H264/), which is for educational use only and is never packaged, so the published tool leaves it out; the script builds the CLI from source with it to measure it. It runs on one thread by default, as libwebrtc runs OpenH264, with its frame skipping off so that it encodes every frame as the other encoders do, and its decoder gets the same FFmpeg (libx264 Constrained Baseline) clip as the FFmpeg H264 decoder.
+The `h264.net` columns are the managed [H.264 port](src/SIPSorcery.H264/), which is for educational use only and is never packaged, so the published tool leaves it out; the script builds the CLI from source with it to measure it. It picks its threads (a slice each) by frame size: 1 up to 640x480, 2 above that, 3 above 1280x960, and 4, OpenH264's most, from 1080p on a machine with more than 8 processors. That's the table libwebrtc has for OpenH264 but leaves off, running it on one thread. Its frame skipping is off so that it encodes every frame as the other encoders do, and its decoder gets the same FFmpeg (libx264 Constrained Baseline) clip as the FFmpeg H264 decoder.
+
+The `vp9.net` columns are the managed [VP9 port](src/SIPSorcery.VP9/) of libvpx, which isn't packaged yet either, so the script builds the CLI from source with it as well. It follows libwebrtc's set-up of libvpx VP9, CBR at cpu-used 7 with no row multi-threading, on one thread a tile column: 2 at 480p and 4 from 720p, as libwebrtc picks them, and 8 from 1440p (on more than 8 processors), where the frame is wide enough for 8 tile columns and libwebrtc stops at 4. Its decoder gets the same FFmpeg (libvpx-vp9) clip as the FFmpeg VP9 decoder. FFmpeg's VP9 encoder runs on every core at cpu-used 8 with row multi-threading, so it does less work per frame and spreads it more widely than `vp9.net` does.
 
 ### Machine
 
@@ -337,23 +339,23 @@ _All measurements are maximum frames per second (FPS). For real-time communicati
 
 **Encode** (the encoder alone):
 
-| Preset | vp8.net | av1.net | h264.net | h264.net (4 threads) | ffmpeg H264 | ffmpeg VP8 | ffmpeg VP9 | ffmpeg H265 | ffmpeg AV1 |
+| Preset | vp8.net | av1.net | h264.net | vp9.net | ffmpeg H264 | ffmpeg VP8 | ffmpeg VP9 | ffmpeg H265 | ffmpeg AV1 |
 |---|---|---|---|---|---|---|---|---|---|
-| 480p | 87.8 | 123.2 | 294 | 524.8 | 853.5 | 326.6 | 153.4 | 177.6 | 130 |
-| 720p | 30.4 | 43.1 | 92.1 | 205.3 | 350.9 | 126.6 | 96.6 | 82 | 58.6 |
-| 1080p | 12.3 | 28.6 | 40.3 | 90.6 | 179.8 | 52.5 | 45.3 | 48.2 | 28.3 |
-| 1440p | 6.7 | 17.6 | 22.9 | 47.3 | 104.8 | 39.8 | 29.7 | 30.8 | 15.6 |
-| 4k | 2.6 | 7.6 | 10.3 | 23.6 | 49.7 | 35.4 | 14.3 | 14 | 7.6 |
+| 480p | 81 | 123.2 | 287.6 | 95.4 | 889.2 | 310.8 | 176.5 | 177.6 | 130 |
+| 720p | 28.6 | 43.1 | 136.8 | 54.2 | 344.4 | 111.3 | 95.2 | 82 | 58.6 |
+| 1080p | 11.9 | 28.6 | 88.9 | 26.4 | 184.2 | 52 | 48.3 | 48.2 | 28.3 |
+| 1440p | 5.9 | 17.6 | 45.9 | 22.8 | 104.3 | 40.8 | 28.6 | 30.8 | 15.6 |
+| 4k | 1.6 | 7.6 | 23.2 | 10.7 | 48.7 | 31.4 | 13.3 | 14 | 7.6 |
 
 **Decode** (the decoder alone, on a pre-encoded clip):
 
-| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) | H264 (h264.net) |
-|---|---|---|---|---|---|---|---|
-| 480p | 2199.9 | 899.3 | 852.2 | 999.4 | 530.3 | 174.2 | 475.1 |
-| 720p | 825.4 | 300.8 | 401.7 | 457.4 | 183.3 | 59.4 | 172.1 |
-| 1080p | 369.3 | 131.2 | 184.6 | 252.3 | 183.1 | 26.8 | 77.8 |
-| 1440p | 216.8 | 73.4 | 115.4 | 149.9 | 100.6 | 13 | 42.8 |
-| 4k | 99.5 | 33.1 | 52.5 | 78.3 | 69.6 | 6.9 | 19 |
+| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) | H264 (h264.net) | VP9 (vp9.net) |
+|---|---|---|---|---|---|---|---|---|
+| 480p | 2134.8 | 844.6 | 869.6 | 999.4 | 530.3 | 170.8 | 468.2 | 264.9 |
+| 720p | 794.9 | 287.1 | 392.9 | 457.4 | 183.3 | 56 | 166.3 | 125 |
+| 1080p | 389.1 | 121.6 | 160.2 | 252.3 | 183.1 | 25.6 | 74.3 | 52.5 |
+| 1440p | 184.8 | 68.5 | 94.4 | 149.9 | 100.6 | 15 | 38.2 | 27.7 |
+| 4k | 87.6 | 30.7 | 49.7 | 78.3 | 69.6 | 6.6 | 19.1 | 13.6 |
 
 **WebRTC pipeline** (H264 with the ffmpeg encoder and decoder, over a real WebRTC session in one process):
 
@@ -367,4 +369,4 @@ _All measurements are maximum frames per second (FPS). For real-time communicati
 
 Transport sends pre-encoded frames flat out with no codec. Send encodes live and the receiver discards the frames, the case for an app that only sends. Receive decodes a pre-encoded stream, the case for an app that only receives. Full call does both. Receive and full call are the highest rates (to within 5%) at which no more than 2% of frames are lost or fail to decode. Both ends run on the one machine, so a one-way figure also carries the other end's (small) transport cost.
 
-_Generated 2026-11-27 23:25; duration 6s/run, 1 run(s)/point._
+_Generated 2026-11-27 23:25 for av1.net, H265, AV1 and the WebRTC pipeline; the VP8 columns re-measured 2026-11-28 22:37 (`-Codecs vp8,vp9`), and the H264 and VP9 columns 2026-11-28 23:02 (`-Codecs h264,vp9`, after the h264.net and vp9.net thread defaults changed), with their 480p row at 3 runs a point; duration 6s/run, otherwise 1 run(s)/point._

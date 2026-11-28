@@ -1,0 +1,65 @@
+# Decoder test streams, made by vp9corpus (the full C-only encoder) into
+# test/SIPSorcery.VP9.TestVectors/TestVectors. Keys: src/encode_run.h.
+# Keep them small: the IVFs are committed.
+
+# Realtime encoder, the WebRTC paths.
+rt-s5-cbr        mode=rt cpu=5 kbps=200 frames=20 kind=0 fpd=0
+rt-s7-cbr        mode=rt cpu=7 kbps=200 frames=20 kind=0
+rt-s9-cbr        mode=rt cpu=9 kbps=150 frames=20 kind=0
+rt-s8-fast       mode=rt cpu=8 kbps=300 frames=30 kind=2 fpd=0
+rt-s6-static     mode=rt cpu=6 kbps=100 frames=20 kind=1 fpd=0
+rt-s7-aq0        mode=rt cpu=7 kbps=200 frames=15 aq=0 fpd=0
+rt-s7-vbr        mode=rt cpu=7 end=vbr kbps=200 frames=15 fpd=0
+rt-s7-q          mode=rt cpu=7 end=q cq=20 frames=10 aq=0 fpd=0
+rt-s7-screen     mode=rt cpu=7 tune=1 kbps=300 frames=15 kind=1 fpd=0
+rt-s7-er         mode=rt cpu=7 er=1 kbps=200 frames=15
+rt-s7-kf         mode=rt cpu=7 kbps=200 frames=20 ev=kf@7,kf@13 fpd=0
+rt-s7-ts3        mode=rt cpu=7 kbps=300 frames=16 ts=3 fpd=0
+rt-s7-ts2        mode=rt cpu=7 kbps=300 frames=12 ts=2 fpd=0
+rt-s7-vga        mode=rt cpu=7 kbps=600 frames=6 w=640 h=480 fpd=0
+rt-s7-tiles      mode=rt cpu=7 kbps=800 frames=6 w=640 h=360 tcols=1 trows=1 fpd=0
+rt-s7-resize     mode=rt cpu=7 kbps=300 frames=16 w=352 h=288 ev=size@6=176x144,size@11=352x288 fpd=0
+rt-s7-odd        mode=rt cpu=7 kbps=150 frames=12 w=97 h=61 fpd=0
+rt-s7-tiny       mode=rt cpu=7 kbps=50 frames=8 w=8 h=8 fpd=0
+rt-s7-1x1        mode=rt cpu=7 kbps=20 frames=4 w=1 h=1 fpd=0
+rt-s5-lossless   mode=rt cpu=5 lossless=1 frames=6 w=96 h=64 aq=0 fpd=0
+rt-s7-drop       mode=rt cpu=7 kbps=40 drop=40 frames=20 kind=2 fpd=0
+rt-s7-dynresize  mode=rt cpu=7 kbps=60 resize=1 frames=40 w=352 h=288 kind=2 fpd=0
+rt-s7-flags      mode=rt cpu=7 kbps=200 frames=12 ev=flags@3=10000,flags@5=20000,flags@8=400000 fpd=0
+rt-s7-bitrate    mode=rt cpu=7 kbps=400 frames=20 ev=kbps@8=80,kbps@14=600 fpd=0
+
+# Good-quality encoder: alt-ref, hidden frames, compound prediction, all tools.
+good-2pass-arf   mode=good pass=2 cpu=1 end=vbr kbps=300 lag=16 aar=1 frames=24 fpd=0
+good-1pass-arf   mode=good pass=1 cpu=2 end=vbr kbps=300 lag=12 aar=1 frames=20 kind=2 fpd=0
+good-cq          mode=good pass=2 cpu=2 end=cq cq=24 kbps=600 lag=10 aar=1 frames=14 kind=3 fpd=0
+good-best        mode=best pass=2 cpu=0 end=vbr kbps=250 lag=8 aar=1 frames=10 w=128 h=96 fpd=0
+good-tiles       mode=good pass=2 cpu=3 end=vbr kbps=1500 lag=8 aar=1 frames=8 w=1024 h=128 tcols=2 trows=2
+good-er          mode=good pass=1 cpu=2 end=vbr kbps=300 er=1 frames=12
+good-fpd         mode=good pass=2 cpu=2 end=vbr kbps=300 fpd=1 lag=8 aar=1 frames=12
+good-lossless    mode=good pass=1 cpu=1 lossless=1 frames=4 w=64 h=48 fpd=0
+good-sharp       mode=good pass=1 cpu=2 end=vbr kbps=400 sharp=5 frames=8 kind=2 fpd=0
+good-lowq        mode=good pass=1 cpu=2 end=q cq=4 minq=0 maxq=10 frames=4 w=96 h=64 fpd=0
+good-highq       mode=good pass=1 cpu=2 end=q cq=63 minq=60 maxq=63 frames=6 fpd=0
+good-aq1         mode=good pass=2 cpu=2 end=vbr kbps=300 aq=1 lag=8 aar=1 frames=10 fpd=0
+good-aq2         mode=good pass=2 cpu=2 end=vbr kbps=300 aq=2 lag=8 aar=1 frames=10 fpd=0
+good-resize      mode=good pass=1 cpu=2 end=vbr kbps=300 frames=14 w=352 h=288 ev=size@5=264x216,size@10=176x288 fpd=0
+good-odd         mode=good pass=2 cpu=2 end=vbr kbps=200 lag=6 aar=1 frames=10 w=67 h=45 fpd=0
+
+# Profile 1 (4:4:4, 4:2:2, 4:4:0).
+p1-444-rt        mode=rt cpu=7 fmt=444 kbps=300 frames=10 fpd=0
+p1-422-good      mode=good pass=1 cpu=2 fmt=422 end=vbr kbps=300 lag=6 aar=1 frames=10 fpd=0
+p1-440-good      mode=good pass=1 cpu=2 fmt=440 end=vbr kbps=300 frames=8 w=98 h=66 fpd=0
+p1-444-lossless  mode=good pass=1 cpu=2 fmt=444 lossless=1 frames=3 w=64 h=64 fpd=0
+
+# Frame-parallel mode on (libvpx's default): no backward adaptation.
+rt-s7-fpd1       mode=rt cpu=7 kbps=200 frames=12 fpd=1
+
+# Spatial SVC: scaled inter-layer prediction, superframes, intra-only frames
+# (layer sync with an intra-only base), reset_frame_context.
+svc-l2t1         mode=rt cpu=7 kbps=300 frames=10 w=352 h=288 ss=2 ts=1 fpd=0
+svc-l3t3         mode=rt cpu=7 kbps=600 frames=12 w=352 h=288 ss=3 ts=3 fpd=0
+svc-l3t1-sync    mode=rt cpu=7 kbps=500 frames=12 w=352 h=288 ss=3 ts=1 ev=sync@5 fpd=0
+svc-l2t2-sync    mode=rt cpu=7 kbps=400 frames=12 w=320 h=240 ss=2 ts=2 ev=sync@6 fpd=0
+
+# Multi-layer alt-ref (USE_BUF_FRAME): show_existing_frame.
+good-mlarf       mode=good pass=2 cpu=2 end=vbr kbps=300 lag=25 aar=6 frames=32 fpd=0
