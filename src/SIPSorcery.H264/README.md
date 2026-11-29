@@ -75,12 +75,16 @@ It encodes I420, NV12, BGRA, RGBA, BGR and RGB frames (the RGB formats are
 converted as BT.601 limited range) to one Annex B access unit a frame. Every
 key frame starts with the SPS and PPS, so a receiver can join at any of them.
 It is set up as libwebrtc sets up OpenH264: bitrate mode rate control that
-may drop a frame to hold the bitrate, one slice, one thread. Set
+may drop a frame to hold the bitrate. Set
 `TargetBitrateKbps`, `FrameRate` and `KeyframeIntervalFrames` at any time; with
 no bitrate set it picks one from the frame size and rate. A new frame size
-starts a new stream with a key frame. `EncoderThreads`, from 1 to 4, codes each
-frame as that many slices, one a thread, for large frames; it compresses a
-little less well, and a change also starts a new stream. `FrameSkip = false`
+starts a new stream with a key frame. Each frame is coded as one slice a
+thread, on threads picked by frame size: one up to 640x480, two above that,
+three above 1280x960 and four (OpenH264's most) from 1920x1080 on more than 8
+processors. That's the table libwebrtc has for OpenH264, which it leaves off
+for one thread. `EncoderThreads`, from 1 to 4, sets the count instead (0 goes
+back to picking it). More slices compress a little less well, and a change to
+the count also starts a new stream. `FrameSkip = false`
 stops the rate control dropping frames, so every frame is encoded and the
 bitrate can run over instead. The SDP offers `profile-level-id=42e01f`.
 
@@ -100,7 +104,7 @@ with SSE2 and for Arm64. So far they cover:
 - The encoder's preprocessing statistics and the 16x16 intra predictors,
   which were then over a quarter of encoding.
 
-On one desktop thread it encodes about 290 frames a second at 640x480, 90 at
+On one desktop thread (`EncoderThreads = 1`) it encodes about 290 frames a second at 640x480, 90 at
 1280x720 and 40 at 1920x1080 (the CLI's `video-bench` in a source build, see
 the [benchmarks README](../SIPSorcery.Cli/benchmarks/README.md), with frame
 skipping off so that every frame is encoded). It decodes about 280 a

@@ -95,6 +95,21 @@
     <Error Text="IncludeH264Net is for source builds only: SIPSorcery.H264 is for educational use and is never packaged. Pack the tool without it." />
   </Target>
 
+  <!-- The managed VP9 port (SIPSorcery.VP9, vp9.net) isn't packaged yet, so the tool leaves it out too.
+       A source build can put it in, for the video-bench vp9.net stage that benchmarks/run-video-bench.ps1
+       measures: pass -p:IncludeVp9Net=true. -->
+  <PropertyGroup Condition="'$(IncludeVp9Net)' == 'true'">
+    <DefineConstants>$(DefineConstants);VP9NET</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IncludeVp9Net)' == 'true'">
+    <ProjectReference Include="..\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+  </ItemGroup>
+
+  <Target Name="RefuseToPackVp9Net" BeforeTargets="GenerateNuspec" Condition="'$(IncludeVp9Net)' == 'true'">
+    <Error Text="IncludeVp9Net is for source builds only: SIPSorcery.VP9 isn't packaged yet. Pack the tool without it." />
+  </Target>
+
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE.md" Pack="true" PackagePath="\" />

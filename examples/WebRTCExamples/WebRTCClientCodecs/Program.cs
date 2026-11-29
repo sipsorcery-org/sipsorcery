@@ -3,8 +3,8 @@
 //
 // Description: Receives a browser's camera, or a test pattern, over WebRTC and
 // shows it in a window, with the video codec, and the library that decodes it,
-// picked on the page before it connects. vp8.net and h264.net are managed, so
-// they always work. FFmpeg, when its shared libraries are installed, adds VP8,
+// picked on the page before it connects. vp8.net, vp9.net and h264.net are
+// managed, so they always work. FFmpeg, when its shared libraries are installed, adds VP8,
 // VP9, H264, H265 and AV1.
 //
 // ASP.NET serves the page and the web socket used for signalling. Run it with
@@ -21,6 +21,7 @@
 // 25 Nov 2026  Claude          Created WebRTCClientH264Net, from WebRTCClientVP8Net.
 // 27 Nov 2026  Claude          Combined WebRTCClientVP8Net and WebRTCClientH264Net into
 //                              WebRTCClientCodecs, with the codec and library picked on the page.
+// 28 Nov 2026  Claude          Added vp9.net.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -42,6 +43,7 @@ using Serilog.Events;
 using Serilog.Extensions.Logging;
 using SIPSorcery.H264;
 using SIPSorcery.Net;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
 using Vpx.Net;
@@ -86,6 +88,9 @@ class Program
         new("vp8.net", "SIPSorcery.VP8, managed, no native libraries.",
             [VideoCodecsEnum.VP8],
             () => new Vp8NetVideoEncoderEndPoint()),
+        new("vp9.net", "SIPSorcery.VP9, a managed port of libvpx's VP9 decoder.",
+            [VideoCodecsEnum.VP9],
+            () => new VP9NetVideoEndPoint()),
         new("h264.net", "SIPSorcery.H264, a managed port of OpenH264, for educational use only: H.264 is covered by patents. It decodes Constrained Baseline, which is what browsers send when it's the profile offered.",
             [VideoCodecsEnum.H264],
             () => new H264NetVideoEndPoint()),

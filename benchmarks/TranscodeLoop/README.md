@@ -8,7 +8,8 @@ again and sends it to a second browser page, and the three pictures are shown si
  page A ── leg A ──► RTCPeerConnection A ─► decode ─► BGR ─► encode ─► RTCPeerConnection B ── leg B ──► page B
  (browser encodes)   (recvonly)             vp8.net          vp8.net   (sendonly)             (browser decodes)
                                             h264.net         av1.net
-                                            ffmpeg           h264.net
+                                            vp9.net          h264.net
+                                            ffmpeg           vp9.net
                                                              ffmpeg
 ```
 
@@ -26,7 +27,7 @@ Windows only (WinForms and WebView2). From this folder:
 dotnet run -c Release
 ```
 
-and press **Start**. The managed codecs (vp8.net, av1.net, h264.net) need nothing else. The `ffmpeg` codec
+and press **Start**. The managed codecs (vp8.net, av1.net, h264.net, vp9.net) need nothing else. The `ffmpeg` codec
 implementations need the FFmpeg 8 shared libraries on the `PATH` (for example
 `winget install Gyan.FFmpeg.Shared`); the pickers only offer what was found.
 
@@ -40,6 +41,7 @@ has just the one codec, so the browser has to use it. What does the work in SIPS
 | **vp8.net** (SIPSorcery.VP8, managed) | VP8 | VP8 |
 | **av1.net** (SIPSorcery.AV1, managed port of libaom's realtime encoder) | | AV1 |
 | **h264.net** (SIPSorcery.H264, managed port of OpenH264) | H264 (Constrained Baseline, as WebRTC sends) | H264 (Constrained Baseline) |
+| **vp9.net** (SIPSorcery.VP9, managed port of libvpx's VP9 decoder and realtime encoder) | VP9 (profiles 0 and 1) | VP9 (profile 0) |
 | **ffmpeg** (SIPSorceryMedia.FFmpeg) | VP8, VP9, H264, H265, AV1 (dav1d) | VP8 (libvpx), VP9 (libvpx-vp9), H264 (libx264), H265 (libx265), AV1 (SVT-AV1) |
 
 The pickers name FFmpeg's own codec, as found in the FFmpeg build that's loaded.
@@ -132,8 +134,9 @@ Counts on a tile include everything lost upstream of it, so read them left to ri
   the oldest is skipped, so a slow encoder shows as skips rather than a growing delay.
 - **Decoded, "dropped by encoder"**: frames the encoder took and gave nothing back for: its rate
   control dropped them to hold the bitrate. Only shown when there are some. h264.net's frame
-  skipping is turned off here and av1.net's frame dropping is off by default, so the managed
-  encoders encode every frame they're given and a frame they can't keep up with shows as skipped.
+  skipping is turned off here and av1.net's and vp9.net's frame dropping is off by default, so
+  the managed encoders encode every frame they're given and a frame they can't keep up with shows
+  as skipped.
 - **Output, "missing"**: frame numbers page B's decoder never produced, read from the decoded
   frames themselves (not from what the display showed, which drops frames to fit its refresh
   rate). Frames the page had no time to read are counted as "not read", not as missing; frames
@@ -192,7 +195,7 @@ TranscodeLoop.exe --exit-after 15 --stats run.json --capture run.png --capture-a
 | `--size 640x480`, `--fps 30` | the source's size (up to `3840x2160`) and frame rate |
 | `--mode transcode\|relay` | decode and encode, or pass frames through |
 | `--codec-in`, `--codec-out` | `VP8`, `VP9`, `H264`, `H265` (out only, with `--try-h265`) or `AV1`. A codec a leg can't use isn't swapped for another: the run doesn't start, and a scripted one exits with `refused` in its stats |
-| `--decoder`, `--encoder` | `vp8.net` or `ffmpeg`; `h264.net` decodes and encodes H264, and `av1.net` encodes AV1 |
+| `--decoder`, `--encoder` | `vp8.net` or `ffmpeg`; `h264.net` decodes and encodes H264, `vp9.net` VP9, and `av1.net` encodes AV1 |
 | `--try-h265` | offer H265 out though WebView2 can't receive it (it crashes WebView2 158) |
 | `--browser-kbps`, `--encoder-kbps` | bitrates for page A's encoder and SIPSorcery's (default: picked for the size) |
 | `--drop-a <percent>` | leg A frames dropped before decode |
@@ -266,7 +269,8 @@ What the runs turned up in SIPSorcery. Three are fixed on master; the rest are s
   decoder sees the same, and so does page B in relay mode (157 VP9 and 55 AV1 frames in 10 s), so
   it's in page A's bitstream rather than anything SIPSorcery does. It didn't show over the strip
   at 1080p. The verdict lists these as already damaged when SIPSorcery decoded them, not as a
-  problem, except in relay mode.
+  problem, except in relay mode. For VP9 this is a shortcut in libvpx's realtime CBR mode
+  decision, which vp9.net's encoder has too (see vp9.net's stale blocks below).
 - **SVT-AV1's output loses frames on page B.** Page B can't read 9 to 18 frames in 10 s at 720p,
   and about 107 at 1080p, that SIPSorcery's decoder read fine. av1.net's AV1 goes through the same
   packetiser and arrives clean, so it's more likely in what SVT-AV1 encodes (perhaps the same
@@ -284,3 +288,74 @@ What the runs turned up in SIPSorcery. Three are fixed on master; the rest are s
 - **av1.net skips its first second.** About 26 frames are skipped at the start of each run before
   its first frame comes out, then it keeps up. It sends one keyframe, at the start, where the
   FFmpeg encoders send one a second. At 720p page B can't read 1 or 2 of its frames in some runs.
+- **vp9.net, the libvpx VP9 port (vp9-port branch).** VP9 from page A through vp9.net's decoder
+  and encoder and back to page B: no decode or encode errors. At 640×480 it decodes in 3.1 ms a
+  frame and encodes in 12.8 ms (p95 15.7 ms, speed 7, 1 Mbit/s), and a 25 s run passes, kept up
+  for 21.5 s. Like av1.net it skips a burst of frames, 37 to 43, in the first seconds, then keeps
+  up: its first six frames take 85 to 330 ms each (0.9 s in all) while the JIT compiles the
+  encoder. About 290 of 765 frames from page A were unreadable at 720p, with FFmpeg's decoder too
+  (281 of 616): page A's VP9 at about 400 kbit/s is too soft for the barcode, not a decoder fault.
+  With SIMD kernels and threads (4 tile columns) it keeps up at 1080p: decoding page A's VP9 takes
+  13 to 14 ms a frame (to BGR, p95 under 19 ms; with FFmpeg encoding after it, the run passes),
+  and encoding 17.7 to 19.7 ms (p95 19 to 23 ms, 4 Mbit/s asked, 2 to 3.7 sent); at 720p, 9 ms on
+  4 threads and 15 ms on one. Frames are skipped only in the first seconds, while the JIT warms
+  up (47 to 69 at 1080p). At first the runs didn't pass, because page B couldn't read the strip
+  in many of vp9.net's frames: 12 to 25 in 25 to 45 s with VP9 in at 1080p, 200 in 40 s with VP8
+  in at 1080p, about 300 in 30 s at 720p, on 1 thread as on 4. That was libvpx's own behaviour
+  with libwebrtc's settings, the same as Chromium's stale blocks above; vp9.net now leaves out the
+  line of libvpx behind it, and the runs pass (next point).
+- **Fixed on the vp9-port branch: vp9.net's stale blocks, from libvpx's realtime CBR skip test.**
+  In each frame page B couldn't read, one 64×64 block over the strip is an exact copy of the frame before. Its two cells
+  changed in opposite directions, one black to white and the other white to black. In CBR, libvpx's
+  realtime mode decision checks whether a block's residual can be skipped
+  (`model_rd_for_sb_y_large` in `vp9_pickmode.c`, used for blocks of 32×32 and up at speed 7 and
+  above, and 64×64 and its halves below). It checks each transform block's DC, but skips that
+  check when the residual over the whole block sums to nearly nothing (`|| sse == var`, true when
+  the sum is within ±64 over 64×64 pixels). The two cells' changes cancel, so the block is coded
+  as skipped and keeps the old cells. It's the same shortcut as libaom's, which av1.net hit.
+  Found offline, with the card drawn in C# and sent through the encoder and the decoder:
+  - 720p at 2 Mbit/s: 105 of 300 frames unreadable, 89 when the card is first put through VP8 as
+    page A does. 1080p at 4 Mbit/s on 4 threads: 36 of 300 (23 of 200 through VP8).
+  - The C-only libvpx build the port is checked against gives byte-identical output for the same
+    frames, with the same 39 of 150 unreadable, so it's not a port bug.
+  - Logged at the decision: frame 30, block (13,10), 64×64 with 8×8 transforms. The residual sums
+    to 0, so sse == var (98,224,128: 2,048 pixels of ±219). Each 8×8 block's DC energy (3.07
+    million) is far over the threshold (5), yet the block is coded as skipped.
+  - Taking out `|| sse == var` in that function alone leaves no unreadable frames, at the same
+    bitrate and speed.
+
+  No CBR setting avoids it. Speed 5 to 9, aq-mode 0, undershoot, a minimum q of 10, threads and
+  noise sensitivity change nothing (the denoiser isn't built in). A static threshold of 100 or 1000
+  halves the count. VBR avoids it, because libvpx only uses this test in CBR, which is why FFmpeg's
+  libvpx-vp9 (VBR) loses none here. Each column below is how vp9.net's encoder was set up:
+
+  | TranscodeLoop run, 30 fps | CBR, as libwebrtc (now) | VBR | CBR, `sse == var` shortcut removed |
+  |---|---|---|---|
+  | 1080p, VP8 in, 40 s | 72 unreadable, fails; 19.6 / 22.5 ms; 3.96 Mbit/s | none, passes (2 runs); 19.0–20.7 / 23.0–25.8 ms; 2.7–3.0 Mbit/s | none, passes; 20.6 / 23.9 ms; 3.97 Mbit/s |
+  | 1080p, VP9 in (vp9.net decodes), 40 s | 30, fails; 18.2 / 21.4 ms; 2.14 Mbit/s | none, passes; 19.5 / 22.8 ms; 1.94 Mbit/s | none, passes; 18.0 / 20.3 ms; 2.06 Mbit/s |
+  | 720p, VP8 in, 30 s | 334, fails; 9.4 / 11.0 ms; 1.94 Mbit/s | none, passes; 8.9 / 11.0 ms; 1.51 Mbit/s | none, passes; 9.0 / 10.8 ms; 2.09 Mbit/s |
+
+  (Frames page B couldn't read; encode time p50 / p95; the bitrate page B received, with 4 Mbit/s
+  asked at 1080p and 2 at 720p.)
+
+  VBR has three costs. On the card it sends 10 to 30% less than asked, where CBR fills the
+  budget. It's no longer what libwebrtc does. And on a still, noisy picture it's much slower:
+  31 ms a frame instead of 21 at 1080p on 4 threads (offline, the card with ±2 noise), because
+  without CBR's large-block test those blocks get a full mode search. On moving camera-like frames
+  it costs nothing (29 ms either way). Page B froze once in two of the three 1080p VBR runs, but a
+  run with the shortcut removed froze once too, so the freezes probably aren't VBR's.
+
+  So vp9.net stays on CBR and leaves the shortcut out. The change is made in the C, by the port's
+  `refharness/tools/fixes.py`: the port is translated with it, and the C reference build the tests
+  compare against compiles the same fixed file, so the two stay byte-exact. The 43 encoder scripts
+  from before give the same packets as upstream libvpx. A new one, `enc-s7-cells` (black and white
+  cells swapping on grey), is where the two differ. `StaleBlockTests` checks the decoded cells:
+  355 of 900 cell pairs were stale before, none after. TranscodeLoop runs with the fix, 4 threads:
+
+  | Run, 30 fps | Unreadable | Verdict | Encode p50 / p95 | Page B received |
+  |---|---|---|---|---|
+  | 1080p, VP8 in, 40 s | none | passed | 14.8 / 19.4 ms | 2.9 Mbit/s |
+  | 1080p, VP9 in (vp9.net decodes, 11.7 / 13.7 ms), 40 s | none | passed | 14.8 / 18.1 ms | 2.2 Mbit/s |
+  | 720p, VP8 in, 30 s | none | passed | 9.7 / 11.5 ms | 2.0 Mbit/s |
+
+  Page B froze twice (1 s in all) in the first of those runs, and not in the others.

@@ -20,6 +20,8 @@
     <Project Path="test/SIPSorcery.OpenAI.Realtime.UnitTest/SIPSorcery.OpenAI.Realtime.UnitTests.csproj" />
     <Project Path="test/SIPSorcery.VP8.TestVectors/SIPSorcery.VP8.TestVectors.csproj" />
     <Project Path="test/SIPSorcery.VP8.UnitTest/SIPSorcery.VP8.UnitTest.csproj" />
+    <Project Path="test/SIPSorcery.VP9.TestVectors/SIPSorcery.VP9.TestVectors.csproj" />
+    <Project Path="test/SIPSorcery.VP9.UnitTest/SIPSorcery.VP9.UnitTest.csproj" />
     <Project Path="test/SIPSorceryMedia.Abstractions.UnitTest/SIPSorceryMedia.Abstractions.UnitTest.csproj" />
     <Project Path="test/SIPSorceryMedia.FFmpeg.UnitTest/SIPSorceryMedia.FFmpeg.UnitTest.csproj" />
     <Project Path="test/unit/SIPSorcery.UnitTests.csproj" />
@@ -34,6 +36,9 @@
   </Folder>
   <Folder Name="/benchmarks/SIPSorcery.H264/">
     <Project Path="benchmarks/SIPSorcery.H264/H264Benchmarks/H264Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/SIPSorcery.VP9/">
+    <Project Path="benchmarks/SIPSorcery.VP9/VP9Benchmarks/VP9Benchmarks.csproj" />
   </Folder>
   <Folder Name="/benchmarks/SIPSorceryMedia.Abstractions/">
     <Project Path="benchmarks/SIPSorceryMedia.Abstractions/PixelConverterBenchmarks/PixelConverterBenchmarks.csproj" />
@@ -158,6 +163,7 @@
     <Project Path="src/SIPSorcery.Cli/SIPSorcery.Cli.csproj" />
     <Project Path="src/SIPSorcery.H264/SIPSorcery.H264.csproj" />
     <Project Path="src/SIPSOrcery.VP8/SIPSorcery.VP8.csproj" />
+    <Project Path="src/SIPSorcery.VP9/SIPSorcery.VP9.csproj" />
     <Project Path="src/SIPSorcery/SIPSorcery.csproj" />
     <Project Path="src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj" />
     <Project Path="src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj" />

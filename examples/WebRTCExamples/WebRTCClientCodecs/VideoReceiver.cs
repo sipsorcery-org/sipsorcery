@@ -24,6 +24,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.H264;
 using SIPSorcery.Net;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 
 namespace demo;
@@ -123,12 +124,16 @@ internal sealed class VideoReceiver : IDisposable
     {
         var decoder = _createDecoder();
 
-        // All three decoders raise BGR, in an array that's the handler's to keep.
+        // All the decoders raise BGR, in an array that's the handler's to keep.
         decoder.OnVideoSinkDecodedSample += OnPicture;
 
         if (decoder is H264NetVideoEndPoint h264)
         {
             h264.OnKeyFrameRequired += () => RequestKeyFrame("h264.net concealed damage or missed the start");
+        }
+        else if (decoder is VP9NetVideoEndPoint vp9)
+        {
+            vp9.OnKeyFrameRequired += () => RequestKeyFrame("vp9.net couldn't decode a frame");
         }
 
         if (_format is { } format)

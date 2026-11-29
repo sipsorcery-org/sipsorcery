@@ -3,7 +3,7 @@
 //
 // Description: Sends a test pattern and music to a browser over WebRTC, with the
 // video codec, and the library that encodes it, picked on the page before it
-// connects. vp8.net, h264.net and av1.net are managed, so they always work. FFmpeg,
+// connects. vp8.net, vp9.net, h264.net and av1.net are managed, so they always work. FFmpeg,
 // when its shared libraries are installed, adds H264, H265, VP8, VP9 and AV1.
 //
 // ASP.NET serves the page and the web socket used for signalling. Run it with
@@ -21,6 +21,7 @@
 // 27 Nov 2026  Claude          Combined WebRTCGetStartedFFmpeg, WebRTCGetStartedLibvpx and
 //                              WebRTCGetStartedH264Net into WebRTCGetStartedCodecs.
 // 27 Nov 2026  Claude          The page picks the codec and library, not the command line.
+// 28 Nov 2026  Claude          Added vp9.net.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -54,7 +55,7 @@ class Program
     private const int FRAME_RATE = 30;
     private const int KEY_FRAME_INTERVAL = 60;
 
-    // For the libraries that take a bitrate: h264.net, av1.net and ffmpeg.
+    // For the libraries that take a bitrate: vp9.net, h264.net, av1.net and ffmpeg.
     private const int BITRATE_KBPS = 1000;
 
     private const string USAGE =
@@ -89,6 +90,9 @@ class Program
         new("vp8.net", "SIPSorcery.VP8, managed, no native libraries.",
             [VideoCodecsEnum.VP8],
             () => new Vpx.Net.VP8Codec()),
+        new("vp9.net", "SIPSorcery.VP9, a managed port of libvpx's VP9 realtime encoder.",
+            [VideoCodecsEnum.VP9],
+            () => new SIPSorcery.VP9.VP9Codec(targetBitrateKbps: BITRATE_KBPS, keyFrameInterval: KEY_FRAME_INTERVAL)),
         new("h264.net", "SIPSorcery.H264, a managed port of OpenH264.",
             [VideoCodecsEnum.H264],
             () => new SIPSorcery.H264.H264Codec

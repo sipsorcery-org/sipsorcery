@@ -34,6 +34,7 @@ one before it.
 | Decoder | Codecs | From | Needs |
 |---|---|---|---|
 | `vp8.net` | VP8 | SIPSorcery.VP8 | Nothing native. |
+| `vp9.net` | VP9 | SIPSorcery.VP9 | Nothing native. |
 | `h264.net` | H264 | SIPSorcery.H264 | Nothing native. |
 | `ffmpeg` | VP8, VP9, H264, H265, AV1 | SIPSorceryMedia.FFmpeg | The FFmpeg 8 shared libraries, e.g. `winget install Gyan.FFmpeg.Shared` on Windows. |
 
@@ -72,8 +73,8 @@ The page gets the libraries, and the codecs each decodes, from `/libraries`, and
 puts its choice in the web socket's query string, `/ws?codec=H264&library=h264.net`.
 For each connection the program offers one receive only video track, and
 `RTCPeerConnection.OnVideoFrameReceived` passes the frames it assembles to that
-library's `IVideoSink`: `Vp8NetVideoEncoderEndPoint`, `H264NetVideoEndPoint` or
-`FFmpegVideoEndPoint`. Each raises BGR pictures, which `VideoWindow` draws.
+library's `IVideoSink`: `Vp8NetVideoEncoderEndPoint`, `VP9NetVideoEndPoint`,
+`H264NetVideoEndPoint` or `FFmpegVideoEndPoint`. Each raises BGR pictures, which `VideoWindow` draws.
 
 A browser sends a key frame when the video starts and then only when it's asked
 for one, so `VideoReceiver` sends an RTCP PLI when:
@@ -83,7 +84,9 @@ for one, so `VideoReceiver` sends an RTCP PLI when:
 - RTP packets are lost;
 - a frame decodes to no picture;
 - h264.net raises `OnKeyFrameRequired`, which it does when it has concealed
-  damage.
+  damage;
+- vp9.net raises `OnKeyFrameRequired`, which it does when a frame doesn't
+  decode (the decoder then waits for a key frame).
 
 It asks at most once a second.
 
