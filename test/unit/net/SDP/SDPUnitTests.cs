@@ -469,6 +469,10 @@ a=rtpmap:100 VP8/90000";
             Assert.Equal("audio", rndTripSdp.Media[0].MediaID);
             Assert.Equal("video", sdp.Media[1].MediaID);
             Assert.Equal("video", rndTripSdp.Media[1].MediaID);
+            Assert.True(sdp.Media[0].IceEndOfCandidates);
+            Assert.True(rndTripSdp.Media[0].IceEndOfCandidates);
+            Assert.False(sdp.Media[1].IceEndOfCandidates);
+            Assert.False(rndTripSdp.Media[1].IceEndOfCandidates);
         }
 
         /// <summary>

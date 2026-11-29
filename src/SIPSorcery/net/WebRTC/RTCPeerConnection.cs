@@ -1880,9 +1880,16 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Used to add remote ICE candidates to the peer connection's checklist.
         /// </summary>
-        /// <param name="candidateInit">The remote ICE candidate to add.</param>
+        /// <param name="candidateInit">The remote ICE candidate to add. A null or empty candidate is an
+        /// end-of-candidates indication (RFC 9429 Section 4.1.19), not an error.</param>
         public void addIceCandidate(RTCIceCandidateInit candidateInit)
         {
+            if (string.IsNullOrWhiteSpace(candidateInit?.candidate))
+            {
+                logger.LogDebug("Remote ICE end-of-candidates indication received.");
+                return;
+            }
+
             RTCIceCandidate candidate = new RTCIceCandidate(candidateInit);
 
             if (_rtpIceChannel.Component == candidate.component)

@@ -662,7 +662,12 @@ namespace SIPSorcery.Net
                                 }
                             case END_ICE_CANDIDATES_ATTRIBUTE when !hasColon:
                                 {
-                                    // TODO: Set a flag.
+                                    // The attribute is normally media level (RFC 8840). There is no session
+                                    // level flag so a session level attribute is ignored.
+                                    if (activeAnnouncement is { })
+                                    {
+                                        activeAnnouncement.IceEndOfCandidates = true;
+                                    }
                                     break;
                                 }
                             case SDPMediaAnnouncement.MEDIA_EXTENSION_MAP_ATTRIBUE_NAME when hasColon:

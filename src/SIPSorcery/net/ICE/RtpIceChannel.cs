@@ -125,6 +125,10 @@ namespace SIPSorcery.Net
         private const int RENOMINATION_CHECK_GRACE_MS = 1000;   // How long an entry that has answered before keeps its claim while a check on it is unanswered.
         private const int RENOMINATION_FIRST_CHECK_GRACE_MS = 250; // The same for an entry that never has: a working path answers well within it.
         private const int RENOMINATION_FRESH_MS = CONNECTED_CHECK_PERIOD * 1000; // How recently a candidate must have answered to be moved to.
+        private const int STUN_ERROR_BAD_REQUEST = 400;      // RFC 8489 Section 14.8 error codes used in binding error responses.
+        private const int STUN_ERROR_UNAUTHENTICATED = 401;
+        private const int STUN_ERROR_FORBIDDEN = 403;
+        private const int STUN_ERROR_SERVER_ERROR = 500;
         public const string SDP_MID = "0";
         public const int SDP_MLINE_INDEX = 0;
 
@@ -2018,26 +2022,31 @@ namespace SIPSorcery.Net
             {
                 // If the policy is "relay only" then direct binding requests are not accepted.
                 logger.LogWarning("ICE RTP channel rejecting non-relayed STUN binding request from {RemoteEndPoint}.", remoteEndPoint);
-
-                STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-                stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, false));
-
-                OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
+                SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_FORBIDDEN, "Forbidden");
             }
             else
             {
-                bool result = bindingRequest.CheckIntegrity(Encoding.UTF8.GetBytes(LocalIcePassword));
+                var usernameAttribute = bindingRequest.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
+                bool hasMessageIntegrity = bindingRequest.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.MessageIntegrity);
 
-                if (!result)
+                if (usernameAttribute == null || !hasMessageIntegrity)
                 {
-                    // Send STUN error response.
+                    // RFC 8489 Section 9.1.3: a request without both USERNAME and MESSAGE-INTEGRITY is rejected with a 400.
+                    logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} was missing the USERNAME or MESSAGE-INTEGRITY attribute, rejecting.", remoteEndPoint);
+                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
+                }
+                else if (!IsLocalIceUsername(usernameAttribute.Value))
+                {
+                    // RFC 8445 Section 7.3: the USERNAME must be two values separated by a colon, the first being the
+                    // local username fragment. RFC 8489 Section 9.1.3: an invalid USERNAME is rejected with a 401.
+                    logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a USERNAME that did not match the local ICE username fragment, rejecting.", remoteEndPoint);
+                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
+                }
+                else if (!bindingRequest.CheckIntegrity(Encoding.UTF8.GetBytes(LocalIcePassword)))
+                {
+                    // RFC 8489 Section 9.1.3: a failed MESSAGE-INTEGRITY check is rejected with a 401.
                     logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} failed an integrity check, rejecting.", remoteEndPoint);
-                    STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-                    stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-                    Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, false));
-
-                    OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
+                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
                 }
                 else
                 {
@@ -2124,11 +2133,7 @@ namespace SIPSorcery.Net
                     if (matchingChecklistEntry == null)
                     {
                         logger.LogWarning("ICE RTP channel STUN request matched a remote candidate but NOT a checklist entry.");
-                        STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-                        stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-                        Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, false));
-
-                        OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
+                        SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_SERVER_ERROR, "Server Error");
                     }
                     else
                     {
@@ -2186,6 +2191,38 @@ namespace SIPSorcery.Net
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Sends a STUN binding error response. RFC 8489 Section 14.8 requires an error response to carry an
+        /// ERROR-CODE, and RFC 8445 Section 7.2.2 requires ICE responses to carry a FINGERPRINT.
+        /// </summary>
+        private void SendBindingErrorResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, int errorCode, string reasonPhrase)
+        {
+            STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
+            stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
+            stunErrResponse.Attributes.Add(new STUNErrorCodeAttribute(errorCode, reasonPhrase));
+            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, true));
+
+            OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
+        }
+
+        /// <summary>
+        /// Checks the USERNAME of a received binding request as per RFC 8445 Section 7.3. It must consist
+        /// of two values separated by a colon, the first of which is the local ICE username fragment.
+        /// </summary>
+        private bool IsLocalIceUsername(byte[] usernameValue)
+        {
+            if (usernameValue == null || string.IsNullOrEmpty(LocalIceUser))
+            {
+                return false;
+            }
+
+            string username = Encoding.UTF8.GetString(usernameValue);
+            int colonIndex = username.IndexOf(':');
+
+            return colonIndex == LocalIceUser.Length &&
+                string.CompareOrdinal(username, 0, LocalIceUser, 0, colonIndex) == 0;
         }
 
         // The caller holds _checklistLock so lookup and conditional insertion share one critical section.
