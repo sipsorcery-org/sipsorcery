@@ -8,14 +8,15 @@
 //
 // The same surface whichever pipeline runs underneath (the cascade or a
 // speech-to-speech engine) and whatever the transport (IAgentMediaStream).
-// AgentSession, the implementation, is the next step; this cut fixes the
-// surface it must provide.
+// AgentSession is the implementation.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
 // 23 Nov 2026  Aaron Clauson   Created.
+// 29 Nov 2026  Aaron Clauson   AgentSessionOptions.AvatarLead; ownership of
+//                              the per-call parts.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -84,7 +85,9 @@ public sealed record AgentToolActivity(AgentToolCall Call, ToolCallVerdict? Verd
 /// Sharing: <see cref="ChatClient"/> and <see cref="Synthesizer"/> are
 /// stateless and can be shared by every session in the app (load models
 /// once); <see cref="Recognizer"/>, <see cref="SpeechToSpeech"/> and the
-/// avatar hold per-call state, so each session needs its own.
+/// avatar hold per-call state, so each session needs its own. The session
+/// disposes those per-call parts when it detaches; the shared ones stay the
+/// host's.
 /// </remarks>
 public sealed class AgentSessionOptions
 {
@@ -115,6 +118,15 @@ public sealed class AgentSessionOptions
     /// Null for a voice-only agent.
     /// </summary>
     public IAvatarMouth? Avatar { get; init; }
+
+    /// <summary>
+    /// How far the face runs ahead of the voice, to make up for a video path
+    /// that reaches the far end later than the audio. A mouth that reacts at
+    /// once (<see cref="IAvatarMouth.PacesAudioInternally"/> false) is fed this
+    /// far ahead of playback; one that paces itself gets this long a head start
+    /// before the voice plays. Zero by default.
+    /// </summary>
+    public TimeSpan AvatarLead { get; init; } = TimeSpan.Zero;
 
     /// <summary>Said as soon as the session starts (a greeting, an AI disclosure), before listening.</summary>
     public string? Greeting { get; init; }
@@ -154,7 +166,8 @@ public interface IAgentSession : IAsyncDisposable
     /// Says <paramref name="text"/> as it is, interrupting nothing (it is
     /// queued after anything being said), and adds it to the transcript so
     /// the model knows it was said. For the host's own lines ("Aaron's just
-    /// finishing a call").
+    /// finishing a call"). Completes once the line has been said, or dropped
+    /// by an interruption or detach; cancelling the token drops it.
     /// </summary>
     Task SayAsync(string text, CancellationToken cancellationToken = default);
 

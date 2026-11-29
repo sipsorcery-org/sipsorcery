@@ -1,10 +1,10 @@
 # SIPSorcery.RealtimeAgents
 
-**Status: design draft.** Interfaces only — the seams and the host-facing surface for
-realtime voice (and optionally avatar) agents on SIPSorcery transports, distilled from the
-`WebRTCMaxHeadroom` example and the `WebRTCGodotAvatar` prototype, and checked against a
-third consumer, an AI receptionist in the softphone. `AgentSession`, the implementation, is
-next; nothing here is stable yet.
+**Status: prototype.** The seams and the host-facing surface for realtime voice (and
+optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMaxHeadroom`
+example and the `WebRTCGodotAvatar` prototype and checked against a third consumer, an AI
+receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes.
+The media-stream adapters and the first real consumer are next; nothing here is stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
 receptionist on a SIP call is an agent with no face, and needs no avatar code.
@@ -27,6 +27,48 @@ Everything inside the box — playout pacing, sentence streaming, resampling, mo
 and its lip-sync lead, barge-in, the transcript, tool gating — is the session's job and
 lives in this package exactly once. The examples each carry their own copy today, and the
 copies have drifted.
+
+## How `AgentSession` works
+
+```csharp
+await using var agent = new AgentSession(new AgentSessionOptions
+{
+    Instructions = "You are the front desk for ...",
+    Recognizer = recognizer,      // per call
+    ChatClient = chatClient,      // shared
+    Synthesizer = synthesizer,    // shared
+    Tools = [transfer, takeMessage],
+    ToolPolicy = policy,
+    Greeting = "Hi, you've reached the front desk. I'm an AI assistant.",
+});
+await agent.StartAsync(mediaStream);
+```
+
+- **One playout clock** (`SpeechPlayout`). Utterances queue and play in order: resampled
+  to the stream's rate (a windowed-sinc filter, so 16 kHz speech doesn't alias on an 8 kHz
+  G.711 call), sent in 20 ms frames in real time, at most 40 ms ahead. Nothing is sent
+  between utterances; a stream that needs a continuous clock fills the gaps. A mouth that
+  paces itself gets the audio the moment it exists and `AvatarLead` as a head start; one
+  that reacts at once is fed in real time, `AvatarLead` ahead of the voice.
+- **The cascade overlaps generation, synthesis and playout.** The reply is cut into
+  sentences as it streams; a plain synthesiser gets them one at a time, an
+  `IStreamingSpeechSynthesizer` gets them all over one session. One conversation loop owns
+  the chat history, so it reads in the order things were said.
+- **Barge-in is `Interrupt`.** Speech onset (or, failing that, a new utterance) stops
+  generation, synthesis, playout and the face, and drops queued host lines. What was said
+  is tracked by sentence, so the transcript and the model's history hold only what the
+  caller heard. A tool that has started still finishes, so the history never has a call
+  without its result; tool calls not yet started when the caller cuts in are dropped.
+- **Tools.** The model only sees declarations (`AIFunction.AsDeclarationOnly`), so a chat
+  client wrapped in `FunctionInvokingChatClient` can't run one behind the policy's back.
+  Refusals and failures go back to the model as the tool's result; the host gets the detail
+  in `OnToolActivity`. Up to eight tool rounds per reply.
+- **Speech-to-speech.** The engine owns turn-taking and history; the session still owns the
+  clock, barge-in (`CancelResponse`, and in-flight audio is dropped), the transcript and the
+  policy. A host line is an instruction to say it, since a realtime model can't be handed
+  audio.
+- **Ownership.** The session disposes the per-call parts (recogniser, speech-to-speech
+  engine, avatar) when it detaches; the chat client and synthesiser stay the host's.
 
 ## The seams
 
@@ -112,7 +154,8 @@ Three consumers, no special cases between them:
 
 ## Not in this cut
 
-- **`AgentSession`** itself, and the media-stream adapters.
+- **The media-stream adapters** (peer connection, SIP RTP session, the softphone's relay,
+  devices and WAV files), and porting a consumer onto the package.
 - **A turn-taking policy** beyond barge-in (pause lengths, interruption thresholds); it can
   be layered on `OnSpeechStarted` without breaking these contracts.
 - **DTMF to the model.** The media stream carries DTMF and the host can act on it; whether the
