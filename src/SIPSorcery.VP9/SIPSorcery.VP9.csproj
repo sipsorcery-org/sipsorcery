@@ -35,6 +35,8 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>SIPSorcery Video-Encoding VP9 libvpx</PackageTags>
+    <PackageReleaseNotes>-v10.0.19-pre: Initial release.
+    </PackageReleaseNotes>
     <NeutralLanguage>en</NeutralLanguage>
     <Version>10.0.19-pre</Version>
     <AssemblyVersion>10.0.19</AssemblyVersion>
