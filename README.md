@@ -25,8 +25,28 @@ This repository is the home of the **SIPSorcery** project - a comprehensive real
 | **SIPSorceryMedia.Abstractions** | [![NuGet](https://img.shields.io/nuget/v/SIPSorceryMedia.Abstractions.svg)](https://www.nuget.org/packages/SIPSorceryMedia.Abstractions) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorceryMedia.Abstractions.svg)](https://www.nuget.org/packages/SIPSorceryMedia.Abstractions) | Interfaces for audio/video encoders and device access | [README](src/SIPSorceryMedia.Abstractions/README.md) |
 | **SIPSorceryMedia.Windows** | [![NuGet](https://img.shields.io/nuget/v/SIPSorceryMedia.Windows.svg)](https://www.nuget.org/packages/SIPSorceryMedia.Windows) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorceryMedia.Windows.svg)](https://www.nuget.org/packages/SIPSorceryMedia.Windows) | Windows-specific audio capture and playback and video capture | [README](src/SIPSorceryMedia.Windows/README.md) |
 | **SIPSorceryMedia.FFmpeg** | [![NuGet](https://img.shields.io/nuget/v/SIPSorceryMedia.FFmpeg.svg)](https://www.nuget.org/packages/SIPSorceryMedia.FFmpeg) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorceryMedia.FFmpeg.svg)](https://www.nuget.org/packages/SIPSorceryMedia.FFmpeg) | Cross-platform media support using FFmpeg | [README](src/SIPSorceryMedia.FFmpeg/README.md) |
-| **SIPSorcery.VP8** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | Pure C# VP8 video codec implementation | [README](src/SIPSorcery.VP8/README.md) |
 
+### Video Codec Ports
+
+The packages below are ongoing attempts to port a number of C based video codecs. While none of the efforts are yet deemded production ready the idea is that they will eventually make the reliance on FFmpeg optional.
+
+Some performance mesaurements of the various codecs can be found [below](#video-pipeline-capacity).
+
+| Package | Version | Downloads | Description | README | [1080p FPS](#video-pipeline-capacity) (decode / encode) |
+|---------|---------|-----------|-------------|---------|---------|
+| **SIPSorcery.VP8** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | C# port of VP8 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP8/README.md) | 25.6 / 11.9 |
+| **SIPSorcery.VP9** | |  | C# port of VP9 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP9/README.md) | 64.9 / 43.6 |
+| **SIPSorcery.AV1** |  |  | C# port of AV1 encoder from [libaom](https://aomedia.org/blog%20posts/Libaom-v3_15-is-now-available/) - thanks to [@lostmsu](https://github.com/lostmsu) | [README](src/SIPSorcery.AV1/README.md) | — / 28.6 |
+| **SIPSorcery.H264** |  |  | C# port of Cisco's [OpenH264](https://github.com/cisco/openh264) codec. ***Note that H264 is still patent constrained in some jurisdictions.*** This port is provided for demonstration purposes only. | [README](src/SIPSorcery.H264/README.md) | 74.3 / 88.9 |
+
+### Demo Softphone
+
+A fully featured Windows and Web softphone application ([README](examples/Softphonev2/desktop/README.md)). Web version available for GitHub users to experiment with [here](https://www.sipsorcery.com/softphone/).
+
+<p>
+  <img src="https://raw.githubusercontent.com/sipsorcery-org/sipsorcery/refs/heads/master/img/softphonev2-1.png" alt="Softphone Screenshot 1" width="49%">
+  <img src="https://raw.githubusercontent.com/sipsorcery-org/sipsorcery/refs/heads/master/img/softphonev2-2.png" alt="Softphone Screenshot 2" width="49%">
+</p>
 
 ### Examples
 
@@ -36,7 +56,7 @@ This repository includes **[70+ example projects](examples/)** demonstrating var
 - **[WebRTC Examples](examples/WebRTCExamples/)** - Video streaming, data channels, signaling patterns ([README](examples/WebRTCExamples/README.md))
 - **[SIP Scenarios](examples/SIPScenarios/)** - Call transfers, load testing, complex call flows ([README](examples/SIPScenarios/README.md))
 - **[WebRTC Scenarios](examples/WebRTCScenarios/)** - Advanced WebRTC use cases ([README](examples/WebRTCScenarios/README.md))
-- **[Softphone](examples/Softphonev2)** - Full-featured Windows and Web softphone application ([README](examples/Softphonev2/desktop/README.md)). Web version available for GitHub users to experiment with [here](https://www.sipsorcery.com/softphone/)
+- **[Softphone](examples/Softphone)** - Original WPF based softphone ([README](examples/Softphone/README.md))
 - **[OpenAI](examples/OpenAIExamples/)** - Example applications for interacting with OpenAI's Realtime WebRTC and SIP end points ([README](examples/OpenAIExamples/GetStarted/README.md))
 
 ---
@@ -304,6 +324,10 @@ Sample test results are shown below. They were generated with [`run-video-bench.
 - `sipsorcery webrtc video-bench` times one encoder or decoder alone, in-process, as fast as it will go. It gives the encode and decode tables: each figure is the maximum rate of that component on its own, so they are not achievable together in one call.
 - `sipsorcery webrtc loopback` runs a real WebRTC session in one process. It gives the WebRTC pipeline table: the transport ceiling with no codec, and the maximum rate an app can send at (encode), receive at (decode), or do both in a full call.
 
+The `h264.net` columns are the managed [H.264 port](src/SIPSorcery.H264/), which is for educational use only and is never packaged, so the published tool leaves it out; the script builds the CLI from source with it to measure it. It picks its threads (a slice each) by frame size: 1 up to 640x480, 2 above that, 3 above 1280x960, and 4, OpenH264's most, from 1080p on a machine with more than 8 processors. That's the table libwebrtc has for OpenH264 but leaves off, running it on one thread. Its frame skipping is off so that it encodes every frame as the other encoders do, and its decoder gets the same FFmpeg (libx264 Constrained Baseline) clip as the FFmpeg H264 decoder.
+
+The `vp9.net` columns are the managed [VP9 port](src/SIPSorcery.VP9/) of libvpx, which isn't packaged yet either, so the script builds the CLI from source with it as well. It follows libwebrtc's set-up of libvpx VP9, CBR at cpu-used 7 with row multi-threading, on threads it picks by frame size: 2 at 480p, 4 at 720p, 8 at 1080p and 16 from 1440p (no more than the processors), where libwebrtc stops at 4 for native libvpx. Its decoder gets the same FFmpeg (libvpx-vp9) clip as the FFmpeg VP9 decoder. FFmpeg's VP9 encoder runs on every core at cpu-used 8 with row multi-threading, so it does less work per frame than `vp9.net` does.
+
 ### Machine
 
 | CPU | Cores | Logical processors | Memory |
@@ -316,34 +340,34 @@ _All measurements are maximum frames per second (FPS). For real-time communicati
 
 **Encode** (the encoder alone):
 
-| Preset | vp8.net | av1.net | ffmpeg H264 | ffmpeg VP8 | ffmpeg VP9 | ffmpeg H265 | ffmpeg AV1 |
-|---|---|---|---|---|---|---|---|
-| 480p | 83.9 | 151.5 | 973.4 | 369.9 | 192.1 | 212.8 | 147.3 |
-| 720p | 29.6 | 57.1 | 365.9 | 129.3 | 98.6 | 92.2 | 65 |
-| 1080p | 12.6 | 34.5 | 191.4 | 56.4 | 51.8 | 49.3 | 30 |
-| 1440p | 6.9 | 20.7 | 109.3 | 41.2 | 32.3 | 31.2 | 16.4 |
-| 4k | 2.8 | 7.7 | 47.4 | 35.6 | 17.2 | 14.6 | 8.3 |
+| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) | H264 (h264.net) | VP9 (vp9.net) | AV1 (av1.net) |
+|---|---|---|---|---|---|---|---|---|---|
+| 480p | 889.2 | 310.8 | 170.7 | 177.6 | 130 | 81 | 287.6 | 102.1 | 123.2 |
+| 720p | 344.4 | 111.3 | 95.9 | 82 | 58.6 | 28.6 | 136.8 | 58.7 | 43.1 |
+| 1080p | 184.2 | 52 | 48.2 | 48.2 | 28.3 | 11.9 | 88.9 | 43.6 | 28.6 |
+| 1440p | 104.3 | 40.8 | 28.6 | 30.8 | 15.6 | 5.9 | 45.9 | 28.1 | 17.6 |
+| 4k | 48.7 | 31.4 | 13.9 | 14 | 7.6 | 1.6 | 23.2 | 12.2 | 7.6 |
 
 **Decode** (the decoder alone, on a pre-encoded clip):
 
-| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) |
-|---|---|---|---|---|---|---|
-| 480p | 2209.1 | 948.1 | 844.3 | 1094.5 | 577.4 | 167.9 |
-| 720p | 861.2 | 301 | 391.8 | 435.3 | 208.8 | 58.2 |
-| 1080p | 389.4 | 136.8 | 200.7 | 241.5 | 213.5 | 25.7 |
-| 1440p | 221.2 | 74.2 | 119.9 | 155.5 | 118.4 | 14.5 |
-| 4k | 99.7 | 33.6 | 54.8 | 76.5 | 72.7 | 6.6 |
+| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) | H264 (h264.net) | VP9 (vp9.net) |
+|---|---|---|---|---|---|---|---|---|
+| 480p | 2134.8 | 844.6 | 951.5 | 999.4 | 530.3 | 170.8 | 468.2 | 321.5 |
+| 720p | 794.9 | 287.1 | 433.7 | 457.4 | 183.3 | 56 | 166.3 | 132 |
+| 1080p | 389.1 | 121.6 | 200.8 | 252.3 | 183.1 | 25.6 | 74.3 | 64.9 |
+| 1440p | 184.8 | 68.5 | 117.4 | 149.9 | 100.6 | 15 | 38.2 | 36.7 |
+| 4k | 87.6 | 30.7 | 52.5 | 78.3 | 69.6 | 6.6 | 19.1 | 17 |
 
 **WebRTC pipeline** (H264 with the ffmpeg encoder and decoder, over a real WebRTC session in one process):
 
 | Preset | Transport (no codec) | Send (encode) | Receive (decode) | Full call (encode + decode) |
 |---|---|---|---|---|
-| 480p | 7177.7 | 944.4 | 949 | 885 |
-| 720p | 2539.4 | 318.4 | 680 | 298 |
-| 1080p | 1456.8 | 172.5 | 307 | 150 |
-| 1440p | 827.9 | 90.7 | 182 | 87 |
-| 4k | 485.3 | 46.2 | 91 | 41 |
+| 480p | 5502.4 | 728.7 | 981 | 728 |
+| 720p | 2168.5 | 292.8 | 651 | 273 |
+| 1080p | 1259.5 | 165.5 | 291 | 144 |
+| 1440p | 679.5 | 97 | 185 | 78 |
+| 4k | 425.2 | 44.4 | 84 | 39 |
 
 Transport sends pre-encoded frames flat out with no codec. Send encodes live and the receiver discards the frames, the case for an app that only sends. Receive decodes a pre-encoded stream, the case for an app that only receives. Full call does both. Receive and full call are the highest rates (to within 5%) at which no more than 2% of frames are lost or fail to decode. Both ends run on the one machine, so a one-way figure also carries the other end's (small) transport cost.
 
-_Generated 2026-11-22 11:29; duration 6s/run, 1 run(s)/point._
+_Generated 2026-11-27 23:25 for av1.net, H265, AV1 and the WebRTC pipeline; the VP8 columns re-measured 2026-11-28 22:37 (`-Codecs vp8,vp9`), the H264 columns 2026-11-28 23:02 (`-Codecs h264,vp9`, after the h264.net thread defaults changed), with their 480p row at 3 runs a point, and the VP9 columns 2026-11-29 15:18 (`-Codecs vp9`, after vp9.net's row multi-threading); duration 6s/run, otherwise 1 run(s)/point._

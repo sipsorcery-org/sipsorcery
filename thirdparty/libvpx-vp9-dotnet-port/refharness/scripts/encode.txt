@@ -1,0 +1,76 @@
+# Encoder byte-match scripts. vp9ref encode (the realtime-only C build) records
+# the MD5 of every output packet into reference/encode.tsv; SIPSorcery.VP9's
+# encoder, driven through its ported vpx API with the same script line
+# (test/SIPSorcery.VP9.TestVectors/EncodeScript.cs), must produce the same
+# bytes. Keys: src/encode_run.h. All realtime (the only mode in the build).
+
+# Speeds and rate control.
+enc-s5-cbr       cpu=5 kbps=200 frames=10
+enc-s6-cbr       cpu=6 kbps=200 frames=10 kind=2
+enc-s7-cbr       cpu=7 kbps=200 frames=12
+enc-s8-cbr       cpu=8 kbps=250 frames=10 kind=2
+enc-s9-cbr       cpu=9 kbps=150 frames=10
+enc-s7-vbr       cpu=7 end=vbr kbps=200 frames=10
+enc-s7-cq        cpu=7 end=cq cq=30 kbps=300 frames=8
+enc-s7-q         cpu=7 end=q cq=20 frames=8 aq=0
+enc-s7-aq0       cpu=7 aq=0 kbps=200 frames=10
+enc-s7-static    cpu=7 kind=1 kbps=100 frames=12
+enc-s7-screen    cpu=7 tune=1 kind=1 kbps=300 frames=10
+
+# Frame-level controls and events.
+enc-s7-kf        cpu=7 kbps=200 frames=14 ev=kf@5,kf@9
+enc-s7-kfmax     cpu=7 kbps=200 frames=14 kfmax=6
+enc-s7-bitrate   cpu=7 kbps=400 frames=14 ev=kbps@5=80,kbps@10=600
+enc-s7-flags     cpu=7 kbps=200 frames=10 ev=flags@3=10000,flags@5=20000,flags@7=400000
+enc-s7-er        cpu=7 er=1 kbps=200 frames=10
+enc-s7-fpd0      cpu=7 fpd=0 kbps=200 frames=10
+enc-s7-drop      cpu=7 kbps=40 drop=40 frames=16 kind=2
+enc-s7-lf        cpu=7 lf=1 kbps=200 frames=6
+enc-s7-sharp     cpu=7 sharp=4 kbps=200 frames=6
+enc-s7-sthresh   cpu=7 sthresh=500 kbps=200 frames=8 kind=1
+
+# Sizes, tiles, resize.
+enc-s7-odd       cpu=7 w=97 h=61 kbps=120 frames=8
+enc-s7-tiny      cpu=7 w=8 h=8 kbps=30 frames=4
+enc-s7-vga       cpu=7 w=640 h=480 kbps=800 frames=4
+enc-s7-tiles     cpu=7 w=640 h=360 tcols=1 trows=1 kbps=700 frames=4
+enc-s7-resize    cpu=7 w=352 h=288 kbps=300 frames=10 ev=size@4=176x144,size@8=352x288
+enc-s7-dynresize cpu=7 w=352 h=288 kbps=50 resize=1 frames=30 kind=2
+
+# Lossless and profile 1.
+enc-s7-lossless  cpu=7 lossless=1 aq=0 w=96 h=64 frames=4
+enc-s7-444       cpu=7 fmt=444 kbps=300 frames=6
+enc-s7-422       cpu=7 fmt=422 kbps=300 frames=6
+enc-s7-440       cpu=7 fmt=440 kbps=300 frames=6
+
+# Temporal and spatial layers.
+enc-s7-ts2       cpu=7 ts=2 kbps=300 frames=8
+enc-s7-ts3       cpu=7 ts=3 kbps=300 frames=12
+enc-s7-l2t1      cpu=7 ss=2 kbps=300 w=352 h=288 frames=6
+enc-s7-l3t3      cpu=7 ss=3 ts=3 kbps=600 w=352 h=288 frames=8
+enc-s7-l3t1-sync cpu=7 ss=3 kbps=500 w=352 h=288 frames=8 ev=sync@4
+
+# Longer runs: rate control, scene cuts (kind=2 cuts every 24 frames) and larger frames.
+enc-s5-long      cpu=5 w=352 h=288 kbps=500 frames=60 kind=2
+enc-s6-long      cpu=6 w=320 h=240 kbps=400 frames=60 kind=3
+enc-s7-long      cpu=7 w=352 h=288 kbps=400 frames=120 kind=2
+enc-s8-long      cpu=8 w=640 h=360 kbps=800 frames=60 kind=2
+enc-s9-long      cpu=9 w=352 h=288 kbps=300 frames=90 kind=2
+enc-s7-hd        cpu=7 w=1280 h=720 kbps=1500 frames=20 kind=2
+enc-s7-l3t3-long cpu=7 ss=3 ts=3 kbps=1000 w=640 h=360 frames=48 kind=2
+
+# Two cells of one block swapping black and white (kind=4), as a barcode's do.
+# libvpx's CBR skip test takes such a block as unchanged; with the port's fix
+# (tools/fixes.py) it is coded.
+enc-s7-cells     cpu=7 w=1280 h=720 kbps=2000 frames=24 kind=4
+
+# Row based multi-threading (VP9Codec's with more than one thread): the build
+# runs the workers' jobs one after another, and the rows come out the same
+# whichever worker encodes them, so these are what the port's threads must
+# give. 1080p with 8 threads also packs on 4 while the loop filter runs on 4.
+enc-rowmt-hd     cpu=7 w=1280 h=720 tcols=2 threads=4 rowmt=1 kbps=1500 frames=20 kind=2
+enc-rowmt-1080   cpu=7 w=1920 h=1080 tcols=3 threads=8 rowmt=1 kbps=4000 frames=10 kind=2
+enc-rowmt-s5     cpu=5 w=640 h=360 tcols=1 threads=3 rowmt=1 kbps=700 frames=12 kind=3
+enc-rowmt-s9     cpu=9 w=1280 h=720 tcols=2 threads=6 rowmt=1 kbps=1200 frames=12 kind=2
+enc-rowmt-l3t3   cpu=7 ss=3 ts=3 w=1280 h=720 tcols=2 threads=4 rowmt=1 kbps=1500 frames=12
+enc-rowmt-resize cpu=7 w=1280 h=720 tcols=2 threads=8 rowmt=1 kbps=1200 frames=12 ev=size@4=640x360,size@8=1280x720

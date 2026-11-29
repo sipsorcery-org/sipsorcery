@@ -70,7 +70,7 @@ public class WebRTCWorker : BackgroundService
         // Set up media sources.
         _maxSource = new FFmpegFileSource(MP4_PATH, true, new AudioEncoder());
 
-        _testPatternSource = new VideoTestPatternSource();
+        _testPatternSource = new VideoTestPatternSource(new FFmpegVideoEncoder());
         _videoEndPoint = new FFmpegVideoEndPoint();
         _testPatternSource.OnVideoSourceRawSample += _videoEndPoint.ExternalVideoSourceRawSample;
 

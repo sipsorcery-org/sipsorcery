@@ -25,12 +25,13 @@
     <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/SIPSorceryMedia.Abstractions</PackageProjectUrl>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>10.0.19-pre</Version>
-    <AssemblyVersion>10.0.19</AssemblyVersion>
-    <FileVersion>10.0.19</FileVersion>
+    <Version>10.0.20-pre</Version>
+    <AssemblyVersion>10.0.20</AssemblyVersion>
+    <FileVersion>10.0.20</FileVersion>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>WebRTC VoIP SIPSorcery Media</PackageTags>
-    <PackageReleaseNotes>-v10.0.19-pre: Updated for main sipsorcery library release.
+    <PackageReleaseNotes>-v10.0.20-pre: Updated for main sipsorcery library release.
+-v10.0.19-pre: Updated for main sipsorcery library release.
 -v10.0.18-pre: Unobsoleted original pixel conversion methods.
 -v10.0.17: Added new pxiel conversion overloads.
 -v10.0.16: Updated nuget packages to latest stable versions.
