@@ -363,4 +363,17 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
 
+  <!-- ==========================================================================
+       VideoTestPatternSource.SupportedFormats was a hard-coded VP8/H264/AV1 list
+       that the source advertised regardless of which encoder it was given, so it
+       could offer codecs the encoder could not produce. Its use was a bug: the
+       source now takes its formats from IVideoEncoder.SupportedFormats, and the
+       static list was removed rather than left behind as a misleading answer.
+       ========================================================================== -->
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>F:SIPSorcery.Media.VideoTestPatternSource.SupportedFormats</Target>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+
 </Suppressions>

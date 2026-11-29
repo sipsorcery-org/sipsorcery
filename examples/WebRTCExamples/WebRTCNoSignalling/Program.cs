@@ -27,7 +27,7 @@ using Serilog;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
-using SIPSorceryMedia.Encoders;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Windows;
 
 namespace WebRTCServer
@@ -106,8 +106,8 @@ namespace WebRTCServer
         {
             var peerConnection = new RTCPeerConnection(null);
 
-            var testPatternSource = new VideoTestPatternSource();
-            WindowsVideoEndPoint windowsVideoEndPoint = new WindowsVideoEndPoint(new VpxVideoEncoder());
+            var testPatternSource = new VideoTestPatternSource(new VP9Codec());
+            WindowsVideoEndPoint windowsVideoEndPoint = new WindowsVideoEndPoint(new VP9Codec());
 
             MediaStreamTrack track = new MediaStreamTrack(windowsVideoEndPoint.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
             peerConnection.addTrack(track);

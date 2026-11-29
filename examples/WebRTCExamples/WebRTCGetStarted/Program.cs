@@ -16,6 +16,7 @@
 // History:
 // 12 Mar 2025	Aaron Clauson	Created, Dublin, Ireland.
 // 28 Apr 2026  Aaron Clauson   Renamed from WebRTCGetStartedVP8Net to WebRTCGetStarted.
+// 29 Nov 2026  Aaron Clauson   Switched from VP8 to new C# port of VP9 codec.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -33,7 +34,7 @@ using Serilog;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
-using Vpx.Net;
+using SIPSorcery.VP9;
 using WebSocketSharp.Server;
 
 namespace demo
@@ -81,16 +82,9 @@ namespace demo
             };
             var pc = new RTCPeerConnection(config);
 
-            // Pass the VP8 codec directly to the test pattern source so the
-            // source's GenerateTestPattern path calls EncodeVideo on the
-            // native I420 buffer and fires OnVideoSourceEncodedSample
-            // directly. Avoids a per-frame I420 -> BGR -> I420 round-trip
-            // that the alternative event-based wiring through a
-            // Vp8NetVideoEncoderEndPoint would incur (~1.4 MB / frame of
-            // throw-away allocations at 640x480, traced as the cause of
-            // ~6 Gen 2 GCs/sec under #1577).
-            var vp8Codec = new VP8Codec();
-            var testPatternSource = new VideoTestPatternSource(vp8Codec);
+            var vp9Codec = new VP9Codec();
+            var testPatternSource = new VideoTestPatternSource(vp9Codec);
+            //testPatternSource.RestrictFormats(x => x.Codec == SIPSorceryMedia.Abstractions.VideoCodecsEnum.VP9);
             var audioSource = new AudioExtrasSource(new AudioEncoder(), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
 
             MediaStreamTrack videoTrack = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(), MediaStreamStatusEnum.SendRecv);
