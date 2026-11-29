@@ -34,7 +34,10 @@ namespace SIPSorcery.SIP.App.UnitTests
 
         private class DummyVideoEncoder : IVideoEncoder
         {
-            public List<VideoFormat> SupportedFormats => throw new System.NotImplementedException();
+            public List<VideoFormat> SupportedFormats { get; } = new List<VideoFormat>
+            {
+                new VideoFormat(VideoCodecsEnum.VP8, 96)
+            };
 
             public IEnumerable<VideoSample> DecodeVideo(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec)
             {
