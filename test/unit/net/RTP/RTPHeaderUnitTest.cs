@@ -226,6 +226,96 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(expectedValue, extension.Data);
         }
 
+        /// <summary>
+        /// Creates a header with the given extension profile and payload. The payload length must be a
+        /// multiple of 4.
+        /// </summary>
+        private static RTPHeader CreateHeaderWithExtension(ushort profile, params byte[] extensionPayload)
+        {
+            return new RTPHeader
+            {
+                HeaderExtensionFlag = 1,
+                ExtensionProfile = profile,
+                ExtensionLength = (ushort)(extensionPayload.Length / 4),
+                ExtensionPayload = extensionPayload
+            };
+        }
+
+        /// <summary>
+        /// RFC 8285 Section 4.1.2: a padding byte between one-byte elements is skipped on its own. It used to
+        /// also skip the following byte, losing the next element's header.
+        /// </summary>
+        [Fact]
+        public void OneByteExtensionPaddingBetweenElementsUnitTest()
+        {
+            var header = CreateHeaderWithExtension((ushort)RTPHeader.ONE_BYTE_EXTENSION_PROFILE,
+                0x10, 0xAA, 0x00, 0x21, 0xBB, 0xCC, 0x00, 0x00);
+
+            var extensions = header.GetHeaderExtensions();
+
+            Assert.Equal(2, extensions.Count);
+            Assert.Equal(1, extensions[0].Id);
+            Assert.Equal(new byte[] { 0xAA }, extensions[0].Data);
+            Assert.Equal(2, extensions[1].Id);
+            Assert.Equal(new byte[] { 0xBB, 0xCC }, extensions[1].Data);
+        }
+
+        /// <summary>
+        /// RFC 8285 Section 4.1.2 and 4.2: a one-byte element with ID 0 and a non-zero length, or with the
+        /// reserved ID 15, ends processing. Only the elements before it are returned.
+        /// </summary>
+        [Theory]
+        [InlineData((byte)0x02)]
+        [InlineData((byte)0xF0)]
+        [InlineData((byte)0xF3)]
+        public void OneByteExtensionStopsAtTerminatingIdUnitTest(byte terminatingByte)
+        {
+            var header = CreateHeaderWithExtension((ushort)RTPHeader.ONE_BYTE_EXTENSION_PROFILE,
+                0x10, 0xAA, terminatingByte, 0x30, 0xDD, 0x00, 0x00, 0x00);
+
+            var extension = Assert.Single(header.GetHeaderExtensions());
+
+            Assert.Equal(1, extension.Id);
+            Assert.Equal(new byte[] { 0xAA }, extension.Data);
+        }
+
+        /// <summary>
+        /// An element whose length runs past the end of the extension block ends processing rather than
+        /// the parser reading the element's data as further element headers.
+        /// </summary>
+        [Fact]
+        public void OneByteExtensionTruncatedElementUnitTest()
+        {
+            var header = CreateHeaderWithExtension((ushort)RTPHeader.ONE_BYTE_EXTENSION_PROFILE,
+                0x10, 0xAA, 0x2F, 0x31);
+
+            var extension = Assert.Single(header.GetHeaderExtensions());
+
+            Assert.Equal(1, extension.Id);
+        }
+
+        /// <summary>
+        /// RFC 8285 Section 4.3: the two-byte form's length is the number of data bytes and can be zero, and the
+        /// low 4 bits of the profile ("appbits") are ignored. The length used to be read as one more than it is.
+        /// </summary>
+        [Theory]
+        [InlineData((ushort)0x1000)]
+        [InlineData((ushort)0x100F)]
+        public void TwoByteExtensionLengthUnitTest(ushort profile)
+        {
+            var header = CreateHeaderWithExtension(profile,
+                0x01, 0x00, 0x00, 0x02, 0x03, 0xAA, 0xBB, 0xCC);
+
+            var extensions = header.GetHeaderExtensions();
+
+            Assert.Equal(2, extensions.Count);
+            Assert.Equal(1, extensions[0].Id);
+            Assert.Empty(extensions[0].Data);
+            Assert.Equal(RTPHeaderExtensionType.TwoByte, extensions[0].Type);
+            Assert.Equal(2, extensions[1].Id);
+            Assert.Equal(new byte[] { 0xAA, 0xBB, 0xCC }, extensions[1].Data);
+        }
+
         [Fact]
         public void should_empty_rtp_header_extensions()
         {

@@ -175,35 +175,10 @@ public class RTPHeader
         return length;
     }
 
-    private RTPHeaderExtensionData GetExtensionAtPosition(ref int position, int id, int len, RTPHeaderExtensionType type, out bool invalid)
-    {
-        RTPHeaderExtensionData ext = null;
-        if (ExtensionPayload != null)
-        {
-            if (id != 0)
-            {
-                if (position + len > ExtensionPayload.Length)
-                {
-                    // invalid extension
-                    invalid = true;
-                    return null;
-                }
-                ext = new RTPHeaderExtensionData(id, ExtensionPayload.AsSpan(position, len).ToArray(), type);
-                position += len;
-            }
-            else
-            {
-                position++;
-            }
-            while ((position < ExtensionPayload.Length) && (ExtensionPayload[position] == 0))
-            {
-                position++;
-            }
-        }
-        invalid = false;
-        return ext;
-    }
-
+    /// <summary>
+    /// Parses the header extension elements in the one-byte or two-byte form from RFC 8285.
+    /// An extension block with any other profile is not parsed.
+    /// </summary>
     public List<RTPHeaderExtensionData> GetHeaderExtensions()
     {
 
@@ -224,38 +199,71 @@ public class RTPHeader
          */
 
         var extensions = new List<RTPHeaderExtensionData>();
-        RTPHeaderExtensionData extension = null;
-        var i = 0;
-        bool invalid = false;
-        if (ExtensionPayload != null)
-        {
-            while (i + 1 < ExtensionPayload.Length)
-            {
-                if (ExtensionProfile == ONE_BYTE_EXTENSION_PROFILE)
-                {
-                    var id = (ExtensionPayload[i] & 0xF0) >> 4;
-                    var len = (ExtensionPayload[i] & 0x0F) + 1;
-                    i++;
-                    extension = GetExtensionAtPosition(ref i, id, len, RTPHeaderExtensionType.OneByte, out invalid);
 
-                }
-                else if (ExtensionProfile == TWO_BYTE_EXTENSION_PROFILE)
+        bool isOneByte = ExtensionProfile == ONE_BYTE_EXTENSION_PROFILE;
+
+        // RFC 8285 Section 4.3: the low 4 bits of the two-byte profile are "appbits" and are ignored.
+        bool isTwoByte = (ExtensionProfile & 0xFFF0) == TWO_BYTE_EXTENSION_PROFILE;
+
+        if (ExtensionPayload == null || (!isOneByte && !isTwoByte))
+        {
+            // We don't recognize this extension, ignore it.
+            return extensions;
+        }
+
+        var type = isOneByte ? RTPHeaderExtensionType.OneByte : RTPHeaderExtensionType.TwoByte;
+        int i = 0;
+
+        while (i < ExtensionPayload.Length)
+        {
+            byte first = ExtensionPayload[i];
+
+            if (first == 0)
+            {
+                // RFC 8285 Section 4.1.2: a padding byte supplies no ID or length and is skipped.
+                i++;
+                continue;
+            }
+
+            int id;
+            int len;
+
+            if (isOneByte)
+            {
+                id = first >> 4;
+
+                // RFC 8285 Section 4.1.2 and 4.2: ID 0 with a non-zero length, and the reserved ID 15,
+                // end the processing of the whole extension block.
+                if (id == 0 || id == 15)
                 {
-                    var id = ExtensionPayload[i++];
-                    var len = ExtensionPayload[i++] + 1;
-                    extension = GetExtensionAtPosition(ref i, id, len, RTPHeaderExtensionType.TwoByte, out invalid);
-                }
-                else
-                {
-                    //We don't recognize this extension, ignore it
                     break;
                 }
 
-                if (!invalid && extension != null)
-                {
-                    extensions.Add(extension);
-                }
+                // The one-byte form's 4-bit length is the number of data bytes minus one.
+                len = (first & 0x0F) + 1;
+                i++;
             }
+            else
+            {
+                if (i + 1 >= ExtensionPayload.Length)
+                {
+                    break;
+                }
+
+                // The two-byte form's 8-bit length is the number of data bytes and can be 0.
+                id = first;
+                len = ExtensionPayload[i + 1];
+                i += 2;
+            }
+
+            if (i + len > ExtensionPayload.Length)
+            {
+                // The element runs past the end of the extension block.
+                break;
+            }
+
+            extensions.Add(new RTPHeaderExtensionData(id, ExtensionPayload.AsSpan(i, len).ToArray(), type));
+            i += len;
         }
 
         return extensions;
