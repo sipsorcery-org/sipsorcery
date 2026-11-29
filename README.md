@@ -35,7 +35,7 @@ Some performance mesaurements of the various codecs can be found [below](#video-
 | Package | Version | Downloads | Description | README | [1080p FPS](#video-pipeline-capacity) (decode / encode) |
 |---------|---------|-----------|-------------|---------|---------|
 | **SIPSorcery.VP8** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | C# port of VP8 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP8/README.md) | 25.6 / 11.9 |
-| **SIPSorcery.VP9** | |  | C# port of VP9 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP9/README.md) | 64.9 / 43.6 |
+| **SIPSorcery.VP9** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP9.svg)](https://www.nuget.org/packages/SIPSorcery.VP9) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP9.svg)](https://www.nuget.org/packages/SIPSorcery.VP9) | C# port of VP9 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP9/README.md) | 64.9 / 43.6 |
 | **SIPSorcery.AV1** |  |  | C# port of AV1 encoder from [libaom](https://aomedia.org/blog%20posts/Libaom-v3_15-is-now-available/) - thanks to [@lostmsu](https://github.com/lostmsu) | [README](src/SIPSorcery.AV1/README.md) | — / 28.6 |
 | **SIPSorcery.H264** |  |  | C# port of Cisco's [OpenH264](https://github.com/cisco/openh264) codec. ***Note that H264 is still patent constrained in some jurisdictions.*** This port is provided for demonstration purposes only. | [README](src/SIPSorcery.H264/README.md) | 74.3 / 88.9 |
 
