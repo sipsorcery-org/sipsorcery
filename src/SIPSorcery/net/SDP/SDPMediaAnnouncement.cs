@@ -150,6 +150,12 @@ namespace SIPSorcery.Net
         public long MaxMessageSize = 0;
 
         /// <summary>
+        /// Set by the SDP parser when the announcement had an "a=max-message-size" attribute. It tells an absent
+        /// attribute, which means 64 KiB, apart from a value of 0, which means no limit (RFC 8841 Section 6).
+        /// </summary>
+        internal bool HasMaxMessageSizeAttribute;
+
+        /// <summary>
         /// If the RFC5576 is being used this is the list of "ssrc" attributes
         /// supplied.
         /// </summary>

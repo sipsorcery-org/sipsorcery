@@ -980,7 +980,11 @@ namespace SIPSorcery.Net
                                 {
                                     if (activeAnnouncement is { })
                                     {
-                                        if (!long.TryParse(attrValue, out activeAnnouncement.MaxMessageSize))
+                                        if (long.TryParse(attrValue, out activeAnnouncement.MaxMessageSize))
+                                        {
+                                            activeAnnouncement.HasMaxMessageSizeAttribute = true;
+                                        }
+                                        else
                                         {
                                             logger.LogSdpInvalidMaxMessageSize(attrValue);
                                         }
