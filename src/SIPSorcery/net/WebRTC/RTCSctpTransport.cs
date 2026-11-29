@@ -60,6 +60,16 @@ namespace SIPSorcery.Net
         /// </remarks>
         internal const uint SCTP_DEFAULT_MAX_MESSAGE_SIZE = 262144;
 
+        /// <summary>
+        /// The size a remote peer accepts when its SDP has no "max-message-size" attribute (RFC 8841 Section 6).
+        /// </summary>
+        internal const uint SCTP_REMOTE_DEFAULT_MAX_MESSAGE_SIZE = 65536;
+
+        /// <summary>
+        /// The largest message the remote peer accepts. It is the local limit until a remote description is applied.
+        /// </summary>
+        private uint _remoteMaxMessageSize = SCTP_DEFAULT_MAX_MESSAGE_SIZE;
+
         private static readonly ILogger logger = LogFactory.CreateLogger<RTCSctpTransport>();
 
         /// <summary>
@@ -86,12 +96,13 @@ namespace SIPSorcery.Net
         public RTCSctpTransportState state { get; private set; }
 
         /// <summary>
-        /// The maximum size of data that can be passed to RTCDataChannel's send() method.
+        /// The maximum size of data that can be passed to RTCDataChannel's send() method. It is the smaller
+        /// of the local limit and the limit the remote peer set in its SDP.
         /// </summary>
         /// <remarks>
         /// See https://www.w3.org/TR/webrtc/#sctp-transport-update-mms.
         /// </remarks>
-        public uint maxMessageSize => SCTP_DEFAULT_MAX_MESSAGE_SIZE;
+        public uint maxMessageSize => Math.Min(SCTP_DEFAULT_MAX_MESSAGE_SIZE, _remoteMaxMessageSize);
 
         /// <summary>
         /// The maximum number of data channel's that can be used simultaneously (where each
@@ -155,6 +166,28 @@ namespace SIPSorcery.Net
             else
             {
                 RTCSctpAssociation.UpdateDestinationPort(port);
+            }
+        }
+
+        /// <summary>
+        /// Sets the largest message the remote peer accepts from the "max-message-size" attribute in its SDP,
+        /// as per https://www.w3.org/TR/webrtc/#sctp-transport-update-mms.
+        /// </summary>
+        /// <param name="hasAttribute">True if the remote SDP had the attribute. If not, 64 KiB applies.</param>
+        /// <param name="remoteMaxMessageSize">The attribute value. Zero means the remote peer has no limit.</param>
+        internal void UpdateRemoteMaxMessageSize(bool hasAttribute, long remoteMaxMessageSize)
+        {
+            if (!hasAttribute)
+            {
+                _remoteMaxMessageSize = SCTP_REMOTE_DEFAULT_MAX_MESSAGE_SIZE;
+            }
+            else if (remoteMaxMessageSize <= 0 || remoteMaxMessageSize > SCTP_DEFAULT_MAX_MESSAGE_SIZE)
+            {
+                _remoteMaxMessageSize = SCTP_DEFAULT_MAX_MESSAGE_SIZE;
+            }
+            else
+            {
+                _remoteMaxMessageSize = (uint)remoteMaxMessageSize;
             }
         }
 
@@ -389,9 +422,10 @@ namespace SIPSorcery.Net
         /// <param name="length">The number of bytes to send.</param>
         public override void Send(string associationID, byte[] buffer, int offset, int length)
         {
-            if (length > maxMessageSize)
+            // This is an SCTP packet, not a data channel message, so the remote peer's message size limit does not apply.
+            if (length > SCTP_DEFAULT_MAX_MESSAGE_SIZE)
             {
-                throw new ApplicationException($"RTCSctpTransport was requested to send data of length {length}  that exceeded the maximum allowed message size of {maxMessageSize}.");
+                throw new ApplicationException($"RTCSctpTransport was requested to send data of length {length}  that exceeded the maximum allowed message size of {SCTP_DEFAULT_MAX_MESSAGE_SIZE}.");
             }
 
             if (!_isClosed)

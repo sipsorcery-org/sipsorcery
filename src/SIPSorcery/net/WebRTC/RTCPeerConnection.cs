@@ -1057,7 +1057,7 @@ namespace SIPSorcery.Net
 
                 LogRemoteSDPSsrcAttributes();
 
-                UpdatedSctpDestinationPort();
+                UpdateSctpTransportFromRemoteDescription();
 
                 if (init.type == RTCSdpType.offer)
                 {
@@ -1709,7 +1709,8 @@ namespace SIPSorcery.Net
                     dataChannelAnnouncement.Connection = new SDPConnectionInformation(defaultAddress);
 
                     dataChannelAnnouncement.SctpPort = SCTP_DEFAULT_PORT;
-                    dataChannelAnnouncement.MaxMessageSize = sctp.maxMessageSize;
+                    // The local receive limit, not sctp.maxMessageSize which is capped by the remote peer's limit.
+                    dataChannelAnnouncement.MaxMessageSize = RTCSctpTransport.SCTP_DEFAULT_MAX_MESSAGE_SIZE;
                     dataChannelAnnouncement.MLineIndex = mindex;
                     dataChannelAnnouncement.MediaID = midTag;
                     dataChannelAnnouncement.IceUfrag = _rtpIceChannel.LocalIceUser;
@@ -1933,9 +1934,10 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Once the SDP exchange has been made the SCTP transport ports are known. If the destination
-        /// port is not using the default value attempt to update it on teh SCTP transprot.
+        /// port is not using the default value attempt to update it on the SCTP transport. The remote
+        /// peer's maximum message size is also applied.
         /// </summary>
-        private void UpdatedSctpDestinationPort()
+        private void UpdateSctpTransportFromRemoteDescription()
         {
             // If a data channel was requested by the application then create the SCTP association.
             var sctpAnn = RemoteDescription.Media.Where(x => x.Media == SDPMediaTypesEnum.application).FirstOrDefault();
@@ -1944,6 +1946,12 @@ namespace SIPSorcery.Net
             if (destinationPort != SCTP_DEFAULT_PORT)
             {
                 sctp.UpdateDestinationPort(destinationPort);
+            }
+
+            // RFC 8841 Section 6.1: data channel messages must not exceed the size the remote peer accepts.
+            if (sctpAnn != null)
+            {
+                sctp.UpdateRemoteMaxMessageSize(sctpAnn.HasMaxMessageSizeAttribute, sctpAnn.MaxMessageSize);
             }
         }
 
@@ -2076,16 +2084,15 @@ namespace SIPSorcery.Net
                 protocol = protocol
             };
 
-            dc.SendDcepAck();
-
             if (_dataChannels.AddActiveChannel(dc))
             {
+                dc.SendDcepAck();
                 ondatachannel?.Invoke(dc);
             }
             else
             {
-                // TODO: What's the correct behaviour here?? I guess use the newest one and remove the old one?
-                logger.LogWarning("WebRTC duplicate data channel requested for stream ID {StreamID}.", streamID);
+                // RFC 8832 Section 6: an OPEN for a stream that is already in use must not be acknowledged.
+                logger.LogWarning("WebRTC duplicate data channel requested for stream ID {StreamID}, ignoring.", streamID);
             }
         }
 

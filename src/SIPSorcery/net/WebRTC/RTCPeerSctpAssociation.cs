@@ -83,12 +83,21 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Checks a stream ID in a DCEP OPEN from the remote peer has the parity RFC 8832 Section 6 gives the
+        /// remote peer: the DTLS client opens even stream IDs and the DTLS server odd ones.
+        /// </summary>
+        /// <param name="streamID">The stream ID the OPEN was received on.</param>
+        /// <param name="isLocalDtlsClient">True if this peer is the DTLS client.</param>
+        internal static bool IsRemoteStreamID(ushort streamID, bool isLocalDtlsClient)
+            => (streamID % 2 == 0) != isLocalDtlsClient;
+
+        /// <summary>
         /// Event handler for a DATA chunk being received. The chunk can be either a DCEP message or data channel data
         /// payload.
         /// </summary>
         /// <param name="dataFrame">The received data frame which could represent one or more chunks depending
         /// on fragmentation..</param>
-        private void OnDataFrameReceived(SctpDataFrame dataFrame)
+        internal void OnDataFrameReceived(SctpDataFrame dataFrame)
         {
             switch (dataFrame)
             {
@@ -103,6 +112,18 @@ namespace SIPSorcery.Net
 
                             logger.LogDebug("DCEP OPEN channel type {ChannelType}, priority {Priority}, reliability {Reliability}, label {Label}, protocol {Protocol}.",
                                 dcepOpen.ChannelType, dcepOpen.Priority, dcepOpen.Reliability, dcepOpen.Label, dcepOpen.Protocol);
+
+                            if (!IsRemoteStreamID(frame.StreamID, _rtcSctpTransport.IsDtlsClient))
+                            {
+                                // RFC 8832 Section 6: an OPEN on a stream ID with the wrong parity must not be
+                                // acknowledged. The RFC also asks for the stream to be reset but SCTP stream
+                                // reconfiguration is not supported so the request is ignored.
+                                logger.LogWarning("DCEP OPEN on stream ID {StreamID} ignored, the remote peer is the DTLS {RemoteRole} and must use {Parity} stream IDs.",
+                                    frame.StreamID,
+                                    _rtcSctpTransport.IsDtlsClient ? "server" : "client",
+                                    _rtcSctpTransport.IsDtlsClient ? "odd" : "even");
+                                break;
+                            }
 
                             DataChannelTypes channelType = DataChannelTypes.DATA_CHANNEL_RELIABLE;
                             if(Enum.IsDefined(typeof(DataChannelTypes), dcepOpen.ChannelType))
