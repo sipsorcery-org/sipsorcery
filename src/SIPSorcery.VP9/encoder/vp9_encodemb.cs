@@ -328,7 +328,7 @@ internal static unsafe partial class vp9_encodemb
                       scan_order);
       break;
     case TX_8X8:
-      vpx_fdct8x8_c(src_diff, coeff, diff_stride);
+      vpx_fdct8x8_simd(src_diff, coeff, diff_stride);
       vp9_quantize_fp_simd(coeff, 64, p, qcoeff, dqcoeff, pd->dequant, eob,
                       scan_order);
 
@@ -410,7 +410,7 @@ internal static unsafe partial class vp9_encodemb
                      scan_order);
       break;
     case TX_8X8:
-      vpx_fdct8x8_c(src_diff, coeff, diff_stride);
+      vpx_fdct8x8_simd(src_diff, coeff, diff_stride);
       vpx_quantize_b_simd(coeff, 64, p, qcoeff, dqcoeff, pd->dequant, eob,
                      scan_order);
       break;
@@ -661,7 +661,7 @@ internal static unsafe partial class vp9_encodemb
       break;
     case TX_8X8:
       if ((x->skip_recode) == 0) {
-        vp9_fht8x8_c(src_diff, coeff, diff_stride, tx_type);
+        vp9_fht8x8_simd(src_diff, coeff, diff_stride, tx_type);
         vpx_quantize_b_simd(coeff, 64, p, qcoeff, dqcoeff, pd->dequant, eob,
                        scan_order);
       }
@@ -675,7 +675,7 @@ internal static unsafe partial class vp9_encodemb
       Debug.Assert(tx_size == TX_4X4);
       if ((x->skip_recode) == 0) {
         if (tx_type != DCT_DCT)
-          vp9_fht4x4_c(src_diff, coeff, diff_stride, tx_type);
+          vp9_fht4x4_simd(src_diff, coeff, diff_stride, tx_type);
         else
           x->fwd_txfm4x4(src_diff, coeff, diff_stride);
         vpx_quantize_b_simd(coeff, 16, p, qcoeff, dqcoeff, pd->dequant, eob,

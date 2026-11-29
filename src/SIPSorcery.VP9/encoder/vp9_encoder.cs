@@ -2270,6 +2270,7 @@ internal static unsafe partial class vp9_encoder
   vp9_loop_filter_dealloc(&cpi->lf_row_sync);
   vp9_bitstream_encode_tiles_buffer_dealloc(cpi);
   vp9_row_mt_mem_dealloc(cpi);
+  worker_threads.release(cpi);
   vp9_encode_free_mt_data(cpi);
 
   dealloc_compressor_data(cpi);
@@ -2551,6 +2552,7 @@ internal static unsafe partial class vp9_encoder
   }
 
   if (lf->filter_level > 0 && (is_reference_frame != 0)) {
+    if (worker_threads.defer_loop_filter(cpi, xd) != 0) return;
     vp9_build_mask_frame(cm, lf->filter_level, 0);
 
     if (cpi->num_workers > 1)
@@ -3572,7 +3574,7 @@ internal static unsafe partial class vp9_encoder
   if ((cpi->rc.use_post_encode_drop) != 0) save_coding_context(cpi);
 
   // build the bitstream
-  vp9_pack_bitstream(cpi, dest, dest_size, size);
+  worker_threads.pack_bitstream(cpi, dest, dest_size, size);
 
   if (((cpi->ext_ratectrl.ready) != 0) &&
       cpi->ext_ratectrl.funcs.update_encodeframe_result != null) {

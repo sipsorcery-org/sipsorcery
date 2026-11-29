@@ -10,6 +10,7 @@
 //
 // History:
 // 28 Nov 2026  Claude          Created.
+// 29 Nov 2026  Claude          The thread policy for client machines.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -310,30 +311,29 @@ public unsafe class VP9CodecTests
     }
 
     /// <summary>
-    /// The threads the codec picks: libwebrtc's by frame size, up to 4, and 8 for a frame with room for
-    /// 8 tile columns (32 superblocks wide, from 1985 pixels) on more than 8 processors.
+    /// The threads the codec picks by frame size: 1, 2 from 640x360, 4 from 1280x720, 8 from 1920x1080
+    /// and 16 from 2560x1440, no more than the processors.
     /// </summary>
     [Theory]
     [InlineData(320, 240, 20, 1)]
     [InlineData(640, 360, 20, 2)]
-    [InlineData(640, 360, 2, 1)]
+    [InlineData(640, 360, 1, 1)]
     [InlineData(1280, 720, 20, 4)]
-    [InlineData(1280, 720, 4, 2)]
-    [InlineData(1920, 1080, 20, 4)]
-    [InlineData(1984, 1080, 20, 4)]
-    [InlineData(1985, 1080, 20, 8)]
-    [InlineData(2560, 1440, 20, 8)]
-    [InlineData(2560, 1440, 8, 4)]
-    [InlineData(3840, 2160, 20, 8)]
+    [InlineData(1280, 720, 3, 3)]
+    [InlineData(1600, 900, 20, 4)]
+    [InlineData(1920, 1080, 20, 8)]
+    [InlineData(1920, 1080, 6, 6)]
+    [InlineData(2560, 1440, 20, 16)]
+    [InlineData(2560, 1440, 8, 8)]
+    [InlineData(3840, 2160, 20, 16)]
     public void PicksThreadsByFrameSize(int W, int H, int cores, int threads)
     {
         Assert.Equal(threads, VP9Codec.ThreadsForFrameSize(W, H, cores));
     }
 
     /// <summary>
-    /// Threads: the frames split into tile columns encoded side by side (4 at 1280x720 and 8 at
-    /// 2560x1440 by default, on enough processors, else as asked), and the decoder's threads, give the
-    /// frames one decoder thread does.
+    /// Threads: the frames encoded on threads (4 at 1280x720 and 16 at 2560x1440 by default, on enough
+    /// processors, else as asked), and the decoder's threads, give the frames one decoder thread does.
     /// </summary>
     [Theory]
     [InlineData(1280, 720, 0)]

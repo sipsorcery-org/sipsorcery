@@ -63,3 +63,14 @@ enc-s7-l3t3-long cpu=7 ss=3 ts=3 kbps=1000 w=640 h=360 frames=48 kind=2
 # libvpx's CBR skip test takes such a block as unchanged; with the port's fix
 # (tools/fixes.py) it is coded.
 enc-s7-cells     cpu=7 w=1280 h=720 kbps=2000 frames=24 kind=4
+
+# Row based multi-threading (VP9Codec's with more than one thread): the build
+# runs the workers' jobs one after another, and the rows come out the same
+# whichever worker encodes them, so these are what the port's threads must
+# give. 1080p with 8 threads also packs on 4 while the loop filter runs on 4.
+enc-rowmt-hd     cpu=7 w=1280 h=720 tcols=2 threads=4 rowmt=1 kbps=1500 frames=20 kind=2
+enc-rowmt-1080   cpu=7 w=1920 h=1080 tcols=3 threads=8 rowmt=1 kbps=4000 frames=10 kind=2
+enc-rowmt-s5     cpu=5 w=640 h=360 tcols=1 threads=3 rowmt=1 kbps=700 frames=12 kind=3
+enc-rowmt-s9     cpu=9 w=1280 h=720 tcols=2 threads=6 rowmt=1 kbps=1200 frames=12 kind=2
+enc-rowmt-l3t3   cpu=7 ss=3 ts=3 w=1280 h=720 tcols=2 threads=4 rowmt=1 kbps=1500 frames=12
+enc-rowmt-resize cpu=7 w=1280 h=720 tcols=2 threads=8 rowmt=1 kbps=1200 frames=12 ev=size@4=640x360,size@8=1280x720

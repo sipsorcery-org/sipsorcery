@@ -78,10 +78,13 @@ set(VPX_SRC_NOT_RT
 list(TRANSFORM VPX_SRC PREPEND "${V}/")
 list(TRANSFORM VPX_SRC_NOT_RT PREPEND "${V}/")
 
-# The port's deliberate changes to libvpx's behaviour: tools/fixes.py writes
-# the fixed copies into fixes/ (python tools/fixes.py <libvpx> fixes), and every
-# build compiles them in place of libvpx's, so the oracle does what the port does.
-set(VPX_FIXED vp9/encoder/vp9_pickmode.c)
+# The port's deliberate changes to libvpx's behaviour, and what the
+# CONFIG_MULTITHREAD 0 build needs to give threaded libvpx's frames:
+# tools/fixes.py writes the fixed copies into fixes/ (python tools/fixes.py
+# <libvpx> fixes), and every build compiles them in place of libvpx's, so the
+# oracle does what the port does.
+set(VPX_FIXED vp9/encoder/vp9_pickmode.c vp9/encoder/vp9_encodeframe.c vp9/encoder/vp9_multi_thread.c
+  vp9/common/vp9_thread_common.c)
 foreach(f ${VPX_FIXED})
   list(REMOVE_ITEM VPX_SRC "${V}/${f}")
   list(APPEND VPX_SRC "${CMAKE_CURRENT_SOURCE_DIR}/fixes/${f}")

@@ -46,6 +46,7 @@
 // 28 Nov 2026	Claude		The vp9.net encode stage and decoder, in source builds only
 //                              (SIPSorcery.VP9 isn't packaged yet). h264.net's --threads 0
 //                              leaves the threads to the codec, by frame size.
+// 29 Nov 2026	Claude		vp9.net's --threads help for its row based multi-threading.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -240,8 +241,9 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
         var threadsOption = new Option<int>("--threads")
         {
             Description = "Encoder thread count for the ffmpeg stages, for h264.net (1 to 4, one slice a thread) and for vp9.net " +
-                          "(its encoder and decoder, a tile column a thread). 0 lets the encoder decide; h264.net and vp9.net pick " +
-                          "by frame size (h264.net 1 up to 640x480, 2 to 3 above, 4 from 1080p; vp9.net 2 from 360p, 4 from 720p, 8 from 1440p).",
+                          "(its encoder, sharing out superblock rows, and its decoder, a tile column a thread). 0 lets the encoder decide; " +
+                          "h264.net and vp9.net pick by frame size (h264.net 1 up to 640x480, 2 to 3 above, 4 from 1080p; vp9.net 2 from " +
+                          "360p, 4 from 720p, 8 from 1080p, 16 from 1440p, no more than the processors).",
             DefaultValueFactory = _ => 0
         };
 
@@ -639,8 +641,8 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
 #if VP9NET
     /// <summary>
     /// Stage 3d: the managed SIPSorcery.VP9 encoder (a port of libvpx's realtime VP9 encoder), set up as
-    /// libwebrtc sets up libvpx (CBR, speed 7, cyclic refresh), on --threads tile columns (libwebrtc's
-    /// choice by frame size when left at 0). Encodes the synthetic I420 frames flat out at the --bitrate
+    /// libwebrtc sets up libvpx (CBR, speed 7, cyclic refresh, row based multi-threading), on --threads
+    /// threads (VP9Codec's choice by frame size when left at 0). Encodes the synthetic I420 frames flat out at the --bitrate
     /// target, stamped at --fps rather than timed by their arrival, as the av1.net stage.
     /// </summary>
     private static int RunVp9Encode(int width, int height, int fps, int durationSeconds, int bitrate, string codec,

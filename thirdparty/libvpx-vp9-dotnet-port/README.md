@@ -121,7 +121,8 @@ tool bug to fix in the tools, not in the C#.
 **SIMD.** `src/SIPSorcery.VP9/simd/` holds the kernels the profiles showed
 mattered: the convolutions, SAD (plain, skip, average and x4d), variance, MSE
 and sub-pixel variance, the averages, hadamards, SATD and projections, the
-quantisers, block error, subtraction and the loop filters. They are
+quantisers, block error, subtraction, the loop filters, the 4x4 and 8x8
+DCTs (forward and inverse) and the intra predictors. They are
 `Vector128` code (SSE2 on x64, AdvSimd on Arm64), not ports of libvpx's
 intrinsics, and each falls back to the `_c` kernel where `Vector128` isn't
 accelerated, for sizes or arguments it doesn't take, or with the
@@ -129,30 +130,46 @@ accelerated, for sizes or arguments it doesn't take, or with the
 kernels give, bit for bit: `test/SIPSorcery.VP9.UnitTest/SimdKernelTests.cs`
 runs each against its `_c` kernel on random and edge-case inputs (guard bytes
 around every output), and the encoder and decoder tests run with them on. The
-transforms and intra predictors are still C.
+sub-pixel variances use SSSE3's `pmaddubsw` (AVX2 for 32 and 64 wide blocks)
+where there is one, else 16-bit lanes.
 
 **Threads.** The translation leaves libvpx's threads out (`CONFIG_MULTITHREAD
 0`: no mutexes or condition variables, every worker job run on the calling
 thread). `vpx_ports/worker_threads.cs` is the worker interface instead
 (`patches.dec_api` installs it), and runs a job on the worker's own thread
-when its hook is one libvpx runs without a lock: the encoder's tile columns
-(`enc_worker_hook`, row_mt 0), its tiles' bitstream writes
-(`encode_tile_worker`), the decoder's tile columns (`tile_worker_hook`, unless
-`lpf_mt_opt`) and the loop filter's row workers (`loop_filter_row_worker`,
-`vp9_loop_filter_worker`). `patches.threads` makes those hooks internal and
-gives the loop filter's `sync_read` and `sync_write` real bodies (waiting on
-`cur_sb_col`, as libvpx does under its mutex). Row based multithreading's jobs
-come from queues libvpx locks, so they stay on the calling thread.
+when its hook is one libvpx runs without a lock, or one whose locks it
+stands in for: the encoder's tile columns (`enc_worker_hook`, row_mt 0), row
+based multithreading's workers (`enc_row_mt_worker_hook`: the job queues are
+taken from by compare-and-swap, and `row_mt_sync_read` and `_write` wait on
+`cur_col`), its tiles' bitstream writes (`encode_tile_worker`), the decoder's
+tile columns (`tile_worker_hook`, unless `lpf_mt_opt`) and the loop filter's
+row workers (`loop_filter_row_worker`, `vp9_loop_filter_worker`).
+`patches.threads` makes those hooks internal and gives the sync functions real
+bodies (the loop filter's wait a superblock at a time on `cur_sb_col`, where
+libvpx syncs every 1 to 4). It also lets the loop filter use every worker
+(libvpx stops at the tile columns), and has the encoder pack the bitstream on
+a thread of its own while the loop filter runs on the workers the pack
+doesn't use (`worker_threads.pack_bitstream`): libvpx filters and then packs,
+and the two share nothing either one writes.
 `test/SIPSorcery.VP9.TestVectors/ThreadTests.cs` checks that 2, 3 and 4
-threads give the packets and frames 1 thread does, and that the decoder corpus
-decodes on 4 threads to the reference MD5s.
+threads give the packets and frames 1 thread does (row_mt 0), that row based
+multithreading gives the same packets on 3, 4 and 8 threads as on 2, and that
+the decoder corpus decodes on 4 threads to the reference MD5s.
 
-The C oracle has neither: compare against it with one thread, and against
-one thread with several.
+The C oracle has no threads: it runs every job on the calling thread, in
+turn, so with row based multithreading its first worker takes every row.
+Without row based multithreading compare against it with one thread, and
+against one thread with several. With it (`rowmt=1`), a row comes out the
+same whichever worker encodes it, but not as with one thread (with row_mt and
+more than one thread libvpx turns `adaptive_rd_thresh` off, or at speed 8 and
+up, and with layers from speed 7, keeps its thresholds a superblock row at a
+time), so the oracle's `threads=n rowmt=1` scripts are what the port's threads
+must give (`enc-rowmt-*`).
 
 ## Changes from libvpx
 
-`refharness/tools/fixes.py` lists them, each with its reason. There is one:
+`refharness/tools/fixes.py` lists them, each with its reason. Two change what
+the encoder writes:
 
 - **`vp9_pickmode.c`, `model_rd_for_sb_y_large`: no `|| sse == var` in the
   DC skip test.** In CBR (blocks of 32x32 and up at speed 7 and above), libvpx
@@ -164,8 +181,44 @@ one thread with several.
   keeps the previous frame's pixels. libaom has the same shortcut. Found with
   TranscodeLoop (`benchmarks/TranscodeLoop/README.md`, "vp9.net's stale
   blocks"); `StaleBlockTests` checks it, and the encoder script `enc-s7-cells`
-  (content kind 4) is where the fixed and upstream builds differ. With the
-  fix, the other 43 scripts give the same 789 packets as upstream.
+  (content kind 4) is where the fixed and upstream builds differ.
+- **`vp9_pickmode.c`, `find_predictors`: `mv_best_ref_index` reset with
+  `pred_mv_sad`.** `vp9_mv_pred` picks which of a reference's candidate
+  vectors starts the new motion search, but it is skipped for a scaled
+  reference (the frames after a resize, a spatial layer's reference to the
+  one below), and the search then starts from whatever the last block to run
+  it left, in another block or another frame. With row based multithreading
+  that is whichever row the worker's `MACROBLOCK` last encoded, and the last
+  worker's is `cpi->td`'s, which every worker's is copied from at the next
+  frame, so the frame after a resize came out one of two ways run to run
+  (`enc-rowmt-resize`). Reset, the search starts from the nearest vector, as
+  the oracle's row based scripts already did (its first worker takes every
+  row, starting each frame from `cpi->td`'s zeroes), so none of them changed.
+  `enc-s7-resize` (one thread) differs from upstream from its seventh packet.
+
+One makes the reference build do what libvpx's threaded builds do:
+
+- **`vp9_encodeframe.c`, `vp9_init_tile_data`, and `vp9_multi_thread.c`,
+  `vp9_row_mt_mem_dealloc`: the tiles' `row_base_thresh_freq_fact` set to
+  NULL and freed.** Row based multithreading's per-row thresholds (allocated
+  when `adaptive_rd_thresh_row_mt` is on: speed 8 and up, and with layers
+  from speed 7) are set to NULL for new tiles and freed with them only
+  `#if CONFIG_MULTITHREAD`. Without the first the reference build reads
+  whatever `malloc` left there; without the second both builds leak them.
+
+And one is the reference build's alone (`REFERENCE_FIXES`), standing in for
+the threads it doesn't have:
+
+- **`vp9_thread_common.c`, `loop_filter_rows_mt`: one worker.** The reference
+  build runs the loop filter's row workers one after another and its
+  `sync_read` doesn't wait, so with more than one worker a superblock row is
+  filtered before the row above it, from the edge's unfiltered pixels, and
+  every encode with threads drifts from the second inter frame on. One worker
+  filters the rows in order, the frame libvpx's threads give. The port
+  filters on real threads, each row waiting on the one above.
+
+Of the 50 scripts (891 packets), the 42 without threads other than those two
+give the same 779 packets as upstream.
 
 The fixed copies in `refharness/fixes/` are generated: change `fixes.py`,
 rerun it, rebuild the reference, rewrite `reference/encode.tsv` and

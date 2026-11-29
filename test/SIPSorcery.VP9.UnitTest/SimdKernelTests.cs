@@ -13,6 +13,7 @@
 //
 // History:
 // 28 Nov 2026  Claude          Created.
+// 29 Nov 2026  Claude          Transforms and intra predictors.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -698,6 +699,139 @@ public unsafe class SimdKernelTests
                 ((delegate*<byte*, int, byte*, byte*, byte*, byte*, byte*, byte*, void>)k.C)(sc, 64, l, l + 1, l + 2, l + 3, l + 4, l + 5);
                 ((delegate*<byte*, int, byte*, byte*, byte*, byte*, byte*, byte*, void>)k.S)(ss, 64, l, l + 1, l + 2, l + 3, l + 4, l + 5);
                 Same(bc, bs, $"{k.Name} limits {l[0]}/{l[1]}/{l[2]} {l[3]}/{l[4]}/{l[5]} trial {t}");
+            }
+        }
+    }
+
+    // ---- transforms ----
+
+    /// <summary>Coefficients: 0 small and sparse (as dequantised), 1 a DC alone, 2 any 16-bit values, 3 extremes.</summary>
+    private static void FillCoeffs(Random r, short* p, int n, int pattern)
+    {
+        new Span<short>(p, n).Clear();
+        switch (pattern & 3)
+        {
+            case 0:
+                for (int i = 0; i < n; i++)
+                {
+                    if (r.Next(3) == 0)
+                    {
+                        p[i] = (short)(r.Next(-64, 65) * r.Next(1, 40));
+                    }
+                }
+                break;
+            case 1:
+                p[0] = (short)r.Next(short.MinValue, short.MaxValue + 1);
+                break;
+            case 2:
+                FillShorts(r, p, n, short.MinValue, short.MaxValue);
+                break;
+            default:
+                for (int i = 0; i < n; i++)
+                {
+                    p[i] = r.Next(3) switch { 0 => short.MinValue, 1 => short.MaxValue, _ => 0 };
+                }
+                break;
+        }
+    }
+
+    [Fact]
+    public void Transforms()
+    {
+        var r = new Random(9);
+        const int STRIDE = 40;
+        using Mem src = new(STRIDE * 8 * 2), oc = new(64 * 2), os = new(64 * 2), coeffs = new(64 * 2);
+        using Mem dc = new(STRIDE * 8), ds = new(STRIDE * 8);
+        (int N, string Name, nint C, nint S)[] fwd =
+        {
+            (4, "vpx_fdct4x4", (nint)(delegate*<short*, short*, int, void>)&fwd_txfm.vpx_fdct4x4_c, (nint)(delegate*<short*, short*, int, void>)&txfm_simd.vpx_fdct4x4_simd),
+            (8, "vpx_fdct8x8", (nint)(delegate*<short*, short*, int, void>)&fwd_txfm.vpx_fdct8x8_c, (nint)(delegate*<short*, short*, int, void>)&txfm_simd.vpx_fdct8x8_simd),
+        };
+        (int N, string Name, nint C, nint S)[] inv =
+        {
+            (4, "vpx_idct4x4_16_add", (nint)(delegate*<short*, byte*, int, void>)&inv_txfm.vpx_idct4x4_16_add_c, (nint)(delegate*<short*, byte*, int, void>)&txfm_simd.vpx_idct4x4_16_add_simd),
+            (4, "vpx_idct4x4_1_add", (nint)(delegate*<short*, byte*, int, void>)&inv_txfm.vpx_idct4x4_1_add_c, (nint)(delegate*<short*, byte*, int, void>)&txfm_simd.vpx_idct4x4_1_add_simd),
+            (8, "vpx_idct8x8_64_add", (nint)(delegate*<short*, byte*, int, void>)&inv_txfm.vpx_idct8x8_64_add_c, (nint)(delegate*<short*, byte*, int, void>)&txfm_simd.vpx_idct8x8_64_add_simd),
+            (8, "vpx_idct8x8_12_add", (nint)(delegate*<short*, byte*, int, void>)&inv_txfm.vpx_idct8x8_12_add_c, (nint)(delegate*<short*, byte*, int, void>)&txfm_simd.vpx_idct8x8_12_add_simd),
+            (8, "vpx_idct8x8_1_add", (nint)(delegate*<short*, byte*, int, void>)&inv_txfm.vpx_idct8x8_1_add_c, (nint)(delegate*<short*, byte*, int, void>)&txfm_simd.vpx_idct8x8_1_add_simd),
+        };
+        for (int t = 0; t < 20000; t++)
+        {
+            foreach (var k in fwd)
+            {
+                int stride = r.Next(k.N, STRIDE + 1);
+                FillResidual(r, src.S, src.Length / 2, t);
+                oc.Bytes.Fill(0x5A);
+                os.Bytes.Fill(0x5A);
+                ((delegate*<short*, short*, int, void>)k.C)(src.S, oc.S, stride);
+                ((delegate*<short*, short*, int, void>)k.S)(src.S, os.S, stride);
+                Same(oc, os, $"{k.Name} stride {stride} pattern {t & 3} trial {t}");
+            }
+            foreach (var k in inv)
+            {
+                int stride = r.Next(k.N, STRIDE + 1);
+                FillCoeffs(r, coeffs.S, 64, t);
+                FillBytes(r, dc.P, dc.Length, t >> 2);
+                dc.Bytes.CopyTo(ds.Bytes);
+                ((delegate*<short*, byte*, int, void>)k.C)(coeffs.S, dc.P, stride);
+                ((delegate*<short*, byte*, int, void>)k.S)(coeffs.S, ds.P, stride);
+                Same(dc, ds, $"{k.Name} stride {stride} pattern {t & 3} trial {t}");
+            }
+        }
+    }
+
+    // ---- intra predictors ----
+
+    private static readonly (int Bs, string Name, nint C, nint S)[] s_intraPred =
+    {
+        (4, "vpx_dc_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_predictor_4x4_simd),
+        (8, "vpx_dc_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_predictor_8x8_simd),
+        (16, "vpx_dc_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_predictor_16x16_simd),
+        (32, "vpx_dc_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_predictor_32x32_simd),
+        (4, "vpx_dc_top_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_top_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_top_predictor_4x4_simd),
+        (8, "vpx_dc_top_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_top_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_top_predictor_8x8_simd),
+        (16, "vpx_dc_top_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_top_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_top_predictor_16x16_simd),
+        (32, "vpx_dc_top_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_top_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_top_predictor_32x32_simd),
+        (4, "vpx_dc_left_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_left_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_left_predictor_4x4_simd),
+        (8, "vpx_dc_left_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_left_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_left_predictor_8x8_simd),
+        (16, "vpx_dc_left_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_left_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_left_predictor_16x16_simd),
+        (32, "vpx_dc_left_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_left_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_left_predictor_32x32_simd),
+        (4, "vpx_dc_128_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_128_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_128_predictor_4x4_simd),
+        (8, "vpx_dc_128_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_128_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_128_predictor_8x8_simd),
+        (16, "vpx_dc_128_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_128_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_128_predictor_16x16_simd),
+        (32, "vpx_dc_128_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_dc_128_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_dc_128_predictor_32x32_simd),
+        (4, "vpx_v_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_v_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_v_predictor_4x4_simd),
+        (8, "vpx_v_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_v_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_v_predictor_8x8_simd),
+        (16, "vpx_v_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_v_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_v_predictor_16x16_simd),
+        (32, "vpx_v_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_v_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_v_predictor_32x32_simd),
+        (4, "vpx_h_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_h_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_h_predictor_4x4_simd),
+        (8, "vpx_h_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_h_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_h_predictor_8x8_simd),
+        (16, "vpx_h_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_h_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_h_predictor_16x16_simd),
+        (32, "vpx_h_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_h_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_h_predictor_32x32_simd),
+        (4, "vpx_tm_predictor_4x4", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_tm_predictor_4x4_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_tm_predictor_4x4_simd),
+        (8, "vpx_tm_predictor_8x8", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_tm_predictor_8x8_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_tm_predictor_8x8_simd),
+        (16, "vpx_tm_predictor_16x16", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_tm_predictor_16x16_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_tm_predictor_16x16_simd),
+        (32, "vpx_tm_predictor_32x32", (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred.vpx_tm_predictor_32x32_c, (nint)(delegate*<byte*, nint, byte*, byte*, void>)&intrapred_simd.vpx_tm_predictor_32x32_simd),
+    };
+
+    [Fact]
+    public void IntraPredictors()
+    {
+        var r = new Random(10);
+        const int STRIDE = 48;
+        using Mem edge = new(128), dc = new(STRIDE * 32), ds = new(STRIDE * 32);
+        for (int t = 0; t < 2000; t++)
+        {
+            foreach (var k in s_intraPred)
+            {
+                FillBytes(r, edge.P, edge.Length, t);
+                FillBytes(r, dc.P, dc.Length, t >> 2);
+                dc.Bytes.CopyTo(ds.Bytes);
+                int stride = r.Next(k.Bs, STRIDE + 1);
+                byte* above = edge.P + 16, left = edge.P + 80;   // above[-1] is TM's top left
+                ((delegate*<byte*, nint, byte*, byte*, void>)k.C)(dc.P, stride, above, left);
+                ((delegate*<byte*, nint, byte*, byte*, void>)k.S)(ds.P, stride, above, left);
+                Same(dc, ds, $"{k.Name} stride {stride} pattern {t & 3} trial {t}");
             }
         }
     }

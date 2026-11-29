@@ -747,7 +747,7 @@ internal static unsafe partial class vp9_rdopt
           TX_TYPE tx_type = get_tx_type_4x4(PLANE_TYPE_Y, xd, block);
           ScanOrder* so = &vp9_scan_orders[TX_4X4][tx_type];
           int coeff_ctx = combine_entropy_contexts(tempa[idx], templ[idy]);
-          vp9_fht4x4_c(src_diff, coeff, 8, tx_type);
+          vp9_fht4x4_simd(src_diff, coeff, 8, tx_type);
           vpx_quantize_b_simd(coeff, 4 * 4, p, qcoeff, dqcoeff, pd->dequant, eob,
                          so);
           ratey += cost_coeffs(x, 0, block, TX_4X4, coeff_ctx, so->scan,

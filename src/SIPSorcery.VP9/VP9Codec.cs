@@ -10,6 +10,8 @@
 // History:
 // 28 Nov 2026  Claude          Created.
 // 28 Nov 2026  Claude          FrameRate, and 8 encoder threads for frames wide enough for 8 tile columns.
+// 29 Nov 2026  Claude          Row based multi-threading, encoder threads by frame size up to 16, I420
+//                              frames encoded in place rather than copied.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -58,7 +60,7 @@ public sealed unsafe class VP9Codec : IVideoEncoder
 
     private const int TIMEBASE = 90000;
 
-    /// <summary>The most threads: VP9 has at most 64 tile columns (libvpx's MAX_NUM_THREADS).</summary>
+    /// <summary>The most threads: libvpx's MAX_NUM_THREADS.</summary>
     private const int MAX_THREADS = 64;
 
     private readonly List<VideoFormat> _supportedFormats = new List<VideoFormat> { new VideoFormat(VideoCodecsEnum.VP9, VP9_SUGGESTED_FORMAT_ID) };
@@ -96,11 +98,12 @@ public sealed unsafe class VP9Codec : IVideoEncoder
     /// <param name="keyFrameInterval">The most frames between key frames.</param>
     /// <param name="threads">
     /// The encoder's and the decoder's threads, or 0 to choose. The encoder splits each frame into a tile
-    /// column per thread (as many as the frame's width allows, 256 pixels or more each) and encodes them
-    /// side by side; the decoder decodes a stream's tile columns side by side. 0 picks the encoder's by
-    /// frame size, as libwebrtc does up to 4: 8 for frames 1985 pixels wide or more (1440p and up) with
-    /// more than 8 processors, 4 from 1280x720 up with more than 4, 2 from 640x360 up with more than 2,
-    /// else 1. It gives the decoder up to 4 (a stream gets no more than it has tile columns).
+    /// column per thread (as many as the frame's width allows, 256 pixels or more each), and with more
+    /// than one thread shares the tiles' superblock rows out between the threads (libvpx's row based
+    /// multi-threading), each row a superblock behind the one above; it filters and packs the frame on
+    /// them too. The decoder decodes a stream's tile columns side by side. 0 picks the encoder's by frame
+    /// size, no more than the processors: 16 from 2560x1440 up, 8 from 1920x1080, 4 from 1280x720, 2 from
+    /// 640x360, else 1. It gives the decoder up to 4 (a stream gets no more than it has tile columns).
     /// </param>
     public VP9Codec(int targetBitrateKbps = 1000, int speed = 7, int keyFrameInterval = 3000, int threads = 0)
     {
@@ -126,31 +129,28 @@ public sealed unsafe class VP9Codec : IVideoEncoder
         _threads = threads;
     }
 
-    /// <summary>
-    /// The encoder's threads for a frame size: libwebrtc's LibvpxVp9Encoder::NumberOfThreads, which stops
-    /// at 4, with 8 where the frame is wide enough for 8 tile columns.
-    /// </summary>
+    /// <summary>The encoder's threads: the ones set, else <see cref="ThreadsForFrameSize"/>'s.</summary>
     private int EncoderThreads(int width, int height) =>
         _threads > 0 ? _threads : ThreadsForFrameSize(width, height, Environment.ProcessorCount);
 
     /// <summary>
-    /// The threads a frame size is encoded on when the codec chooses them, one tile column a thread.
-    /// libwebrtc gives 4 from 1280x720 with more than 4 processors, 2 from 640x360 with more than 2, else
-    /// 1. A frame 32 or more 64 pixel superblocks wide (1985 pixels or more), room for 8 columns of
-    /// libvpx's narrowest, 4 superblocks, also gets 8 with more than 8 processors: 2560x1440 and 3840x2160
-    /// do, while 1920x1080 (30 superblocks) has room for no more than 4 columns.
+    /// The threads a frame size is encoded on when the codec chooses them, no more than the processors.
+    /// libwebrtc stops at 4 (LibvpxVp9Encoder::NumberOfThreads), for native libvpx; this port's threads
+    /// are slower, and the library is mostly for client machines, where the encoder's latency counts
+    /// and it is the one encode. Measured on a 10 core i9-10900, 1080p at 8 Mbps: 4 threads encode about
+    /// 78 frames a second of a film and 39 of a busy moving pattern, 8 threads about 110 and 56, and
+    /// more than 8 no more than a tenth faster for half as much CPU again. 1920x1080 has room for 4 tile
+    /// columns, so its 8 threads share rows; 2560x1440 and up have room for 8 and get 16.
     /// </summary>
     internal static int ThreadsForFrameSize(int width, int height, int cores)
     {
-        if ((width + 63) / 64 >= 8 * 4 && cores > 8)
-        {
-            return 8;
-        }
-        if (width * height >= 1280 * 720 && cores > 4)
-        {
-            return 4;
-        }
-        return width * height >= 640 * 360 && cores > 2 ? 2 : 1;
+        long pixels = (long)width * height;
+        int threads = pixels >= 2560 * 1440 ? 16
+            : pixels >= 1920 * 1080 ? 8
+            : pixels >= 1280 * 720 ? 4
+            : pixels >= 640 * 360 ? 2
+            : 1;
+        return Math.Max(1, Math.Min(threads, cores));
     }
 
     /// <summary>The decoder's threads, which it uses for streams with tile columns.</summary>
@@ -290,21 +290,21 @@ public sealed unsafe class VP9Codec : IVideoEncoder
             }
             EnsureEncoder(width, height);
 
-            // Tightly packed I420 into the encoder's (aligned) image.
+            // The encoder reads the tightly packed I420 where it is: it copies the frame into its
+            // own (bordered) buffer as the encode starts, a row's width at a time, and keeps no
+            // pointer to it. vpx_img_wrap rounds an odd width's luma stride up, so the strides
+            // are set here.
             int cw = (width + 1) / 2, ch = (height + 1) / 2;
-            byte* src = i420;
-            for (int plane = 0; plane < 3; plane++)
+            if (vpx_img_wrap(_image, VPX_IMG_FMT_I420, (uint)width, (uint)height, 1, i420) == null)
             {
-                int pw = plane == 0 ? width : cw;
-                int ph = plane == 0 ? height : ch;
-                byte* dst = _image->planes[plane];
-                int stride = _image->stride[plane];
-                for (int r = 0; r < ph; r++)
-                {
-                    Buffer.MemoryCopy(src, dst + r * stride, pw, pw);
-                    src += pw;
-                }
+                throw new InvalidOperationException($"A {width}x{height} I420 frame can't be wrapped.");
             }
+            _image->planes[0] = i420;
+            _image->planes[1] = i420 + width * height;
+            _image->planes[2] = i420 + width * height + cw * ch;
+            _image->stride[0] = width;
+            _image->stride[1] = cw;
+            _image->stride[2] = cw;
 
             long pts, duration;
             if (_frameRate > 0)
@@ -403,17 +403,14 @@ public sealed unsafe class VP9Codec : IVideoEncoder
         Check(vpx_codec_control_(_encoder, VP8E_SET_CPUUSED, _speed), _encoder, "VP8E_SET_CPUUSED");
         Check(vpx_codec_control_(_encoder, VP9E_SET_AQ_MODE, 3), _encoder, "VP9E_SET_AQ_MODE");   // cyclic refresh
         Check(vpx_codec_control_(_encoder, VP9E_SET_NOISE_SENSITIVITY, 0), _encoder, "VP9E_SET_NOISE_SENSITIVITY");
-        // A tile column per thread (log2 of the count; the encoder caps it by the frame width), each
-        // column encoded on its own thread. Row based multi-threading is left off: the port runs its
-        // jobs on the calling thread.
+        // A tile column per thread (log2 of the count; the encoder caps it by the frame width), and
+        // row based multi-threading, as libwebrtc turns on: the threads share out the tiles'
+        // superblock rows, so there can be more threads than tile columns.
         Check(vpx_codec_control_(_encoder, VP9E_SET_TILE_COLUMNS, BitOperations.Log2((uint)threads)), _encoder, "VP9E_SET_TILE_COLUMNS");
-        Check(vpx_codec_control_(_encoder, VP9E_SET_ROW_MT, 0), _encoder, "VP9E_SET_ROW_MT");
+        Check(vpx_codec_control_(_encoder, VP9E_SET_ROW_MT, threads > 1 ? 1 : 0), _encoder, "VP9E_SET_ROW_MT");
 
+        // The header Encode points at each frame.
         _image = (vpx_image_t*)NativeMemory.AllocZeroed((nuint)sizeof(vpx_image_t));
-        if (vpx_img_alloc(_image, VPX_IMG_FMT_I420, (uint)width, (uint)height, 16) == null)
-        {
-            throw new OutOfMemoryException("The VP9 encoder's input image could not be allocated.");
-        }
         _width = width;
         _height = height;
         _forceKeyFrame = false;   // a new encoder starts with a key frame
