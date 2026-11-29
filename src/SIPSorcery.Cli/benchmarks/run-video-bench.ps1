@@ -97,17 +97,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $listenUrl = "http://localhost:$Port/whip"
 
-# Encode configs (label, video-bench --encoder, --codec, and any other arguments).
+# Encode configs (label, video-bench --encoder, --codec, and any other arguments). Labelled and
+# ordered as the decode configs are, so the two tables' columns line up; av1.net, which has no
+# decoder, comes last.
 $encodeConfigs = @(
-    @{ Label = 'vp8.net';     Encoder = 'vp8.net'; Codec = 'vp8'  },
-    @{ Label = 'av1.net';     Encoder = 'av1.net'; Codec = 'av1'  },
-    @{ Label = 'h264.net';    Encoder = 'h264.net'; Codec = 'h264' },
-    @{ Label = 'vp9.net';     Encoder = 'vp9.net'; Codec = 'vp9'  },
-    @{ Label = 'ffmpeg H264'; Encoder = 'ffmpeg';  Codec = 'h264' },
-    @{ Label = 'ffmpeg VP8';  Encoder = 'ffmpeg';  Codec = 'vp8'  },
-    @{ Label = 'ffmpeg VP9';  Encoder = 'ffmpeg';  Codec = 'vp9'  },
-    @{ Label = 'ffmpeg H265'; Encoder = 'ffmpeg';  Codec = 'h265' },
-    @{ Label = 'ffmpeg AV1';  Encoder = 'ffmpeg';  Codec = 'av1'  }
+    @{ Label = 'H264 (ffmpeg)';   Encoder = 'ffmpeg';   Codec = 'h264' },
+    @{ Label = 'VP8 (ffmpeg)';    Encoder = 'ffmpeg';   Codec = 'vp8'  },
+    @{ Label = 'VP9 (ffmpeg)';    Encoder = 'ffmpeg';   Codec = 'vp9'  },
+    @{ Label = 'H265 (ffmpeg)';   Encoder = 'ffmpeg';   Codec = 'h265' },
+    @{ Label = 'AV1 (ffmpeg)';    Encoder = 'ffmpeg';   Codec = 'av1'  },
+    @{ Label = 'VP8 (vp8.net)';   Encoder = 'vp8.net';  Codec = 'vp8'  },
+    @{ Label = 'H264 (h264.net)'; Encoder = 'h264.net'; Codec = 'h264' },
+    @{ Label = 'VP9 (vp9.net)';   Encoder = 'vp9.net';  Codec = 'vp9'  },
+    @{ Label = 'AV1 (av1.net)';   Encoder = 'av1.net';  Codec = 'av1'  }
 )
 # Decode configs (label, video-bench --decoder, --codec, and --encoder for the clip). The managed
 # vp8.net decoder gets a vp8.net clip: it cannot decode FFmpeg-encoded VP8 (a Vpx.Net inter-prediction bug).

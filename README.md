@@ -32,11 +32,12 @@ The packages below are ongoing attempts to port a number of C based video codecs
 
 Some performance mesaurements of the various codecs can be found [below](#video-pipeline-capacity).
 
-| Package | Version | Downloads | Description | README |
-|---------|---------|-----------|-------------|---------|
-| **SIPSorcery.VP8** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | C# port of VP8 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP8/README.md) |
-| **SIPSorcery.AV1** |  |  | C# port of AV1 encoder from [libaom](https://aomedia.org/blog%20posts/Libaom-v3_15-is-now-available/) - thanks to [@lostmsu](https://github.com/lostmsu) | [README](src/SIPSorcery.AV1/README.md) |
-| **SIPSorcery.H264** |  |  | C# port of Cisco's [OpenH264](https://github.com/cisco/openh264) codec. ***Note that H264 is still patent constrained in some jurisdictions.*** This port is provided for demonstration purposes only. | [README](src/SIPSorcery.H264/README.md) |
+| Package | Version | Downloads | Description | README | [1080p FPS](#video-pipeline-capacity) (decode / encode) |
+|---------|---------|-----------|-------------|---------|---------|
+| **SIPSorcery.VP8** | [![NuGet](https://img.shields.io/nuget/v/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | [![NuGet](https://img.shields.io/nuget/dt/SIPSorcery.VP8.svg)](https://www.nuget.org/packages/SIPSorcery.VP8) | C# port of VP8 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP8/README.md) | 25.6 / 11.9 |
+| **SIPSorcery.VP9** | |  | C# port of VP9 codec from [libvpx](https://chromium.googlesource.com/webm/libvpx) | [README](src/SIPSorcery.VP9/README.md) | 52.5 / 26.4 |
+| **SIPSorcery.AV1** |  |  | C# port of AV1 encoder from [libaom](https://aomedia.org/blog%20posts/Libaom-v3_15-is-now-available/) - thanks to [@lostmsu](https://github.com/lostmsu) | [README](src/SIPSorcery.AV1/README.md) | — / 28.6 |
+| **SIPSorcery.H264** |  |  | C# port of Cisco's [OpenH264](https://github.com/cisco/openh264) codec. ***Note that H264 is still patent constrained in some jurisdictions.*** This port is provided for demonstration purposes only. | [README](src/SIPSorcery.H264/README.md) | 74.3 / 88.9 |
 
 ### Demo Softphone
 
@@ -339,13 +340,13 @@ _All measurements are maximum frames per second (FPS). For real-time communicati
 
 **Encode** (the encoder alone):
 
-| Preset | vp8.net | av1.net | h264.net | vp9.net | ffmpeg H264 | ffmpeg VP8 | ffmpeg VP9 | ffmpeg H265 | ffmpeg AV1 |
+| Preset | H264 (ffmpeg) | VP8 (ffmpeg) | VP9 (ffmpeg) | H265 (ffmpeg) | AV1 (ffmpeg) | VP8 (vp8.net) | H264 (h264.net) | VP9 (vp9.net) | AV1 (av1.net) |
 |---|---|---|---|---|---|---|---|---|---|
-| 480p | 81 | 123.2 | 287.6 | 95.4 | 889.2 | 310.8 | 176.5 | 177.6 | 130 |
-| 720p | 28.6 | 43.1 | 136.8 | 54.2 | 344.4 | 111.3 | 95.2 | 82 | 58.6 |
-| 1080p | 11.9 | 28.6 | 88.9 | 26.4 | 184.2 | 52 | 48.3 | 48.2 | 28.3 |
-| 1440p | 5.9 | 17.6 | 45.9 | 22.8 | 104.3 | 40.8 | 28.6 | 30.8 | 15.6 |
-| 4k | 1.6 | 7.6 | 23.2 | 10.7 | 48.7 | 31.4 | 13.3 | 14 | 7.6 |
+| 480p | 889.2 | 310.8 | 176.5 | 177.6 | 130 | 81 | 287.6 | 95.4 | 123.2 |
+| 720p | 344.4 | 111.3 | 95.2 | 82 | 58.6 | 28.6 | 136.8 | 54.2 | 43.1 |
+| 1080p | 184.2 | 52 | 48.3 | 48.2 | 28.3 | 11.9 | 88.9 | 26.4 | 28.6 |
+| 1440p | 104.3 | 40.8 | 28.6 | 30.8 | 15.6 | 5.9 | 45.9 | 22.8 | 17.6 |
+| 4k | 48.7 | 31.4 | 13.3 | 14 | 7.6 | 1.6 | 23.2 | 10.7 | 7.6 |
 
 **Decode** (the decoder alone, on a pre-encoded clip):
 
