@@ -132,7 +132,7 @@ internal static unsafe partial class vp9_thread_common
   // causing incorrect sync calculations when sb_rows < threads/tile_cols.
   // Further restrict them by the number of tile columns should the user
   // request more as this implementation doesn't scale well beyond that.
-  int num_workers = VPXMIN(nworkers, VPXMIN(num_tile_cols, sb_rows));
+  int num_workers = VPXMIN(nworkers, sb_rows);
   int i;
 
   if (((lf_sync->sync_range) == 0) || sb_rows != lf_sync->rows ||

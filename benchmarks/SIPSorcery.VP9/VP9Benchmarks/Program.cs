@@ -16,14 +16,15 @@
 //       --speed n      the encoder's cpu-used (7).
 //       --kbps n       the encoder's target bitrate (0.05 bits a pixel).
 //       --tiles n      log2 of the encoder's tile columns (log2 of the threads).
-//       --row-mt       row based multithreading (the port runs its jobs on the
-//                      calling thread; tile columns are what it threads).
+//       --no-row-mt    no row based multithreading, which VP9Codec turns on
+//                      with more than one thread: only tile columns on threads.
 //
 // Author(s):
 // Claude Opus 5.5 (Anthropic AI assistant, model: claude-opus-5-5), commissioned by Aaron Clauson
 //
 // History:
 // 28 Nov 2026  Claude          Created.
+// 29 Nov 2026  Claude          Row based multithreading on by default, as VP9Codec.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -44,11 +45,11 @@ var settings = new EncoderSettings
     Speed = Value("--speed", 7),
     Kbps = Value("--kbps", 0),
     TileColumns = Value("--tiles", -1),
-    RowMt = Flag("--row-mt"),
+    RowMt = !Flag("--no-row-mt") && threads > 1,
 };
 if (options.Count < 2 || (options[0] != "encode" && options[0] != "decode"))
 {
-    Console.Error.WriteLine("Usage: VP9Benchmarks encode|decode <width>x<height> [seconds] [--c] [--threads n] [--speed n] [--kbps n] [--tiles n] [--row-mt]");
+    Console.Error.WriteLine("Usage: VP9Benchmarks encode|decode <width>x<height> [seconds] [--c] [--threads n] [--speed n] [--kbps n] [--tiles n] [--no-row-mt]");
     return 1;
 }
 if (cKernels)

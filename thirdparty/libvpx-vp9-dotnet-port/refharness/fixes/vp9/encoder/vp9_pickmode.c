@@ -1275,6 +1275,7 @@ static INLINE void find_predictors(
   TileInfo *const tile_info = &tile_data->tile_info;
   // TODO(jingning) placeholder for inter-frame non-RD mode decision.
   x->pred_mv_sad[ref_frame] = INT_MAX;
+  x->mv_best_ref_index[ref_frame] = 0;
   frame_mv[NEWMV][ref_frame].as_int = INVALID_MV;
   frame_mv[ZEROMV][ref_frame].as_int = 0;
   // this needs various further optimizations. to be continued..

@@ -307,9 +307,7 @@ internal static unsafe partial class vp9_ethread
 
     internal static void vp9_row_mt_sync_read(VP9RowMTSync* row_mt_sync, int r, int c)
     {
-  _ = row_mt_sync;
-  _ = r;
-  _ = c;
+  worker_threads.row_mt_sync_read(row_mt_sync, r, c);
 }
 
     internal static void vp9_row_mt_sync_read_dummy(VP9RowMTSync* row_mt_sync, int r, int c)
@@ -322,10 +320,7 @@ internal static unsafe partial class vp9_ethread
 
     internal static void vp9_row_mt_sync_write(VP9RowMTSync* row_mt_sync, int r, int c, int cols)
     {
-  _ = row_mt_sync;
-  _ = r;
-  _ = c;
-  _ = cols;
+  worker_threads.row_mt_sync_write(row_mt_sync, r, c, cols);
 }
 
     internal static void vp9_row_mt_sync_write_dummy(VP9RowMTSync* row_mt_sync, int r, int c, int cols)
@@ -337,7 +332,7 @@ internal static unsafe partial class vp9_ethread
   return;
 }
 
-    private static int enc_row_mt_worker_hook(void* arg1, void* arg2)
+    internal static int enc_row_mt_worker_hook(void* arg1, void* arg2)
     {
   EncWorkerData* thread_data = (EncWorkerData *)arg1;
   MultiThreadHandle* multi_thread_ctxt = (MultiThreadHandle *)arg2;

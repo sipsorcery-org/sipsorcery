@@ -197,6 +197,8 @@ global using static SIPSorcery.VP9.vpx_variance_simd;
 global using static SIPSorcery.VP9.avg_simd;
 global using static SIPSorcery.VP9.quantize_simd;
 global using static SIPSorcery.VP9.loopfilter_simd;
+global using static SIPSorcery.VP9.txfm_simd;
+global using static SIPSorcery.VP9.intrapred_simd;
 
 // C leaves locals uninitialised, and so does the port: .NET zeroing every stackalloc'd buffer
 // (vpx_convolve8_c's 8.6 KB, the sub-pixel variances' up to 20 KB) took most of an encode. A C

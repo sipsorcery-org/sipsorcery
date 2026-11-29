@@ -473,6 +473,82 @@ def threads():
     resub('common/vp9_thread_common.cs',
           r'(    private static void sync_write\(VP9LfSync\* lf_sync, int r, int c, int sb_cols\)\n    \{\n)(?:  _ = \w+;\n)+\}',
           r'\1  worker_threads.lf_sync_write(lf_sync, r, c, sb_cols);\n}')
+    # The loop filter's workers: libvpx caps them at the tile columns (4 at
+    # 1080p), as its mutexes "don't scale well beyond that". A row waits on the
+    # row above whoever filters it, so the filtering is the same for any number,
+    # and worker_threads' waits do scale: every worker filters, up to a worker a
+    # superblock row.
+    sub('common/vp9_thread_common.cs',
+        '  int num_workers = VPXMIN(nworkers, VPXMIN(num_tile_cols, sb_rows));',
+        '  int num_workers = VPXMIN(nworkers, sb_rows);')
+    # Packing the bitstream while the loop filter runs (worker_threads.cs's
+    # pack_bitstream): loopfilter_frame picks the filter level and then, when
+    # there are workers to spare, leaves the filtering to pack_bitstream, which
+    # filters on some workers while the tiles are packed on the others. The
+    # encoder frees its helper thread with its workers.
+    sub('encoder/vp9_encoder.cs',
+        """  if (lf->filter_level > 0 && is_reference_frame) {
+    vp9_build_mask_frame(cm, lf->filter_level, 0);
+""",
+        """  if (lf->filter_level > 0 && is_reference_frame) {
+    if (worker_threads.defer_loop_filter(cpi, xd) != 0) return;
+    vp9_build_mask_frame(cm, lf->filter_level, 0);
+""")
+    sub('encoder/vp9_encoder.cs',
+        """  loopfilter_frame(cpi, cm);
+
+  if (cpi->rc.use_post_encode_drop) save_coding_context(cpi);
+
+  // build the bitstream
+  vp9_pack_bitstream(cpi, dest, dest_size, size);
+""",
+        """  loopfilter_frame(cpi, cm);
+
+  if (cpi->rc.use_post_encode_drop) save_coding_context(cpi);
+
+  // build the bitstream
+  worker_threads.pack_bitstream(cpi, dest, dest_size, size);
+""")
+    sub('encoder/vp9_encoder.cs',
+        """  vp9_row_mt_mem_dealloc(cpi);
+  vp9_encode_free_mt_data(cpi);
+""",
+        """  vp9_row_mt_mem_dealloc(cpi);
+  worker_threads.release(cpi);
+  vp9_encode_free_mt_data(cpi);
+""")
+    # Row based multithreading (vp9_ethread.c's enc_row_mt_worker_hook): the
+    # workers take superblock rows from each tile's job queue, a row waiting on
+    # the row above as the loop filter's do. CONFIG_MULTITHREAD 0 leaves
+    # vp9_row_mt_sync_read and _write empty and the queues unlocked
+    # (vp9_multi_thread.c takes job_mutex around them), so worker_threads does
+    # the waiting and takes the jobs atomically.
+    sub('encoder/vp9_ethread.cs', '    private static int enc_row_mt_worker_hook(', '    internal static int enc_row_mt_worker_hook(')
+    resub('encoder/vp9_ethread.cs',
+          r'(    internal static void vp9_row_mt_sync_read\(VP9RowMTSync\* row_mt_sync, int r, int c\)\n    \{\n)(?:  _ = \w+;\n)+\}',
+          r'\1  worker_threads.row_mt_sync_read(row_mt_sync, r, c);\n}')
+    resub('encoder/vp9_ethread.cs',
+          r'(    internal static void vp9_row_mt_sync_write\(VP9RowMTSync\* row_mt_sync, int r, int c, int cols\)\n    \{\n)(?:  _ = \w+;\n)+\}',
+          r'\1  worker_threads.row_mt_sync_write(row_mt_sync, r, c, cols);\n}')
+    sub('encoder/vp9_multi_thread.cs',
+        '''  next = job_queue_hdl->next;
+  if (next != null) {
+    JobQueue* job_queue = (JobQueue *)next;
+    job_info = &job_queue->job_info;
+    // Update the next job in the queue
+    job_queue_hdl->next = job_queue->next;
+    job_queue_hdl->num_jobs_acquired++;
+  }
+''',
+        '''  next = worker_threads.job_queue_take(job_queue_hdl);
+  if (next != null) {
+    JobQueue* job_queue = (JobQueue *)next;
+    job_info = &job_queue->job_info;
+  }
+''')
+    sub('encoder/vp9_multi_thread.cs',
+        'multi_thread_ctxt->jobs_per_tile_col - job_queue_hndl->num_jobs_acquired;',
+        'multi_thread_ctxt->jobs_per_tile_col - worker_threads.job_queue_taken(job_queue_hndl);')
 
 
 def all_pre():

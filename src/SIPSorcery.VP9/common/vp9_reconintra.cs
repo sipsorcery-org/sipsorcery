@@ -54,14 +54,14 @@ internal static unsafe partial class vp9_reconintra
     private static void vp9_init_intra_predictors_internal()
     {
 
-  pred[V_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_v_predictor_4x4_c);     
-  pred[V_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_v_predictor_8x8_c);     
-  pred[V_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_v_predictor_16x16_c); 
-  pred[V_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_v_predictor_32x32_c);
-  pred[H_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_h_predictor_4x4_c);     
-  pred[H_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_h_predictor_8x8_c);     
-  pred[H_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_h_predictor_16x16_c); 
-  pred[H_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_h_predictor_32x32_c);
+  pred[V_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_v_predictor_4x4_simd);     
+  pred[V_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_v_predictor_8x8_simd);     
+  pred[V_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_v_predictor_16x16_simd); 
+  pred[V_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_v_predictor_32x32_simd);
+  pred[H_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_h_predictor_4x4_simd);     
+  pred[H_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_h_predictor_8x8_simd);     
+  pred[H_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_h_predictor_16x16_simd); 
+  pred[H_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_h_predictor_32x32_simd);
   pred[D207_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_d207_predictor_4x4_c);     
   pred[D207_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_d207_predictor_8x8_c);     
   pred[D207_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_d207_predictor_16x16_c); 
@@ -86,27 +86,27 @@ internal static unsafe partial class vp9_reconintra
   pred[D153_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_d153_predictor_8x8_c);     
   pred[D153_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_d153_predictor_16x16_c); 
   pred[D153_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_d153_predictor_32x32_c);
-  pred[TM_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_tm_predictor_4x4_c);     
-  pred[TM_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_tm_predictor_8x8_c);     
-  pred[TM_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_tm_predictor_16x16_c); 
-  pred[TM_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_tm_predictor_32x32_c);
+  pred[TM_PRED][TX_4X4] = (nint)(intra_pred_fn)(&vpx_tm_predictor_4x4_simd);     
+  pred[TM_PRED][TX_8X8] = (nint)(intra_pred_fn)(&vpx_tm_predictor_8x8_simd);     
+  pred[TM_PRED][TX_16X16] = (nint)(intra_pred_fn)(&vpx_tm_predictor_16x16_simd); 
+  pred[TM_PRED][TX_32X32] = (nint)(intra_pred_fn)(&vpx_tm_predictor_32x32_simd);
 
-  dc_pred[0][0][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_4x4_c);     
-  dc_pred[0][0][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_8x8_c);     
-  dc_pred[0][0][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_16x16_c); 
-  dc_pred[0][0][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_32x32_c);
-  dc_pred[0][1][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_4x4_c);     
-  dc_pred[0][1][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_8x8_c);     
-  dc_pred[0][1][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_16x16_c); 
-  dc_pred[0][1][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_32x32_c);
-  dc_pred[1][0][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_4x4_c);     
-  dc_pred[1][0][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_8x8_c);     
-  dc_pred[1][0][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_16x16_c); 
-  dc_pred[1][0][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_32x32_c);
-  dc_pred[1][1][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_predictor_4x4_c);     
-  dc_pred[1][1][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_predictor_8x8_c);     
-  dc_pred[1][1][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_predictor_16x16_c); 
-  dc_pred[1][1][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_predictor_32x32_c);
+  dc_pred[0][0][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_4x4_simd);     
+  dc_pred[0][0][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_8x8_simd);     
+  dc_pred[0][0][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_16x16_simd); 
+  dc_pred[0][0][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_128_predictor_32x32_simd);
+  dc_pred[0][1][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_4x4_simd);     
+  dc_pred[0][1][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_8x8_simd);     
+  dc_pred[0][1][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_16x16_simd); 
+  dc_pred[0][1][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_top_predictor_32x32_simd);
+  dc_pred[1][0][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_4x4_simd);     
+  dc_pred[1][0][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_8x8_simd);     
+  dc_pred[1][0][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_16x16_simd); 
+  dc_pred[1][0][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_left_predictor_32x32_simd);
+  dc_pred[1][1][TX_4X4] = (nint)(intra_pred_fn)(&vpx_dc_predictor_4x4_simd);     
+  dc_pred[1][1][TX_8X8] = (nint)(intra_pred_fn)(&vpx_dc_predictor_8x8_simd);     
+  dc_pred[1][1][TX_16X16] = (nint)(intra_pred_fn)(&vpx_dc_predictor_16x16_simd); 
+  dc_pred[1][1][TX_32X32] = (nint)(intra_pred_fn)(&vpx_dc_predictor_32x32_simd);
 
 }
 

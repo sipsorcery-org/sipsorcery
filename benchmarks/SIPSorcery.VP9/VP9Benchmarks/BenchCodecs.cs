@@ -12,6 +12,7 @@
 //
 // History:
 // 28 Nov 2026  Claude          Created.
+// 29 Nov 2026  Claude          Row based multithreading on by default, as VP9Codec.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -52,8 +53,8 @@ internal sealed class EncoderSettings
     public int TileColumns = -1;
 
     /// <summary>
-    /// Row based multithreading, which libwebrtc turns on. Off, as VP9Codec has it: the port threads
-    /// tile columns and runs row based multithreading's jobs on the calling thread.
+    /// Row based multithreading, which libwebrtc and VP9Codec turn on with more than one thread: the
+    /// threads share out the tiles' superblock rows.
     /// </summary>
     public bool RowMt;
 }

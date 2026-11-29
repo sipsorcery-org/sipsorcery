@@ -5,15 +5,21 @@
 // with one. Encodes: tile columns encoded on worker threads (row_mt 0), tiles
 // written into the bitstream on threads and the loop filter's superblock rows
 // filtered on threads, against the same script on one thread (libvpx's
-// vp9_ethread_test checks the same). Decodes: every corpus stream with four
-// threads (tile columns and the loop filter's rows on threads) against the
-// reference MD5s. Every worker thread is ended with its codec.
+// vp9_ethread_test checks the same). Row based multithreading's encodes
+// (superblock rows shared out between the threads, and the bitstream written
+// while the loop filter runs when there are threads to spare) on 3, 4 and 8
+// threads against 2: libvpx turns adaptive_rd_thresh off with row_mt and
+// threads, so one thread differs, but every number above one gives the same
+// packets. Decodes: every corpus stream with four threads (tile columns and
+// the loop filter's rows on threads) against the reference MD5s. Every worker
+// thread is ended with its codec.
 //
 // Author(s):
 // Claude Opus 5.5 (Anthropic AI assistant, model: claude-opus-5-5), commissioned by Aaron Clauson
 //
 // History:
 // 28 Nov 2026  Claude          Created.
+// 29 Nov 2026  Claude          Row based multithreading on any number of threads.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -45,6 +51,40 @@ public unsafe class ThreadTests
         from line in s_scripts
         from threads in new[] { 2, 3, 4 }
         select new object[] { line, threads };
+
+    // Row based multithreading, with tile columns too and without, a resize
+    // (scaled references) and spatial layers.
+    private static readonly string[] s_rowMtScripts =
+    {
+        "rowmt-hd cpu=7 w=1280 h=720 tcols=2 rowmt=1 kbps=1500 frames=20 kind=2",
+        "rowmt-vga cpu=7 w=640 h=360 rowmt=1 kbps=700 frames=10",
+        "rowmt-s9 cpu=9 w=1280 h=720 tcols=2 rowmt=1 kbps=1200 frames=12 kind=3",
+        "rowmt-resize cpu=7 w=1280 h=720 tcols=2 rowmt=1 kbps=1200 frames=12 ev=size@4=640x360,size@8=1280x720",
+        "rowmt-l3t3 cpu=7 ss=3 ts=3 w=1280 h=720 tcols=2 rowmt=1 kbps=1500 frames=12",
+    };
+
+    public static IEnumerable<object[]> RowMtEncodes() =>
+        from line in s_rowMtScripts
+        from threads in new[] { 3, 4, 8 }
+        select new object[] { line, threads };
+
+    [Theory]
+    [MemberData(nameof(RowMtEncodes))]
+    public void RowMtEncodeMatchesTwoThreads(string line, int threads)
+    {
+        long liveBefore = vpx_mem.vpx_mem_live_allocations;
+        int threadsBefore = worker_threads.live_threads;
+        var expected = EncodeScript.Run(line + " threads=2", out string name);
+        var actual = EncodeScript.Run(line + " threads=" + threads, out _);
+        for (int i = 0; i < Math.Min(expected.Count, actual.Count); i++)
+        {
+            Assert.True(expected[i].Row == actual[i].Row,
+                string.Format("{0} with {1} threads, packet {2}: expected {3}, got {4}", name, threads, i, expected[i].Row, actual[i].Row));
+        }
+        Assert.Equal(expected.Count, actual.Count);
+        Assert.Equal(liveBefore, vpx_mem.vpx_mem_live_allocations);
+        Assert.Equal(threadsBefore, worker_threads.live_threads);
+    }
 
     [Theory]
     [MemberData(nameof(Encodes))]

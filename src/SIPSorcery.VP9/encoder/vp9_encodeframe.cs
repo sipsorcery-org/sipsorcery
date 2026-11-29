@@ -3207,6 +3207,7 @@ internal static unsafe partial class vp9_encodeframe
           }
         }
         tile_data->firstpass_top_mv = zero_mv;
+        tile_data->row_base_thresh_freq_fact = null;
       }
   }
 
@@ -3406,7 +3407,7 @@ internal static unsafe partial class vp9_encodeframe
   xd->lossless = ((cm->base_qindex == 0 && cm->y_dc_delta_q == 0 &&
                  cm->uv_dc_delta_q == 0 && cm->uv_ac_delta_q == 0) ? 1 : 0);
 
-  x->fwd_txfm4x4 = ((xd->lossless) != 0) ? &vp9_fwht4x4_c : &vpx_fdct4x4_c;
+  x->fwd_txfm4x4 = ((xd->lossless) != 0) ? &vp9_fwht4x4_c : &vpx_fdct4x4_simd;
   x->inv_txfm_add = ((xd->lossless) != 0) ? &vp9_iwht4x4_add : &vp9_idct4x4_add;
   x->optimize = ((sf->optimize_coefficients == 1 && cpi->oxcf.pass != 1) ? 1 : 0);
   if ((xd->lossless) != 0) x->optimize = 0;

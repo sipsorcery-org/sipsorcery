@@ -158,6 +158,61 @@ the next step needs to know.
   and script `enc-s7-cells` do, and the unfixed port failed it at packet 6.
   `StaleBlockTests`: 10 cell pairs swapping every 3 frames at 720p, 355 of
   900 pairs stale before, none after.
+- **P1 — encode speed, branch `vp9-perf` (2026-11-29).** Aaron's ask: push
+  the frame rate as far as it goes, threads within reason, client machines.
+  - *Row based multithreading on threads.* `enc_row_mt_worker_hook` now
+    gets its thread: the tiles' job queues are taken from by
+    compare-and-swap (`worker_threads.job_queue_take`, where libvpx takes
+    `job_mutex`), and `row_mt_sync_read`/`_write` wait on `cur_col`. Its
+    output is the same on any number of threads above one, but not as on one
+    (with row_mt and threads libvpx turns `adaptive_rd_thresh` off).
+  - *The loop filter on every worker* (libvpx stops at the tile columns),
+    waiting a superblock at a time, and *the bitstream packed while it
+    runs*: `loopfilter_frame` leaves the filtering to `pack_bitstream`
+    (`defer_loop_filter`), which packs on a helper thread with the tile
+    workers and filters on the rest, when there are at least as many of
+    those as the pack takes (8 threads at 1080p).
+  - *SIMD*: the 4x4 and 8x8 DCTs, forward and inverse (`txfm_simd.cs`), the
+    DC/V/H/TM intra predictors (`intrapred_simd.cs`), and SSSE3 `pmaddubsw`
+    sub-pixel variances (AVX2 from 32 wide). Stream hashes are the same with
+    SIMD on and off.
+  - *`VP9Codec`*: I420 frames are encoded in place (the image header points
+    at the caller's planes) rather than copied; threads by frame size (1, 2
+    from 640x360, 4 from 720p, 8 from 1080p, 16 from 1440p, no more than the
+    processors), row_mt on with more than one, tile columns log2 of the
+    threads (capped by the width).
+  - *The oracle with threads.* vp9ref is CONFIG_MULTITHREAD 0, so its
+    workers' jobs run in turn on the calling thread and the syncs don't
+    wait. Its loop filter row workers then filter rows before the rows above
+    them, so every threaded script drifted from the second inter frame:
+    `REFERENCE_FIXES` in `fixes.py` (reference copies only) gives
+    `loop_filter_rows_mt` one worker. Its `row_base_thresh_freq_fact` was
+    never NULLed or freed (`#if CONFIG_MULTITHREAD`), which both sides now
+    do (FIXES). Six `enc-rowmt-*` scripts (360p to 1080p, speeds 5 to 9,
+    3x3 SVC, a resize) are the references the port's threads must give.
+  - *A race found by `enc-rowmt-resize`.* The frame after the shrink came
+    out one of two ways run to run (two outcomes only; frame 3 identical,
+    frame 4 different from its first superblock; correct every time with the
+    row jobs run in turn). Cause: libvpx's `find_predictors` skips
+    `vp9_mv_pred` for a scaled reference, so `combined_motion_search` starts
+    from a stale `mv_best_ref_index`, here whatever `cpi->td`'s MACROBLOCK
+    (the last worker's, run by the calling thread) last left, which every
+    worker's is copied from at the next frame. The oracle's first worker
+    takes every row, so its `cpi->td` stays zero. Fix (both sides): reset it
+    with `pred_mv_sad`. The oracle's threaded scripts didn't change;
+    `enc-s7-resize` (one thread) changed from packet 7. `ThreadTests` now
+    also checks row_mt on 3, 4 and 8 threads against 2. 50 scripts, 891
+    packets; Release and Debug pass.
+  - *Measured* (VP9Benchmarks, 1080p speed 7 at about 3 Mbit/s, best of
+    several runs, which varied by up to a third on this desktop): encode
+    48.7 → 42.0 ms on 1 thread, 16.4 → 13.7 on 4, 10.9 on 8 (92 fps), 9.9
+    on 16; decode 9.7 ms on 1, 3.2 on 4. 720p 6.8 ms on 4 threads,
+    2560x1440 14.7 ms on 16. Big Buck Bunny at 1080p and 8 Mbps (encbench):
+    24 fps on 1 thread, about 78 on 4, 104 to 120 on 8, 115 on 20; the
+    CLI's busy bench pattern 39, 56 and 64.
+  - *What didn't help*: longer spins before a sync sleeps (5 or 50 µs saved
+    nothing and cost CPU). Above 8 threads at 1080p the CPU per frame rises
+    steeply for little more speed (all-core clocks and hyperthreads).
 
 ## 1. Goal
 

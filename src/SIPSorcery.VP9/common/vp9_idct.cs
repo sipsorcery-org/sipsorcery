@@ -126,9 +126,9 @@ internal static unsafe partial class vp9_idct
     internal static void vp9_idct4x4_add(tran_low_t* input, uint8_t* dest, int stride, int eob)
     {
   if (eob > 1)
-    vpx_idct4x4_16_add_c(input, dest, stride);
+    vpx_idct4x4_16_add_simd(input, dest, stride);
   else
-    vpx_idct4x4_1_add_c(input, dest, stride);
+    vpx_idct4x4_1_add_simd(input, dest, stride);
 }
 
     internal static void vp9_iwht4x4_add(tran_low_t* input, uint8_t* dest, int stride, int eob)
@@ -148,11 +148,11 @@ internal static unsafe partial class vp9_idct
   // coefficients. Use eobs to decide what to do.
   if (eob == 1)
     // DC only DCT coefficient
-    vpx_idct8x8_1_add_c(input, dest, stride);
+    vpx_idct8x8_1_add_simd(input, dest, stride);
   else if (eob <= 12)
-    vpx_idct8x8_12_add_c(input, dest, stride);
+    vpx_idct8x8_12_add_simd(input, dest, stride);
   else
-    vpx_idct8x8_64_add_c(input, dest, stride);
+    vpx_idct8x8_64_add_simd(input, dest, stride);
 }
 
     internal static void vp9_idct16x16_add(tran_low_t* input, uint8_t* dest, int stride, int eob)

@@ -47,13 +47,10 @@ internal static unsafe partial class vp9_multi_thread
   job_queue_hdl = (JobQueueHandle *)&row_mt_info->job_queue_hdl;
 
 // lock the mutex for queue access
-  next = job_queue_hdl->next;
+  next = worker_threads.job_queue_take(job_queue_hdl);
   if (next != null) {
     JobQueue* job_queue = (JobQueue *)next;
     job_info = &job_queue->job_info;
-    // Update the next job in the queue
-    job_queue_hdl->next = job_queue->next;
-    job_queue_hdl->num_jobs_acquired++;
   }
 
   return job_info;
@@ -142,6 +139,19 @@ internal static unsafe partial class vp9_multi_thread
     vp9_row_mt_sync_mem_dealloc(&this_tile->row_mt_sync);
   }
 
+  {
+    int r; int c;
+    for (r = 0; r < multi_thread_ctxt->allocated_tile_rows; r++) {
+      for (c = 0; c < multi_thread_ctxt->allocated_tile_cols; c++) {
+        TileDataEnc* t = &cpi->tile_data[r * multi_thread_ctxt->allocated_tile_cols + c];
+        if (t->row_base_thresh_freq_fact != null) {
+          vpx_free(t->row_base_thresh_freq_fact);
+          t->row_base_thresh_freq_fact = null;
+        }
+      }
+    }
+  }
+
   multi_thread_ctxt->allocated_tile_cols = 0;
   multi_thread_ctxt->allocated_tile_rows = 0;
   multi_thread_ctxt->allocated_vert_unit_rows = 0;
@@ -188,7 +198,7 @@ internal static unsafe partial class vp9_multi_thread
   job_queue_hndl = &row_mt_info->job_queue_hdl;
 
   num_jobs_remaining =
-      multi_thread_ctxt->jobs_per_tile_col - job_queue_hndl->num_jobs_acquired;
+      multi_thread_ctxt->jobs_per_tile_col - worker_threads.job_queue_taken(job_queue_hndl);
 
   return (num_jobs_remaining);
 }

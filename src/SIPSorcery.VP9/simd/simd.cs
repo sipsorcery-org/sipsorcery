@@ -218,7 +218,70 @@ internal static unsafe class simd
         sse += lo * lo + hi * hi;
     }
 
-    // ---- transposes ----
+    // ---- interleaves and transposes ----
+
+    /// <summary>The low halves of <paramref name="a"/> and <paramref name="b"/> interleaved: a0 b0 a1 b1 a2 b2 a3 b3.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> ZipLow(Vector128<short> a, Vector128<short> b)
+    {
+        if (Sse2.IsSupported)
+        {
+            return Sse2.UnpackLow(a, b);
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return AdvSimd.Arm64.ZipLow(a, b);
+        }
+        return Vector128.Create(a.GetElement(0), b.GetElement(0), a.GetElement(1), b.GetElement(1),
+            a.GetElement(2), b.GetElement(2), a.GetElement(3), b.GetElement(3));
+    }
+
+    /// <summary>The high halves of <paramref name="a"/> and <paramref name="b"/> interleaved: a4 b4 a5 b5 a6 b6 a7 b7.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> ZipHigh(Vector128<short> a, Vector128<short> b)
+    {
+        if (Sse2.IsSupported)
+        {
+            return Sse2.UnpackHigh(a, b);
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return AdvSimd.Arm64.ZipHigh(a, b);
+        }
+        return Vector128.Create(a.GetElement(4), b.GetElement(4), a.GetElement(5), b.GetElement(5),
+            a.GetElement(6), b.GetElement(6), a.GetElement(7), b.GetElement(7));
+    }
+
+    /// <summary>Transposes 4 rows of 4 32-bit lanes in place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Transpose4x4(ref Vector128<int> r0, ref Vector128<int> r1, ref Vector128<int> r2, ref Vector128<int> r3)
+    {
+        if (Sse2.IsSupported)
+        {
+            Vector128<long> a0 = Sse2.UnpackLow(r0, r1).AsInt64(), a1 = Sse2.UnpackHigh(r0, r1).AsInt64();
+            Vector128<long> a2 = Sse2.UnpackLow(r2, r3).AsInt64(), a3 = Sse2.UnpackHigh(r2, r3).AsInt64();
+            r0 = Sse2.UnpackLow(a0, a2).AsInt32();
+            r1 = Sse2.UnpackHigh(a0, a2).AsInt32();
+            r2 = Sse2.UnpackLow(a1, a3).AsInt32();
+            r3 = Sse2.UnpackHigh(a1, a3).AsInt32();
+            return;
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            Vector128<long> a0 = AdvSimd.Arm64.ZipLow(r0, r1).AsInt64(), a1 = AdvSimd.Arm64.ZipHigh(r0, r1).AsInt64();
+            Vector128<long> a2 = AdvSimd.Arm64.ZipLow(r2, r3).AsInt64(), a3 = AdvSimd.Arm64.ZipHigh(r2, r3).AsInt64();
+            r0 = AdvSimd.Arm64.ZipLow(a0, a2).AsInt32();
+            r1 = AdvSimd.Arm64.ZipHigh(a0, a2).AsInt32();
+            r2 = AdvSimd.Arm64.ZipLow(a1, a3).AsInt32();
+            r3 = AdvSimd.Arm64.ZipHigh(a1, a3).AsInt32();
+            return;
+        }
+        Vector128<int> t0 = r0, t1 = r1, t2 = r2, t3 = r3;
+        r0 = Vector128.Create(t0.GetElement(0), t1.GetElement(0), t2.GetElement(0), t3.GetElement(0));
+        r1 = Vector128.Create(t0.GetElement(1), t1.GetElement(1), t2.GetElement(1), t3.GetElement(1));
+        r2 = Vector128.Create(t0.GetElement(2), t1.GetElement(2), t2.GetElement(2), t3.GetElement(2));
+        r3 = Vector128.Create(t0.GetElement(3), t1.GetElement(3), t2.GetElement(3), t3.GetElement(3));
+    }
 
     /// <summary>Transposes 8 rows of 8 16-bit lanes in place.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
