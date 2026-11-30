@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;</NoWarn>
+  </PropertyGroup>
+
+  <!-- Pure managed, so the avatar renders anywhere .NET runs, with no GPU or native
+       libraries. SharpGLTF (MIT) reads the glTF/GLB/VRM; the PNG textures are decoded
+       in this package, over .NET's zlib. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+    <PackageReference Include="SharpGLTF.Core" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Authors>Aaron Clauson</Authors>
+    <Copyright>Copyright © 2026 Aaron Clauson</Copyright>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <Title>SIPSorcery.RealtimeAgents.GlbAvatar</Title>
+    <Summary>A glTF/GLB/VRM avatar for SIPSorcery.RealtimeAgents, rendered on the CPU in process.</Summary>
+    <Description>An IAvatarRenderer that draws a glTF, GLB or VRM model with a pure-managed CPU rasterizer: skinning, morph-target lip sync from the voice's loudness, blinking and a breathing sway, and VRM Animation (.vrma) actions. No GPU, game engine or native libraries.
+    </Description>
+    <Company>SIP Sorcery PTY LTD</Company>
+    <Product>SIPSorcery.RealtimeAgents.GlbAvatar</Product>
+    <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryBranch>master</RepositoryBranch>
+    <PackageTags>WebRTC SIPSorcery Real-time Agent Avatar VRM glTF</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Version>0.1.0-beta</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SIPSorcery.RealtimeAgents.UnitTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+  </ItemGroup>
+
+</Project>

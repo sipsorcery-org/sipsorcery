@@ -2,8 +2,9 @@
 // Filename: Avatars.cs
 //
 // Description: What the bench can put on a call: the avatars (WebRTCMaxHeadroom's
-// cartoon and Wav2Lip head, brought onto the RealtimeAgents seam by BenchAvatar,
-// or no face at all) and the video encoders, each measured as it runs.
+// cartoon and Wav2Lip head and the voice meter baseline, brought onto the
+// RealtimeAgents seam by BenchAvatar, and the GlbAvatar package's VRM) and the video
+// encoders, each measured as it runs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -23,7 +24,9 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using SIPSorcery.RealtimeAgents;
+using SIPSorcery.RealtimeAgents.GlbAvatar;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
 
@@ -45,7 +48,9 @@ public static class Catalog
 {
     private const int BITRATE_KBPS = 1000;
 
-    public static List<AvatarOption> Avatars() =>
+    /// <param name="vrm">The VRM avatar's model, loaded on first use; null if its file isn't there.</param>
+    /// <param name="vrmUnavailable">Why there's no VRM avatar, when there isn't.</param>
+    public static List<AvatarOption> Avatars(Lazy<GlbAvatarModel>? vrm, string? vrmUnavailable, ILoggerFactory loggerFactory) =>
     [
         new("cartoon", "Cartoon", "SkiaSharp-drawn, its mouth picked from the voice's loudness as it plays (reacts at once).",
             encoder => new BenchAvatar(new demo.MaxHeadroomVideoSource(encoder))),
@@ -60,7 +65,13 @@ public static class Catalog
             Unavailable = demo.Wav2LipAvatarRenderer.FilesPresent() ? null
                 : "Its model or persona isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see WebRTCMaxHeadroom's README).",
         },
-        new("voice", "Voice only", "No face: the baseline for the voice's own timing.", null),
+        new("vrm", "VRM · CPU", "A VRM avatar drawn in process by the GlbAvatar package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
+            encoder => new BenchAvatar(new GlbAvatarRenderer(vrm!.Value, encoder, new GlbAvatarRendererOptions { LoggerFactory = loggerFactory })))
+        {
+            Unavailable = vrmUnavailable,
+        },
+        new("voice", "Voice meter", "The voice's level as a bar that opens like a mouth, over a strip of the last 3 s. It costs next to nothing to draw, so it's the baseline: any offset it shows is the video path's own.",
+            encoder => new BenchAvatar(new VoiceMeter(encoder))),
         new("godot", "Godot", "An engine-hosted face: the Godot prototype sends its own video.", null)
         {
             Unavailable = "It owns its WebRTC and playout; it needs porting onto IAvatarMouth before the bench can drive it.",
@@ -69,13 +80,10 @@ public static class Catalog
 
     public static List<VideoOption> Videos(string? ffmpegUnavailable) =>
     [
-        // vp8.net has no rate control yet: a fixed quantiser, and mostly key frames. Its
-        // default (32) makes ~50 kB frames of the cartoon, ~10 Mbps; 64 halves that.
-        new("vp8-net", "VP8 · vp8.net", VideoCodecsEnum.VP8, () => new Vpx.Net.VP8Codec { BaseQIndex = 64 }),
         new("vp9-net", "VP9 · vp9.net", VideoCodecsEnum.VP9,
             () => new SIPSorcery.VP9.VP9Codec(targetBitrateKbps: BITRATE_KBPS, keyFrameInterval: 100)),
         new("h264-ffmpeg", "H264 · FFmpeg", VideoCodecsEnum.H264, CreateFFmpeg) { Unavailable = ffmpegUnavailable },
-        new("vp8-ffmpeg", "VP8 · FFmpeg", VideoCodecsEnum.VP8, CreateFFmpeg) { Unavailable = ffmpegUnavailable },
+        new("vp9-ffmpeg", "VP9 · FFmpeg", VideoCodecsEnum.VP9, CreateFFmpeg) { Unavailable = ffmpegUnavailable },
     ];
 
     private static IVideoEncoder CreateFFmpeg()
@@ -208,22 +216,35 @@ public sealed class TimingVideoEncoder : IVideoEncoder
 }
 
 /// <summary>
-/// One of WebRTCMaxHeadroom's renderers on the RealtimeAgents seam: the same
-/// mouth calls, plus <see cref="AbortSpeech"/>, which the example's interface
-/// lacks. Counts the frames the renderer sends.
+/// An avatar as the bench runs it: a RealtimeAgents renderer, or one of
+/// WebRTCMaxHeadroom's brought onto that seam (the same mouth calls, plus
+/// <see cref="AbortSpeech"/>, which the example's interface lacks). Counts the
+/// frames the renderer sends.
 /// </summary>
 public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
 {
-    private readonly demo.IAvatarRenderer _inner;
-    private readonly Action _abort;
+    private readonly IVideoSource _inner;
+    private readonly SIPSorcery.RealtimeAgents.IAvatarMouth _mouth;
+    private readonly IDisposable _owner;
     private long _lastFrameAt;
 
     /// <param name="inner">The renderer.</param>
     /// <param name="abort">Drops buffered speech and closes the mouth; EndSpeech if null (a mouth that buffers nothing).</param>
     public BenchAvatar(demo.IAvatarRenderer inner, Action? abort = null)
+        : this(inner, new DemoMouth(inner, abort ?? inner.EndSpeech), inner)
+    {
+    }
+
+    public BenchAvatar(SIPSorcery.RealtimeAgents.IAvatarRenderer inner)
+        : this(inner, inner, inner)
+    {
+    }
+
+    private BenchAvatar(IVideoSource inner, SIPSorcery.RealtimeAgents.IAvatarMouth mouth, IDisposable owner)
     {
         _inner = inner;
-        _abort = abort ?? inner.EndSpeech;
+        _mouth = mouth;
+        _owner = owner;
         _inner.OnVideoSourceEncodedSample += Relay;
     }
 
@@ -232,18 +253,18 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
 
     public int Aborts { get; private set; }
 
-    public bool PacesAudioInternally => _inner.PacesAudioInternally;
+    public bool PacesAudioInternally => _mouth.PacesAudioInternally;
 
-    public void BeginSpeech() => _inner.BeginSpeech();
+    public void BeginSpeech() => _mouth.BeginSpeech();
 
-    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => _inner.PushAudio(pcm16, sampleRateHz);
+    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => _mouth.PushAudio(pcm16, sampleRateHz);
 
-    public void EndSpeech() => _inner.EndSpeech();
+    public void EndSpeech() => _mouth.EndSpeech();
 
     public void AbortSpeech()
     {
         Aborts++;
-        _abort();
+        _mouth.AbortSpeech();
     }
 
     public event EncodedSampleDelegate? OnVideoSourceEncodedSample;
@@ -295,7 +316,7 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
     public void Dispose()
     {
         _inner.OnVideoSourceEncodedSample -= Relay;
-        _inner.Dispose();
+        _owner.Dispose();
     }
 
     private void Relay(uint durationRtpUnits, byte[] sample)
@@ -307,5 +328,19 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
             FrameGaps.Add((now - last) * 1000.0 / Stopwatch.Frequency);
         }
         OnVideoSourceEncodedSample?.Invoke(durationRtpUnits, sample);
+    }
+
+    /// <summary>The example's mouth, with the abort its interface lacks.</summary>
+    private sealed class DemoMouth(demo.IAvatarMouth inner, Action abort) : SIPSorcery.RealtimeAgents.IAvatarMouth
+    {
+        public bool PacesAudioInternally => inner.PacesAudioInternally;
+
+        public void BeginSpeech() => inner.BeginSpeech();
+
+        public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => inner.PushAudio(pcm16, sampleRateHz);
+
+        public void EndSpeech() => inner.EndSpeech();
+
+        public void AbortSpeech() => abort();
     }
 }

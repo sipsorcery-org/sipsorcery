@@ -1,0 +1,84 @@
+# SIPSorcery.RealtimeAgents.GlbAvatar
+
+**Status: prototype.** A face for a [SIPSorcery.RealtimeAgents](../SIPSorcery.RealtimeAgents)
+agent: a glTF, GLB or VRM avatar drawn on the CPU, in process. It needs no GPU, game engine,
+external process or native library, so it runs wherever .NET does.
+
+It's the port of maxheadroom's FastAvatar, a minimal take on what the Godot avatar did,
+put on the package's `IAvatarRenderer` seam.
+
+## What it does
+
+- **Draws the model**: skinning, morph targets and textures, with the rasterizer split across
+  the cores. The model stays loaded and each frame only re-poses and redraws it.
+- **Lip sync from the voice**: each window of speech audio sets the mouth straight away. Its
+  loudness opens the mouth and its brightness picks between an open "aa" and a spread "ee".
+  It needs no phoneme timings, so it works with any voice. The mouth eases open and shut
+  rather than snapping.
+- **Liveness**: blinking, and a gentle breathing sway of the hips, spine, neck and head.
+- **Actions**: `TriggerAction("jump")` plays a VRM Animation (`.vrma`) clip. The camera
+  pulls back from the face to the whole body, the clip plays once, and the camera comes back
+  in.
+
+## Use
+
+```csharp
+// Load once and share: renderers only read the model.
+var model = GlbAvatarModel.Load("Seed-san.vrm", actionsDirectory: "vrma", loggerFactory: loggerFactory);
+
+// One renderer per call. It owns the encoder; frames are BGRA, which every SIPSorcery video
+// encoder takes.
+var avatar = new GlbAvatarRenderer(model, new VP9Codec(), new GlbAvatarRendererOptions
+{
+    Width = 640,
+    Height = 480,
+    FrameRate = 25,
+    LoggerFactory = loggerFactory,
+});
+
+// The session drives the mouth and puts the video on the call.
+var session = new AgentSession(new AgentSessionOptions { Avatar = avatar, /* ... */ });
+await session.StartAsync(mediaStream);
+
+avatar.TriggerAction("clap");   // Plays "Clapping": an exact name, or the first that starts with it.
+```
+
+The encoder can be null for raw frames only (`OnVideoSourceRawSample`), to draw the avatar
+somewhere other than a call.
+
+## Models
+
+- **glTF 2.0** (`.gltf`, `.glb`) and **VRM** 0.x and 1.0 (`.vrm`). VRM 0.x models face away
+  from the camera and are turned round automatically; `faceAway` overrides that.
+- **The mouth** moves through morph targets named for the five vowel visemes: VRM's `aa`,
+  `ih`, `ou`, `ee` and `oh`, and the common VRoid (`Fcl_MTH_A`), VRChat (`vrc.v_aa`) and
+  other names for them. `GlbAvatarModel.LipSyncMorphs` lists what was found. A model with
+  none still renders, with a still mouth.
+- **The eyes** blink through the morphs with "blink" in their name, or else an eye-close
+  one, if there are any.
+- **Textures** must be PNG, as VRM's are. A JPEG, WebP or KTX2 texture is skipped with a
+  warning and its material drawn in its base colour. The PNG decoder is this package's own,
+  so there's no image library to license.
+- **Actions** need a VRM model: clips are retargeted onto its humanoid bone map. A plain
+  glTF loads with no actions.
+- **Not drawn**: MToon and other VRM shading (it's plain lit shading with nearest-neighbour
+  texturing), spring bones (hair and clothes don't swing), and blended transparency, which is
+  drawn opaque (alpha-masked cutouts are drawn).
+
+## Performance
+
+Every frame is drawn and encoded on the timer's thread. A frame that takes longer than the
+frame interval skips the next tick rather than queueing it. Drawing scales with the pixel
+count, so a smaller frame is the first thing to try on a slow host.
+
+Measured with the avatar bench (`benchmarks/AvatarBench`), Release build, on an Intel
+i9-10900 (10 cores). The model was Seed-san, a 45,000-triangle VRM 1.0, at 640x480:
+
+| Encoder | Frame rate | Draw | Encode |
+|---|---|---|---|
+| VP9, vp9.net | 25 fps | 4.0 ms | 4.4 ms |
+| H264, FFmpeg | 25 fps | 4.0 ms | 1.6 ms |
+| VP9, FFmpeg | 25 fps | 4.1 ms | 2.4 ms |
+
+Loading Seed-san, with its 15 textures and 18 actions, takes under a second. Set the log
+level to Debug for the renderer's own frame rate and timings every 10 s.

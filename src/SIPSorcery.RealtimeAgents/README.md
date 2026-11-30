@@ -110,7 +110,7 @@ await agent.StartAsync(media);
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
-| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | MaxHeadroom (cartoon, Wav2Lip) |
+| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | MaxHeadroom (cartoon, Wav2Lip); `GlbAvatarRenderer` |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
 
 ## Design decisions
@@ -163,6 +163,7 @@ await agent.StartAsync(media);
 | `SIPSorcery.RealtimeAgents` | These contracts, `AgentSession`, and media-stream adapters for SIPSorcery types. |
 | `SIPSorcery.RealtimeAgents.Local` | sherpa-onnx speech in and out, LLamaSharp (native dependencies). |
 | Cloud engine packages | ElevenLabs; a speech-to-speech provider. |
+| `SIPSorcery.RealtimeAgents.GlbAvatar` | A glTF/GLB/VRM avatar drawn on the CPU in process: skinning, morph-target lip sync, liveness and VRM Animation actions. Pure managed (SharpGLTF); the port of maxheadroom's FastAvatar. |
 | Avatars | The cartoon and Wav2Lip, as packages or kept as examples. Check Wav2Lip's licence before packaging: its original weights are, as far as we know, for non-commercial use. |
 | Unity, Godot | Implement `IAvatarMouth` in their own repos. |
 

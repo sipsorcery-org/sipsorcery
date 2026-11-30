@@ -37,6 +37,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -72,6 +73,49 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
     };
 
     private static readonly ILogger logger = SIPSorcery.LogFactory.CreateLogger<Wav2LipAvatarRenderer>();
+
+    // sherpa-onnx (TTS/STT) owns runtimes/win-*/native/onnxruntime.dll: its CPU build needs a
+    // newer ORT API than the last DirectML build on NuGet. The csproj ships the DirectML build
+    // beside it under this name, and the ORT managed API (used only here) is bound to that file
+    // before its first native call.
+    private const string DIRECTML_ORT_DLL = "onnxruntime_directml.dll";
+
+    static Wav2LipAvatarRenderer() => UseDirectMLOnnxRuntime();
+
+    private static void UseDirectMLOnnxRuntime()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string rid = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => "win-x64",
+            Architecture.Arm64 => "win-arm64",
+            Architecture.X86 => "win-x86",
+            _ => null
+        };
+        string path = rid == null ? null : Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", DIRECTML_ORT_DLL);
+        if (path == null || !File.Exists(path))
+        {
+            logger.LogWarning("No {Dll} in the app's runtimes folder; Wav2Lip falls back to the default onnxruntime.dll.", DIRECTML_ORT_DLL);
+            return;
+        }
+
+        try
+        {
+            IntPtr handle = NativeLibrary.Load(path);
+            NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly,
+                (name, _, _) => name == "onnxruntime" ? handle : IntPtr.Zero);
+            // ORT's own resolver would be refused now anyway; this only silences its notice.
+            OrtEnv.DisableDllImportResolver = true;
+        }
+        catch (Exception excp)
+        {
+            logger.LogWarning(excp, "Could not bind onnxruntime to {Path}; Wav2Lip falls back to the default onnxruntime.dll.", path);
+        }
+    }
 
     // Renderers are created per peer connection; the ONNX session (model load + DirectML
     // kernel compilation) is heavy and stateless, so share one per model path for the app's life.
@@ -189,7 +233,7 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
 
     // Render loop.
     private Timer _renderTimer;
-    private int _renderBusy;                            // non-reentrancy guard for the timer.
+    private readonly object _renderLock = new();        // held while a tick renders; Dispose waits for it.
     private readonly System.Diagnostics.Stopwatch _videoClock = new();    // for truthful RTP durations.
     private long _lastEmitMs = -1;
     private SKBitmap _bgCache;
@@ -320,14 +364,21 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         // System.Threading.Timer OVERLAPS callbacks when one runs longer than the period.
         // Everything below (the DirectML session especially, which crashes with an access
         // violation on concurrent Run) assumes single-threaded rendering, so drop this tick
-        // if the previous one is still going - a late frame beats a dead process.
-        if (Interlocked.CompareExchange(ref _renderBusy, 1, 0) != 0)
+        // if the previous one is still going - a late frame beats a dead process. Dispose
+        // takes the same lock, so it never frees the persona, the background or the encoder
+        // under a frame.
+        if (!Monitor.TryEnter(_renderLock))
         {
             return;
         }
 
         try
         {
+            if (_isClosed)
+            {
+                return;
+            }
+
             var mouth = NextMouth();
             var bgr = RenderFrame(mouth, _frameIdx);
             _frameIdx++;
@@ -357,7 +408,7 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         }
         finally
         {
-            Volatile.Write(ref _renderBusy, 0);
+            Monitor.Exit(_renderLock);
         }
     }
 
@@ -995,10 +1046,18 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
     public void Dispose()
     {
         _isClosed = true;
-        _renderTimer?.Dispose();
-        // _session is shared for the app's lifetime (renderers are per-connection).
-        _persona?.Dispose();
-        _bgCache?.Dispose();
-        _videoEncoder?.Dispose();
+        // Waits for a frame still rendering: it draws from the persona and the background
+        // (and replaces the background, so both would dispose it) and encodes with the
+        // encoder, and freeing any of them under it is a native use-after-free. The timer
+        // goes inside too, as a failing frame stops it.
+        lock (_renderLock)
+        {
+            _renderTimer?.Dispose();
+            // _session is shared for the app's lifetime (renderers are per-connection).
+            _persona?.Dispose();
+            _bgCache?.Dispose();
+            _bgCache = null;
+            _videoEncoder?.Dispose();
+        }
     }
 }

@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents.GlbAvatar\SIPSorcery.RealtimeAgents.GlbAvatar.csproj" />
   </ItemGroup>
 
 </Project>

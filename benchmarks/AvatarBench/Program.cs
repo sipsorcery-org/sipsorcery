@@ -63,10 +63,16 @@ public class Program
           --stun <url>        A STUN server for the ICE candidates.
           --bind-port <port>  The UDP port for the media. The default lets the OS choose.
           --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
+          --vrm <file>        The VRM avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH). The
+                              default is maxheadroom's Seed-san, at C:\dev\maxheadroom.
+          --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR). The default is a vrma
+                              folder beside the model, or up to two folders above it.
 
         Wav2Lip reads its files from WAV2LIP_ONNX, NEURAL_PERSONA and NEURAL_MATTE, as
         WebRTCMaxHeadroom does.
         """;
+
+    private const string DEFAULT_VRM = @"C:\dev\maxheadroom\src\Max\AvatarModels\male\Seed-san.vrm";
 
     public record SayRequest(string? Line, string? Text, int? CutAfterMs);
 
@@ -123,12 +129,18 @@ public class Program
         }
 
         UseWav2LipModelIfOnlyThePlainOneIsThere(logger);
-        var avatars = Catalog.Avatars();
+        var (vrm, vrmUnavailable) = VrmModel(config, factory, logger);
+        var avatars = Catalog.Avatars(vrm, vrmUnavailable, factory);
         var videos = Catalog.Videos(ffmpegUnavailable);
         if (avatars.Single(a => a.Id == "wav2lip").Unavailable == null)
         {
             // Pays the model load and DirectML compile now rather than on the first call.
             _ = demo.Wav2LipAvatarRenderer.PreloadAsync();
+        }
+        if (vrm != null)
+        {
+            // Loads and decodes the model now; every call's renderer shares it.
+            _ = Task.Run(() => vrm.Value);
         }
 
         string root = FindBenchRoot(builder.Environment.ContentRootPath);
@@ -210,7 +222,7 @@ public class Program
 
     /// <summary>
     /// Signalling for one call; the page puts its choice in the query string,
-    /// /ws?avatar=cartoon&amp;video=vp8-net. The server offers, the page answers.
+    /// /ws?avatar=cartoon&amp;video=vp9-net. The server offers, the page answers.
     /// </summary>
     private static async Task HandleWebSocket(HttpContext context, Bench bench, List<AvatarOption> avatars, List<VideoOption> videos,
         List<RTCIceServer> iceServers, int bindPort, Microsoft.Extensions.Logging.ILogger logger)
@@ -248,6 +260,36 @@ public class Program
             RTCSdpType.offer);
 
         await peer.Run();
+    }
+
+    /// <summary>
+    /// The VRM avatar's model, from --vrm, AVATAR_GLB_PATH or the default, and its
+    /// actions, from --vrma, AVATAR_VRMA_DIR or a vrma folder near it. Loaded on first
+    /// use; null, with the reason, when the file isn't there.
+    /// </summary>
+    private static (Lazy<SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel>? Model, string? Unavailable) VrmModel(
+        IConfiguration config, ILoggerFactory factory, Microsoft.Extensions.Logging.ILogger logger)
+    {
+        string path = config["vrm"] ?? Environment.GetEnvironmentVariable("AVATAR_GLB_PATH") ?? DEFAULT_VRM;
+        if (!File.Exists(path))
+        {
+            return (null, $"Its model isn't on disk ({path}); set --vrm or AVATAR_GLB_PATH.");
+        }
+
+        string? actions = config["vrma"] ?? Environment.GetEnvironmentVariable("AVATAR_VRMA_DIR");
+        if (actions == null)
+        {
+            var folder = Path.GetDirectoryName(Path.GetFullPath(path));
+            for (int up = 0; up <= 2 && folder != null && actions == null; up++, folder = Path.GetDirectoryName(folder))
+            {
+                string candidate = Path.Combine(folder, "vrma");
+                actions = Directory.Exists(candidate) ? candidate : null;
+            }
+        }
+
+        logger.LogInformation("VRM avatar {Model}, actions from {Actions}.", path, actions ?? "nowhere");
+        return (new Lazy<SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel>(
+            () => SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel.Load(path, actions, loggerFactory: factory)), null);
     }
 
     /// <summary>

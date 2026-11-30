@@ -42,11 +42,19 @@ are several times slower in Debug.
 
 - **Avatars**: WebRTCMaxHeadroom's SkiaSharp cartoon (reacts to the voice as it plays) and
   its Wav2Lip head (buffers the audio and paces itself), linked from that example and put on
-  the RealtimeAgents seam by `BenchAvatar`, plus voice only as the baseline. Wav2Lip needs
+  the RealtimeAgents seam by `BenchAvatar`; and a **VRM** avatar from the
+  `SIPSorcery.RealtimeAgents.GlbAvatar` package, drawn on the CPU in process (reacts at once,
+  like the cartoon; maxheadroom's Seed-san by default, `--vrm <file>` or `AVATAR_GLB_PATH`
+  for another, with its `.vrma` actions from `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma`
+  folder near the model). The baseline is the **voice meter**
+  (`VoiceMeter`): a bar that opens with the voice's level, as a mouth would, over a strip of
+  the last 3 s of levels. It reacts to the audio at once, like the cartoon, but is drawn
+  straight into I420 at next to no cost, so its frames are never late: any offset it shows
+  between the bar and the sound is the video path's own. Wav2Lip needs
   its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
   WebRTCMaxHeadroom's README). Godot is listed but not available: it owns its own WebRTC
   and playout, and needs porting onto `IAvatarMouth` first.
-- **Video**: VP8 from vp8.net, VP9 from vp9.net, and H264 or VP8 from FFmpeg when its shared
+- **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
 - **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench
   speaks it with a local sherpa-onnx VITS voice into `lines/` (the default voice is
@@ -70,4 +78,6 @@ are several times slower in Debug.
 --stun <url>        A STUN server for the ICE candidates.
 --bind-port <port>  The UDP port for the media.
 --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
+--vrm <file>        The VRM avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH).
+--vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR).
 ```

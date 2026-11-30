@@ -165,6 +165,7 @@
     <Project Path="src/SIPSorcery.Cli/SIPSorcery.Cli.csproj" />
     <Project Path="src/SIPSorcery.H264/SIPSorcery.H264.csproj" />
     <Project Path="src/SIPSorcery.RealtimeAgents/SIPSorcery.RealtimeAgents.csproj" />
+    <Project Path="src/SIPSorcery.RealtimeAgents.GlbAvatar/SIPSorcery.RealtimeAgents.GlbAvatar.csproj" />
     <Project Path="src/SIPSOrcery.VP8/SIPSorcery.VP8.csproj" />
     <Project Path="src/SIPSorcery.VP9/SIPSorcery.VP9.csproj" />
     <Project Path="src/SIPSorcery/SIPSorcery.csproj" />

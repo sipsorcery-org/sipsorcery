@@ -95,7 +95,7 @@ namespace demo
         private Timer _renderTimer;
         private int _frameSpacingMs = 1000 / DEFAULT_FRAMES_PER_SECOND;
         private int _frameCount;
-        private int _rendering;          // 1 while a tick is rendering and encoding.
+        private readonly object _renderLock = new();   // held while a tick renders and encodes; Dispose waits for it.
         private long _lastFrameAt;       // Stopwatch timestamp of the last frame sent.
         private bool _isStarted;
         private bool _isPaused;
@@ -241,14 +241,20 @@ namespace demo
             // Timer ticks overlap when a frame takes longer than its slot (a slow encoder).
             // Skip the tick rather than queue behind the encoder: queued frames would put
             // the video further behind the voice with every late one, and race on the
-            // shared bitmap.
-            if (Interlocked.Exchange(ref _rendering, 1) == 1)
+            // shared bitmap. Dispose takes the same lock, so it never frees the bitmap or
+            // the encoder under a frame.
+            if (!Monitor.TryEnter(_renderLock))
             {
                 return;
             }
 
             try
             {
+                if (_isClosed)
+                {
+                    return;
+                }
+
                 _frameCount++;
 
                 using (var canvas = new SKCanvas(_bitmap))
@@ -292,7 +298,7 @@ namespace demo
             }
             finally
             {
-                Volatile.Write(ref _rendering, 0);
+                Monitor.Exit(_renderLock);
             }
         }
 
@@ -698,9 +704,15 @@ namespace demo
         public void Dispose()
         {
             _isClosed = true;
-            _renderTimer?.Dispose();
-            _bitmap?.Dispose();
-            _videoEncoder?.Dispose();
+            // Waits for a frame still rendering: it draws on the bitmap and encodes with the
+            // encoder, and freeing either under it is a native use-after-free. The timer goes
+            // inside too, as a failing frame stops it.
+            lock (_renderLock)
+            {
+                _renderTimer?.Dispose();
+                _bitmap?.Dispose();
+                _videoEncoder?.Dispose();
+            }
         }
     }
 }
