@@ -6,9 +6,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 29 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  FORWARD TSN receipt and RFC1982 TSN comparison.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -320,6 +324,136 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Handler for a FORWARD TSN chunk from a peer that has abandoned DATA chunks.
+        /// </summary>
+        /// <remarks>
+        /// https://datatracker.ietf.org/doc/html/rfc3758#section-3.6. The caller is responsible
+        /// for sending a SACK afterwards, as for a DATA chunk, including for an out of date chunk.
+        /// </remarks>
+        /// <param name="forwardTsn">The FORWARD TSN chunk received.</param>
+        /// <returns>Ordered frames that were waiting on skipped stream sequence numbers and are
+        /// now deliverable, in delivery order.</returns>
+        public List<SctpDataFrame> OnForwardTsnChunk(SctpForwardCumulativeTSNChunk forwardTsn)
+        {
+            var frames = new List<SctpDataFrame>();
+
+            unchecked
+            {
+                uint currentCumulativeTSN = _inOrderReceiveCount > 0 ? _lastInOrderTSN : _initialTSN - 1;
+                uint newCumulativeTSN = forwardTsn.NewCumulativeTSN;
+
+                if (!IsNewer(currentCumulativeTSN, newCumulativeTSN))
+                {
+                    // Out of date, the cumulative TSN MUST NOT be updated.
+                    logger.LogDebug("SCTP receiver ignoring out of date FORWARD TSN {NewCumulativeTSN}, cumulative TSN {CumulativeTSN}.", newCumulativeTSN, currentCumulativeTSN);
+                    return frames;
+                }
+
+                RemovePartialMessagesSkippedBy(newCumulativeTSN);
+
+                foreach (var tsn in _forwardTSN.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
+                {
+                    _forwardTSN.Remove(tsn);
+                }
+
+                _inOrderReceiveCount += GetDistance(currentCumulativeTSN, newCumulativeTSN);
+                _lastInOrderTSN = newCumulativeTSN;
+
+                // Further advance over anything already received beyond the new point.
+                while (_forwardTSN.Remove(_lastInOrderTSN + 1))
+                {
+                    _lastInOrderTSN++;
+                    _inOrderReceiveCount++;
+                }
+
+                logger.LogTrace("SCTP receiver FORWARD TSN {NewCumulativeTSN} moved cumulative TSN from {OldTSN} to {CumulativeTSN}.", newCumulativeTSN, currentCumulativeTSN, _lastInOrderTSN);
+            }
+
+            foreach (var streamSequence in forwardTsn.StreamSequences)
+            {
+                frames.AddRange(SkipStreamSequence(streamSequence.StreamID, streamSequence.StreamSeqNum));
+            }
+
+            return frames;
+        }
+
+        /// <summary>
+        /// Removes partially reassembled messages that are missing a TSN at or before the new
+        /// cumulative TSN, since those TSNs will now never arrive.
+        /// </summary>
+        private void RemovePartialMessagesSkippedBy(uint newCumulativeTSN)
+        {
+            unchecked
+            {
+                foreach (var tsn in _fragmentedChunks.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
+                {
+                    _fragmentedChunks.Remove(tsn);
+                }
+
+                // Messages are not interleaved, so a run of received non-beginning fragments directly
+                // after the new point belongs to a message that began at or before it. A missing TSN
+                // ends the run as it could be the start of a new message.
+                uint next = newCumulativeTSN + 1;
+                while (_fragmentedChunks.TryGetValue(next, out var fragment) && !fragment.Begining)
+                {
+                    _fragmentedChunks.Remove(next);
+                    next++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves an ordered stream past a skipped stream sequence number, releasing any frames held
+        /// for reordering at or before it, and then any frames that follow on consecutively.
+        /// </summary>
+        private List<SctpDataFrame> SkipStreamSequence(ushort streamID, ushort skippedSeqNum)
+        {
+            var frames = new List<SctpDataFrame>();
+
+            if (!_streamLatestSeqNums.TryGetValue(streamID, out var latest))
+            {
+                // Nothing delivered or held on this stream yet.
+                _streamLatestSeqNums[streamID] = skippedSeqNum;
+                return frames;
+            }
+
+            if (!IsNewerSeqNum(latest, skippedSeqNum))
+            {
+                return frames;
+            }
+
+            unchecked
+            {
+                _streamOutOfOrderFrames.TryGetValue(streamID, out var outOfOrder);
+
+                if (outOfOrder != null)
+                {
+                    foreach (var seqNum in outOfOrder.Keys
+                        .Where(x => IsNewerSeqNum(latest, x) && !IsNewerSeqNum(skippedSeqNum, x))
+                        .OrderBy(x => (ushort)(x - latest))
+                        .ToList())
+                    {
+                        frames.Add(outOfOrder[seqNum]);
+                        outOfOrder.Remove(seqNum);
+                    }
+                }
+
+                latest = skippedSeqNum;
+
+                while (outOfOrder != null && outOfOrder.TryGetValue((ushort)(latest + 1), out var next))
+                {
+                    latest++;
+                    frames.Add(next);
+                    outOfOrder.Remove(latest);
+                }
+
+                _streamLatestSeqNums[streamID] = latest;
+            }
+
+            return frames;
+        }
+
+        /// <summary>
         /// Gets a SACK chunk that represents the current state of the receiver.
         /// </summary>
         /// <returns>A SACK chunk that can be sent to the remote peer to update the ACK TSN and
@@ -537,25 +671,28 @@ namespace SIPSorcery.Net
         /// or false if not.</returns>
         public static bool IsNewer(uint tsn, uint receivedTSN)
         {
-            if (tsn < uint.MaxValue / 2 && receivedTSN > uint.MaxValue / 2)
-            {
-                // TSN wrap has occurred and the received TSN is old.
-                return false;
-            }
-            else if (tsn > uint.MaxValue / 2 && receivedTSN < uint.MaxValue / 2)
-            {
-                // TSN wrap has occurred and the received TSN is new.
-                return true;
-            }
-            else
-            {
-                return receivedTSN > tsn;
-            }
+            // Serial number arithmetic (RFC1982) as RFC4960 1.6 and RFC3758 2 require. Comparing
+            // halves of the number space instead got TSNs either side of 2^31 the wrong way round.
+            uint distance = unchecked(receivedTSN - tsn);
+            return distance != 0 && distance < 0x80000000U;
         }
 
         public static bool IsNewerOrEqual(uint tsn, uint receivedTSN)
         {
             return tsn == receivedTSN || IsNewer(tsn, receivedTSN);
+        }
+
+        /// <summary>
+        /// Determines if a stream sequence number is newer than another using serial number
+        /// arithmetic (RFC1982) on the 16 bit sequence space.
+        /// </summary>
+        /// <param name="seqNum">The stream sequence number to compare against.</param>
+        /// <param name="receivedSeqNum">The stream sequence number being checked.</param>
+        /// <returns>True if <paramref name="receivedSeqNum"/> is newer than <paramref name="seqNum"/>.</returns>
+        public static bool IsNewerSeqNum(ushort seqNum, ushort receivedSeqNum)
+        {
+            ushort distance = unchecked((ushort)(receivedSeqNum - seqNum));
+            return distance != 0 && distance < 0x8000;
         }
 
         /// <summary>

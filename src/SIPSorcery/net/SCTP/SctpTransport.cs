@@ -9,11 +9,15 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // St Patrick's Day 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022              Cam Newnham     Added support for PR-SCTP
 // 08 Sep 2026              Aaron Clauson   Switched from JSON to binary serialisation
 //                                          for the transport cookie.
+// 30 Nov 2026              George Hazboun  Peer FORWARD TSN support carried in the cookie.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -65,7 +69,7 @@ namespace SIPSorcery.Net
         /// The length of the fixed portion of the serialised cookie, i.e. everything
         /// preceding the variable length remote end point and the trailing HMAC.
         /// </summary>
-        private const int FIXED_LENGTH = 42;
+        private const int FIXED_LENGTH = 43;
 
         /// <summary>
         /// Field offsets within the serialised cookie.
@@ -80,8 +84,11 @@ namespace SIPSorcery.Net
         private const int ARWND_OFFSET = 24;
         private const int CREATED_AT_OFFSET = 28;
         private const int LIFETIME_OFFSET = 36;
-        private const int REMOTE_END_POINT_LENGTH_OFFSET = 40;
-        private const int REMOTE_END_POINT_OFFSET = 42;
+        private const int FLAGS_OFFSET = 40;
+        private const int REMOTE_END_POINT_LENGTH_OFFSET = 41;
+        private const int REMOTE_END_POINT_OFFSET = 43;
+
+        private const byte FLAG_PEER_SUPPORTS_FORWARD_TSN = 0x01;
 
         public static SctpTransportCookie Empty = new SctpTransportCookie() { _isEmpty = true };
 
@@ -94,6 +101,12 @@ namespace SIPSorcery.Net
         public uint Tag { get; set; }
         public uint TSN { get; set; }
         public uint ARwnd { get; set; }
+
+        /// <summary>
+        /// True if the INIT the cookie was created for carried the Forward-TSN-Supported
+        /// parameter (RFC3758 3.3.2), i.e. the peer can receive FORWARD TSN chunks.
+        /// </summary>
+        public bool PeerSupportsForwardTsn { get; set; }
 
         /// <summary>
         /// The UTC time the cookie was created. Used together with <see cref="Lifetime"/> to
@@ -154,6 +167,7 @@ namespace SIPSorcery.Net
             BinaryPrimitives.WriteUInt32BigEndian(span.Slice(ARWND_OFFSET), ARwnd);
             BinaryPrimitives.WriteInt64BigEndian(span.Slice(CREATED_AT_OFFSET), CreatedAt.ToUniversalTime().Ticks);
             BinaryPrimitives.WriteInt32BigEndian(span.Slice(LIFETIME_OFFSET), Lifetime);
+            span[FLAGS_OFFSET] = PeerSupportsForwardTsn ? FLAG_PEER_SUPPORTS_FORWARD_TSN : (byte)0x00;
             BinaryPrimitives.WriteUInt16BigEndian(span.Slice(REMOTE_END_POINT_LENGTH_OFFSET), (ushort)endPoint.Length);
 
             Buffer.BlockCopy(endPoint, 0, buffer, REMOTE_END_POINT_OFFSET, endPoint.Length);
@@ -224,6 +238,7 @@ namespace SIPSorcery.Net
                 ARwnd = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(ARWND_OFFSET)),
                 CreatedAt = new DateTime(createdAtTicks, DateTimeKind.Utc),
                 Lifetime = BinaryPrimitives.ReadInt32BigEndian(span.Slice(LIFETIME_OFFSET)),
+                PeerSupportsForwardTsn = (span[FLAGS_OFFSET] & FLAG_PEER_SUPPORTS_FORWARD_TSN) != 0,
                 RemoteEndPoint = endPointLength > 0
                     ? Encoding.UTF8.GetString(buffer, REMOTE_END_POINT_OFFSET, endPointLength)
                     : string.Empty,
@@ -237,7 +252,7 @@ namespace SIPSorcery.Net
         {
             return $"SourcePort={SourcePort}, DestinationPort={DestinationPort}, RemoteTag={RemoteTag}, " +
                 $"RemoteTSN={RemoteTSN}, RemoteARwnd={RemoteARwnd}, RemoteEndPoint={RemoteEndPoint}, " +
-                $"Tag={Tag}, TSN={TSN}, ARwnd={ARwnd}, CreatedAt={CreatedAt:o}, Lifetime={Lifetime}, " +
+                $"Tag={Tag}, TSN={TSN}, ARwnd={ARwnd}, PeerSupportsForwardTsn={PeerSupportsForwardTsn}, CreatedAt={CreatedAt:o}, Lifetime={Lifetime}, " +
                 $"HMAC={(HMAC != null ? HMAC.HexStr() : null)}.";
         }
     }
@@ -381,6 +396,7 @@ namespace SIPSorcery.Net
                 initChunk.ARwnd,
                 remoteEP != null ? remoteEP.ToString() : string.Empty,
                 (int)(initChunk.CookiePreservative / 1000));
+            cookie.PeerSupportsForwardTsn = initChunk.ForwardTSNSupported;
 
             // The HMAC covers the serialised cookie up to but not including the HMAC itself, so
             // the buffer is serialised once with the HMAC bytes zeroed and the HMAC is then
@@ -398,6 +414,8 @@ namespace SIPSorcery.Net
                 cookie.ARwnd,
                 SctpAssociation.DEFAULT_NUMBER_OUTBOUND_STREAMS,
                 SctpAssociation.DEFAULT_NUMBER_INBOUND_STREAMS);
+            // Always advertised: RFC8831 6.2 requires data channel stacks to support PR-SCTP.
+            initAckChunk.ForwardTSNSupported = true;
             initAckChunk.StateCookie = cookieBuffer;
             initAckChunk.UnrecognizedPeerParameters = initChunk.UnrecognizedPeerParameters;
 

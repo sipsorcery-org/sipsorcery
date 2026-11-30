@@ -9,9 +9,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 18 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  Linked sent chunks to their user message for PR-SCTP.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -86,6 +90,12 @@ namespace SIPSorcery.Net
         // These properties are used by the data sender.
         internal DateTime LastSentAt;
         internal int SendCount;
+
+        /// <summary>
+        /// The user message this chunk is a fragment of. Set for chunks created by the data
+        /// sender, null for chunks parsed off the wire.
+        /// </summary>
+        internal SctpOutboundMessage OutboundMessage;
 
         private SctpDataChunk()
             : base(SctpChunkType.DATA)

@@ -5,13 +5,19 @@
 // remote peer.
 //
 // Remarks: Most of the logic for this class is specified in
-// https://tools.ietf.org/html/rfc4960#section-6.1.
+// https://tools.ietf.org/html/rfc4960#section-6.1. The partial reliability
+// extension (PR-SCTP) is specified in https://tools.ietf.org/html/rfc3758 and
+// https://tools.ietf.org/html/rfc7496.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // Easter Sunday 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022          Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026          George Hazboun  Reworked PR-SCTP abandonment and deferred TSN assignment.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -28,6 +34,19 @@ namespace SIPSorcery.Net
 {
     public class SctpDataSender
     {
+        /// <summary>
+        /// What prompted an attempt to send a FORWARD TSN chunk.
+        /// </summary>
+        private enum ForwardTsnTrigger
+        {
+            /// <summary>A SACK arrived (RFC3758 3.5 C1-C3).</summary>
+            Sack,
+            /// <summary>The send thread abandoned one or more chunks.</summary>
+            Abandonment,
+            /// <summary>The retransmission timer expired (RFC3758 3.5 A5, C5).</summary>
+            RetransmissionTimeout
+        }
+
         public const ushort DEFAULT_SCTP_MTU = 1300;
 
         public const uint CONGESTION_WINDOW_FACTOR = 4380;
@@ -66,6 +85,11 @@ namespace SIPSorcery.Net
         /// Callback method that sends data chunks.
         /// </summary>
         internal Action<SctpDataChunk> _sendDataChunk;
+
+        /// <summary>
+        /// Callback method that sends FORWARD TSN chunks.
+        /// </summary>
+        internal Action<SctpForwardCumulativeTSNChunk> _sendForwardTsnChunk;
 
         private string _associationID;
         private ushort _defaultMTU;
@@ -142,7 +166,7 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Queue to hold SCTP frames that are waiting to be sent to the remote peer.
         /// </summary>
-        private ConcurrentQueue<SctpDataChunk> _sendQueue = new ConcurrentQueue<SctpDataChunk>();
+        private ConcurrentQueue<SctpPendingFragment> _sendQueue = new ConcurrentQueue<SctpPendingFragment>();
 
         /// <summary>
         /// Chunks that have been sent to the remote peer but have yet to be acknowledged.
@@ -156,29 +180,84 @@ namespace SIPSorcery.Net
         internal ConcurrentDictionary<uint, int> _missingChunks = new ConcurrentDictionary<uint, int>();
 
         /// <summary>
+        /// Guards the partial reliability state that both the SACK handler and the send thread
+        /// change: the abandoned chunks, the Advanced.Peer.Ack.Point and the FORWARD TSN record.
+        /// </summary>
+        private readonly object _partialReliabilityLock = new object();
+
+        /// <summary>
+        /// Chunks with a TSN that have been abandoned (RFC3758 3.5 A2) and are not yet covered
+        /// by the cumulative TSN ACK.
+        /// </summary>
+        private readonly ConcurrentDictionary<uint, SctpDataChunk> _abandonedChunks = new ConcurrentDictionary<uint, SctpDataChunk>();
+
+        /// <summary>
+        /// The theoretical cumulative TSN point of the peer (RFC3758 3.5 A1).
+        /// </summary>
+        private uint _advancedPeerAckPoint;
+
+        private bool _hasSentForwardTsn;
+        private uint _lastForwardTsnCumulativeTSN;
+        private DateTime _lastForwardTsnSentAt;
+
+        private volatile bool _peerSupportsForwardTsn;
+
+        // Only touched by the send thread.
+        private SctpOutboundMessage _messageInProgress;
+        private ushort _messageInProgressSeqNum;
+        private bool _messageInProgressFullyDequeued = true;
+        private bool _discardMessageInProgress;
+        private bool _abandonedSinceForwardTsnCheck;
+
+        /// <summary>
         /// The total size (in bytes) of queued user data that will be sent to the peer.
         /// </summary>
-        public ulong BufferedAmount => (ulong)_sendQueue.Sum(x => x.UserData?.Length ?? 0);
+        public ulong BufferedAmount => (ulong)_sendQueue.Sum(x => x.Payload.Length);
+
+        /// <summary>
+        /// True if the peer advertised support for the FORWARD TSN chunk during association
+        /// set up. Only then can partially reliable messages be abandoned (RFC3758 3.3).
+        /// </summary>
+        public bool PeerSupportsForwardTsn => _peerSupportsForwardTsn;
 
         /// <summary>
         /// The Transaction Sequence Number (TSN) that will be used in the next DATA chunk sent.
         /// </summary>
         public uint TSN { get; internal set; }
 
+        /// <summary>
+        /// Creates a sender that cannot send FORWARD TSN chunks, so every message is sent reliably.
+        /// </summary>
         public SctpDataSender(
             string associationID,
             Action<SctpDataChunk> sendDataChunk,
             ushort defaultMTU,
             uint initialTSN,
             uint remoteARwnd)
+            : this(associationID, sendDataChunk, defaultMTU, initialTSN, remoteARwnd, null)
+        { }
+
+        /// <summary>
+        /// Creates a sender that can abandon partially reliable messages and tell the peer with
+        /// FORWARD TSN chunks, once the peer's support has been set with <see cref="SetPeerSupportsForwardTsn"/>.
+        /// </summary>
+        public SctpDataSender(
+            string associationID,
+            Action<SctpDataChunk> sendDataChunk,
+            ushort defaultMTU,
+            uint initialTSN,
+            uint remoteARwnd,
+            Action<SctpForwardCumulativeTSNChunk> sendForwardTsnChunk)
         {
             _associationID = associationID;
             _sendDataChunk = sendDataChunk;
             _defaultMTU = defaultMTU > 0 ? defaultMTU : DEFAULT_SCTP_MTU;
             _initialTSN = initialTSN;
             TSN = initialTSN;
+            _advancedPeerAckPoint = unchecked(initialTSN - 1);
             _initialRemoteARwnd = remoteARwnd;
             _receiverWindow = remoteARwnd;
+            _sendForwardTsnChunk = sendForwardTsnChunk;
 
             // RFC4960 7.2.1 (point 1)
             _congestionWindow = (uint)(Math.Min(4 * _defaultMTU, Math.Max(2 * _defaultMTU, CONGESTION_WINDOW_FACTOR)));
@@ -190,6 +269,15 @@ namespace SIPSorcery.Net
         public void SetReceiverWindow(uint remoteARwnd)
         {
             _initialRemoteARwnd = remoteARwnd;
+        }
+
+        /// <summary>
+        /// Records whether the peer advertised the Forward-TSN-Supported parameter. If it did not
+        /// the sender MUST NOT send FORWARD TSN chunks (RFC3758 3.3.2).
+        /// </summary>
+        internal void SetPeerSupportsForwardTsn(bool supported)
+        {
+            _peerSupportsForwardTsn = supported;
         }
 
         /// <summary>
@@ -211,6 +299,7 @@ namespace SIPSorcery.Net
                     uint maxTSNDistance = SctpDataReceiver.GetDistance(_cumulativeAckTSN, TSN);
                     bool processGapReports = true;
                     uint cumAckTSNBeforeSackProcessing = _cumulativeAckTSN;
+                    uint newlyAckedBytes = 0;
 
                     if (_unconfirmedChunks.TryGetValue(sack.CumulativeTsnAck, out var result))
                     {
@@ -231,7 +320,7 @@ namespace SIPSorcery.Net
                             logger.LogTrace("SCTP first SACK remote peer TSN ACK {CumulativeTsnAck} next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
                             _gotFirstSACK = true;
                             _cumulativeAckTSN = _initialTSN;
-                            RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
+                            newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
                         }
                     }
                     else
@@ -251,13 +340,13 @@ namespace SIPSorcery.Net
                             else
                             {
                                 logger.LogTrace("SCTP SACK remote peer TSN ACK {CumulativeTsnAck}, next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
-                                RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
+                                newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
                             }
                         }
                         else
                         {
                             logger.LogTrace("SCTP SACK remote peer TSN ACK no change {CumulativeAckTSN}, next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", _cumulativeAckTSN, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
-                            RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
+                            newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
                         }
                     }
 
@@ -278,7 +367,7 @@ namespace SIPSorcery.Net
                     if (processGapReports && sack.GapAckBlocks.Count > 0)
                     {
                         bool didIncrementCumAckTSN = SctpDataReceiver.IsNewer(cumAckTSNBeforeSackProcessing, _cumulativeAckTSN);
-                        ProcessGapReports(sack.GapAckBlocks, maxTSNDistance, didIncrementCumAckTSN);
+                        newlyAckedBytes += ProcessGapReports(sack.GapAckBlocks, maxTSNDistance, didIncrementCumAckTSN);
                     }
 
                     // rfc4960 6.2.1 D iv
@@ -288,10 +377,21 @@ namespace SIPSorcery.Net
                         logger.LogTrace("SCTP sender exiting fast recovery at TSN {FastRecoveryExitPoint}", _fastRecoveryExitPoint);
                         _inFastRecoveryMode = false;
                     }
+
+                    _receiverWindow = CalculateReceiverWindow(sack.ARwnd);
+
+                    // A SACK that only covers abandoned chunks MUST NOT advance cwnd (RFC3758 3.5 A2).
+                    if (newlyAckedBytes > 0)
+                    {
+                        _congestionWindow = CalculateCongestionWindow(_lastAckedDataChunkSize);
+                    }
                 }
 
-                _receiverWindow = CalculateReceiverWindow(sack.ARwnd);
-                _congestionWindow = CalculateCongestionWindow(_lastAckedDataChunkSize);
+                if (_peerSupportsForwardTsn)
+                {
+                    // RFC3758 3.5 A4: C1-C3 run after the normal SACK processing.
+                    SendForwardTsnIfRequired(ForwardTsnTrigger.Sack, DateTime.Now);
+                }
 
                 // SACK's will normally allow more data to be sent.
                 _senderMre.Set();
@@ -299,7 +399,7 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sends a DATA chunk to the remote peer.
+        /// Queues a reliable, ordered user message to send to the remote peer.
         /// </summary>
         /// <param name="streamID">The stream ID to sent the data on.</param>
         /// <param name="ppid">The payload protocol ID for the data.</param>
@@ -308,25 +408,29 @@ namespace SIPSorcery.Net
         /// <param name="count">The number of bytes to send. Defaults to -1, meaning all bytes from <paramref name="offset"/> to the end of the array.</param>
         public void SendData(ushort streamID, uint ppid, byte[] data, int offset = 0, int count = -1)
         {
+            SendData(streamID, ppid, data, offset, count, false, SctpPartialReliability.Reliable);
+        }
+
+        /// <summary>
+        /// Queues a user message to send to the remote peer.
+        /// </summary>
+        /// <param name="streamID">The stream ID to sent the data on.</param>
+        /// <param name="ppid">The payload protocol ID for the data.</param>
+        /// <param name="data">The byte data to send.</param>
+        /// <param name="offset">The offset in <paramref name="data"/> at which to begin sending.</param>
+        /// <param name="count">The number of bytes to send, or -1 for all bytes from <paramref name="offset"/> to the end of the array.</param>
+        /// <param name="unordered">True to send the message with the (U)nordered bit set.</param>
+        /// <param name="reliability">The partial reliability policy for the message.</param>
+        public void SendData(ushort streamID, uint ppid, byte[] data, int offset, int count, bool unordered, SctpPartialReliability reliability)
+        {
             int dataCount = count < 0 ? data.Length - offset : count;
 
+            // The lifetime of a timed message starts when it is handed to SCTP (RFC8832 5.1).
+            var message = new SctpOutboundMessage(streamID, ppid, unordered, reliability, DateTime.Now);
+
+            // The lock keeps the fragments of one message contiguous in the queue.
             lock (_sendQueue)
             {
-                ushort seqnum = 0;
-
-                if (_streamSeqnums.ContainsKey(streamID))
-                {
-                    unchecked
-                    {
-                        _streamSeqnums[streamID] = (ushort)(_streamSeqnums[streamID] + 1);
-                        seqnum = _streamSeqnums[streamID];
-                    }
-                }
-                else
-                {
-                    _streamSeqnums.Add(streamID, 0);
-                }
-
                 for (int index = 0; index * _defaultMTU < dataCount; index++)
                 {
                     int chunkOffset = index * _defaultMTU;
@@ -339,19 +443,7 @@ namespace SIPSorcery.Net
                     bool isBegining = index == 0;
                     bool isEnd = ((chunkOffset + payloadLength) >= dataCount) ? true : false;
 
-                    SctpDataChunk dataChunk = new SctpDataChunk(
-                        false,
-                        isBegining,
-                        isEnd,
-                        TSN,
-                        streamID,
-                        seqnum,
-                        ppid,
-                        payload);
-
-                    _sendQueue.Enqueue(dataChunk);
-
-                    TSN = (TSN == UInt32.MaxValue) ? 0 : TSN + 1;
+                    _sendQueue.Enqueue(new SctpPendingFragment(message, payload, isBegining, isEnd));
                 }
 
                 _senderMre.Set();
@@ -390,15 +482,18 @@ namespace SIPSorcery.Net
         /// ACK'ed TSN. If this distance gets exceeded by a gap report then it's likely something has been
         /// miscalculated.</param>
         /// <param name="didSackIncrementTSN">If true, processing of the SACK incremented the <see cref="_cumulativeAckTSN"/></param>
-        private void ProcessGapReports(List<SctpTsnGapBlock> sackGapBlocks, uint maxTSNDistance, bool didSackIncrementTSN)
+        /// <returns>The number of user data bytes newly acknowledged by the gap reports.</returns>
+        private uint ProcessGapReports(List<SctpTsnGapBlock> sackGapBlocks, uint maxTSNDistance, bool didSackIncrementTSN)
         {
             uint lastAckTSN = _cumulativeAckTSN;
+            uint newlyAckedBytes = 0;
 
             // https://www.rfc-editor.org/rfc/rfc4960#section-7.2.4
             // For each incoming SACK, miss indications are incremented only for missing TSNs prior to the highest TSN newly acknowledged in the SACK.
             uint highestTsnNewlyAcknowledged = lastAckTSN;
 
-            unchecked {
+            unchecked
+            {
 
                 // Parse the gap report to identify missing chunks that have now been acknowledged in the gap report
                 foreach (var block in sackGapBlocks)
@@ -408,8 +503,9 @@ namespace SIPSorcery.Net
                         uint goodTSN = _cumulativeAckTSN + offset;
 
                         _missingChunks.TryRemove(goodTSN, out _);
-                        if (_unconfirmedChunks.TryRemove(goodTSN, out _))
+                        if (_unconfirmedChunks.TryRemove(goodTSN, out var ackedChunk))
                         {
+                            newlyAckedBytes += (uint)ackedChunk.UserData.Length;
                             logger.LogTrace("SCTP acknowledged data chunk receipt in gap report for TSN {goodTSN}", goodTSN);
                             highestTsnNewlyAcknowledged = goodTSN;
                         }
@@ -440,7 +536,11 @@ namespace SIPSorcery.Net
                         {
                             if (!_missingChunks.TryGetValue(missingTSN, out int missCount))
                             {
-                                if (!_unconfirmedChunks.ContainsKey(missingTSN))
+                                if (_abandonedChunks.ContainsKey(missingTSN))
+                                {
+                                    // Abandoned, the FORWARD TSN will tell the peer to stop reporting it.
+                                }
+                                else if (!_unconfirmedChunks.ContainsKey(missingTSN))
                                 {
                                     // What to do? Can't retransmit a chunk that's no longer available. 
                                     // Hope it's a transient error from a duplicate or out of order SACK.
@@ -489,6 +589,8 @@ namespace SIPSorcery.Net
                     lastAckTSN = _cumulativeAckTSN + gapBlock.End;
                 }
             }
+
+            return newlyAckedBytes;
         }
 
 
@@ -496,29 +598,35 @@ namespace SIPSorcery.Net
         /// Removes the chunks waiting for a SACK confirmation from the unconfirmed queue.
         /// </summary>
         /// <param name="sackTSN">The acknowledged TSN received from in a SACK from the remote peer.</param>
-        private void RemoveAckedUnconfirmedChunks(uint sackTSN)
+        /// <returns>The number of user data bytes newly acknowledged, excluding abandoned chunks.</returns>
+        private uint RemoveAckedUnconfirmedChunks(uint sackTSN)
         {
             logger.LogTrace("SCTP data sender removing unconfirmed chunks cumulative ACK TSN {CumulativeAckTSN}, SACK TSN {SackTSN}.", _cumulativeAckTSN, sackTSN);
 
-            if (_cumulativeAckTSN == sackTSN)
-            {
-                // This is normal for the first SACK received.
-                _unconfirmedChunks.TryRemove(_cumulativeAckTSN, out _);
-                _missingChunks.TryRemove(_cumulativeAckTSN, out _);
-            }
-            else
+            uint ackedBytes = 0;
+
+            lock (_partialReliabilityLock)
             {
                 unchecked
                 {
-                    for (uint offset = 0; offset <= SctpDataReceiver.GetDistance(_cumulativeAckTSN, sackTSN); offset++)
+                    uint distance = SctpDataReceiver.GetDistance(_cumulativeAckTSN, sackTSN);
+
+                    for (uint offset = 0; offset <= distance; offset++)
                     {
                         uint ackd = _cumulativeAckTSN + offset;
-                        _unconfirmedChunks.TryRemove(ackd, out _);
+                        if (_unconfirmedChunks.TryRemove(ackd, out var acked))
+                        {
+                            ackedBytes += (uint)acked.UserData.Length;
+                        }
                         _missingChunks.TryRemove(ackd, out _);
+                        _abandonedChunks.TryRemove(ackd, out _);
                     }
+
                     _cumulativeAckTSN = sackTSN;
                 }
             }
+
+            return ackedBytes;
         }
 
         /// <summary>
@@ -560,7 +668,14 @@ namespace SIPSorcery.Net
                     {
                         if (missing.Value >= 3)  // RFC4960 7.2.4 Fast retransmission
                         {
-                            if (_unconfirmedChunks.TryGetValue(missing.Key, out var missingChunk))
+                            if (_unconfirmedChunks.TryGetValue(missing.Key, out var missingChunk) &&
+                                MustAbandon(missingChunk, now))
+                            {
+                                // The congestion window was already reduced on the third miss indication,
+                                // as RFC3758 3.5 F5 and RFC7496 3.1 require for an abandoned chunk.
+                                AbandonMessage(missingChunk.OutboundMessage);
+                            }
+                            else if (missingChunk != null)
                             {
                                 missingChunk.LastSentAt = now;
                                 missingChunk.SendCount += 1;
@@ -582,10 +697,28 @@ namespace SIPSorcery.Net
                 // Check if there are any unconfirmed transactions that are due for a retransmit.
                 if (chunksSent < burstSize && _unconfirmedChunks.Count > 0)
                 {
+                    double rto = CurrentRetransmissionTimeout;
+
                     foreach (var chunk in _unconfirmedChunks.Values
-                        .Where(x => now.Subtract(x.LastSentAt).TotalMilliseconds > (_hasRoundTripTime ? _rto : _rtoInitialMilliseconds))
-                        .Take(burstSize - chunksSent))
+                        .Where(x => now.Subtract(x.LastSentAt).TotalMilliseconds > rto)
+                        .Take(burstSize - chunksSent)
+                        .ToList())
                     {
+                        if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
+                        {
+                            // Acknowledged or abandoned with an earlier fragment since the snapshot.
+                            continue;
+                        }
+
+                        // The timer reaction applies whether the chunk is retransmitted or abandoned (RFC7496 3.1).
+                        OnRetransmissionTimeout();
+
+                        if (MustAbandon(chunk, now))
+                        {
+                            AbandonMessage(chunk.OutboundMessage);
+                            continue;
+                        }
+
                         chunk.LastSentAt = DateTime.Now;
                         chunk.SendCount += 1;
 
@@ -593,24 +726,6 @@ namespace SIPSorcery.Net
 
                         _sendDataChunk(chunk);
                         chunksSent++;
-                        
-                        if (!_inRetransmitMode)
-                        {
-                            logger.LogTrace("SCTP sender entering retransmit mode.");
-                            _inRetransmitMode = true;
-
-                            // When the T3-rtx timer expires on an address, SCTP should perform slow start.
-                            // RFC4960 7.2.3
-                            _slowStartThreshold = (uint)Math.Max(_congestionWindow / 2, 4 * _defaultMTU);
-                            _congestionWindow = _defaultMTU;
-
-                            // For the destination address for which the timer expires, set RTO <- RTO * 2("back off the timer")
-                            // RFC4960 6.3.3 E2
-                            if (_hasRoundTripTime)
-                            {
-                                _rto = Math.Min(_rtoMaximumMilliseconds, _rto * 2);
-                            }
-                        }
                     }
                 }
                 // rfc4960 6.1: At any given time, the sender MUST NOT transmit new data to a given transport address
@@ -619,17 +734,38 @@ namespace SIPSorcery.Net
                 // Send any new data chunks that have not yet been sent.
                 if (chunksSent < burstSize && _sendQueue.Count > 0 && _congestionWindow > outstandingBytes)
                 {
-                    while (chunksSent < burstSize && _sendQueue.TryDequeue(out var dataChunk))
+                    while (chunksSent < burstSize && _sendQueue.TryDequeue(out var fragment))
                     {
+                        if (!TryAssignTsn(fragment, now, out var dataChunk))
+                        {
+                            continue;
+                        }
+
                         dataChunk.LastSentAt = DateTime.Now;
                         dataChunk.SendCount = 1;
 
-                        logger.LogTrace("SCTP resending missing data chunk for TSN {TSN}, data length {UserDataLength}, flags {ChunkFlags:X2}, send count {SendCount}.", dataChunk.TSN, dataChunk.UserData.Length, dataChunk.ChunkFlags, dataChunk.SendCount);
+                        logger.LogTrace("SCTP sending data chunk for TSN {TSN}, data length {UserDataLength}, flags {ChunkFlags:X2}, send count {SendCount}.", dataChunk.TSN, dataChunk.UserData.Length, dataChunk.ChunkFlags, dataChunk.SendCount);
 
                         _unconfirmedChunks.TryAdd(dataChunk.TSN, dataChunk);
                         _sendDataChunk(dataChunk);
                         chunksSent++;
                     }
+                }
+
+                if (_peerSupportsForwardTsn)
+                {
+                    if (IsForwardTsnTimerExpired(now))
+                    {
+                        // RFC3758 3.5 C5: the FORWARD TSN is covered by the retransmission timer.
+                        OnRetransmissionTimeout();
+                        SendForwardTsnIfRequired(ForwardTsnTrigger.RetransmissionTimeout, now);
+                    }
+                    else if (_abandonedSinceForwardTsnCheck)
+                    {
+                        SendForwardTsnIfRequired(ForwardTsnTrigger.Abandonment, now);
+                    }
+
+                    _abandonedSinceForwardTsnCheck = false;
                 }
 
                 int wait = GetSendWaitMilliseconds();
@@ -648,27 +784,307 @@ namespace SIPSorcery.Net
         /// </summary>
         private int GetSendWaitMilliseconds()
         {
+            int wait;
+
             if (_sendQueue.Count > 0 || _missingChunks.Count > 0)
             {
                 if (_receiverWindow > 0 && _congestionWindow > _outstandingBytes)
                 {
-                    return _burstPeriodMilliseconds;
+                    wait = _burstPeriodMilliseconds;
                 }
                 else
                 {
-                    return _rtoMinimumMilliseconds;
+                    wait = _rtoMinimumMilliseconds;
                 }
             }
             else if (_unconfirmedChunks.Count > 0)
             {
-                return (int)(_hasRoundTripTime ? _rto : _rtoInitialMilliseconds);
+                wait = (int)CurrentRetransmissionTimeout;
             }
             else
             {
-                return _rtoInitialMilliseconds;
+                wait = _rtoInitialMilliseconds;
+            }
+
+            if (_peerSupportsForwardTsn && IsForwardTsnOutstanding())
+            {
+                // Abandoned chunks are no longer outstanding so wake for the FORWARD TSN timer instead.
+                wait = Math.Min(wait, (int)CurrentRetransmissionTimeout);
+            }
+
+            return wait;
+        }
+
+        private double CurrentRetransmissionTimeout => _hasRoundTripTime ? _rto : _rtoInitialMilliseconds;
+
+        /// <summary>
+        /// The cumulative TSN ACK point, or the TSN before the initial TSN if no SACK has arrived.
+        /// </summary>
+        private uint EffectiveCumulativeAckTSN => _gotFirstSACK ? _cumulativeAckTSN : unchecked(_initialTSN - 1);
+
+        /// <summary>
+        /// Applies the retransmission timer expiry rules, once per run of expiries.
+        /// </summary>
+        private void OnRetransmissionTimeout()
+        {
+            if (_inRetransmitMode == false)
+            {
+                logger.LogTrace("SCTP sender entering retransmit mode.");
+                _inRetransmitMode = true;
+
+                // When the T3-rtx timer expires on an address, SCTP should perform slow start.
+                // RFC4960 7.2.3
+                _slowStartThreshold = (uint)Math.Max(_congestionWindow / 2, 4 * _defaultMTU);
+                _congestionWindow = _defaultMTU;
+
+                // For the destination address for which the timer expires, set RTO <- RTO * 2("back off the timer")
+                // RFC4960 6.3.3 E2
+                if (_hasRoundTripTime)
+                {
+                    _rto = Math.Min(_rtoMaximumMilliseconds, _rto * 2);
+                }
             }
         }
 
+        /// <summary>
+        /// Takes the next queued fragment and turns it into a DATA chunk with a TSN, or drops it if
+        /// its message has expired or been abandoned. Send thread only.
+        /// </summary>
+        /// <returns>True if the fragment should be transmitted, false if it was dropped.</returns>
+        private bool TryAssignTsn(SctpPendingFragment fragment, DateTime now, out SctpDataChunk dataChunk)
+        {
+            var message = fragment.Message;
+            _messageInProgressFullyDequeued = fragment.Ending;
+
+            if (fragment.Begining)
+            {
+                _messageInProgress = message;
+
+                // RFC3758 4.1 TR3: an expired message is not assigned a TSN. Allowed without
+                // FORWARD TSN support as nothing about the message has reached the peer.
+                _discardMessageInProgress = SctpPartialReliabilityRules.IsLifetimeExpired(message, now);
+
+                if (_discardMessageInProgress)
+                {
+                    logger.LogDebug("SCTP sender dropped expired message on stream {StreamID} before it was sent.", message.StreamID);
+                }
+                else
+                {
+                    // Unordered messages do not consume a stream sequence number.
+                    _messageInProgressSeqNum = message.Unordered ? (ushort)0 : GetNextStreamSeqNum(message.StreamID);
+                }
+            }
+            else if (_discardMessageInProgress == false &&
+                _peerSupportsForwardTsn &&
+                SctpPartialReliabilityRules.IsLifetimeExpired(message, now))
+            {
+                // RFC3758 4.1 TR4: earlier fragments already have TSNs so the whole message is abandoned.
+                AbandonMessage(message);
+                _discardMessageInProgress = true;
+            }
+
+            if (_discardMessageInProgress)
+            {
+                dataChunk = null;
+                return false;
+            }
+
+            dataChunk =
+                new SctpDataChunk(
+                    message.Unordered,
+                    fragment.Begining,
+                    fragment.Ending,
+                    TSN,
+                    message.StreamID,
+                    _messageInProgressSeqNum,
+                    message.PPID,
+                    fragment.Payload)
+                {
+                    OutboundMessage = message
+                };
+
+            TSN = (TSN == UInt32.MaxValue) ? 0 : TSN + 1;
+
+            return true;
+        }
+
+        private ushort GetNextStreamSeqNum(ushort streamID)
+        {
+            unchecked
+            {
+                ushort seqnum = _streamSeqnums.TryGetValue(streamID, out var last) ? (ushort)(last + 1) : (ushort)0;
+                _streamSeqnums[streamID] = seqnum;
+                return seqnum;
+            }
+        }
+
+        /// <summary>
+        /// Whether a chunk due for retransmission must be abandoned instead. Partially reliable
+        /// messages are only abandoned when the peer can be told with a FORWARD TSN.
+        /// </summary>
+        private bool MustAbandon(SctpDataChunk chunk, DateTime now) =>
+            _peerSupportsForwardTsn &&
+            chunk.OutboundMessage != null &&
+            SctpPartialReliabilityRules.MustAbandonInsteadOfRetransmit(chunk.OutboundMessage, chunk.SendCount, now);
+
+        /// <summary>
+        /// Abandons every outstanding chunk of a message (RFC3758 3.5 A2, A3) and, if the message
+        /// is still being fragmented, drops its remaining fragments. Send thread only.
+        /// </summary>
+        private void AbandonMessage(SctpOutboundMessage message)
+        {
+            int count = 0;
+
+            lock (_partialReliabilityLock)
+            {
+                foreach (var chunk in _unconfirmedChunks.Values)
+                {
+                    if (chunk.OutboundMessage == message && _unconfirmedChunks.TryRemove(chunk.TSN, out var abandoned))
+                    {
+                        _abandonedChunks.TryAdd(abandoned.TSN, abandoned);
+                        _missingChunks.TryRemove(abandoned.TSN, out _);
+                        count++;
+                    }
+                }
+            }
+
+            if (message == _messageInProgress && !_messageInProgressFullyDequeued)
+            {
+                _discardMessageInProgress = true;
+            }
+
+            _abandonedSinceForwardTsnCheck = true;
+
+            logger.LogDebug("SCTP sender abandoned {Count} chunk(s) of a message on stream {StreamID}.", count, message.StreamID);
+        }
+
+        private bool IsForwardTsnOutstanding()
+        {
+            lock (_partialReliabilityLock)
+            {
+                return _hasSentForwardTsn && SctpDataReceiver.IsNewer(EffectiveCumulativeAckTSN, _lastForwardTsnCumulativeTSN);
+            }
+        }
+
+        private bool IsForwardTsnTimerExpired(DateTime now)
+        {
+            lock (_partialReliabilityLock)
+            {
+                return _hasSentForwardTsn &&
+                    SctpDataReceiver.IsNewer(EffectiveCumulativeAckTSN, _lastForwardTsnCumulativeTSN) &&
+                    (now - _lastForwardTsnSentAt).TotalMilliseconds > CurrentRetransmissionTimeout;
+            }
+        }
+
+        /// <summary>
+        /// Advances the Advanced.Peer.Ack.Point and sends a FORWARD TSN if it is ahead of the
+        /// cumulative TSN ACK (RFC3758 3.5 C1-C5).
+        /// </summary>
+        private void SendForwardTsnIfRequired(ForwardTsnTrigger trigger, DateTime now)
+        {
+            SctpForwardCumulativeTSNChunk forwardTsn;
+
+            lock (_partialReliabilityLock)
+            {
+                forwardTsn = GetForwardTsnIfRequired(trigger, now);
+            }
+
+            if (forwardTsn != null)
+            {
+                logger.LogTrace("SCTP sending FORWARD TSN {NewCumulativeTSN} with {StreamCount} stream(s), trigger {Trigger}.", forwardTsn.NewCumulativeTSN, forwardTsn.StreamSequences.Count, trigger);
+                _sendForwardTsnChunk?.Invoke(forwardTsn);
+            }
+        }
+
+        /// <summary>
+        /// Must be called holding the partial reliability lock.
+        /// </summary>
+        private SctpForwardCumulativeTSNChunk GetForwardTsnIfRequired(ForwardTsnTrigger trigger, DateTime now)
+        {
+            unchecked
+            {
+                uint cumAckTSN = EffectiveCumulativeAckTSN;
+
+                // C1
+                if (SctpDataReceiver.IsNewer(_advancedPeerAckPoint, cumAckTSN))
+                {
+                    _advancedPeerAckPoint = cumAckTSN;
+                }
+
+                // C2
+                while (_abandonedChunks.ContainsKey(_advancedPeerAckPoint + 1))
+                {
+                    _advancedPeerAckPoint++;
+                }
+
+                // C3
+                if (!SctpDataReceiver.IsNewer(cumAckTSN, _advancedPeerAckPoint))
+                {
+                    return null;
+                }
+
+                // C4: one entry per ordered stream with the highest skipped sequence number, and the
+                // ack point is lowered if the entries would not fit in a single packet.
+                // At least one entry so a stream is always reported, even with an unrealistically small MTU.
+                int maxStreamEntries = Math.Max(1, (_defaultMTU - SctpHeader.SCTP_HEADER_LENGTH - SctpForwardCumulativeTSNChunk.GetChunkLength(0))
+                    / SctpForwardCumulativeTSNChunk.STREAM_SEQUENCE_LENGTH);
+                var streamOrder = new List<ushort>();
+                var streamSeqNums = new Dictionary<ushort, ushort>();
+                uint newCumulativeTSN = cumAckTSN;
+
+                for (uint tsn = cumAckTSN + 1; ; tsn++)
+                {
+                    if (!_abandonedChunks.TryGetValue(tsn, out var abandoned))
+                    {
+                        break;
+                    }
+
+                    if (!abandoned.Unordered)
+                    {
+                        if (!streamSeqNums.ContainsKey(abandoned.StreamID))
+                        {
+                            if (streamOrder.Count == maxStreamEntries)
+                            {
+                                break;
+                            }
+
+                            streamOrder.Add(abandoned.StreamID);
+                        }
+
+                        // Ordered sequence numbers rise with TSN on a stream so the last one is the highest.
+                        streamSeqNums[abandoned.StreamID] = abandoned.StreamSeqNum;
+                    }
+
+                    newCumulativeTSN = tsn;
+
+                    if (tsn == _advancedPeerAckPoint)
+                    {
+                        break;
+                    }
+                }
+
+                _advancedPeerAckPoint = newCumulativeTSN;
+
+                // F2 implementation note: a duplicate is only resent after a round trip unless the
+                // retransmission timer has expired.
+                double roundTripMilliseconds = _hasRoundTripTime ? _smoothedRoundTripTime : _rtoInitialMilliseconds;
+                if (trigger != ForwardTsnTrigger.RetransmissionTimeout &&
+                    _hasSentForwardTsn &&
+                    _lastForwardTsnCumulativeTSN == newCumulativeTSN &&
+                    (now - _lastForwardTsnSentAt).TotalMilliseconds < roundTripMilliseconds)
+                {
+                    return null;
+                }
+
+                _hasSentForwardTsn = true;
+                _lastForwardTsnCumulativeTSN = newCumulativeTSN;
+                _lastForwardTsnSentAt = now;
+
+                return new SctpForwardCumulativeTSNChunk(
+                    newCumulativeTSN,
+                    streamOrder.Select(id => new SctpForwardTsnStreamSequence(id, streamSeqNums[id])).ToList());
+            }
+        }
 
         /// <summary>
         /// Updates the round trip time. 

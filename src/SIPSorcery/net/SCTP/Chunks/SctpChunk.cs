@@ -9,9 +9,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 18 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  Parse FORWARD TSN chunks.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -58,11 +62,15 @@ namespace SIPSorcery.Net
         CWR = 13,           // Not used (specified in the RFC for future use).
         SHUTDOWN_COMPLETE = 14,
 
+        /// <summary>
+        /// Forward Cumulative TSN, the partial reliability extension (RFC3758 3.2).
+        /// </summary>
+        FORWARDTSN = 192,
+
         // Not defined in RFC4960.
         //AUTH = 15,
         //PKTDROP = 129,
         //RE_CONFIG = 130,
-        //FORWARDTSN = 192,
         //ASCONF = 193,
         //ASCONF_ACK = 128,
     }
@@ -351,6 +359,8 @@ namespace SIPSorcery.Net
                         return SctpInitChunk.ParseChunk(buffer, posn);
                     case SctpChunkType.SHUTDOWN:
                         return SctpShutdownChunk.ParseChunk(buffer, posn);
+                    case SctpChunkType.FORWARDTSN:
+                        return SctpForwardCumulativeTSNChunk.ParseChunk(buffer, posn);
                     default:
                         logger.LogDebug("TODO: Implement parsing logic for well known chunk type {ChunkType}.", (SctpChunkType)chunkType);
                         return ParseBaseChunk(buffer, posn);

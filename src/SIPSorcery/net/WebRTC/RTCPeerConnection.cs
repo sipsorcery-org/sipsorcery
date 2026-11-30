@@ -20,6 +20,8 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 //
 // History:
 // 04 Mar 2016	Aaron Clauson	Created.
@@ -29,6 +31,8 @@
 // 13 Jul 2020  Aaron Clauson   Added data channel support.
 // 22 Mar 2021  Aaron Clauson   Refactored data channels logic for new SCTP
 //                              implementation.
+// 29 Mar 2022  Cam Newnham     Implemented RTCDataChannelInit
+// 30 Nov 2026  George Hazboun  Applied DCEP OPEN reliability to peer opened channels.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -2074,10 +2078,9 @@ namespace SIPSorcery.Net
             logger.LogInformation("WebRTC new data channel opened by remote peer for stream ID {StreamID}, type {Type}, priority {Priority}, reliability {Reliability}, label {Label}, protocol {Protocol}.",
                 streamID, type, priority, reliability, label, protocol);
 
-            // TODO: Set reliability, priority etc. properties on the data channel.
-            var dc = new RTCDataChannel(sctp)
+            // TODO: Set priority on the data channel.
+            var dc = new RTCDataChannel(sctp, RTCDataChannel.GetInitFromDcepOpen(streamID, type, reliability))
             {
-                id = streamID,
                 label = label,
                 IsOpened = true,
                 readyState = RTCDataChannelState.open,
@@ -2086,6 +2089,7 @@ namespace SIPSorcery.Net
 
             if (_dataChannels.AddActiveChannel(dc))
             {
+                dc.GotDcepOpen();
                 dc.SendDcepAck();
                 ondatachannel?.Invoke(dc);
             }
@@ -2188,6 +2192,12 @@ namespace SIPSorcery.Net
         public async Task<RTCDataChannel> createDataChannel(string label, RTCDataChannelInit init = null)
         {
             logger.LogDebug("Data channel create request for label {Label}.", label);
+
+            if (init?.maxRetransmits != null && init?.maxPacketLifeTime != null)
+            {
+                // W3C createDataChannel: the two reliability limits are mutually exclusive.
+                throw new ArgumentException("A data channel cannot set both maxRetransmits and maxPacketLifeTime.", nameof(init));
+            }
 
             RTCDataChannel channel = new RTCDataChannel(sctp, init)
             {

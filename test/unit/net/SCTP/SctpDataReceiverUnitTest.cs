@@ -275,6 +275,18 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// TSNs either side of 2^31 are compared with serial number arithmetic (RFC1982).
+        /// </summary>
+        [Fact]
+        public void CheckIsNewerAcrossTheMidpoint()
+        {
+            Assert.True(SctpDataReceiver.IsNewer(0x7FFFFFFEU, 0x80000000U));
+            Assert.True(SctpDataReceiver.IsNewer(0x7FFFFFF0U, 0x80000010U));
+            Assert.False(SctpDataReceiver.IsNewer(0x80000000U, 0x7FFFFFFEU));
+            Assert.False(SctpDataReceiver.IsNewer(0x80000010U, 0x7FFFFFF0U));
+        }
+
+        /// <summary>
         /// Checks that the expiry mechanism, removing old chunks, works correctly
         /// when single packet unordered chunks are being received in the correct order.
         /// </summary>

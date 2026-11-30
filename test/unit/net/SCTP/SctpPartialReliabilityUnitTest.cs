@@ -1,0 +1,369 @@
+﻿//-----------------------------------------------------------------------------
+// Filename: SctpPartialReliabilityUnitTest.cs
+//
+// Description: Unit tests for the SCTP partial reliability extension (PR-SCTP),
+// RFC3758 and RFC7496.
+//
+// Author(s):
+// George Hazboun (georgehazboun925@gmail.com)
+//
+// History:
+// 30 Nov 2026  George Hazboun  Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace SIPSorcery.Net.UnitTests
+{
+    public class SctpPartialReliabilityUnitTest
+    {
+        private const ushort MTU = 1400;
+        private const uint PPID = (uint)DataChannelPayloadProtocols.WebRTC_Binary;
+        private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
+
+        private readonly ILogger logger;
+
+        public SctpPartialReliabilityUnitTest(Xunit.Abstractions.ITestOutputHelper output)
+        {
+            logger = SIPSorcery.UnitTests.TestLogHelper.InitTestLogger(output);
+        }
+
+        [Fact]
+        public void NegotiatedWhenBothPeersAdvertise()
+        {
+            var (a, b, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+
+            Assert.True(a.SupportsPartialReliability);
+            Assert.True(b.SupportsPartialReliability);
+        }
+
+        [Fact]
+        public void OnlyUsableTowardsAPeerThatAdvertises()
+        {
+            var (a, b, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU, bAdvertisesForwardTsn: false);
+
+            Assert.False(a.SupportsPartialReliability);
+            Assert.True(b.SupportsPartialReliability);
+        }
+
+        /// <summary>
+        /// The packet loss measurement case: unordered, never retransmitted (RFC8831 6.1).
+        /// </summary>
+        [Fact]
+        public async Task LostUnorderedMessageWithZeroRetransmitsIsSentOnceAndSkipped()
+        {
+            var (a, b, aTransport, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            const byte lostID = 3;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID);
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= 10; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, true, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => received.Count == 9);
+            uint lostTSN = SentDataChunks(aTransport).Single(c => c.UserData[0] == lostID).TSN;
+            await WaitUntilAsync(() => PeerHasAcknowledged(bTransport, lostTSN));
+
+            Assert.DoesNotContain(lostID, received);
+            Assert.Single(SentDataChunks(aTransport), c => c.UserData[0] == lostID);
+            var forwardTsn = SentForwardTsns(aTransport).First(f => SctpDataReceiver.IsNewerOrEqual(lostTSN, f.NewCumulativeTSN));
+            Assert.Empty(forwardTsn.StreamSequences);
+        }
+
+        [Fact]
+        public async Task OrderedMessagesHeldBehindALostMessageAreReleasedInOrder()
+        {
+            var (a, b, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            const byte lostID = 3;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID);
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= 6; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, false, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => received.Count == 5);
+
+            Assert.Equal(new byte[] { 1, 2, 4, 5, 6 }, received.ToArray());
+            var lost = SentDataChunks(aTransport).Single(c => c.UserData[0] == lostID);
+            Assert.Contains(SentForwardTsns(aTransport),
+                f => f.StreamSequences.Any(s => s.StreamID == 0 && s.StreamSeqNum == lost.StreamSeqNum));
+        }
+
+        /// <summary>
+        /// With nothing sent after it there are no gap reports, so the retransmission timer
+        /// has to abandon the message and send the FORWARD TSN (RFC3758 3.5 A5).
+        /// </summary>
+        [Fact]
+        public async Task LastMessageLostIsAbandonedOnRetransmissionTimeout()
+        {
+            var (a, b, aTransport, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            const byte lostID = 3;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID);
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= lostID; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, true, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => SentDataChunks(aTransport).Any(c => c.UserData[0] == lostID));
+            uint lostTSN = SentDataChunks(aTransport).Single(c => c.UserData[0] == lostID).TSN;
+            await WaitUntilAsync(() => PeerHasAcknowledged(bTransport, lostTSN));
+
+            Assert.Equal(new byte[] { 1, 2 }, received.ToArray());
+            Assert.Single(SentDataChunks(aTransport), c => c.UserData[0] == lostID);
+        }
+
+        [Fact]
+        public async Task TimedMessageIsRetransmittedUntilItsLifetimeExpires()
+        {
+            var (a, b, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            const byte lostID = 2;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID);
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= 5; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, false, new SctpPartialReliability.Timed(300));
+            }
+
+            await WaitUntilAsync(() => received.Count == 4);
+
+            Assert.Equal(new byte[] { 1, 3, 4, 5 }, received.ToArray());
+            // Fast retransmit fires well inside the lifetime, so the message was retried before being abandoned.
+            Assert.True(SentDataChunks(aTransport).Count(c => c.UserData[0] == lostID) > 1);
+            Assert.NotEmpty(SentForwardTsns(aTransport));
+        }
+
+        /// <summary>
+        /// Abandoning one fragment abandons the whole message (RFC3758 3.5 A3) and the receiver
+        /// discards the partly reassembled message rather than delivering it.
+        /// </summary>
+        [Fact]
+        public async Task LostFragmentAbandonsTheWholeMessage()
+        {
+            // A 4 byte MTU fragments each 12 byte message into a beginning, middle and end chunk.
+            var (a, b, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 4);
+            const byte lostID = 2;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID && !c.Begining && !c.Ending);
+            var received = new ConcurrentQueue<byte[]>();
+            b.OnData += frame => received.Enqueue(frame.UserData);
+
+            for (byte id = 1; id <= 4; id++)
+            {
+                a.SendData(0, PPID, Enumerable.Repeat(id, 12).ToArray(), 0, 12, false, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => received.Count == 3);
+
+            Assert.Equal(new byte[] { 1, 3, 4 }, received.Select(x => x[0]).ToArray());
+            Assert.All(received, frame => Assert.Equal(12, frame.Length));
+        }
+
+        /// <summary>
+        /// Without FORWARD TSN support a TSN can't be skipped, so delivery stays reliable (RFC3758 3.3).
+        /// </summary>
+        [Fact]
+        public async Task MessagesStayReliableWhenThePeerDoesNotSupportForwardTsn()
+        {
+            var (a, b, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU, bAdvertisesForwardTsn: false);
+            const byte lostID = 2;
+            int drops = 0;
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] == lostID) && drops++ == 0;
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= 5; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, true, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => received.Count == 5);
+
+            Assert.Contains(lostID, received);
+            Assert.Empty(SentForwardTsns(aTransport));
+        }
+
+        [Fact]
+        public void ForwardTsnMovesCumulativeTsnPastTheSkippedAndAlreadyReceivedTSNs()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 10);
+            receiver.OnDataChunk(Unordered(10));
+            receiver.OnDataChunk(Unordered(12));
+            receiver.OnDataChunk(Unordered(13));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(11));
+
+            Assert.Equal(13U, receiver.CumulativeAckTSN);
+            Assert.Empty(receiver.GetSackChunk().GapAckBlocks);
+        }
+
+        [Fact]
+        public void OutOfDateForwardTsnIsIgnored()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 10);
+            receiver.OnDataChunk(Unordered(10));
+            receiver.OnDataChunk(Unordered(11));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(10));
+
+            Assert.Equal(11U, receiver.CumulativeAckTSN);
+        }
+
+        [Fact]
+        public void ForwardTsnCanSkipTheInitialTSN()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 100);
+
+            receiver.OnForwardTsnChunk(ForwardTsn(100));
+            Assert.Equal(100U, receiver.CumulativeAckTSN);
+
+            receiver.OnDataChunk(Unordered(101));
+            Assert.Equal(101U, receiver.CumulativeAckTSN);
+        }
+
+        [Fact]
+        public void ForwardTsnCanSkipAcrossTheTsnMidpoint()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0x7FFFFFFEU);
+            receiver.OnDataChunk(Unordered(0x7FFFFFFEU));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(0x80000000U));
+
+            Assert.Equal(0x80000000U, receiver.CumulativeAckTSN);
+        }
+
+        [Fact]
+        public void ForwardTsnReleasesOrderedFramesHeldBehindTheSkippedSequenceNumber()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0);
+            Assert.Single(receiver.OnDataChunk(Ordered(0, 0)));
+            Assert.Empty(receiver.OnDataChunk(Ordered(2, 2)));
+            Assert.Empty(receiver.OnDataChunk(Ordered(3, 3)));
+
+            var released = receiver.OnForwardTsnChunk(ForwardTsn(1, new SctpForwardTsnStreamSequence(0, 1)));
+
+            Assert.Equal(new ushort[] { 2, 3 }, released.Select(x => x.StreamSeqNum).ToArray());
+            Assert.Single(receiver.OnDataChunk(Ordered(4, 4)));
+        }
+
+        [Fact]
+        public void ForwardTsnChunkRoundTrips()
+        {
+            var packet = new SctpPacket(5000, 5000, 1);
+            packet.AddChunk(ForwardTsn(7213,
+                new SctpForwardTsnStreamSequence(123, 456),
+                new SctpForwardTsnStreamSequence(543, 729)));
+            var buffer = packet.GetBytes();
+
+            var parsed = SctpPacket.Parse(buffer, 0, buffer.Length).Chunks.Single() as SctpForwardCumulativeTSNChunk;
+
+            Assert.NotNull(parsed);
+            Assert.Equal(7213U, parsed.NewCumulativeTSN);
+            Assert.Equal(new[] { (123, 456), (543, 729) },
+                parsed.StreamSequences.Select(x => ((int)x.StreamID, (int)x.StreamSeqNum)).ToArray());
+        }
+
+        [Fact]
+        public void ForwardTsnChunkWithAPartialStreamEntryIsRejected()
+        {
+            byte[] buffer = { 192, 0, 0, 10, 0, 0, 0, 1, 0, 5, 0, 0 };
+
+            Assert.Throws<ApplicationException>(() => SctpForwardCumulativeTSNChunk.ParseChunk(buffer, 0));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ForwardTsnSupportedParameterRoundTrips(bool supported)
+        {
+            var init = new SctpInitChunk(SctpChunkType.INIT, 1, 2, 3, 4, 5) { ForwardTSNSupported = supported };
+            var buffer = new byte[init.GetChunkLength(true)];
+            init.WriteTo(buffer, 0);
+
+            var parsed = SctpInitChunk.ParseChunk(buffer, 0);
+
+            Assert.Equal(supported, parsed.ForwardTSNSupported);
+            Assert.Empty(parsed.UnrecognizedPeerParameters);
+        }
+
+        [Fact]
+        public void ForwardTsnListedInSupportedExtensionsCountsAsSupported()
+        {
+            // INIT with no parameters other than Supported Extensions (0x8008) listing FORWARD TSN (192).
+            byte[] buffer =
+            {
+                0x01, 0x00, 0x00, 0x19,
+                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00, 0x02,
+                0x80, 0x08, 0x00, 0x05, 0xC0, 0x00, 0x00, 0x00
+            };
+
+            Assert.True(SctpInitChunk.ParseChunk(buffer, 0).ForwardTSNSupported);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void CookieCarriesThePeersForwardTsnSupport(bool supported)
+        {
+            var cookie = new SctpTransportCookie { CreatedAt = DateTime.UtcNow, PeerSupportsForwardTsn = supported };
+
+            Assert.True(SctpTransportCookie.TryParse(cookie.GetBytes(), out var parsed));
+            Assert.Equal(supported, parsed.PeerSupportsForwardTsn);
+        }
+
+        private static SctpDataChunk Unordered(uint tsn) =>
+            new SctpDataChunk(true, true, true, tsn, 0, 0, PPID, new byte[] { 0x00 });
+
+        private static SctpDataChunk Ordered(uint tsn, ushort seqNum) =>
+            new SctpDataChunk(false, true, true, tsn, 0, seqNum, PPID, new byte[] { (byte)seqNum });
+
+        private static SctpForwardCumulativeTSNChunk ForwardTsn(uint newCumulativeTSN, params SctpForwardTsnStreamSequence[] streams) =>
+            new SctpForwardCumulativeTSNChunk(newCumulativeTSN, streams);
+
+        private static IEnumerable<SctpDataChunk> DataChunks(SctpPacket pkt) => pkt.Chunks.OfType<SctpDataChunk>();
+
+        private static List<SctpDataChunk> SentDataChunks(MockB2BSctpTransport transport) =>
+            transport.SentPackets.SelectMany(DataChunks).ToList();
+
+        private static List<SctpForwardCumulativeTSNChunk> SentForwardTsns(MockB2BSctpTransport transport) =>
+            transport.SentPackets.SelectMany(p => p.Chunks.OfType<SctpForwardCumulativeTSNChunk>()).ToList();
+
+        private static bool PeerHasAcknowledged(MockB2BSctpTransport peerTransport, uint tsn) =>
+            peerTransport.SentPackets
+                .SelectMany(p => p.Chunks.OfType<SctpSackChunk>())
+                .Any(s => SctpDataReceiver.IsNewerOrEqual(tsn, s.CumulativeTsnAck));
+
+        private static async Task WaitUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow + WaitTimeout;
+
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    Assert.Fail($"Condition not met within {WaitTimeout.TotalSeconds} seconds.");
+                }
+
+                await Task.Delay(10);
+            }
+        }
+    }
+}

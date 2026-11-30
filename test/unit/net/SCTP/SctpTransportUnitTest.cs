@@ -102,8 +102,8 @@ namespace SIPSorcery.Net.UnitTests
 
             var buffer = cookie.GetBytes();
 
-            // 42 bytes of fixed fields, then the UTF-8 end point, then the HMAC.
-            Assert.Equal(42 + Encoding.UTF8.GetByteCount(cookie.RemoteEndPoint) + 32, buffer.Length);
+            // 43 bytes of fixed fields, then the UTF-8 end point, then the HMAC.
+            Assert.Equal(43 + Encoding.UTF8.GetByteCount(cookie.RemoteEndPoint) + 32, buffer.Length);
 
             Assert.True(SctpTransportCookie.TryParse(buffer, out var parsed));
 
@@ -144,7 +144,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var buffer = cookie.GetBytes();
 
-            Assert.Equal(42 + 32, buffer.Length);
+            Assert.Equal(43 + 32, buffer.Length);
             Assert.True(SctpTransportCookie.TryParse(buffer, out var parsed));
             Assert.Equal(string.Empty, parsed.RemoteEndPoint);
             Assert.Equal(cookie.CreatedAt, parsed.CreatedAt);
