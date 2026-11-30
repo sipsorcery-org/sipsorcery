@@ -211,7 +211,7 @@ audio and paces itself overrides `PacesAudioInternally` and `AbortSpeech`.
 | `SIPSorcery.RealtimeAgents.ElevenLabs` | ElevenLabs speech in and out: HTTP per sentence or utterance, or streamed over WebSockets. No dependencies. |
 | Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
 | `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar) and a voice meter. |
-| Cartoon, Wav2Lip | Kept as examples, in the MaxHeadroomAvatars library beside WebRTCMaxHeadroom, not packed. They bring native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
+| Cartoon, Wav2Lip | Kept as examples, in the MaxHeadroomAvatars library (`examples/RealtimeAgents`), not packed. They bring native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
 | Unity, Godot | Implement `IAvatarMouth` in their own projects. WebRTCGodotAvatar's `SpeechMouth` is one. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have

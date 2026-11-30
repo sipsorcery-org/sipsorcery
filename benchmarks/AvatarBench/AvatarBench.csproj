@@ -21,7 +21,7 @@
     <!-- The cartoon and the Wav2Lip head, as WebRTCMaxHeadroom uses them. They bring SkiaSharp
          and onnxruntime, and the DirectML onnxruntime_directml.dll that keeps out of sherpa's
          way (see MaxHeadroomAvatars.csproj). -->
-    <ProjectReference Include="..\..\examples\WebRTCExamples\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
+    <ProjectReference Include="..\..\examples\RealtimeAgents\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
     <!-- Speaks the canned lines (and typed ones) with a local voice. -->
     <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <!-- vp9.net and ffmpeg. -->

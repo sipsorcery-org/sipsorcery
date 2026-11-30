@@ -61,7 +61,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCAudioScope", "WebRTCA
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCMaxHeadroom", "WebRTCMaxHeadroom\WebRTCMaxHeadroom.csproj", "{CBA037B7-42DA-4280-9B8E-6C7AB6A5D4FE}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MaxHeadroomAvatars", "MaxHeadroomAvatars\MaxHeadroomAvatars.csproj", "{21A68A9E-6147-48D0-9BE1-B7BA94C83ABF}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MaxHeadroomAvatars", "..\RealtimeAgents\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj", "{21A68A9E-6147-48D0-9BE1-B7BA94C83ABF}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCGetStartedCodecs", "WebRTCGetStartedCodecs\WebRTCGetStartedCodecs.csproj", "{26FB34D8-2738-4234-B04E-13B9F84AF3A3}"
 EndProject

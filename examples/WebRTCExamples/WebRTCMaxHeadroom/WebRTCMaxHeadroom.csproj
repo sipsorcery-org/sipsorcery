@@ -21,7 +21,7 @@
     <!-- The avatars, a Wav2Lip head and a cartoon, with the RealtimeAgents library under them.
          They bring SkiaSharp and onnxruntime, and the DirectML onnxruntime_directml.dll that
          keeps out of sherpa's way (see MaxHeadroomAvatars.csproj). -->
-    <ProjectReference Include="..\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
+    <ProjectReference Include="..\..\RealtimeAgents\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
     <!-- The engines: sherpa-onnx for the voice and speech recognition, LLamaSharp for the
          replies, both in process; ElevenLabs for both speech engines in the cloud. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
