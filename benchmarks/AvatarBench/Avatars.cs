@@ -2,9 +2,9 @@
 // Filename: Avatars.cs
 //
 // Description: What the bench can put on a call: the avatars (WebRTCMaxHeadroom's
-// cartoon and Wav2Lip head and the voice meter baseline, brought onto the
-// RealtimeAgents seam by BenchAvatar, and the GlbAvatar package's VRM) and the video
-// encoders, each measured as it runs.
+// cartoon and Wav2Lip head, brought onto the RealtimeAgents seam by BenchAvatar, and
+// the Avatars package's VRM and voice meter baseline) and the video encoders, each
+// measured as it runs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -26,7 +26,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.RealtimeAgents;
-using SIPSorcery.RealtimeAgents.GlbAvatar;
+using SIPSorcery.RealtimeAgents.Avatars;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
 
@@ -65,13 +65,13 @@ public static class Catalog
             Unavailable = demo.Wav2LipAvatarRenderer.FilesPresent() ? null
                 : "Its model or persona isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see WebRTCMaxHeadroom's README).",
         },
-        new("vrm", "VRM · CPU", "A VRM avatar drawn in process by the GlbAvatar package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
-            encoder => new BenchAvatar(new GlbAvatarRenderer(vrm!.Value, encoder, new GlbAvatarRendererOptions { LoggerFactory = loggerFactory })))
+        new("vrm", "VRM · CPU", "A VRM avatar drawn in process by the Avatars package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
+            encoder => new BenchAvatar(new GlbAvatarRenderer(vrm!.Value, encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory })))
         {
             Unavailable = vrmUnavailable,
         },
         new("voice", "Voice meter", "The voice's level as a bar that opens like a mouth, over a strip of the last 3 s. It costs next to nothing to draw, so it's the baseline: any offset it shows is the video path's own.",
-            encoder => new BenchAvatar(new VoiceMeter(encoder))),
+            encoder => new BenchAvatar(new VoiceMeterRenderer(encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory }))),
         new("godot", "Godot", "An engine-hosted face: the Godot prototype sends its own video.", null)
         {
             Unavailable = "It owns its WebRTC and playout; it needs porting onto IAvatarMouth before the bench can drive it.",

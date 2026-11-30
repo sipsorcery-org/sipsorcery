@@ -164,17 +164,19 @@
     <Project Path="src/SIPSorcery.AV1/SIPSorcery.AV1.csproj" />
     <Project Path="src/SIPSorcery.Cli/SIPSorcery.Cli.csproj" />
     <Project Path="src/SIPSorcery.H264/SIPSorcery.H264.csproj" />
-    <Project Path="src/SIPSorcery.RealtimeAgents/SIPSorcery.RealtimeAgents.csproj" />
-    <Project Path="src/SIPSorcery.RealtimeAgents.ElevenLabs/SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
-    <Project Path="src/SIPSorcery.RealtimeAgents.GlbAvatar/SIPSorcery.RealtimeAgents.GlbAvatar.csproj" />
-    <Project Path="src/SIPSorcery.RealtimeAgents.LlamaSharp/SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
-    <Project Path="src/SIPSorcery.RealtimeAgents.Sherpa/SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <Project Path="src/SIPSOrcery.VP8/SIPSorcery.VP8.csproj" />
     <Project Path="src/SIPSorcery.VP9/SIPSorcery.VP9.csproj" />
     <Project Path="src/SIPSorcery/SIPSorcery.csproj" />
     <Project Path="src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj" />
     <Project Path="src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj" />
     <Project Path="src/SIPSorceryMedia.Windows/SIPSorceryMedia.Windows.csproj" />
+  </Folder>
+  <Folder Name="/src/RealtimeAgents/">
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents/SIPSorcery.RealtimeAgents.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.Avatars/SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.ElevenLabs/SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.LlamaSharp/SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.Sherpa/SIPSorcery.RealtimeAgents.Sherpa.csproj" />
   </Folder>
   <Properties Name="TestCaseManagementSettings" Scope="PostLoad">
     <Property Name="CategoryFile" Value="SIPSorcery-Core.vsmdi" />

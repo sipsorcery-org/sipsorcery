@@ -267,7 +267,7 @@ public class Program
     /// actions, from --vrma, AVATAR_VRMA_DIR or a vrma folder near it. Loaded on first
     /// use; null, with the reason, when the file isn't there.
     /// </summary>
-    private static (Lazy<SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel>? Model, string? Unavailable) VrmModel(
+    private static (Lazy<SIPSorcery.RealtimeAgents.Avatars.GlbAvatarModel>? Model, string? Unavailable) VrmModel(
         IConfiguration config, ILoggerFactory factory, Microsoft.Extensions.Logging.ILogger logger)
     {
         string path = config["vrm"] ?? Environment.GetEnvironmentVariable("AVATAR_GLB_PATH") ?? DEFAULT_VRM;
@@ -288,8 +288,8 @@ public class Program
         }
 
         logger.LogInformation("VRM avatar {Model}, actions from {Actions}.", path, actions ?? "nowhere");
-        return (new Lazy<SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel>(
-            () => SIPSorcery.RealtimeAgents.GlbAvatar.GlbAvatarModel.Load(path, actions, loggerFactory: factory)), null);
+        return (new Lazy<SIPSorcery.RealtimeAgents.Avatars.GlbAvatarModel>(
+            () => SIPSorcery.RealtimeAgents.Avatars.GlbAvatarModel.Load(path, actions, loggerFactory: factory)), null);
     }
 
     /// <summary>

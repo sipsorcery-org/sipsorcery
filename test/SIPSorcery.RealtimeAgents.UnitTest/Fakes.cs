@@ -557,3 +557,69 @@ internal sealed class FakeSpeechToSpeechEngine : ISpeechToSpeechEngine
 
     public void ToolCall(FunctionCallContent call) => OnToolCall?.Invoke(call);
 }
+
+/// <summary>An encoder that records its calls, optionally slowly, and whether it was disposed mid-encode.</summary>
+internal sealed class FakeVideoEncoder : IVideoEncoder
+{
+    private int _encoding;
+    private int _encodes;
+
+    public TimeSpan EncodeTime { get; init; }
+
+    public List<VideoFormat> SupportedFormats { get; } = new() { new VideoFormat(VideoCodecsEnum.VP8, 96) };
+
+    public (int Width, int Height, VideoPixelFormatsEnum Format, VideoCodecsEnum Codec) LastCall { get; private set; }
+
+    public bool Encoding => Volatile.Read(ref _encoding) == 1;
+
+    public int Encodes => Volatile.Read(ref _encodes);
+
+    public bool Disposed { get; private set; }
+
+    public bool DisposedWhileEncoding { get; private set; }
+
+    /// <summary>Raised after each encode, on the encoding thread.</summary>
+    public event Action? Encoded;
+
+    public byte[] EncodeVideo(int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec)
+    {
+        Volatile.Write(ref _encoding, 1);
+        try
+        {
+            if (Disposed)
+            {
+                throw new ObjectDisposedException(nameof(FakeVideoEncoder));
+            }
+            Interlocked.Increment(ref _encodes);
+            LastCall = (width, height, pixelFormat, codec);
+            if (EncodeTime > TimeSpan.Zero)
+            {
+                Thread.Sleep(EncodeTime);
+            }
+            return new byte[] { 1, 2, 3 };
+        }
+        finally
+        {
+            Volatile.Write(ref _encoding, 0);
+            Encoded?.Invoke();
+        }
+    }
+
+    public void Dispose()
+    {
+        DisposedWhileEncoding |= Encoding;
+        Disposed = true;
+    }
+
+    public byte[] EncodeVideoFaster(RawImage rawImage, VideoCodecsEnum codec) => throw new NotSupportedException();
+
+    public void ForceKeyFrame()
+    {
+    }
+
+    public IEnumerable<VideoSample> DecodeVideo(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
+        throw new NotSupportedException();
+
+    public IEnumerable<RawImage> DecodeVideoFaster(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
+        throw new NotSupportedException();
+}

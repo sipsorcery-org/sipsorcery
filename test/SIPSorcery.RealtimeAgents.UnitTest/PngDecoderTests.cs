@@ -19,7 +19,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
 using System.Text;
-using SIPSorcery.RealtimeAgents.GlbAvatar.Rendering;
+using SIPSorcery.RealtimeAgents.Avatars.Rendering;
 using Xunit;
 
 namespace SIPSorcery.RealtimeAgents.UnitTest;

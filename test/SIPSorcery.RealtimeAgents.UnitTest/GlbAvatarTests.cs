@@ -20,7 +20,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using SIPSorcery.RealtimeAgents.GlbAvatar;
+using SIPSorcery.RealtimeAgents.Avatars;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
 
@@ -184,12 +184,12 @@ public sealed class GlbAvatarTests : IDisposable
     public void RejectsBadOptions(int width, int height, int frameRate)
     {
         var model = GlbAvatarModel.Load(_modelPath);
-        var options = new GlbAvatarRendererOptions { Width = width, Height = height, FrameRate = frameRate };
+        var options = new AvatarRendererOptions { Width = width, Height = height, FrameRate = frameRate };
 
         Assert.Throws<ArgumentException>(() => new GlbAvatarRenderer(model, null, options));
     }
 
-    private static GlbAvatarRendererOptions Options() => new() { Width = WIDTH, Height = HEIGHT, FrameRate = 25 };
+    private static AvatarRendererOptions Options() => new() { Width = WIDTH, Height = HEIGHT, FrameRate = 25 };
 
     // Draws a few frames 40 ms apart, as the timer would, feeding audio before each so
     // it's always fresh; the mouth eases, so the last frame has settled.
@@ -201,7 +201,7 @@ public sealed class GlbAvatarTests : IDisposable
             {
                 renderer.PushAudio(audio, AUDIO_RATE);
             }
-            renderer.RenderFrame();
+            renderer.RenderNow();
             Thread.Sleep(40);
         }
         return latest();
@@ -282,66 +282,4 @@ internal static class TestModel
         }
         """;
     }
-}
-
-/// <summary>An encoder that records its calls, optionally slowly, and whether it was disposed mid-encode.</summary>
-internal sealed class FakeVideoEncoder : IVideoEncoder
-{
-    private int _encoding;
-    private int _encodes;
-
-    public TimeSpan EncodeTime { get; init; }
-
-    public List<VideoFormat> SupportedFormats { get; } = new() { new VideoFormat(VideoCodecsEnum.VP8, 96) };
-
-    public (int Width, int Height, VideoPixelFormatsEnum Format, VideoCodecsEnum Codec) LastCall { get; private set; }
-
-    public bool Encoding => Volatile.Read(ref _encoding) == 1;
-
-    public int Encodes => Volatile.Read(ref _encodes);
-
-    public bool Disposed { get; private set; }
-
-    public bool DisposedWhileEncoding { get; private set; }
-
-    public byte[] EncodeVideo(int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec)
-    {
-        Volatile.Write(ref _encoding, 1);
-        try
-        {
-            if (Disposed)
-            {
-                throw new ObjectDisposedException(nameof(FakeVideoEncoder));
-            }
-            Interlocked.Increment(ref _encodes);
-            LastCall = (width, height, pixelFormat, codec);
-            if (EncodeTime > TimeSpan.Zero)
-            {
-                Thread.Sleep(EncodeTime);
-            }
-            return new byte[] { 1, 2, 3 };
-        }
-        finally
-        {
-            Volatile.Write(ref _encoding, 0);
-        }
-    }
-
-    public void Dispose()
-    {
-        DisposedWhileEncoding |= Encoding;
-        Disposed = true;
-    }
-
-    public byte[] EncodeVideoFaster(RawImage rawImage, VideoCodecsEnum codec) => throw new NotSupportedException();
-
-    public void ForceKeyFrame()
-    {
-    }
-
-    public IEnumerable<VideoSample> DecodeVideo(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
-        throw new NotSupportedException();
-
-    public IEnumerable<RawImage> DecodeVideoFaster(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
-        throw new NotSupportedException();
 }

@@ -43,14 +43,14 @@ are several times slower in Debug.
 - **Avatars**: WebRTCMaxHeadroom's SkiaSharp cartoon (reacts to the voice as it plays) and
   its Wav2Lip head (buffers the audio and paces itself), linked from that example and put on
   the RealtimeAgents seam by `BenchAvatar`; and a **VRM** avatar from the
-  `SIPSorcery.RealtimeAgents.GlbAvatar` package, drawn on the CPU in process (reacts at once,
+  `SIPSorcery.RealtimeAgents.Avatars` package, drawn on the CPU in process (reacts at once,
   like the cartoon; maxheadroom's Seed-san by default, `--vrm <file>` or `AVATAR_GLB_PATH`
   for another, with its `.vrma` actions from `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma`
-  folder near the model). The baseline is the **voice meter**
-  (`VoiceMeter`): a bar that opens with the voice's level, as a mouth would, over a strip of
-  the last 3 s of levels. It reacts to the audio at once, like the cartoon, but is drawn
-  straight into I420 at next to no cost, so its frames are never late: any offset it shows
-  between the bar and the sound is the video path's own. Wav2Lip needs
+  folder near the model). The baseline is the same package's **voice meter**
+  (`VoiceMeterRenderer`): a bar that opens with the voice's level, as a mouth would, over a
+  strip of the last 3 s of levels. It reacts to the audio at once, like the cartoon, but is
+  drawn straight into I420 at next to no cost, so its frames are never late: any offset it
+  shows between the bar and the sound is the video path's own. Wav2Lip needs
   its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
   WebRTCMaxHeadroom's README). Godot is listed but not available: it owns its own WebRTC
   and playout, and needs porting onto `IAvatarMouth` first.

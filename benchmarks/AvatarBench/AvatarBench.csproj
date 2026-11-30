@@ -46,10 +46,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents.GlbAvatar\SIPSorcery.RealtimeAgents.GlbAvatar.csproj" />
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
     <!-- Speaks the canned lines (and typed ones) with a local voice. -->
-    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <!-- vp9.net and ffmpeg. -->
     <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
