@@ -426,9 +426,9 @@ internal sealed class FakeAvatarRenderer : IAvatarRenderer
 
     public List<VideoFormat> GetVideoSourceFormats() => new();
 
-    public void SetVideoSourceFormat(VideoFormat videoFormat)
-    {
-    }
+    public VideoFormat? SelectedFormat { get; private set; }
+
+    public void SetVideoSourceFormat(VideoFormat videoFormat) => SelectedFormat = videoFormat;
 
     public void RestrictFormats(Func<VideoFormat, bool> filter)
     {
@@ -446,7 +446,7 @@ internal sealed class FakeAvatarRenderer : IAvatarRenderer
     {
     }
 
-    public bool HasEncodedVideoSubscribers() => false;
+    public bool HasEncodedVideoSubscribers() => OnVideoSourceEncodedSample != null;
 
     public bool IsVideoSourcePaused() => false;
 

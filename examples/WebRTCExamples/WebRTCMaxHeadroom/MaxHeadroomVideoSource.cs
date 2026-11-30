@@ -95,6 +95,8 @@ namespace demo
         private Timer _renderTimer;
         private int _frameSpacingMs = 1000 / DEFAULT_FRAMES_PER_SECOND;
         private int _frameCount;
+        private int _rendering;          // 1 while a tick is rendering and encoding.
+        private long _lastFrameAt;       // Stopwatch timestamp of the last frame sent.
         private bool _isStarted;
         private bool _isPaused;
         private bool _isClosed;
@@ -236,6 +238,15 @@ namespace demo
                 return;
             }
 
+            // Timer ticks overlap when a frame takes longer than its slot (a slow encoder).
+            // Skip the tick rather than queue behind the encoder: queued frames would put
+            // the video further behind the voice with every late one, and race on the
+            // shared bitmap.
+            if (Interlocked.Exchange(ref _rendering, 1) == 1)
+            {
+                return;
+            }
+
             try
             {
                 _frameCount++;
@@ -256,8 +267,14 @@ namespace demo
 
                     if (encodedBuffer != null)
                     {
+                        // The time that really passed since the last frame, so the video's RTP
+                        // clock keeps to the audio's when ticks are skipped.
+                        long now = System.Diagnostics.Stopwatch.GetTimestamp();
                         uint fps = _frameSpacingMs > 0 ? 1000u / (uint)_frameSpacingMs : DEFAULT_FRAMES_PER_SECOND;
-                        uint durationRtpTS = VIDEO_SAMPLING_RATE / fps;
+                        uint durationRtpTS = _lastFrameAt == 0
+                            ? VIDEO_SAMPLING_RATE / fps
+                            : (uint)Math.Round(System.Diagnostics.Stopwatch.GetElapsedTime(_lastFrameAt, now).TotalSeconds * VIDEO_SAMPLING_RATE);
+                        _lastFrameAt = now;
                         OnVideoSourceEncodedSample?.Invoke(durationRtpTS, encodedBuffer);
                     }
                 }
@@ -272,6 +289,10 @@ namespace demo
                 _renderTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 logger.LogError(excp, "Fatal error in MaxHeadroomVideoSource render loop; stopping video.");
                 OnVideoSourceError?.Invoke(excp.Message);
+            }
+            finally
+            {
+                Volatile.Write(ref _rendering, 0);
             }
         }
 

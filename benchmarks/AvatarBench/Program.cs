@@ -1,0 +1,294 @@
+//-----------------------------------------------------------------------------
+// Filename: Program.cs
+//
+// Description: The avatar bench. Plays canned lines through an AgentSession to
+// a browser, so avatars, video encoders and the lip-sync lead can be compared
+// by eye, and by numbers, with no model, microphone or live speech engine in
+// the loop: the same lines, the same audio, every time.
+//
+// The page (wwwroot/index.html) picks the avatar and the encoder, connects,
+// plays lines, cuts them off, and moves the lead while you watch. The call is
+// the real thing: SIPSorcery.RealtimeAgents' AgentSession on its
+// PeerConnectionMediaStream, as an application would use them.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 29 Nov 2026  Aaron Clauson   Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Serilog;
+using Serilog.Events;
+using Serilog.Extensions.Logging;
+using SIPSorcery.Net;
+using SIPSorceryMedia.FFmpeg;
+
+namespace AvatarBench;
+
+public class Program
+{
+    private const string DEFAULT_URL = "http://localhost:8090";
+
+    private const string USAGE =
+        """
+        Usage: dotnet run -- [options]
+
+        Plays canned lines through an AgentSession to the browser, to compare avatars,
+        video encoders and the lip-sync lead.
+
+          --urls <url>        Where the web server listens. The default is http://localhost:8090.
+          --lines <dir>       Where the lines' WAVs are. The default is lines/ beside lines.txt.
+          --make-lines        Speak every line in lines.txt again with the local voice.
+          --voice <dir>       A sherpa-onnx VITS voice for the lines and typed text. The default
+                              is C:\tools\sherpa-tts\vits-piper-en_US-ryan-high (SHERPA_MODEL_DIR).
+          --lead <ms>         The face's lead over the voice a call starts with. The default is 0.
+          --stun <url>        A STUN server for the ICE candidates.
+          --bind-port <port>  The UDP port for the media. The default lets the OS choose.
+          --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
+
+        Wav2Lip reads its files from WAV2LIP_ONNX, NEURAL_PERSONA and NEURAL_MATTE, as
+        WebRTCMaxHeadroom does.
+        """;
+
+    public record SayRequest(string? Line, string? Text, int? CutAfterMs);
+
+    public record LeadRequest(int Ms);
+
+    public record PlayAllRequest(int? GapMs);
+
+    static async Task<int> Main(string[] args)
+    {
+        Console.WriteLine("Avatar bench");
+
+        if (args.Any(a => a is "-h" or "--help" or "-?" or "/?"))
+        {
+            Console.WriteLine(USAGE);
+            return 0;
+        }
+
+        // A flag with no value, which ASP.NET's command line configuration can't take.
+        bool remakeLines = args.Contains("--make-lines");
+        args = args.Where(a => a != "--make-lines").ToArray();
+
+        var builder = WebApplication.CreateBuilder(args);
+        var config = builder.Configuration;
+
+        Log.Logger = new LoggerConfiguration()
+            .MinimumLevel.Debug()
+            .MinimumLevel.Override("Microsoft", LogEventLevel.Information)
+            .MinimumLevel.Override("SIPSorcery.Net", LogEventLevel.Information)
+            .Enrich.FromLogContext()
+            .WriteTo.Console()
+            .CreateLogger();
+        builder.Host.UseSerilog();
+
+        var factory = new SerilogLoggerFactory(Log.Logger);
+        SIPSorcery.LogFactory.Set(factory);
+        var logger = factory.CreateLogger<Program>();
+
+        if (OperatingSystem.IsWindows())
+        {
+            // The renderers' frame timers and the audio clock want 1 ms timer ticks, not 15.6.
+            TimeBeginPeriod(1);
+        }
+
+        // Without FFmpeg the page still has the managed encoders.
+        string? ffmpegUnavailable = null;
+        try
+        {
+            FFmpegInit.Initialise(FfmpegLogLevelEnum.AV_LOG_WARNING, config["ffmpeg-path"], logger);
+        }
+        catch (Exception excp)
+        {
+            ffmpegUnavailable = $"FFmpeg's shared libraries couldn't be loaded: {excp.Message.Split('\n')[0]}";
+            logger.LogWarning("{Unavailable}", ffmpegUnavailable);
+        }
+
+        UseWav2LipModelIfOnlyThePlainOneIsThere(logger);
+        var avatars = Catalog.Avatars();
+        var videos = Catalog.Videos(ffmpegUnavailable);
+        if (avatars.Single(a => a.Id == "wav2lip").Unavailable == null)
+        {
+            // Pays the model load and DirectML compile now rather than on the first call.
+            _ = demo.Wav2LipAvatarRenderer.PreloadAsync();
+        }
+
+        string root = FindBenchRoot(builder.Environment.ContentRootPath);
+        var voice = SherpaVoice.TryLoad(config["voice"] ?? Environment.GetEnvironmentVariable("SHERPA_MODEL_DIR") ?? SherpaVoice.DEFAULT_MODEL_DIR, logger);
+        string linesDir = config["lines"] ?? Path.Combine(root, "lines");
+        var lines = LineLibrary.Load(Path.Combine(root, "lines.txt"), linesDir, voice, remakeLines, logger);
+        logger.LogInformation("{Count} lines ({Seconds:0} s of speech) from {Dir}.", lines.Count, lines.Sum(l => l.DurationMs) / 1000.0, linesDir);
+
+        var bench = new Bench(lines, voice, TimeSpan.FromMilliseconds(config.GetValue("lead", 0)), factory);
+
+        var iceServers = new List<RTCIceServer>();
+        if (!string.IsNullOrWhiteSpace(config["stun"]))
+        {
+            iceServers.Add(new RTCIceServer { urls = config["stun"] });
+        }
+        int bindPort = config.GetValue("bind-port", 0);
+
+        if (string.IsNullOrWhiteSpace(config["urls"]))
+        {
+            builder.WebHost.UseUrls(DEFAULT_URL);
+        }
+
+        var app = builder.Build();
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+        app.UseWebSockets();
+
+        app.MapGet("/catalog", () => new
+        {
+            avatars = avatars.Select(a => new { id = a.Id, name = a.Name, description = a.Description, hasVideo = a.Create != null, unavailable = a.Unavailable }),
+            videos = videos.Select(v => new { id = v.Id, name = v.Name, codec = v.Codec.ToString(), unavailable = v.Unavailable }),
+            lines = lines.Select(l => new { id = l.Id, label = l.Label, text = l.Text, durationMs = l.DurationMs, source = l.Source }),
+            voice = voice?.Name,
+            leadMs = (int)bench.Lead.TotalMilliseconds,
+        });
+
+        app.Map("/ws", context => HandleWebSocket(context, bench, avatars, videos, iceServers, bindPort, logger));
+
+        app.MapPost("/say", (SayRequest request) =>
+        {
+            var line = request.Line == null ? null : lines.FirstOrDefault(l => l.Id == request.Line);
+            if (request.Line != null && line == null)
+            {
+                return Results.NotFound($"No line {request.Line}.");
+            }
+            return bench.Say(line, request.Text, request.CutAfterMs) ? Results.Ok() : Results.Conflict("No call.");
+        });
+
+        app.MapPost("/play-all", (PlayAllRequest request) =>
+            bench.PlayAll(Math.Clamp(request.GapMs ?? 700, 0, 10_000)) ? Results.Ok() : Results.Conflict("No call."));
+
+        app.MapPost("/stop", () =>
+        {
+            bench.Stop();
+            return Results.Ok();
+        });
+
+        app.MapPost("/hangup", () =>
+        {
+            bench.HangUp();
+            return Results.Ok();
+        });
+
+        app.MapPost("/lead", (LeadRequest request) =>
+        {
+            bench.Lead = TimeSpan.FromMilliseconds(Math.Clamp(request.Ms, 0, 2000));
+            return Results.Ok(new { leadMs = (int)bench.Lead.TotalMilliseconds });
+        });
+
+        app.MapGet("/stats", () => bench.Stats());
+
+        app.Lifetime.ApplicationStarted.Register(() =>
+            logger.LogInformation("Open {Urls} in a browser, pick an avatar and an encoder, and connect.", string.Join(" or ", app.Urls)));
+
+        await app.RunAsync();
+        voice?.Dispose();
+        return 0;
+    }
+
+    /// <summary>
+    /// Signalling for one call; the page puts its choice in the query string,
+    /// /ws?avatar=cartoon&amp;video=vp8-net. The server offers, the page answers.
+    /// </summary>
+    private static async Task HandleWebSocket(HttpContext context, Bench bench, List<AvatarOption> avatars, List<VideoOption> videos,
+        List<RTCIceServer> iceServers, int bindPort, Microsoft.Extensions.Logging.ILogger logger)
+    {
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var avatar = avatars.FirstOrDefault(a => a.Id == context.Request.Query["avatar"]);
+        var video = videos.FirstOrDefault(v => v.Id == context.Request.Query["video"]);
+        string? error = avatar == null ? "Unknown avatar."
+            : avatar.Unavailable != null ? $"{avatar.Name} isn't available: {avatar.Unavailable}"
+            : avatar.Create != null && video == null ? "Unknown video encoder."
+            : avatar.Create != null && video!.Unavailable != null ? $"{video.Name} isn't available: {video.Unavailable}"
+            : null;
+        if (error != null)
+        {
+            logger.LogWarning("Web socket refused: {Error}", error);
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsync(error);
+            return;
+        }
+
+        var webSocket = await context.WebSockets.AcceptWebSocketAsync();
+        var peer = new WebRTCWebSocketPeerAspNet(
+            webSocket,
+            pcConfig =>
+            {
+                pcConfig.iceServers = iceServers;
+                return Task.FromResult(bench.CreateCall(pcConfig, bindPort, avatar!, avatar!.Create != null ? video : null));
+            },
+            new RTCConfiguration { X_ICEIncludeAllInterfaceAddresses = true },
+            RTCSdpType.offer);
+
+        await peer.Run();
+    }
+
+    /// <summary>
+    /// Wav2Lip looks for wav2lip_gan.onnx; point it at the plain wav2lip.onnx beside
+    /// it when that's the one there is.
+    /// </summary>
+    private static void UseWav2LipModelIfOnlyThePlainOneIsThere(Microsoft.Extensions.Logging.ILogger logger)
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAV2LIP_ONNX")))
+        {
+            return;
+        }
+
+        const string checkpoints = @"C:\tools\wav2lip\wav2lip-onnx\checkpoints";
+        string gan = Path.Combine(checkpoints, "wav2lip_gan.onnx");
+        string plain = Path.Combine(checkpoints, "wav2lip.onnx");
+        if (!File.Exists(gan) && File.Exists(plain))
+        {
+            Environment.SetEnvironmentVariable("WAV2LIP_ONNX", plain);
+            logger.LogInformation("Using {Model} for Wav2Lip (no wav2lip_gan.onnx).", plain);
+        }
+    }
+
+    /// <summary>The folder with lines.txt: the content root, or up from the binaries when run from elsewhere.</summary>
+    private static string FindBenchRoot(string contentRoot)
+    {
+        if (File.Exists(Path.Combine(contentRoot, "lines.txt")))
+        {
+            return contentRoot;
+        }
+
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "lines.txt")))
+            {
+                return dir.FullName;
+            }
+        }
+        return contentRoot;
+    }
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint milliseconds);
+}

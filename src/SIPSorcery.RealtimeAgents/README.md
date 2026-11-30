@@ -3,8 +3,10 @@
 **Status: prototype.** The seams and the host-facing surface for realtime voice (and
 optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMaxHeadroom`
 example and the `WebRTCGodotAvatar` prototype and checked against a third consumer, an AI
-receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes.
-The media-stream adapters and the first real consumer are next; nothing here is stable yet.
+receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes,
+and `PeerConnectionMediaStream`, the first media-stream adapter, which the avatar bench
+(`benchmarks/AvatarBench`) runs end to end. The other adapters and the first real consumer are next; nothing here is
+stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
 receptionist on a SIP call is an agent with no face, and needs no avatar code.
@@ -69,6 +71,32 @@ await agent.StartAsync(mediaStream);
   audio.
 - **Ownership.** The session disposes the per-call parts (recogniser, speech-to-speech
   engine, avatar) when it detaches; the chat client and synthesiser stay the host's.
+- **The lead is live.** `AgentSession.AvatarLead` starts from the options and can be changed
+  on a running call (to tune lip-sync by eye); it applies from the next utterance.
+
+## Media-stream adapters
+
+`PeerConnectionMediaStream` binds an agent to an `RTCPeerConnection`:
+
+```csharp
+var pc = new RTCPeerConnection(config);
+var media = new PeerConnectionMediaStream(pc, new PeerConnectionMediaStreamOptions
+{
+    VideoFormats = encoder.SupportedFormats,   // omit for a voice-only call
+});
+// ... offer/answer as usual; then, once connected:
+await agent.StartAsync(media);
+```
+
+- It adds its tracks, so it's made before the offer or answer: audio send and receive (Opus
+  first, then PCMU, PCMA and G.722) and, with `VideoFormats`, a send-only video track for an
+  in-process avatar.
+- Caller audio is decoded from whatever was negotiated (48 kHz for Opus, 8 kHz for G.711) and
+  DTMF arrives as RFC 4733 events, one per key press.
+- Agent speech goes out on a continuous 20 ms clock of its own, silence between utterances,
+  so the browser's jitter buffer and its A/V sync stay steady. The session's 40 ms send-ahead
+  becomes that clock's queue (normally 20 to 60 ms), capped at 200 ms.
+- It doesn't own the peer connection: disposing it unhooks it and stops the clock.
 
 ## The seams
 
@@ -154,8 +182,8 @@ Three consumers, no special cases between them:
 
 ## Not in this cut
 
-- **The media-stream adapters** (peer connection, SIP RTP session, the softphone's relay,
-  devices and WAV files), and porting a consumer onto the package.
+- **The other media-stream adapters** (SIP RTP session, the softphone's relay, devices and
+  WAV files), and porting a consumer onto the package.
 - **A turn-taking policy** beyond barge-in (pause lengths, interruption thresholds); it can
   be layered on `OnSpeechStarted` without breaking these contracts.
 - **DTMF to the model.** The media stream carries DTMF and the host can act on it; whether the

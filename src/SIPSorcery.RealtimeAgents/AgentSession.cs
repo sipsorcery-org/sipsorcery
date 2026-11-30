@@ -17,6 +17,7 @@
 //
 // History:
 // 29 Nov 2026  Aaron Clauson   Created.
+// 29 Nov 2026  Aaron Clauson   AvatarLead settable on a live session.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -66,6 +67,7 @@ public sealed class AgentSession : IAgentSession
     private bool _isDetached;
     private bool _videoAttached;
     private int _detaching;
+    private long _avatarLeadTicks;
 
     /// <summary>Creates a session. Nothing starts until <see cref="StartAsync"/>.</summary>
     /// <exception cref="ArgumentException">The options name neither pipeline, or both, or tools without a policy.</exception>
@@ -76,6 +78,26 @@ public sealed class AgentSession : IAgentSession
 
         Logger = (options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<AgentSession>();
         Tools = new ToolRunner(options.Tools, options.ToolPolicy, RaiseToolActivity, Logger);
+        AvatarLead = options.AvatarLead;
+    }
+
+    /// <summary>
+    /// How far the face runs ahead of the voice; starts as
+    /// <see cref="AgentSessionOptions.AvatarLead"/>. It can be changed on a live
+    /// session, to tune lip-sync by eye, and applies from the next utterance.
+    /// Negative values are taken as zero.
+    /// </summary>
+    public TimeSpan AvatarLead
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref _avatarLeadTicks));
+        set
+        {
+            Interlocked.Exchange(ref _avatarLeadTicks, Math.Max(0, value.Ticks));
+            if (_playout is { } playout)
+            {
+                playout.AvatarLead = value;
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -162,9 +184,10 @@ public sealed class AgentSession : IAgentSession
 
         try
         {
-            var playout = new SpeechPlayout(media, Options.Avatar, Options.AvatarLead, Logger);
+            var playout = new SpeechPlayout(media, Options.Avatar, AvatarLead, Logger);
             playout.OnSpeakingChanged += speaking => Update(() => _speaking = speaking);
             _playout = playout;
+            playout.AvatarLead = AvatarLead; // In case it was set while the playout was being made.
 
             await WarmUpAsync(cancellationToken).ConfigureAwait(false);
 

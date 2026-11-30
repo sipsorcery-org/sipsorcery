@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <!-- The avatars are linked from WebRTCMaxHeadroom, which isn't nullable-annotated;
+         the bench's own files turn it on with #nullable enable. -->
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>AvatarBench</RootNamespace>
+    <!-- SkiaSharp 4's SKPath obsoletions, in the cartoon linked from WebRTCMaxHeadroom. -->
+    <NoWarn>$(NoWarn);CS0618</NoWarn>
+  </PropertyGroup>
+
+  <!-- The versions are the examples' (examples/Directory.Packages.props), which don't reach
+       benchmarks/, so they're pinned here to match. -->
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
+    <!-- The avatars: SkiaSharp draws both; onnxruntime runs Wav2Lip (DirectML on Windows,
+         pinned to the onnxruntime sherpa-onnx ships, as in WebRTCMaxHeadroom); MathNet is
+         Wav2Lip's mel front-end. -->
+    <PackageReference Include="SkiaSharp" Version="4.151.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.151.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <!-- Speaks the canned lines (and typed ones) with a local voice. -->
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <!-- vp8.net, vp9.net and ffmpeg. -->
+    <ProjectReference Include="..\..\src\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
+  </ItemGroup>
+
+  <!-- The avatars, as they are in examples/WebRTCExamples/WebRTCMaxHeadroom (namespace demo). -->
+  <ItemGroup>
+    <Compile Include="..\..\examples\WebRTCExamples\AvatarPipeline\IAvatarMouth.cs" Link="Avatars\demo\IAvatarMouth.cs" />
+    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\IAvatarRenderer.cs" Link="Avatars\demo\IAvatarRenderer.cs" />
+    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\MaxHeadroomVideoSource.cs" Link="Avatars\demo\MaxHeadroomVideoSource.cs" />
+    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\Wav2LipAvatarRenderer.cs" Link="Avatars\demo\Wav2LipAvatarRenderer.cs" />
+    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\MelSpectrogram.cs" Link="Avatars\demo\MelSpectrogram.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="lines\**" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,73 @@
+# Avatar bench
+
+Plays the same canned lines through a real `AgentSession` call to the browser, so avatars,
+video encoders and the lip-sync lead can be compared by eye, and by numbers, with no model,
+microphone or live speech engine in the loop.
+
+```
+dotnet run
+```
+
+Open http://localhost:8090, pick an avatar and an encoder, and connect. Then:
+
+- **Play** a line, or **Play all**. **Sync taps** ("Pa. Ba. Ma.") is the one to watch: the
+  lips should close on each P, B and M as you hear it.
+- Move the **lip-sync lead** while a line repeats. It's `AgentSession.AvatarLead`, changed on
+  the live call, and applies from the next line.
+- **Cut-off test** (or **Cut at ½**) interrupts a line part way, as a caller barging in would:
+  the face should close its mouth at once, not finish the line.
+- Type a line to hear it in the local voice (or as babble without one).
+- **Record** what the browser plays, then step through the WebM frame by frame to measure
+  the offset between a lip closure and its sound.
+
+## What's measured
+
+| Server | |
+|---|---|
+| Frames sent, frame gap | The renderer's real frame rate. A renderer skips a tick when the last frame is still encoding, so a slow encoder shows as a low rate, not as the video falling behind. |
+| Encode avg / p95 / max | Per frame, with the bitrate and frame sizes. |
+| To voice | From asking for a line to its first audio leaving the server. A face that paces itself (Wav2Lip) adds the lead here: the voice waits for it. |
+| Audio clock queue | Speech waiting on the stream's 20 ms clock; normally 20 to 60 ms. |
+
+| Browser (`getStats`) | |
+|---|---|
+| Frames shown, decoded / dropped, freezes, decode time | What the browser made of the video. |
+| Video and audio jitter buffers | How long each is held before it's played; "video held vs audio" is the difference. |
+| Audio concealed | Audio the browser had to make up. Anything above zero means the audio clock stalled. |
+
+The numbers are only fair in a Release build (`dotnet run -c Release`): the managed encoders
+are several times slower in Debug.
+
+## The pieces
+
+- **Avatars**: WebRTCMaxHeadroom's SkiaSharp cartoon (reacts to the voice as it plays) and
+  its Wav2Lip head (buffers the audio and paces itself), linked from that example and put on
+  the RealtimeAgents seam by `BenchAvatar`, plus voice only as the baseline. Wav2Lip needs
+  its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
+  WebRTCMaxHeadroom's README). Godot is listed but not available: it owns its own WebRTC
+  and playout, and needs porting onto `IAvatarMouth` first.
+- **Video**: VP8 from vp8.net, VP9 from vp9.net, and H264 or VP8 from FFmpeg when its shared
+  libraries are installed.
+- **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench
+  speaks it with a local sherpa-onnx VITS voice into `lines/` (the default voice is
+  `C:\tools\sherpa-tts\vits-piper-en_US-ryan-high`; `--voice <dir>` or `SHERPA_MODEL_DIR`
+  picks another). `--make-lines` speaks them again. Without a voice, the lines play as
+  speech-shaped babble, enough to move a mouth. Recordings of your own (an ElevenLabs voice,
+  say) go in `lines/` as a 16-bit `.wav` with a `.txt` of the same name holding the words.
+- **The call**: `PeerConnectionMediaStream` and `AgentSession` from
+  `SIPSorcery.RealtimeAgents`, as an application would use them. The session's synthesiser
+  plays the canned lines; its chat client is a stub that's never called, since the bench has
+  no recogniser and only uses `Say`.
+
+## Options
+
+```
+--urls <url>        Where the web server listens. The default is http://localhost:8090.
+--lines <dir>       Where the lines' WAVs are. The default is lines/ beside lines.txt.
+--make-lines        Speak every line in lines.txt again with the local voice.
+--voice <dir>       A sherpa-onnx VITS voice for the lines and typed text.
+--lead <ms>         The face's lead over the voice a call starts with. The default is 0.
+--stun <url>        A STUN server for the ICE candidates.
+--bind-port <port>  The UDP port for the media.
+--ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
+```

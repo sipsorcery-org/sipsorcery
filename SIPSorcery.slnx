@@ -29,6 +29,7 @@
     <Project Path="test/VideoCaptureTest/VideoCaptureTest.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/AvatarBench/AvatarBench.csproj" />
     <Project Path="benchmarks/TranscodeLoop/TranscodeLoop.csproj" />
   </Folder>
   <Folder Name="/benchmarks/SIPSorcery/">

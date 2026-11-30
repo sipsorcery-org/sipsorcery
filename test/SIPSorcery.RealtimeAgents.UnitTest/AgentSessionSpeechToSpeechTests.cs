@@ -243,6 +243,31 @@ public class SpeechPlayoutTests
     }
 
     [Fact]
+    public async Task AvatarLeadCanBeRetunedBetweenLines()
+    {
+        var mouth = new FakeMouth(pacesAudioInternally: true);
+        var (session, media) = await StartAsync(mouth, sentenceMs: 200, lead: TimeSpan.Zero);
+
+        await session.SayAsync("No lead.");
+        var noLeadGap = media.Sent[0].At - mouth.Pushes[0].At;
+
+        session.AvatarLead = TimeSpan.FromMilliseconds(250);
+        int pushesBefore = mouth.Pushes.Count;
+        int sentBefore = media.Sent.Count;
+        await session.SayAsync("A long lead.");
+        var leadGap = media.Sent[sentBefore].At - mouth.Pushes[pushesBefore].At;
+
+        Assert.Equal(TimeSpan.FromMilliseconds(250), session.AvatarLead);
+        Assert.True(noLeadGap.TotalMilliseconds < 100, $"No lead still waited {noLeadGap.TotalMilliseconds} ms.");
+        Assert.True(leadGap.TotalMilliseconds >= 230, $"The new lead wasn't applied ({leadGap.TotalMilliseconds} ms).");
+
+        session.AvatarLead = TimeSpan.FromMilliseconds(-5);
+        Assert.Equal(TimeSpan.Zero, session.AvatarLead);
+
+        await session.DisposeAsync();
+    }
+
+    [Fact]
     public async Task InterruptedMouthIsAbortedNotEnded()
     {
         var mouth = new FakeMouth(pacesAudioInternally: false);

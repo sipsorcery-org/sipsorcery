@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Avatar bench</title>
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --panel: #ffffff;
+            --ink: #1b1f24;
+            --muted: #5f6b7a;
+            --line: #dde2e8;
+            --accent: #2f6fdf;
+            --accent-ink: #ffffff;
+            --warn: #b4580d;
+            --bad: #c0392b;
+            --good: #1e8449;
+            --video-bg: #0e1116;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #12151a;
+                --panel: #1a1f26;
+                --ink: #e6e9ee;
+                --muted: #95a0ae;
+                --line: #2c333d;
+                --accent: #5b8ff0;
+                --accent-ink: #0d1117;
+                --warn: #e59a4f;
+                --bad: #ef6f61;
+                --good: #5ccb85;
+                --video-bg: #000000;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        header {
+            padding: 14px 20px;
+            border-bottom: 1px solid var(--line);
+            display: flex;
+            align-items: baseline;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+        header h1 { font-size: 18px; margin: 0; }
+        header .sub { color: var(--muted); }
+        main {
+            display: grid;
+            grid-template-columns: minmax(0, 660px) minmax(0, 1fr);
+            gap: 16px;
+            padding: 16px 20px 32px;
+            align-items: start;
+        }
+        @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr); } }
+        section {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 14px;
+            margin-bottom: 16px;
+        }
+        h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+        .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+        .row:last-child { margin-bottom: 0; }
+        label { color: var(--muted); }
+        select, input[type=text], button {
+            font: inherit;
+            color: var(--ink);
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 6px 10px;
+        }
+        select { min-width: 150px; }
+        input[type=text] { flex: 1; min-width: 160px; }
+        button { cursor: pointer; }
+        button:hover:not(:disabled) { border-color: var(--accent); }
+        button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+        button:disabled { opacity: .45; cursor: default; }
+        .note { color: var(--muted); font-size: 13px; }
+        .error { color: var(--bad); }
+        .stage {
+            position: relative;
+            background: var(--video-bg);
+            border-radius: 6px;
+            aspect-ratio: 4 / 3;
+            overflow: hidden;
+            margin-bottom: 10px;
+        }
+        .stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+        .stage .overlay {
+            position: absolute; inset: 0;
+            display: flex; align-items: center; justify-content: center;
+            color: #c9d1db; font-size: 15px; text-align: center; padding: 20px;
+            pointer-events: none;
+        }
+        .stage .badge {
+            position: absolute; left: 10px; top: 10px;
+            background: rgba(0,0,0,.55); color: #fff; border-radius: 4px;
+            padding: 2px 8px; font-size: 12px;
+        }
+        .lead { display: flex; align-items: center; gap: 10px; }
+        .lead input[type=range] { flex: 1; }
+        .lead output { font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; font-weight: 600; }
+        .lines { display: grid; grid-template-columns: 1fr; gap: 4px; }
+        .line {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto auto auto;
+            gap: 8px; align-items: center;
+            padding: 6px 8px; border-radius: 6px;
+        }
+        .line:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+        .line .label { font-weight: 600; }
+        .line .text { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .line .dur { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+        .line.babble .label::after { content: " · babble"; color: var(--warn); font-weight: 400; font-size: 12px; }
+        .line button { padding: 3px 9px; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+        table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+        th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+        th { color: var(--muted); font-weight: 500; width: 52%; }
+        td.warn { color: var(--warn); }
+        td.bad { color: var(--bad); }
+        .says th, .says td { width: auto; }
+        .says td.num { text-align: right; }
+        .says tr.cut td { color: var(--warn); }
+        .rec { color: var(--bad); font-weight: 600; }
+        a { color: var(--accent); }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Avatar bench</h1>
+        <span class="sub">The same canned lines through a real AgentSession call, to compare faces, encoders and the lip-sync lead.</span>
+    </header>
+
+    <main>
+        <div>
+            <section>
+                <h2>Call</h2>
+                <div class="row">
+                    <label for="avatar">Avatar</label>
+                    <select id="avatar"></select>
+                    <label for="video">Video</label>
+                    <select id="video"></select>
+                </div>
+                <div class="row">
+                    <button id="connectBtn" class="primary" disabled>Connect</button>
+                    <button id="hangupBtn" disabled>Hang up</button>
+                    <span id="callStatus" class="note"></span>
+                </div>
+                <div id="choiceInfo" class="note"></div>
+                <div id="error" class="error"></div>
+            </section>
+
+            <div class="stage">
+                <video id="videoCtl" autoplay playsinline></video>
+                <div id="overlay" class="overlay">Pick an avatar and an encoder, then connect.</div>
+                <div id="recBadge" class="badge" hidden><span class="rec">● REC</span> <span id="recTime">0:00</span></div>
+            </div>
+
+            <section>
+                <h2>Lip-sync lead</h2>
+                <div class="lead">
+                    <input id="lead" type="range" min="0" max="400" step="10" value="0" />
+                    <output id="leadValue">0 ms</output>
+                </div>
+                <div class="note">How far the face runs ahead of the voice. It applies from the next line, so tune it while a line repeats: play "Sync taps" and watch the lips close on each P, B and M.</div>
+            </section>
+
+            <section>
+                <h2>Record</h2>
+                <div class="row">
+                    <button id="recBtn" disabled>Start recording</button>
+                    <span id="recLink" class="note">Records what the browser plays, to step through frame by frame.</span>
+                </div>
+            </section>
+        </div>
+
+        <div>
+            <section>
+                <h2>Lines</h2>
+                <div class="row">
+                    <button id="playAllBtn" disabled>Play all</button>
+                    <button id="stopBtn" disabled>Stop</button>
+                    <button id="cutTestBtn" disabled title="Plays the long line and cuts it off 2.5 s in, as a caller barging in would.">Cut-off test</button>
+                    <span id="voiceInfo" class="note"></span>
+                </div>
+                <div id="lines" class="lines"></div>
+                <div class="row" style="margin-top: 10px;">
+                    <input id="sayText" type="text" placeholder="Type a line to say" />
+                    <button id="sayBtn" disabled>Say</button>
+                </div>
+            </section>
+
+            <section>
+                <h2>Measurements</h2>
+                <div class="stats">
+                    <div>
+                        <table id="serverStats"></table>
+                    </div>
+                    <div>
+                        <table id="browserStats"></table>
+                    </div>
+                </div>
+            </section>
+
+            <section>
+                <h2>Lines said</h2>
+                <table class="says">
+                    <thead><tr><th>Line</th><th class="num">To voice</th><th class="num">Played</th><th class="num">Length</th><th></th></tr></thead>
+                    <tbody id="says"></tbody>
+                </table>
+                <div class="note" style="margin-top: 6px;">To voice: from asking for the line to its first audio leaving the server, the lead included when the face paces itself.</div>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        const $ = id => document.getElementById(id);
+        const avatarSelect = $("avatar"), videoSelect = $("video"), videoCtl = $("videoCtl");
+
+        let catalog, pc, ws, statsTimer, recorder, recChunks = [], recStarted = 0, recTimer;
+        let previous = {};   // last getStats inbound-rtp report per kind, for rates.
+
+        // The codecs this browser can receive, or null if it can't say.
+        const receivable = (() => {
+            const caps = RTCRtpReceiver.getCapabilities?.("video");
+            return caps ? new Set(caps.codecs.map(c => c.mimeType.replace(/^video\//i, "").toUpperCase())) : null;
+        })();
+
+        async function post(path, body) {
+            const response = await fetch(path, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body ?? {}),
+            });
+            if (!response.ok) {
+                $("error").textContent = `${path}: ${await response.text()}`;
+            }
+            return response;
+        }
+
+        function connected() {
+            return pc && pc.connectionState === "connected";
+        }
+
+        function setButtons() {
+            const live = connected();
+            const calling = !!pc;
+            $("connectBtn").disabled = calling || !avatarSelect.value || (avatarNeedsVideo() && !videoSelect.value);
+            $("hangupBtn").disabled = !calling;
+            avatarSelect.disabled = videoSelect.disabled = calling;
+            if (!calling) {
+                videoSelect.disabled = !avatarNeedsVideo();
+            }
+            for (const id of ["playAllBtn", "stopBtn", "cutTestBtn", "sayBtn", "recBtn"]) {
+                $(id).disabled = !live;
+            }
+            document.querySelectorAll(".line button").forEach(b => b.disabled = !live);
+        }
+
+        function avatarNeedsVideo() {
+            return catalog?.avatars.find(a => a.id === avatarSelect.value)?.hasVideo ?? false;
+        }
+
+        function fillSelect(select, items, describe) {
+            select.length = 0;
+            for (const item of items) {
+                const option = new Option(item.name, item.id);
+                const why = describe(item);
+                if (why) {
+                    option.text += ` (${why})`;
+                    option.disabled = true;
+                }
+                select.add(option);
+            }
+            const first = [...select.options].find(o => !o.disabled);
+            if (first) {
+                select.value = first.value;
+            }
+        }
+
+        function showChoiceInfo() {
+            const avatar = catalog.avatars.find(a => a.id === avatarSelect.value);
+            const notes = catalog.avatars.filter(a => a.unavailable).map(a => `${a.name}: ${a.unavailable}`);
+            notes.push(...catalog.videos.filter(v => v.unavailable).map(v => `${v.name}: ${v.unavailable}`));
+            $("choiceInfo").textContent = [avatar?.description, ...notes].filter(Boolean).join(" ");
+        }
+
+        async function loadCatalog() {
+            try {
+                catalog = await (await fetch("catalog")).json();
+            }
+            catch (err) {
+                $("error").textContent = `Couldn't read the bench's catalog: ${err}`;
+                return;
+            }
+
+            fillSelect(avatarSelect, catalog.avatars, a => a.unavailable ? "not available" : null);
+            fillSelect(videoSelect, catalog.videos, v =>
+                v.unavailable ? "not available"
+                    : receivable && !receivable.has(v.codec.toUpperCase()) ? "this browser can't receive it"
+                    : null);
+
+            const lines = $("lines");
+            lines.textContent = "";
+            for (const line of catalog.lines) {
+                const row = document.createElement("div");
+                row.className = "line" + (line.source === "babble" ? " babble" : "");
+                row.title = line.text;
+                row.innerHTML = `<div><div class="label"></div><div class="text"></div></div><span class="dur"></span>`;
+                row.querySelector(".label").textContent = line.label;
+                row.querySelector(".text").textContent = line.text;
+                row.querySelector(".dur").textContent = `${(line.durationMs / 1000).toFixed(1)} s`;
+                const play = document.createElement("button");
+                play.textContent = "Play";
+                play.onclick = () => post("say", { line: line.id });
+                const cut = document.createElement("button");
+                cut.textContent = "Cut at ½";
+                cut.title = "Plays the line and cuts it off half way.";
+                cut.onclick = () => post("say", { line: line.id, cutAfterMs: Math.round(line.durationMs / 2) });
+                row.append(play, cut);
+                lines.append(row);
+            }
+
+            $("voiceInfo").textContent = catalog.voice
+                ? `Typed lines are spoken by ${catalog.voice}.`
+                : "No local voice: typed lines and missing WAVs play as babble.";
+            $("lead").value = catalog.leadMs;
+            $("leadValue").textContent = `${catalog.leadMs} ms`;
+
+            showChoiceInfo();
+            setButtons();
+        }
+
+        function connect() {
+            $("error").textContent = "";
+            previous = {};
+            const avatar = catalog.avatars.find(a => a.id === avatarSelect.value);
+            const video = catalog.videos.find(v => v.id === videoSelect.value);
+
+            pc = new RTCPeerConnection();
+            pc.ontrack = evt => {
+                videoCtl.srcObject = evt.streams[0];
+            };
+            pc.onicecandidate = evt => evt.candidate && ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(evt.candidate));
+            pc.onconnectionstatechange = () => {
+                const state = pc?.connectionState;
+                $("callStatus").textContent = state ?? "";
+                if (state === "connected") {
+                    $("overlay").textContent = avatar.hasVideo ? "" : "Voice only: no face on this call.";
+                    $("overlay").hidden = avatar.hasVideo;
+                    // The browser keeps "connected" for a while after the server goes; the DTLS transport doesn't.
+                    const transport = pc.getReceivers()[0]?.transport;
+                    if (transport) {
+                        transport.onstatechange = () => transport.state === "closed" && closePeer("The server hung up.");
+                    }
+                }
+                else if (state === "failed") {
+                    closePeer("The connection failed.");
+                }
+                setButtons();
+            };
+
+            const url = new URL(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
+            url.searchParams.set("avatar", avatar.id);
+            if (avatar.hasVideo) {
+                url.searchParams.set("video", video.id);
+            }
+
+            let opened = false;
+            ws = new WebSocket(url);
+            ws.onopen = () => { opened = true; };
+            ws.onmessage = async evt => {
+                const msg = JSON.parse(evt.data);
+                if (msg?.candidate) {
+                    await pc.addIceCandidate(msg);
+                }
+                else if (msg?.sdp) {
+                    await pc.setRemoteDescription(new RTCSessionDescription(msg));
+                    await pc.setLocalDescription(await pc.createAnswer());
+                    ws.send(JSON.stringify(pc.localDescription));
+                }
+            };
+            ws.onclose = () => {
+                if (!opened) {
+                    closePeer("The server refused the call; its log says why.");
+                }
+            };
+
+            $("overlay").hidden = false;
+            $("overlay").textContent = "Connecting…";
+            $("callStatus").textContent = "connecting";
+            statsTimer = setInterval(showStats, 500);
+            setButtons();
+        }
+
+        function closePeer(reason) {
+            clearInterval(statsTimer);
+            stopRecording();
+            pc?.close();
+            ws?.close();
+            pc = ws = undefined;
+            videoCtl.srcObject = null;
+            $("overlay").hidden = false;
+            $("overlay").textContent = reason ?? "Hung up.";
+            $("callStatus").textContent = "";
+            setButtons();
+        }
+
+        async function hangUp() {
+            await post("hangup");
+            closePeer();
+        }
+
+        // --- The lead slider: applied live, after the slider settles. ---
+        let leadTimer;
+        $("lead").oninput = () => {
+            const ms = Number($("lead").value);
+            $("leadValue").textContent = `${ms} ms`;
+            clearTimeout(leadTimer);
+            leadTimer = setTimeout(() => post("lead", { ms }), 120);
+        };
+
+        // --- Recording what the browser plays. ---
+        function startRecording() {
+            const stream = videoCtl.srcObject;
+            if (!stream) {
+                return;
+            }
+            const type = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+                .find(t => MediaRecorder.isTypeSupported(t));
+            recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+            recChunks = [];
+            recorder.ondataavailable = e => e.data.size && recChunks.push(e.data);
+            recorder.onstop = () => {
+                const blob = new Blob(recChunks, { type: recorder.mimeType });
+                const name = `bench-${avatarSelect.value}-${videoSelect.value}-lead${$("lead").value}ms.webm`;
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = name;
+                link.textContent = `Download ${name} (${(blob.size / 1e6).toFixed(1)} MB)`;
+                $("recLink").replaceChildren(link);
+                recorder = undefined;
+            };
+            recorder.start(1000);
+            recStarted = Date.now();
+            $("recBadge").hidden = false;
+            $("recBtn").textContent = "Stop recording";
+            recTimer = setInterval(() => {
+                const s = Math.floor((Date.now() - recStarted) / 1000);
+                $("recTime").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+            }, 500);
+        }
+
+        function stopRecording() {
+            clearInterval(recTimer);
+            $("recBadge").hidden = true;
+            $("recBtn").textContent = "Start recording";
+            if (recorder?.state === "recording") {
+                recorder.stop();
+            }
+        }
+
+        // --- Measurements. ---
+        function cell(value, cls) {
+            const td = document.createElement("td");
+            td.textContent = value ?? "–";
+            if (cls) {
+                td.className = cls;
+            }
+            return td;
+        }
+
+        function fillTable(table, title, rows) {
+            table.textContent = "";
+            const head = table.insertRow();
+            const th = document.createElement("th");
+            th.colSpan = 2;
+            th.textContent = title;
+            th.style.color = "var(--ink)";
+            th.style.fontWeight = "600";
+            head.append(th);
+            for (const [name, value, cls] of rows) {
+                const tr = table.insertRow();
+                const label = document.createElement("th");
+                label.textContent = name;
+                tr.append(label, cell(value, cls));
+            }
+        }
+
+        const ms = v => v == null || Number.isNaN(v) ? null : `${Math.round(v)} ms`;
+
+        async function showStats() {
+            let server = null;
+            try {
+                server = await (await fetch("stats")).json();
+            }
+            catch {
+            }
+            const call = server?.call;
+
+            fillTable($("serverStats"), "Server", call ? [
+                ["Agent", call.agent],
+                ["Lead", `${call.leadMs} ms`],
+                ["Audio out", `${call.audio.format} ${call.audio.rateHz / 1000} kHz`],
+                ["Audio clock queue", ms(call.audio.queuedMs), call.audio.queuedMs > 100 ? "warn" : null],
+                ["Video", call.videoFormat ?? (call.frames ? "not negotiated" : "none")],
+                ...(call.frames ? [
+                    ["Frames sent", `${call.frames.fps} fps`],
+                    ["Frame gap p95 / max", `${call.frames.gapP95Ms} / ${call.frames.gapMaxMs} ms`, call.frames.gapMaxMs > 120 ? "warn" : null],
+                    ["Encode avg / p95 / max", `${call.encode.avgMs} / ${call.encode.p95Ms} / ${call.encode.maxMs} ms`, call.encode.p95Ms > 30 ? "warn" : null],
+                    ["Bitrate", `${call.encode.kbps} kbps`],
+                    ["Frame size avg / max", `${(call.encode.avgBytes / 1000).toFixed(1)} / ${(call.encode.maxBytes / 1000).toFixed(1)} kB`],
+                    ["Key frames asked for", call.keyFrameRequests],
+                    ["Face aborts", call.frames.aborts],
+                ] : []),
+            ] : [["Call", "none"]]);
+
+            const tbody = $("says");
+            tbody.textContent = "";
+            for (const say of call?.says ?? []) {
+                const tr = tbody.insertRow();
+                if (say.interrupted) {
+                    tr.className = "cut";
+                }
+                tr.append(
+                    cell(say.label),
+                    cell(ms(say.latencyMs), "num"),
+                    cell(say.playedMs != null ? `${(say.playedMs / 1000).toFixed(1)} s` : (say.done ? null : "…"), "num"),
+                    cell(say.durationMs ? `${(say.durationMs / 1000).toFixed(1)} s` : null, "num"),
+                    cell(say.interrupted ? "cut off" : say.done ? "" : say.latencyMs != null ? "speaking" : "queued"));
+            }
+
+            if (!pc) {
+                return;
+            }
+            const stats = await pc.getStats();
+            const now = {};
+            stats.forEach(r => {
+                if (r.type === "inbound-rtp" && (r.kind === "video" || r.kind === "audio")) {
+                    now[r.kind] = r;
+                }
+            });
+
+            const delta = (kind, key) => (now[kind]?.[key] ?? 0) - (previous[kind]?.[key] ?? 0);
+            const per = (kind, num, den, scale = 1) => {
+                const d = delta(kind, den);
+                return d > 0 ? delta(kind, num) / d * scale : null;
+            };
+            const kbps = kind => {
+                const dt = (now[kind]?.timestamp ?? 0) - (previous[kind]?.timestamp ?? 0);
+                return dt > 0 ? Math.round(delta(kind, "bytesReceived") * 8 / dt) : null;
+            };
+
+            const v = now.video, a = now.audio;
+            const videoJb = per("video", "jitterBufferDelay", "jitterBufferEmittedCount", 1000);
+            const audioJb = per("audio", "jitterBufferDelay", "jitterBufferEmittedCount", 1000);
+            const concealed = per("audio", "concealedSamples", "totalSamplesReceived", 100);
+            const codec = r => r ? stats.get(r.codecId)?.mimeType?.split("/")[1] : null;
+
+            fillTable($("browserStats"), "Browser", [
+                ...(v ? [
+                    ["Video", `${codec(v) ?? ""} ${v.frameWidth ? `${v.frameWidth}×${v.frameHeight}` : ""}`.trim()],
+                    ["Frames shown", v.framesPerSecond != null ? `${Math.round(v.framesPerSecond)} fps` : null],
+                    ["Decoded / dropped", `${v.framesDecoded ?? 0} / ${v.framesDropped ?? 0}`, (v.framesDropped ?? 0) > 0 ? "warn" : null],
+                    ["Freezes", `${v.freezeCount ?? 0} (${((v.totalFreezesDuration ?? 0)).toFixed(1)} s)`, (v.freezeCount ?? 0) > 0 ? "warn" : null],
+                    ["Decode per frame", ms(per("video", "totalDecodeTime", "framesDecoded", 1000))],
+                    ["Video jitter buffer", ms(videoJb)],
+                    ["Video in", kbps("video") != null ? `${kbps("video")} kbps` : null],
+                ] : [["Video", "none"]]),
+                ...(a ? [
+                    ["Audio", `${codec(a) ?? ""}`],
+                    ["Audio jitter buffer", ms(audioJb)],
+                    ["Audio concealed", concealed != null ? `${concealed.toFixed(1)} %` : null, concealed > 1 ? "bad" : null],
+                ] : []),
+                ...(v && a ? [["Video held vs audio", videoJb != null && audioJb != null ? `${Math.round(videoJb - audioJb)} ms` : null]] : []),
+            ]);
+            previous = now;
+        }
+
+        // --- Wiring. ---
+        avatarSelect.onchange = () => { showChoiceInfo(); setButtons(); };
+        videoSelect.onchange = setButtons;
+        $("connectBtn").onclick = connect;
+        $("hangupBtn").onclick = hangUp;
+        $("playAllBtn").onclick = () => post("play-all", { gapMs: 700 });
+        $("stopBtn").onclick = () => post("stop");
+        $("cutTestBtn").onclick = () => {
+            const long = catalog.lines.reduce((a, b) => (b.durationMs > (a?.durationMs ?? 0) ? b : a), null);
+            if (long) {
+                post("say", { line: long.id, cutAfterMs: 2500 });
+            }
+        };
+        $("sayBtn").onclick = () => {
+            const text = $("sayText").value.trim();
+            if (text) {
+                post("say", { text });
+            }
+        };
+        $("sayText").onkeydown = e => e.key === "Enter" && $("sayBtn").click();
+        $("recBtn").onclick = () => recorder ? stopRecording() : startRecording();
+
+        loadCatalog();
+        showStats();
+    </script>
+</body>
+</html>

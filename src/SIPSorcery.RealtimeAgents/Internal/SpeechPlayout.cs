@@ -16,6 +16,7 @@
 //
 // History:
 // 29 Nov 2026  Aaron Clauson   Created.
+// 29 Nov 2026  Aaron Clauson   AvatarLead settable, read per utterance.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -161,7 +162,7 @@ internal sealed class SpeechPlayout
 
     private readonly IAgentMediaStream _media;
     private readonly IAvatarMouth? _mouth;
-    private readonly TimeSpan _avatarLead;
+    private long _avatarLeadTicks;
     private readonly ILogger _logger;
     private readonly Channel<PlayoutUtterance> _queue =
         Channel.CreateUnbounded<PlayoutUtterance>(new UnboundedChannelOptions { SingleReader = true });
@@ -173,8 +174,15 @@ internal sealed class SpeechPlayout
     {
         _media = media;
         _mouth = mouth;
-        _avatarLead = avatarLead < TimeSpan.Zero ? TimeSpan.Zero : avatarLead;
+        AvatarLead = avatarLead;
         _logger = logger;
+    }
+
+    /// <summary>The face's lead over the voice; read at the start of each utterance, so a change applies from the next one.</summary>
+    public TimeSpan AvatarLead
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref _avatarLeadTicks));
+        set => Interlocked.Exchange(ref _avatarLeadTicks, Math.Max(0, value.Ticks));
     }
 
     /// <summary>Raised with true when an utterance's audio starts going out, false when it has played out or stopped.</summary>
@@ -289,7 +297,8 @@ internal sealed class SpeechPlayout
         int outputRate = _media.OutputSampleRateHz;
         int frameSamples = outputRate * FrameMilliseconds / 1000;
         bool reactiveMouth = _mouth != null && !_mouth.PacesAudioInternally;
-        double leadMs = _avatarLead.TotalMilliseconds;
+        var avatarLead = AvatarLead;
+        double leadMs = avatarLead.TotalMilliseconds;
 
         var output = new PcmQueue();
         var marks = new Queue<(long OutputOffset, int Mark)>();
@@ -414,10 +423,10 @@ internal sealed class SpeechPlayout
                     speaking = true;
                     RaiseSpeakingChanged(true);
                     utterance.SetStarted();
-                    if (_mouth != null && _mouth.PacesAudioInternally && _avatarLead > TimeSpan.Zero)
+                    if (_mouth != null && _mouth.PacesAudioInternally && avatarLead > TimeSpan.Zero)
                     {
                         // A head start for the slower video path before the voice plays.
-                        await Task.Delay(_avatarLead, token).ConfigureAwait(false);
+                        await Task.Delay(avatarLead, token).ConfigureAwait(false);
                     }
                     clock.Restart();
                 }

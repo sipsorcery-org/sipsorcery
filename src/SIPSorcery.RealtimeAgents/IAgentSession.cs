@@ -124,7 +124,8 @@ public sealed class AgentSessionOptions
     /// that reaches the far end later than the audio. A mouth that reacts at
     /// once (<see cref="IAvatarMouth.PacesAudioInternally"/> false) is fed this
     /// far ahead of playback; one that paces itself gets this long a head start
-    /// before the voice plays. Zero by default.
+    /// before the voice plays. Zero by default; <see cref="AgentSession.AvatarLead"/>
+    /// changes it on a live session.
     /// </summary>
     public TimeSpan AvatarLead { get; init; } = TimeSpan.Zero;
 
