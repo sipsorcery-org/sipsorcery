@@ -787,6 +787,64 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Whether ICE has authenticated <paramref name="remoteEP"/> as one of the remote peer's
+        /// addresses: a checklist pair to it has passed one of our connectivity checks, or the peer has
+        /// sent an authenticated binding request (USERNAME and MESSAGE-INTEGRITY checked) from it.
+        ///
+        /// An ICE agent is to be prepared to receive media on any of its candidates, not only the
+        /// nominated pair's (RFC 8445 Section 12.2), and the peer's choice of pair need not match this
+        /// end's. Chrome on a host with several network adapters is one case: ICE nominates one of its
+        /// addresses, then its RTP arrives from another. The media stream uses this to accept that RTP
+        /// rather than turning it away as from an unrecognised end point.
+        ///
+        /// Stricter than <see cref="IsKnownRemoteEndPoint"/>: a candidate the peer has only advertised,
+        /// which nothing has checked yet, doesn't count. An ICE restart clears the checklist, and with
+        /// it every end point authenticated before the restart.
+        /// </summary>
+        /// <param name="remoteEP">The end point an RTP packet was received from.</param>
+        /// <returns>True if a checklist pair to the end point has been authenticated by ICE.</returns>
+        internal override bool IsAuthenticatedRemoteEndPoint(IPEndPoint remoteEP)
+        {
+            if (remoteEP == null)
+            {
+                return false;
+            }
+
+            // Matched the same way as a binding request (FindChecklistEntryForBindingRequest): on the
+            // source as received, or as the hairpin translator maps it.
+            var receivedEP = NormaliseIPv4Mapped(remoteEP);
+            var canonicalEP = NormaliseIPv4Mapped(RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP);
+
+            lock (_checklistLock)
+            {
+                foreach (var entry in _checklist)
+                {
+                    if (entry.State != ChecklistEntryState.Succeeded && entry.BindingRequestsReceived == 0)
+                    {
+                        continue;
+                    }
+
+                    var candidateEP = entry.RemoteCandidate?.DestinationEndPoint;
+                    if (candidateEP == null)
+                    {
+                        continue;
+                    }
+
+                    candidateEP = NormaliseIPv4Mapped(candidateEP);
+                    if (candidateEP.Equals(receivedEP) || candidateEP.Equals(canonicalEP))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static IPEndPoint NormaliseIPv4Mapped(IPEndPoint endPoint) =>
+            endPoint.Address.IsIPv4MappedToIPv6 ? new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port) : endPoint;
+
+        /// <summary>
         /// Rebuilds the precomputed snapshot of normalised remote candidate endpoints read by
         /// <see cref="IsKnownRemoteEndPoint"/>. Called when a remote candidate is added or its endpoint
         /// is resolved (both rare). IPv4-mapped IPv6 candidate addresses are normalised to pure IPv4

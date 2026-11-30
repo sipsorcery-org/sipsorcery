@@ -324,6 +324,8 @@ namespace SIPSorcery.Net
         /// the parties, most likely. The parameters are the stream's index, its media type, the address
         /// it was sending to, and the one it now sends to. Only fires for a switch the stream accepts
         /// (see <see cref="AcceptRtpFromAny"/>); RTP from an address that's turned away is only logged.
+        /// Nor does it fire for RTP from another address ICE has authenticated as the remote party's,
+        /// which is accepted without a switch: where to send stays ICE's choice.
         /// </summary>
         public event Action<int, SDPMediaTypesEnum, IPEndPoint, IPEndPoint> OnRtpEndPointSwitchedByIndex;
 
@@ -1798,6 +1800,15 @@ namespace SIPSorcery.Net
                     logger.LogWarning(excp, "Exception in an OnRtpEndPointSwitchedByIndex handler. {ErrorMessage}", excp.Message);
                 }
 
+                isValidSource = true;
+            }
+            else if (rtpChannel?.IsAuthenticatedRemoteEndPoint(receivedOnEndPoint) == true)
+            {
+                // ICE has authenticated the source as one of the remote peer's addresses. Media is to be
+                // received on any of them, not only the nominated pair's (RFC 8445 Section 12.2): Chrome
+                // on a host with several network adapters sends from another. Where this end sends is
+                // still ICE's choice (RTCPeerConnection follows its nominated pair), so no switch.
+                logger.LogDebug("{MediaType} RTP for ssrc {Ssrc} accepted from ICE authenticated end point {ReceivedOnEndPoint}, still sending to {ExpectedEndPoint}.", MediaType, ssrc, receivedOnEndPoint, expectedEndPoint);
                 isValidSource = true;
             }
             else
