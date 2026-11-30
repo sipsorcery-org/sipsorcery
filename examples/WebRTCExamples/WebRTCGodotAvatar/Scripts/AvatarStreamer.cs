@@ -6,6 +6,9 @@
 //
 // Signalling is a tiny in-process HttpListener that serves the viewer page and answers
 // POST /offer - browse http://localhost:8081 and click Connect.
+//
+// The talking is SIPSorcery.RealtimeAgents: each call gets an AgentSession (speech recognition,
+// the model, the voice) on a PeerConnectionMediaStream, with the engines from AgentEngines.
 using Godot;
 using System;
 using System.Collections.Concurrent;
@@ -16,17 +19,18 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using SIPSorcery.Media;
 using SIPSorcery.Net;
+using SIPSorcery.RealtimeAgents;
 using Serilog;
 using Serilog.Extensions.Logging;
 using SIPSorceryMedia.Abstractions;
 using Vpx.Net;
-using demo;   // Max-demo speech pipeline (IAvatarMouth / IAvatarSpeaker / SherpaTtsSpeaker).
 
-// The Godot avatar is the IAvatarMouth: the TTS speaker feeds it synthesised PCM, which drives
-// the VRM mouth morphs. It is NOT an IVideoSource - it owns its own capture/VP8/WebRTC video path.
-public partial class AvatarStreamer : Node, IAvatarMouth
+// The Godot avatar's mouth is an IAvatarMouth (SpeechMouth below): each call's AgentSession pushes
+// the voice through it as it plays, and its loudness drives the model's mouth. The avatar is NOT
+// an IAvatarRenderer - it owns its own capture/VP8 video path, which goes out on the call's
+// PeerConnectionMediaStream as an IVideoSource.
+public partial class AvatarStreamer : Node
 {
     private const int Width = 640;
     private const int Height = 480;
@@ -75,7 +79,7 @@ public partial class AvatarStreamer : Node, IAvatarMouth
     private long _benchEncodeUs;
     private double _benchLastReport;
 
-    // --- Speech (Max-demo pipeline, in-process) -------------------------------------------
+    // --- Speech (SIPSorcery.RealtimeAgents, in-process) ----------------------------------
     private const string SherpaTtsDir = @"C:\tools\sherpa-tts";
     private const string MaleVoiceDir = SherpaTtsDir + @"\vits-piper-en_US-ryan-high";
     // Female Piper voices tried (in order); falls back to the male voice if none exist.
@@ -89,27 +93,6 @@ public partial class AvatarStreamer : Node, IAvatarMouth
     private const float SpeechToMouthGain = 7.0f;   // RMS of speech (~0.1) -> mouth openness (0..1).
     private string _avatarKind = "vrm";
     private string? _avatarGender;                   // inferred from the model's female/male folder, if any.
-    private string? _currentVoiceDir;                // active Sherpa voice folder or ElevenLabs voice id (avoids needless reloads).
-    private const string LlmGgufPath = @"C:\tools\llm\Llama-3.2-3B-Instruct-Q4_K_M.gguf";
-
-    // ElevenLabs (cloud TTS/STT): same env vars as the Max demo. Takes priority over the local
-    // Sherpa engine whenever an API key is configured - no local model files/PVC required.
-    private static string? ElevenLabsKey => System.Environment.GetEnvironmentVariable("ELEVENLABS_API_KEY");
-    // ELEVENLABS_VOICE_ID_MALE/_FEMALE follow the avatar's gender the same way the Sherpa
-    // MaleVoiceDir/FemaleVoiceDirs pair does; ELEVENLABS_VOICE_ID (no suffix) is an explicit
-    // override that always wins, for anyone who just wants one voice regardless of avatar.
-    private static string ElevenLabsVoiceIdMale =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID_MALE") ?? "N2lVS1w4EtoT3dr4eOWO"; // Callum.
-    private static string ElevenLabsVoiceIdFemale =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID_FEMALE") ?? "21m00Tcm4TlvDq8ikWAM"; // Rachel.
-    private static string ElevenLabsModel =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_MODEL") ?? "eleven_turbo_v2_5";
-    private static string ElevenLabsSttModel =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_STT_MODEL") ?? "scribe_v1";
-    private static string ElevenLabsSttRealtimeModel =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_STT_REALTIME_MODEL") ?? "scribe_v2_realtime";
-    private static bool ElevenLabsStreaming =>
-        string.Equals(System.Environment.GetEnvironmentVariable("ELEVENLABS_STREAMING"), "true", StringComparison.OrdinalIgnoreCase);
 
     // The avatar's personality (LLM system prompt). Adjustable here or via the AVATAR_PERSONA
     // environment variable - this is the one knob that gives the VRM its own character.
@@ -118,16 +101,14 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         "short, friendly, conversational sentences. Plain text only - no stage directions or emojis.";
     private static string Persona =>
         System.Environment.GetEnvironmentVariable("AVATAR_PERSONA") is { Length: > 0 } p ? p : DefaultPersona;
-    private AudioExtrasSource _audioSource = null!;
-    private IAvatarSpeaker? _speaker;
-    private ISpeechRecognizer? _recognizer;
-    private ILlmClient? _llm;
-    private readonly AudioEncoder _micDecoder = new();
-    private static readonly AudioFormat PcmuFormat = new(SDPWellKnownMediaFormatsEnum.PCMU);
-    private int _audioStarted;                       // 0/1 guard so StartAudio runs once.
-    private int _recognizerStarted;                  // 0/1 guard so the recogniser starts once.
-    private volatile bool _speaking;
-    private volatile float _speechLevel;             // RMS of the latest pushed audio window.
+    private const string Greeting =
+        "Hi there. I'm a V-R-M avatar, rendered live in Godot and streamed to you over Web R-T-C by SIP-Sorcery. Ask me anything.";
+
+    private Microsoft.Extensions.Logging.ILoggerFactory _loggerFactory = null!;
+    private Task<AgentEngines> _engines = null!;      // loaded in the background; the first call waits for it.
+    private readonly SpeechMouth _mouth = new();      // shared by every call's session.
+    private AgentSession? _session;                   // the live call's session, for /say.
+    private readonly SemaphoreSlim _offerLock = new(1, 1);
 
     public override void _Ready()
     {
@@ -142,7 +123,8 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             .MinimumLevel.Is(minLevel)
             .WriteTo.Console()
             .CreateLogger();
-        SIPSorcery.LogFactory.Set(new SerilogLoggerFactory(Log.Logger));
+        _loggerFactory = new SerilogLoggerFactory(Log.Logger);
+        SIPSorcery.LogFactory.Set(_loggerFactory);
 
         var (kind, modelName) = ResolveAvatar();
         _avatarKind = kind;
@@ -154,8 +136,8 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         BuildInterface();
         BuildAvatarsJson();
 
-        // VP8 encoder endpoint. Encoded frames are pushed straight to whatever peer connection
-        // is currently live. VIDEO_ENCODER=ffmpeg selects the native FFmpeg encoder (requires
+        // VP8 encoder endpoint. Each call's media stream sends its encoded frames (see
+        // HandleOfferAsync). VIDEO_ENCODER=ffmpeg selects the native FFmpeg encoder (requires
         // FFmpeg 8 shared libraries, e.g. LD_LIBRARY_PATH=/opt/ffmpeg/lib in the container);
         // the default is the pure managed VP8 encoder, which needs no native dependencies.
         if (string.Equals(System.Environment.GetEnvironmentVariable("VIDEO_ENCODER"), "ffmpeg",
@@ -173,14 +155,6 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             _encoder = vp8Encoder;
             _forceKeyFrame = vp8Encoder.ForceKeyFrame;
         }
-        _encoder.OnVideoSourceEncodedSample += (durationRtpUnits, sample) =>
-        {
-            var pc = _pc;
-            if (pc != null && pc.connectionState == RTCPeerConnectionState.connected)
-            {
-                pc.SendVideo(durationRtpUnits, sample);
-            }
-        };
 
         _encodeThread = new Thread(EncodeLoop) { IsBackground = true, Name = "vp8-encode" };
         _encodeThread.Start();
@@ -192,30 +166,18 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             GD.Print("[bench] RENDER_BENCH=1: capture+encode running without a WebRTC peer.");
         }
 
-        // Audio: a continuous PCMU source (Silence between utterances keeps the A/V clock steady).
-        // Encoded audio is forwarded to whatever peer connection is currently live, mirroring the
-        // video path above.
-        _audioSource = new AudioExtrasSource(new AudioEncoder(),
-            new AudioSourceOptions { AudioSource = AudioSourcesEnum.Silence });
-        _audioSource.RestrictFormats(f => f.Codec == AudioCodecsEnum.PCMU);
-        _audioSource.OnAudioSourceEncodedSample += (durationRtpUnits, sample) =>
-        {
-            var pc = _pc;
-            if (pc != null && pc.connectionState == RTCPeerConnectionState.connected)
-            {
-                pc.SendAudio(durationRtpUnits, sample);
-            }
-        };
-        TryCreateSpeaker();
+        // The voice, speech recognition and model load in the background so the avatar renders
+        // straight away; the first call waits for them.
+        var voice = new VoiceChoice(ResolveVoiceDir(), IsFemaleAvatar());
+        _engines = Task.Run(() => AgentEngines.LoadAsync(voice, _loggerFactory));
 
         StartHttpListener();
         GD.Print($"Avatar streamer running. Browse to http://localhost:{HttpPort} and click Connect.");
     }
 
-    /// <summary>Same gender resolution <see cref="ResolveVoiceDir"/> uses for Sherpa, exposed
-    /// separately so ElevenLabs voice selection can follow the avatar's gender too: explicit
-    /// --gender/AVATAR_GENDER override, else the avatar's own folder-inferred gender, else the
-    /// kind default (VRM -> female, Live2D -> male).</summary>
+    /// <summary>The avatar's voice gender: an explicit --gender/AVATAR_GENDER, else the avatar's own
+    /// folder-inferred gender, else the kind default (VRM -> female, Live2D -> male). Picks the
+    /// sherpa voice (<see cref="ResolveVoiceDir"/>) and, with ElevenLabs, the voice for the gender.</summary>
     private bool IsFemaleAvatar()
     {
         var gender = (ResolveArg("--gender", "AVATAR_GENDER") ?? _avatarGender)?.Trim().ToLowerInvariant();
@@ -228,208 +190,72 @@ public partial class AvatarStreamer : Node, IAvatarMouth
     }
 
     /// <summary>
-    /// Creates (or replaces) the TTS speaker for the current avatar's gender: ElevenLabs (cloud)
-    /// when an API key is configured, otherwise the local Sherpa voice at <paramref name="voiceDir"/>.
-    /// No-op if the resolved voice is already active, so switching between avatars of the same
-    /// gender does not reload anything.
+    /// Switches the voice to suit the avatar now on screen, live calls included. Off the main
+    /// thread, since a voice not used before takes a second or so to load.
     /// </summary>
-    private void ApplyVoice(string voiceDir)
+    private void SwitchVoice(VoiceChoice choice)
     {
-        if (!string.IsNullOrWhiteSpace(ElevenLabsKey))
+        _ = Task.Run(async () =>
         {
-            // ELEVENLABS_VOICE_ID (no suffix) is an explicit override that always wins;
-            // otherwise follow the avatar's gender like the Sherpa path does.
-            var voiceId = System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID")
-                ?? (IsFemaleAvatar() ? ElevenLabsVoiceIdFemale : ElevenLabsVoiceIdMale);
-            if (voiceId == _currentVoiceDir && _speaker != null)
-            {
-                return;
-            }
             try
             {
-                (_speaker as IDisposable)?.Dispose();
-                _speaker = ElevenLabsStreaming
-                    ? new ElevenLabsStreamingTtsSpeaker(ElevenLabsKey, voiceId, ElevenLabsModel, this, _audioSource)
-                    : new ElevenLabsTtsSpeaker(ElevenLabsKey, voiceId, ElevenLabsModel, this, _audioSource);
-                _currentVoiceDir = voiceId;
-                GD.Print($"ElevenLabs TTS voice: {voiceId} (streaming={ElevenLabsStreaming}).");
+                var engines = await _engines.ConfigureAwait(false);
+                await engines.UseVoiceAsync(choice).ConfigureAwait(false);
             }
             catch (Exception excp)
             {
-                GD.PushError($"Failed to create ElevenLabs TTS speaker: {excp}");
+                GD.PushError($"Couldn't switch the voice: {excp.Message}");
             }
-            return;
-        }
-
-        if (voiceDir == _currentVoiceDir && _speaker != null)
-        {
-            return;
-        }
-        if (!System.IO.Directory.Exists(voiceDir))
-        {
-            GD.PushWarning($"Sherpa voice model not found at {voiceDir}; the avatar will render but not speak.");
-            return;
-        }
-        try
-        {
-            (_speaker as IDisposable)?.Dispose();
-            _speaker = new SherpaTtsSpeaker(voiceDir, this, _audioSource);
-            _currentVoiceDir = voiceDir;
-            GD.Print($"Sherpa TTS voice: {System.IO.Path.GetFileName(voiceDir)}.");
-        }
-        catch (Exception excp)
-        {
-            GD.PushError($"Failed to create Sherpa TTS speaker: {excp}");
-        }
+        });
     }
 
-    private void TryCreateSpeaker()
-    {
-        // Text-to-speech: the voice follows the avatar's gender either way (see ApplyVoice /
-        // ResolveVoiceDir) - ElevenLabs (cloud) when an API key is configured, no local model
-        // files needed, otherwise the local Sherpa voice.
-        ApplyVoice(ResolveVoiceDir());
-
-        // Large language model (turns recognised/typed text into a reply). Priority: local GGUF,
-        // then a remote OpenAI-compatible endpoint (LLM_ENDPOINT/LLM_MODEL/LLM_API_KEY - same env
-        // vars as the Max demo), then verbatim speaking as the "not configured" fallback.
-        try
-        {
-            if (System.IO.File.Exists(LlmGgufPath))
-            {
-                _llm = new LlamaSharpLlmClient(LlmGgufPath, gpuLayers: 0, systemPrompt: Persona);
-                _ = _llm.WarmUpAsync();
-                GD.Print($"LLM loaded: {_llm.Description}.");
-            }
-            else
-            {
-                var endpoint = System.Environment.GetEnvironmentVariable("LLM_ENDPOINT");
-                if (!string.IsNullOrWhiteSpace(endpoint))
-                {
-                    _llm = new LocalLlmClient(endpoint,
-                        System.Environment.GetEnvironmentVariable("LLM_MODEL"),
-                        System.Environment.GetEnvironmentVariable("LLM_API_KEY"),
-                        systemPrompt: Persona);
-                    GD.Print($"LLM configured: {_llm.Description}.");
-                }
-                else
-                {
-                    GD.PushWarning($"LLM model not found at {LlmGgufPath} and LLM_ENDPOINT is not set; text will be spoken verbatim.");
-                }
-            }
-        }
-        catch (Exception excp)
-        {
-            GD.PushError($"Failed to load LLM (speaking verbatim instead): {excp}");
-        }
-
-        // Speech-to-text (browser microphone -> text). ElevenLabs (cloud) takes priority when
-        // configured - realtime WebSocket when ELEVENLABS_STREAMING is on, otherwise the batch
-        // scribe API - falling back to the local Sherpa engine otherwise. Optional either way.
-        try
-        {
-            ISpeechRecognizer? recognizer = null;
-            if (!string.IsNullOrWhiteSpace(ElevenLabsKey))
-            {
-                recognizer = ElevenLabsStreaming
-                    ? new ElevenLabsStreamingSpeechRecognizer(ElevenLabsKey, ElevenLabsSttRealtimeModel)
-                    : new ElevenLabsSpeechRecognizer(ElevenLabsKey, ElevenLabsSttModel);
-                GD.Print($"ElevenLabs STT recogniser created (streaming={ElevenLabsStreaming}).");
-            }
-            else if (SherpaSpeechRecognizer.FilesPresent())
-            {
-                recognizer = new SherpaSpeechRecognizer();
-                _ = SherpaSpeechRecognizer.PreloadAsync();
-                GD.Print("Sherpa STT recogniser created.");
-            }
-            else
-            {
-                GD.PushWarning("No STT configured (Sherpa model not found, ELEVENLABS_API_KEY not set); the avatar can speak but not listen.");
-            }
-
-            if (recognizer != null)
-            {
-                recognizer.OnRecognized += text =>
-                {
-                    GD.Print($"Recognised: {text}");
-                    _ = AskAsync(text);
-                };
-                _recognizer = recognizer;
-            }
-        }
-        catch (Exception excp)
-        {
-            GD.PushError($"Failed to create STT recogniser: {excp}");
-        }
-    }
+    // --- The mouth: each call's AgentSession drives it (called off the main thread) -----------
 
     /// <summary>
-    /// Runs a prompt (typed via /ask or recognised from the microphone) through the LLM and speaks
-    /// the reply sentence-by-sentence so the avatar starts talking on the first sentence. Falls
-    /// back to speaking the prompt verbatim when no LLM is configured. Returns the full reply text.
+    /// The avatar's <see cref="IAvatarMouth"/>. The session pushes the voice through it as it plays,
+    /// and _Process turns its loudness into mouth movement. It reacts to each push at once rather
+    /// than buffering, so the session paces the pushes to the playout (PacesAudioInternally is
+    /// false). It's its own object rather than the node itself because a session disposes a
+    /// disposable avatar when its call ends, and a Godot node is disposable.
     /// </summary>
-    private async Task<string> AskAsync(string prompt)
+    private sealed class SpeechMouth : IAvatarMouth
     {
-        var speaker = _speaker;
-        if (speaker == null || string.IsNullOrWhiteSpace(prompt))
-        {
-            return string.Empty;
-        }
+        private volatile bool _speaking;
+        private volatile float _level;
 
-        try
+        /// <summary>Whether the avatar is speaking.</summary>
+        public bool Speaking => _speaking;
+
+        /// <summary>The RMS of the latest pushed audio, 0 to 1.</summary>
+        public float Level => _level;
+
+        public bool PacesAudioInternally => false;
+
+        public void BeginSpeech() => _speaking = true;
+
+        // Keep it to a cheap RMS and a volatile write: the render thread does the rest.
+        public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz)
         {
-            if (_llm is { IsConfigured: true } llm)
+            if (pcm16.Length == 0)
             {
-                var reply = new StringBuilder();
-                await foreach (var sentence in llm.StreamReplyAsync(prompt).ConfigureAwait(false))
-                {
-                    reply.Append(sentence).Append(' ');
-                    await speaker.SpeakAsync(sentence).ConfigureAwait(false);
-                }
-                var text = reply.ToString().Trim();
-                GD.Print($"Reply: {text}");
-                return text;
+                return;
             }
-
-            await speaker.SpeakAsync(prompt).ConfigureAwait(false);
-            return prompt;
+            double sumSq = 0;
+            for (int i = 0; i < pcm16.Length; i++)
+            {
+                double s = pcm16[i] / 32768.0;
+                sumSq += s * s;
+            }
+            _level = (float)Math.Sqrt(sumSq / pcm16.Length);
         }
-        catch (Exception excp)
+
+        public void EndSpeech()
         {
-            GD.PushError($"AskAsync failed: {excp.Message}");
-            return string.Empty;
+            _speaking = false;
+            _level = 0f;
         }
-    }
 
-    // --- IAvatarMouth: the TTS speaker drives the mouth through these (called off-thread) --------
-
-    // Reacts to pushed audio immediately (amplitude heuristic), so the speaker paces PushAudio to
-    // real time alongside playback - do not buffer internally.
-    public bool PacesAudioInternally => false;
-
-    public void BeginSpeech() => _speaking = true;
-
-    public void EndSpeech()
-    {
-        _speaking = false;
-        _speechLevel = 0f;
-    }
-
-    // Called on the speaker's thread with 16-bit mono PCM windows. Keep it to a cheap RMS and a
-    // volatile write - the render thread turns _speechLevel into mouth motion in UpdateAudioLevel.
-    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRate)
-    {
-        if (pcm16.Length == 0)
-        {
-            return;
-        }
-        double sumSq = 0;
-        for (int i = 0; i < pcm16.Length; i++)
-        {
-            double s = pcm16[i] / 32768.0;
-            sumSq += s * s;
-        }
-        _speechLevel = (float)Math.Sqrt(sumSq / pcm16.Length);
+        public void AbortSpeech() => EndSpeech();
     }
 
     public override void _Process(double delta)
@@ -460,16 +286,13 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         }
 
         _time += delta;
-        if (RenderBench)
-        {
-            // Synthetic speech envelope so mouth morph updates are part of the measured cost.
-            _speechLevel = 0.5f + 0.5f * (float)Math.Sin(_time * 3.0);
-            _speaking = true;
-        }
-        bool speaking = _speaking; // Snapshot the off-thread TTS state once for this render frame.
+        // Snapshot the off-thread speech state once for this render frame. In bench mode a
+        // synthetic speech envelope keeps the mouth morph updates in the measured cost.
+        bool speaking = RenderBench || _mouth.Speaking;
+        float speechLevel = RenderBench ? 0.5f + 0.5f * (float)Math.Sin(_time * 3.0) : _mouth.Level;
         if (speaking)
         {
-            UpdateAudioLevel();
+            UpdateAudioLevel(speechLevel);
 
             // Smooth the mouth toward the current audio level while speech is active.
             var target = Mathf.Clamp(_audioLevel, 0, 1);
@@ -517,7 +340,7 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         (_model, _avatarGender) = CreateAvatarModel(kind, name);
         _model.Build(_viewport);
         UpdateMotionCatalog(spec.Trim());
-        ApplyVoice(ResolveVoiceDir());   // re-resolve the voice so it follows the new avatar's gender.
+        SwitchVoice(new VoiceChoice(ResolveVoiceDir(), IsFemaleAvatar()));   // the voice follows the new avatar's gender.
     }
 
     private void UpdateMotionCatalog(string avatarSpec)
@@ -890,11 +713,11 @@ public partial class AvatarStreamer : Node, IAvatarMouth
 
     // --- Liveness (adapted from the CodexGodot prototype) ---------------------------------
 
-    private void UpdateAudioLevel()
+    private void UpdateAudioLevel(float speechLevel)
     {
         // Driven by real TTS audio while speaking. The idle path in _Process resets the complete
         // mouth envelope directly so a stale high RMS value can never hold the mouth open.
-        float target = Mathf.Clamp(_speechLevel * SpeechToMouthGain, 0f, 1f);
+        float target = Mathf.Clamp(speechLevel * SpeechToMouthGain, 0f, 1f);
         float rate = target > _audioLevel ? 0.6f : 0.5f;
         _audioLevel = Mathf.Lerp(_audioLevel, target, rate);
     }
@@ -1037,39 +860,27 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             {
                 if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url?.AbsolutePath == "/offer")
                 {
-                    using var reader = new StreamReader(ctx.Request.InputStream);
-                    string offerJson = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    string answerJson = HandleOffer(offerJson);
-                    await WriteResponse(ctx, answerJson, "application/json").ConfigureAwait(false);
+                    // Answered off this loop: the first call waits for the engines to load, and
+                    // the page's other requests shouldn't wait with it.
+                    _ = AnswerOfferAsync(ctx);
                 }
                 else if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url?.AbsolutePath == "/say")
                 {
                     using var reader = new StreamReader(ctx.Request.InputStream);
                     string text = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    if (_speaker != null && !string.IsNullOrWhiteSpace(text))
+                    var session = Volatile.Read(ref _session);
+                    if (session != null && !string.IsNullOrWhiteSpace(text))
                     {
-                        _ = _speaker.SpeakAsync(text);
+                        _ = SayAsync(session, text);
                         await WriteResponse(ctx, "ok", "text/plain").ConfigureAwait(false);
                     }
                     else
                     {
                         ctx.Response.StatusCode = 503;
-                        await WriteResponse(ctx, "no TTS configured", "text/plain").ConfigureAwait(false);
-                    }
-                }
-                else if (ctx.Request.HttpMethod == "POST" && ctx.Request.Url?.AbsolutePath == "/ask")
-                {
-                    using var reader = new StreamReader(ctx.Request.InputStream);
-                    string prompt = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    if (_speaker != null && !string.IsNullOrWhiteSpace(prompt))
-                    {
-                        var reply = await AskAsync(prompt).ConfigureAwait(false);
-                        await WriteResponse(ctx, reply, "text/plain").ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        ctx.Response.StatusCode = 503;
-                        await WriteResponse(ctx, "no TTS configured", "text/plain").ConfigureAwait(false);
+                        string reason = _engines.IsCompletedSuccessfully && _engines.Result.Voice == null
+                            ? "no voice configured"
+                            : "no active call - click Connect first";
+                        await WriteResponse(ctx, reason, "text/plain").ConfigureAwait(false);
                     }
                 }
                 else if (ctx.Request.HttpMethod == "GET" && ctx.Request.Url?.AbsolutePath == "/avatars")
@@ -1170,14 +981,45 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         ctx.Response.Close();
     }
 
-    private string HandleOffer(string offerJson)
+    private async Task AnswerOfferAsync(HttpListenerContext ctx)
+    {
+        try
+        {
+            using var reader = new StreamReader(ctx.Request.InputStream);
+            string offerJson = await reader.ReadToEndAsync().ConfigureAwait(false);
+
+            // One offer at a time: each new call replaces the last.
+            string answerJson;
+            await _offerLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                answerJson = await HandleOfferAsync(offerJson).ConfigureAwait(false);
+            }
+            finally
+            {
+                _offerLock.Release();
+            }
+
+            await WriteResponse(ctx, answerJson, "application/json").ConfigureAwait(false);
+        }
+        catch (Exception excp)
+        {
+            GD.PushError($"Couldn't answer the offer: {excp.Message}");
+            try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { }
+        }
+    }
+
+    private async Task<string> HandleOfferAsync(string offerJson)
     {
         if (!RTCSessionDescriptionInit.TryParse(offerJson, out var offer))
         {
             throw new ApplicationException("Could not parse SDP offer.");
         }
 
-       Log.Logger.Debug("SDP offer:\n{Offer}", offer.sdp);
+        Log.Logger.Debug("SDP offer:\n{Offer}", offer.sdp);
+
+        // The first call waits here until the voice, speech recognition and model are loaded.
+        var engines = await _engines.ConfigureAwait(false);
 
         _pc?.Close("replaced");
 
@@ -1195,30 +1037,36 @@ public partial class AvatarStreamer : Node, IAvatarMouth
         }
         var pc = new RTCPeerConnection(config);
 
-        // Audio added before video: SIPSorcery emits m-lines (and the BUNDLE's ICE candidates,
-        // which only appear on one of them) in track-add order. Max and webrtc-isalive both add
-        // audio first, ending up with candidates on the FIRST bundled m-line; this app added
-        // video first, putting candidates on the second m-line - the one concrete difference
-        // found between an SDP that connects and one that never leaves ICE state 'new'.
-        // Audio track is SendRecv: the avatar voice goes out, and the browser microphone comes in
-        // (the mic feed is where speech-to-text will hook in the next stage).
-        var audioTrack = new MediaStreamTrack(_audioSource.GetAudioSourceFormats(), MediaStreamStatusEnum.SendRecv);
-        pc.addTrack(audioTrack);
-        pc.OnAudioFormatsNegotiated += formats => _audioSource.SetAudioSourceFormat(formats[0]);
-
-        var videoTrack = new MediaStreamTrack(_encoder.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
-        pc.addTrack(videoTrack);
-        pc.OnVideoFormatsNegotiated += formats => _encoder.SetVideoSourceFormat(formats[0]);
-
-        // Inbound microphone: decode the received PCMU RTP to 8kHz PCM and feed speech-to-text.
-        // Recognised utterances run the same AskAsync path as the /ask endpoint.
-        if (_recognizer != null)
+        // The call's media. PeerConnectionMediaStream adds the audio track first, send-receive:
+        // the avatar's voice goes out (Opus preferred) and the browser microphone comes in. Then
+        // the avatar video, send only, from the encoder. Audio before video matters: SIPSorcery
+        // emits m-lines (and the BUNDLE's ICE candidates, which only appear on one of them) in
+        // track-add order, and with video first the SDP never left ICE state 'new'.
+        var stream = new PeerConnectionMediaStream(pc, new PeerConnectionMediaStreamOptions
         {
-            pc.OnAudioFrameReceived += frame =>
+            VideoFormats = _encoder.GetVideoSourceFormats(),
+            LoggerFactory = _loggerFactory,
+        });
+        stream.SetVideoSource(_encoder);
+
+        // The agent, when there's a voice to speak with: it listens to the caller, answers through
+        // the model, speaks the reply and moves the mouth. Without a voice the avatar is only shown.
+        AgentSession? session = null;
+        if (engines.Voice is { } voice)
+        {
+            session = new AgentSession(new AgentSessionOptions
             {
-                try { _recognizer.Write(_micDecoder.DecodeAudio(frame.EncodedAudio, PcmuFormat)); }
-                catch (Exception excp) { GD.PushWarning($"Mic decode failed: {excp.Message}"); }
-            };
+                Instructions = Persona,
+                Recognizer = engines.CreateRecognizer?.Invoke(),
+                ChatClient = engines.ChatClient,
+                Synthesizer = voice,
+                Avatar = _mouth,
+                Greeting = Greeting,
+                LoggerFactory = _loggerFactory,
+            });
+            session.OnTranscript += line => GD.Print(
+                $"{(line.Speaker == TranscriptSpeaker.Caller ? "Caller" : "Avatar")}: {line.Text}{(line.Interrupted ? " ..." : "")}");
+            session.OnFailed += excp => GD.PushError($"Agent session failed: {excp.Message}");
         }
 
         // Answer picture-loss requests with a keyframe so a single lost frame can't freeze the
@@ -1237,21 +1085,32 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             GD.Print($"Peer connection state: {state}.");
             if (state == RTCPeerConnectionState.connected)
             {
-                // Start the audio clock once, then greet through the TTS pipeline.
-                if (Interlocked.Exchange(ref _audioStarted, 1) == 0)
+                // Starts listening and greets the caller.
+                if (session != null)
                 {
-                    await _audioSource.StartAudio().ConfigureAwait(false);
+                    try
+                    {
+                        await session.StartAsync(stream).ConfigureAwait(false);
+                        Volatile.Write(ref _session, session);
+                    }
+                    catch (Exception excp)
+                    {
+                        GD.PushError($"Couldn't start the agent session: {excp.Message}");
+                    }
                 }
-                // Begin listening to the microphone (speech-to-text) once.
-                if (_recognizer != null && Interlocked.Exchange(ref _recognizerStarted, 1) == 0)
+            }
+            else if (state == RTCPeerConnectionState.failed)
+            {
+                pc.Close("ice failed");
+            }
+            else if (state == RTCPeerConnectionState.closed)
+            {
+                Interlocked.CompareExchange(ref _session, null, session);
+                if (session != null)
                 {
-                    await _recognizer.StartAsync().ConfigureAwait(false);
+                    await session.DisposeAsync().ConfigureAwait(false);
                 }
-                if (_speaker != null)
-                {
-                    _ = _speaker.SpeakAsync(
-                        "Hi there. I'm a V-R-M avatar, rendered live in Godot and streamed to you over Web R-T-C by SIP-Sorcery. Ask me anything.");
-                }
+                stream.Dispose();
             }
         };
 
@@ -1274,11 +1133,11 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             };
         }
 
-        pc.setLocalDescription(answer).Wait();
+        await pc.setLocalDescription(answer).ConfigureAwait(false);
 
         if (waitForIce && pc.iceGatheringState != RTCIceGatheringState.complete)
         {
-            Task.WhenAny(gatheringDone.Task, Task.Delay(TimeSpan.FromSeconds(5))).Wait();
+            await Task.WhenAny(gatheringDone.Task, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
         }
 
         _pc = pc;
@@ -1291,6 +1150,23 @@ public partial class AvatarStreamer : Node, IAvatarMouth
             type = RTCSdpType.answer,
             sdp = pc.localDescription.sdp.ToString()
         }.toJSON();
+    }
+
+    /// <summary>Has the live call's avatar say a line verbatim (POST /say).</summary>
+    private static async Task SayAsync(AgentSession session, string text)
+    {
+        try
+        {
+            await session.SayAsync(text).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            // The call ended first.
+        }
+        catch (Exception excp)
+        {
+            GD.PushError($"Couldn't say \"{text}\": {excp.Message}");
+        }
     }
 
     public override void _ExitTree()
@@ -1320,16 +1196,11 @@ public partial class AvatarStreamer : Node, IAvatarMouth
   <div id='motionStatus' style='margin-top:4px;color:#a9c2d6'></div>
 </div>
 <div style='margin-top:10px'>
-  <input id='say' placeholder='Type something for the avatar to say' style='width:420px'/>
+  <input id='say' placeholder='Type something for the avatar to say verbatim' style='width:420px'/>
   <button onclick='say()'>Say</button>
 </div>
-<div style='margin-top:6px'>
-  <input id='ask' placeholder='Ask the avatar a question (runs the LLM)' style='width:420px'/>
-  <button onclick='ask()'>Ask</button>
-</div>
-<p style='color:#888'>Or just speak - the browser mic is sent to the avatar's speech recognition.</p>
+<p style='color:#888'>Talk to the avatar once connected - the browser mic goes to its speech recognition.</p>
 <p id='status' style='color:#7dd3fc'></p>
-<p id='reply' style='color:#a9c2d6'></p>
 <script>
 let activeMotions = [];
 let playAllToken = 0;
@@ -1470,14 +1341,9 @@ async function playAllMotions() {
 loadAvatars().then(() => loadMotions());
 async function say() {
   const t = document.getElementById('say').value;
-  if (t) { await fetch('/say', { method: 'POST', body: t }); }
-}
-async function ask() {
-  const t = document.getElementById('ask').value;
   if (!t) { return; }
-  document.getElementById('reply').textContent = '...';
-  const r = await fetch('/ask', { method: 'POST', body: t });
-  document.getElementById('reply').textContent = await r.text();
+  const r = await fetch('/say', { method: 'POST', body: t });
+  if (!r.ok) { document.getElementById('status').textContent = await r.text(); }
 }
 </script></body></html>";
 }

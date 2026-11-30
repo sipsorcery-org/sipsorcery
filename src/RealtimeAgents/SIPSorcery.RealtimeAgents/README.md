@@ -5,8 +5,8 @@ optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMa
 example and the `WebRTCGodotAvatar` prototype and checked against a third consumer, an AI
 receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes,
 and `PeerConnectionMediaStream`, the first media-stream adapter, which the avatar bench
-(`benchmarks/AvatarBench`) runs end to end. The other adapters and the first real consumer are next; nothing here is
-stable yet.
+(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom and WebRTCGodotAvatar
+examples run on it; the other adapters and the softphone are next. Nothing here is stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
 receptionist on a SIP call is an agent with no face, and needs no avatar code.
@@ -212,7 +212,7 @@ audio and paces itself overrides `PacesAudioInternally` and `AbortSpeech`.
 | Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
 | `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar) and a voice meter. |
 | Cartoon, Wav2Lip | Kept as examples, in the MaxHeadroomAvatars library beside WebRTCMaxHeadroom, not packed. They bring native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
-| Unity, Godot | Implement `IAvatarMouth` in their own repos. |
+| Unity, Godot | Implement `IAvatarMouth` in their own projects. WebRTCGodotAvatar's `SpeechMouth` is one. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have
 taken a host app down). The media stream is kept small and plain so engines could later run in a
@@ -227,12 +227,14 @@ Three consumers, no special cases between them:
    and any regression shows at once.
 2. **The softphone receptionist**: SIP, audio only, tools behind a policy, Take over
    (`Detach`), hold (`Pause`), probably a cloud speech-to-speech engine.
-3. **WebRTCGodotAvatar**: an engine-hosted avatar, the mouth only.
+3. **WebRTCGodotAvatar**: an engine-hosted avatar, the mouth only. Ported: an `AgentSession`
+   per call drives its `IAvatarMouth`, and its own capture and VP8 encoder are the stream's
+   video source.
 
 ## Not in this cut
 
 - **The other media-stream adapters** (SIP RTP session, the softphone's relay, devices and
-  WAV files), and porting the softphone and WebRTCGodotAvatar onto the package.
+  WAV files), and porting the softphone onto the package.
 - **A turn-taking policy** beyond barge-in (pause lengths, interruption thresholds); it can
   be layered on `OnSpeechStarted` without breaking these contracts.
 - **DTMF to the model.** The media stream carries DTMF and the host can act on it; whether the

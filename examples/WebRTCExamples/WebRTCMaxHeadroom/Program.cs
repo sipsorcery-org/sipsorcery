@@ -28,7 +28,8 @@
 //                          recognition model folders, and the recogniser's provider.
 //   LLM_GGUF / LLM_GPU_LAYERS - in-process LLM model path + GPU offload layers.
 //   LLM_ENDPOINT / LLM_MODEL / LLM_API_KEY - OpenAI-compatible endpoint alternative
-//                          (Ollama / LM Studio / hosted gateway).
+//                          (Ollama / LM Studio / hosted gateway), through
+//                          Microsoft.Extensions.AI.OpenAI.
 //   AVATAR_RENDERER      - wav2lip | cartoon. Defaults to wav2lip when its model
 //                          files exist.
 //   WAV2LIP_ONNX / NEURAL_PERSONA / NEURAL_MATTE / NEURAL_FACE_BOX / NEURAL_EYES -
@@ -45,12 +46,14 @@
 // History:
 // 30 Nov 2026  Aaron Clauson   Moved onto AgentSession and the RealtimeAgents
 //                              engine packages; the typed /ask endpoint went.
+// 30 Nov 2026  Aaron Clauson   LLM_ENDPOINT through Microsoft.Extensions.AI.OpenAI.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.ClientModel;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -66,6 +69,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using OpenAI;
 using Serilog;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Net;
@@ -619,13 +623,33 @@ class Program
         var endpoint = Env("LLM_ENDPOINT");
         if (endpoint != null)
         {
-            var client = new OpenAiCompatibleChatClient(new Uri(endpoint), Env("LLM_MODEL") ?? "llama3.2", Env("LLM_API_KEY"));
-            _logger.LogInformation("Replies from {Model}.", client.Description);
+            var model = Env("LLM_MODEL") ?? "llama3.2";
+            var client = CreateOpenAiCompatibleClient(endpoint, model, Env("LLM_API_KEY"));
+            _logger.LogInformation("Replies from {Model} at {Endpoint}.", model, endpoint);
             return client;
         }
 
         _logger.LogWarning("No LLM configured (put a .gguf in C:\\tools\\llm or set LLM_GGUF / LLM_ENDPOINT): Max repeats what you say.");
         return null;
+    }
+
+    /// <summary>
+    /// An OpenAI-compatible chat endpoint through Microsoft.Extensions.AI's OpenAI adapter.
+    /// LLM_ENDPOINT is the chat completions URL (e.g. http://localhost:11434/v1/chat/completions);
+    /// the OpenAI client wants the base it's under. A server without keys takes any.
+    /// </summary>
+    private static IChatClient CreateOpenAiCompatibleClient(string endpoint, string model, string apiKey)
+    {
+        const string CHAT_COMPLETIONS = "/chat/completions";
+        var baseUrl = endpoint.TrimEnd('/');
+        if (baseUrl.EndsWith(CHAT_COMPLETIONS, StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = baseUrl[..^CHAT_COMPLETIONS.Length];
+        }
+
+        var openAi = new OpenAIClient(new ApiKeyCredential(apiKey ?? "none"),
+            new OpenAIClientOptions { Endpoint = new Uri(baseUrl) });
+        return openAi.GetChatClient(model).AsIChatClient();
     }
 
     private static string Env(string name)

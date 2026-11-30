@@ -42,7 +42,7 @@ deployment is `dotnet publish` plus model files on disk — no Python, no venvs,
 | File | Role |
 |------|------|
 | `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`. Loads the engines once, then gives each call an `AgentSession` with Max's instructions, greeting and avatar. |
-| `ChatClients.cs` | Two small `IChatClient`s: one for an OpenAI-compatible endpoint (Ollama / LM Studio / hosted gateway), and an echo for when no LLM is configured. |
+| `EchoChatClient.cs` | The stand-in `IChatClient` when no LLM is configured: Max repeats what you say. |
 | `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, and a speech log fed by `/events`. |
 | `../MaxHeadroomAvatars/Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, and SkiaSharp compositing (matte, animated background, VHS grade, sway + blinks). No Python, no sidecar. It buffers the voice and paces the mouth itself. |
 | `../MaxHeadroomAvatars/CartoonAvatarRenderer.cs` | The SkiaSharp cartoon. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
@@ -173,8 +173,8 @@ their own env vars.
    its URL and `LLM_MODEL` accordingly (e.g. `http://localhost:11434/v1/chat/completions`
    + `llama3.2` for Ollama, or `anthropic/claude-3.5-sonnet` on OpenRouter with
    `LLM_API_KEY` sent as a Bearer token). `LLM_GGUF` takes priority when both are set. The
-   client is `OpenAiCompatibleChatClient` in `ChatClients.cs`; any other `IChatClient` (the
-   Microsoft.Extensions.AI OpenAI or Azure ones, say) drops in the same way.
+   client is Microsoft.Extensions.AI's OpenAI adapter (`CreateOpenAiCompatibleClient` in
+   `Program.cs`); any other `IChatClient` (Azure OpenAI, say) drops in the same way.
    To GPU-offload the in-process engine instead, add a LLamaSharp backend package
    (e.g. `LLamaSharp.Backend.Vulkan`) and set `LLM_GPU_LAYERS=-1`.
 

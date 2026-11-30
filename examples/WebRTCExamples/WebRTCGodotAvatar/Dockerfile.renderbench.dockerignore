@@ -11,7 +11,7 @@
 !src/SIPSorceryMedia.FFmpeg/**
 !src/SIPSorcery/**
 !src/SIPSorcery.VP8/**
-!examples/WebRTCExamples/AvatarPipeline/**
+!src/RealtimeAgents/**
 !examples/WebRTCExamples/WebRTCGodotAvatar/**
 **/bin/**
 **/obj/**

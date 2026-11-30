@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <PackageReference Include="Serilog.AspNetCore" />
+    <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
   </ItemGroup>
 
   <ItemGroup>

@@ -2,17 +2,19 @@
 
 A talking avatar — a **3D VRM** model *or* a **2D Live2D (Cubism)** model — rendered entirely
 in-process by **Godot 4.7 (.NET / C#)** and streamed to a browser over **WebRTC** with SIPSorcery.
-It is the Godot counterpart to [`WebRTCMaxHeadroom`](../WebRTCMaxHeadroom): the same in-process
-speech/AI stack ([`AvatarPipeline`](../AvatarPipeline)) — sherpa-onnx TTS + STT and an LLamaSharp
-LLM — but the face is a Godot-rendered avatar instead of the SkiaSharp / Wav2Lip renderer.
+It is the Godot counterpart to [`WebRTCMaxHeadroom`](../WebRTCMaxHeadroom): the talking is the
+same [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents) library
+(an `AgentSession` per call) and engine packages (sherpa-onnx speech recognition and voices, an
+LLamaSharp LLM, or ElevenLabs in the cloud), but the face is a Godot-rendered avatar instead of
+the SkiaSharp / Wav2Lip renderer.
 
-You can **talk to it** (browser mic → speech-to-text → LLM → spoken reply) or type at it
-(`/say`, `/ask`).
+You **talk to it**: browser mic → speech-to-text → LLM → spoken reply, and talking over it stops
+it to listen. `/say` makes it say a line verbatim.
 
 ## How it works
 
 The whole thing is one Godot process (`Scripts/AvatarStreamer.cs`), which owns the capture →
-VP8 → WebRTC path and the speech pipeline, and delegates rendering to a swappable
+VP8 → WebRTC path and the call, and delegates rendering to a swappable
 [`IAvatarModel`](Scripts/IAvatarModel.cs):
 
 - **`VrmAvatarModel`** — a 3D VRM humanoid with a Camera3D + lights, posed into an A-pose, framed
@@ -26,11 +28,16 @@ Common to both:
 - The avatar renders into a fixed **640×480 SubViewport**; each 25fps tick the texture is read back,
   converted to BGR24, **VP8-encoded in pure C#** (`SIPSorcery.VP8`, no native FFmpeg) and sent on
   the WebRTC video track.
-- `AvatarStreamer` implements **`IAvatarMouth`** from `AvatarPipeline`; the shared TTS speaker feeds
-  it the speech PCM, whose RMS drives whichever mouth the active model exposes.
-- The browser microphone (WebRTC audio, PCMU) is decoded and fed to the shared
-  speech-to-text → LLM → speak path — identical to the Max demo, just a different renderer.
-- Signalling is a tiny in-process `HttpListener` on port 8081 (`/offer`, `/say`, `/ask`).
+- Each call is a `PeerConnectionMediaStream` with an `AgentSession` on it: the browser microphone
+  comes in on the audio track (Opus preferred), the session recognises each utterance, asks the
+  model and speaks the reply back on the same track — the same as the Max demo, just a different
+  face. The VP8 encoder is the stream's video source.
+- The avatar's mouth is an **`IAvatarMouth`** (`SpeechMouth` in `AvatarStreamer`): the session
+  pushes the voice through it as it plays, and its RMS drives whichever mouth the active model
+  exposes.
+- `Scripts/AgentEngines.cs` loads the engines once, in the background, for every call: the voice
+  (one per gender, switched with the avatar), speech recognition and the model.
+- Signalling is a tiny in-process `HttpListener` on port 8081 (`/offer`, `/say`).
 
 ```
  browser mic ─▶ STT (Parakeet) ─▶ LLM (Llama) ─▶ TTS (Piper) ─┬─▶ WebRTC audio track
@@ -152,10 +159,19 @@ The **local speech/LLM models** the Max demo uses go in the conventional folders
 optional and activates when its files are present:
 - `C:\tools\sherpa-tts\vits-piper-en_US-ryan-high` — male TTS voice
 - `C:\tools\sherpa-tts\vits-piper-en_US-hfc_female-medium` — female TTS voice (used by the VRM)
-- `C:\tools\sherpa-stt\<parakeet-or-whisper-model>` — speech-to-text
-- `C:\tools\llm\*.gguf` — the LLM (e.g. `Llama-3.2-3B-Instruct-Q4_K_M.gguf`)
+- `C:\tools\sherpa-stt\<parakeet-or-whisper-model>` — speech-to-text (or set `SHERPA_STT_DIR`)
+- `C:\tools\llm\*.gguf` — the LLM (e.g. `Llama-3.2-3B-Instruct-Q4_K_M.gguf`, or set `LLM_GGUF`)
+
+Instead of the local engines:
+- `ELEVENLABS_API_KEY` (plus optionally `ELEVENLABS_STREAMING=true`, `ELEVENLABS_VOICE_ID_MALE` /
+  `_FEMALE`, or `ELEVENLABS_VOICE_ID` for one voice whatever the avatar) puts the voice and speech
+  recognition on ElevenLabs.
+- `LLM_ENDPOINT` (with `LLM_MODEL` and, for a hosted gateway, `LLM_API_KEY`) uses an
+  OpenAI-compatible chat completions URL such as Ollama's
+  `http://localhost:11434/v1/chat/completions`, through `Microsoft.Extensions.AI.OpenAI`.
 
 With none of the speech models present the avatar still renders and streams; it just can't talk.
+With no LLM it repeats what you say.
 
 ## Run
 
@@ -164,8 +180,8 @@ With none of the speech models present the avatar still renders and streams; it 
 ./run-demo.ps1 -Avatar ren  # the 2D Live2D "Ren" avatar
 ```
 
-Then browse to <http://localhost:8081>, click **Connect**, and either speak or use the Say / Ask
-boxes. The page also has an **avatar dropdown + Switch** button: it swaps the live avatar without
+Then browse to <http://localhost:8081>, click **Connect** and speak; the Say box makes the avatar
+say a line verbatim. The page also has an **avatar dropdown + Switch** button: it swaps the live avatar without
 dropping the WebRTC session (the model's nodes are rebuilt inside the capture viewport, so the stream
 just keeps showing whatever is now rendered). VRM targets must already be imported (Live2D needs no
 import); the switcher is served from `GET /avatars` and driven by `POST /avatar <kind[:name]>`.
@@ -182,8 +198,8 @@ On the **first** launch `run-demo.ps1` opens the project once in the headless Go
 the assets — the VRM importer and the Live2D texture import are editor-only and don't run when the
 game is launched directly. For a VRM avatar it imports the selected `Models/<name>.vrm`; for a Live2D
 avatar it runs a one-time texture-import pass (no VRM required). If a VRM ever fails to load, delete
-`.godot/imported` and let it re-import. The in-process LLM then takes ~10–15s to load; the page
-answers once it is ready.
+`.godot/imported` and let it re-import. The engines load in the background while the avatar
+renders; the in-process LLM can take ~10–15s, and the first **Connect** waits for it.
 
 ## Selecting the avatar and voice
 
@@ -227,8 +243,8 @@ Models/
 
 Both layouts work together — the gender folder is optional and just sets the default; `-Gender` and
 `-Voice` still override it. Selection is by name regardless of folder (`--avatar live2d:chitose`
-finds it wherever it lives). When you switch avatars from the web page, the TTS voice is rebuilt to
-match the new avatar's gender.
+finds it wherever it lives). When you switch avatars from the web page, the voice switches to match
+the new avatar's gender, mid-call included; a voice not used before takes a second or so to load.
 
 ## The persona
 

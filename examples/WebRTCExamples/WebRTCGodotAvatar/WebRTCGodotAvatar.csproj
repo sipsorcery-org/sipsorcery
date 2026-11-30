@@ -28,8 +28,14 @@
          this, SIPSorcery.LogFactory defaults to a null logger and ICE failures are invisible. -->
     <PackageReference Include="Serilog.Extensions.Logging" VersionOverride="9.0.2" />
     <PackageReference Include="Serilog.Sinks.Console" VersionOverride="6.0.0" />
-    <!-- The shared avatar speech/AI pipeline (TTS/STT/LLM + the IAvatarMouth seam), the same
-         library the WebRTCMaxHeadroom demo uses. sherpa-onnx + LLamaSharp come transitively. -->
-    <ProjectReference Include="..\AvatarPipeline\AvatarPipeline.csproj" />
+    <!-- The talking: SIPSorcery.RealtimeAgents (AgentSession, the IAvatarMouth seam) and its
+         engine packages, the same ones WebRTCMaxHeadroom uses. sherpa-onnx and LLamaSharp come
+         transitively. -->
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.LlamaSharp\SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.ElevenLabs\SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+    <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
   </ItemGroup>
 </Project>
