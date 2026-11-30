@@ -4,64 +4,29 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <!-- The avatars are linked from WebRTCMaxHeadroom, which isn't nullable-annotated;
-         the bench's own files turn it on with #nullable enable. -->
-    <Nullable>disable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
     <RootNamespace>AvatarBench</RootNamespace>
-    <!-- SkiaSharp 4's SKPath obsoletions, in the cartoon linked from WebRTCMaxHeadroom. -->
-    <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
-  <!-- The versions are the examples' (examples/Directory.Packages.props), which don't reach
-       benchmarks/, so they're pinned here to match. -->
+  <!-- The version is the examples' (examples/Directory.Packages.props), which doesn't reach
+       benchmarks/, so it's pinned here to match. -->
   <ItemGroup>
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
-    <!-- The avatars: SkiaSharp draws both; onnxruntime runs Wav2Lip (DirectML on Windows,
-         CPU elsewhere); MathNet is Wav2Lip's mel front-end. The DirectML build's native dll
-         ships under its own name below, not as a package asset. -->
-    <PackageReference Include="SkiaSharp" Version="4.151.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.151.1" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="$([MSBuild]::IsOSPlatform('Windows'))"
-                      ExcludeAssets="native" GeneratePathProperty="true" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
-    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
-  </ItemGroup>
-
-  <!-- Two onnxruntime builds side by side on Windows, as in WebRTCMaxHeadroom. sherpa-onnx's CPU
-       onnxruntime.dll (ORT 1.27.1) needs a newer API than the last DirectML build (1.24.4), and
-       both claim runtimes/win-*/native/onnxruntime.dll, where sherpa's wins and Wav2Lip falls
-       back to CPU. So sherpa keeps onnxruntime.dll, the DirectML build ships as
-       onnxruntime_directml.dll, and Wav2LipAvatarRenderer binds the ORT managed API to it. -->
-  <ItemGroup Condition="'$(PkgMicrosoft_ML_OnnxRuntime_DirectML)' != ''">
-    <!-- The package's build props also copy its dlls to the output root for RID-specific builds,
-         where they collide with sherpa's onnxruntime.dll. -->
-    <None Remove="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\**" />
-    <None Include="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\runtimes\**\onnxruntime.dll"
-          Link="runtimes\%(RecursiveDir)onnxruntime_directml.dll"
-          CopyToOutputDirectory="PreserveNewest"
-          CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
     <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
     <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <!-- The cartoon and the Wav2Lip head, as WebRTCMaxHeadroom uses them. They bring SkiaSharp
+         and onnxruntime, and the DirectML onnxruntime_directml.dll that keeps out of sherpa's
+         way (see MaxHeadroomAvatars.csproj). -->
+    <ProjectReference Include="..\..\examples\WebRTCExamples\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
     <!-- Speaks the canned lines (and typed ones) with a local voice. -->
     <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <!-- vp9.net and ffmpeg. -->
     <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
-  </ItemGroup>
-
-  <!-- The avatars, as they are in examples/WebRTCExamples/WebRTCMaxHeadroom (namespace demo). -->
-  <ItemGroup>
-    <Compile Include="..\..\examples\WebRTCExamples\AvatarPipeline\IAvatarMouth.cs" Link="Avatars\demo\IAvatarMouth.cs" />
-    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\IAvatarRenderer.cs" Link="Avatars\demo\IAvatarRenderer.cs" />
-    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\MaxHeadroomVideoSource.cs" Link="Avatars\demo\MaxHeadroomVideoSource.cs" />
-    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\Wav2LipAvatarRenderer.cs" Link="Avatars\demo\Wav2LipAvatarRenderer.cs" />
-    <Compile Include="..\..\examples\WebRTCExamples\WebRTCMaxHeadroom\MelSpectrogram.cs" Link="Avatars\demo\MelSpectrogram.cs" />
   </ItemGroup>
 
   <ItemGroup>

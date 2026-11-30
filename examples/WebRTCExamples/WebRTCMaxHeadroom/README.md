@@ -2,33 +2,37 @@
 
 A demo that streams a **Max Headroom** talking avatar to a WebRTC browser — either a
 photoreal **Wav2Lip** head driven from a single photo, or a stylised SkiaSharp cartoon.
-Speech is synthesised in-process by **sherpa-onnx** (Piper voices), replies come from an
-in-process **LLamaSharp** LLM, and you can **talk to** the avatar with your microphone
-(speech-to-text via **Parakeet**, also in-process) or type into the Say / Ask boxes —
-both drive the same reply pipeline. The whole stack runs offline inside one .NET
-process, so the avatar containerises and deploys as a single service. Cloud engines
+You **talk to** the avatar with your microphone: speech-to-text via **Parakeet**, replies
+from a **LLamaSharp** LLM and speech by **sherpa-onnx** (Piper voices), all in process.
+The Say box makes him say something verbatim. The whole stack runs offline inside one
+.NET process, so the avatar containerises and deploys as a single service. Cloud engines
 (ElevenLabs, OpenAI-compatible LLM gateways) remain available as alternatives.
 
+It's built on the [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents)
+library: each call is an `AgentSession` on a `PeerConnectionMediaStream`, and the engines
+come from its companion packages. The session does the listening, the replies, barge-in
+(talk over him and he stops) and the playout; this app picks the engines and the avatar,
+and serves the page.
+
 ```
- mic (browser)  ─► WebRTC audio ─► Parakeet STT (in-process) ─┐
- Ask box  ───────────────────────────────────────────────────┤
-                                                              ▼
- LLamaSharp LLM (in-process)      sherpa-onnx TTS (in-process)
-   text  ─────────────►  text  ───────────────►  16kHz PCM  ─────►  AudioExtrasSource ─► WebRTC audio
-                                         │
-                                         └──►  PushAudio(PCM windows)  ─►  IAvatarRenderer
-                                                                          │  (Wav2Lip photoreal
-                                                                          │   or SkiaSharp cartoon)
-                                                                          ▼
-                                                            H264/VP8 encode ─► WebRTC video
+ mic (browser) ─► WebRTC audio ─► PeerConnectionMediaStream ─► AgentSession
+                                                                 │
+              speech recognition ─► LLM ─► voice (sentence by sentence)
+                                                                 │
+               WebRTC audio ◄─ the voice, paced in real time  ◄──┤
+                                                                 │
+               WebRTC video ◄─ H264 ◄─ the avatar ◄─ PushAudio ◄─┘
+                                       (Wav2Lip head or SkiaSharp cartoon)
 ```
 
-The speaker talks to the renderer only through **`IAvatarRenderer`** (BeginSpeech / PushAudio /
-EndSpeech), so the animation engine is swappable via `AVATAR_RENDERER`: the **fully in-process**
-`Wav2LipAvatarRenderer` (`wav2lip` — photoreal Wav2Lip via onnxruntime + SkiaSharp) or the in-box
-`MaxHeadroomVideoSource` (`cartoon` — SkiaSharp; lip-sync is an amplitude→viseme heuristic).
-This mirrors how LiveKit's avatar agents swap `tavus.AvatarSession` for `bithuman.AvatarSession`
-behind one contract.
+The session drives the avatar through the library's **`IAvatarRenderer`** (BeginSpeech /
+PushAudio / EndSpeech / AbortSpeech), so the animation engine is swappable via
+`AVATAR_RENDERER`: the **fully in-process** `Wav2LipAvatarRenderer` (`wav2lip` — photoreal
+Wav2Lip via onnxruntime + SkiaSharp) or `CartoonAvatarRenderer` (`cartoon` — SkiaSharp;
+lip-sync is an amplitude→viseme heuristic). Both live in the
+[MaxHeadroomAvatars](../MaxHeadroomAvatars) example library, which the
+[avatar bench](../../../benchmarks/AvatarBench) shares, and are built on the library's
+`AvatarRendererBase`, which runs their frame timer and encoding.
 
 With `wav2lip` + sherpa-onnx TTS/STT + LLamaSharp, **every dependency runs in-process**:
 deployment is `dotnet publish` plus model files on disk — no Python, no venvs, no servers.
@@ -37,25 +41,16 @@ deployment is `dotnet publish` plus model files on disk — no Python, no venvs,
 
 | File | Role |
 |------|------|
-| `IAvatarRenderer.cs` | The swappable renderer seam: an `IVideoSource` driven by speech audio (`BeginSpeech` / `PushAudio` / `EndSpeech`). The same decoupling LiveKit's `AvatarSession` and bitHuman's `push_audio()` use. |
-| `MaxHeadroomVideoSource.cs` | `IAvatarRenderer` that renders the head/mouth/glitch with SkiaSharp and emits raw BGR frames. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes. |
-| `Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, and SkiaSharp compositing (matte, animated background, VHS grade, sway + blinks). No Python, no sidecar. Selected with `AVATAR_RENDERER=wav2lip`. |
-| `MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
-| `LipSyncTtsSpeaker.cs` | Base class for the TTS engines: owns the shared pipeline (resample to 16kHz, stream to the audio track, and push real-time audio windows to the `IAvatarRenderer`). Concrete engines only implement `SynthesiseAsync`. |
-| `SherpaTtsSpeaker.cs` | Local **in-process** engine — sherpa-onnx runs the same Piper VITS voices natively (NuGet carries the binaries incl. the espeak-ng phonemizer), so there is no external TTS process at all. The preferred local engine; set `SHERPA_MODEL_DIR`. |
-| `ElevenLabsTtsSpeaker.cs` | Cloud ElevenLabs engine — POSTs to the API requesting raw `pcm_16000`. Best quality, but paid/online. Used when `ELEVENLABS_API_KEY` is set. |
-| `ElevenLabsStreamingTtsSpeaker.cs` | Low-latency ElevenLabs engine — WebSocket fed by the LLM token stream, audio played as it arrives, mouth driven by each chunk's amplitude. Enabled with `ELEVENLABS_STREAMING=true`. |
-| `IAvatarSpeaker.cs` | The speaking contract: `IAvatarSpeaker` (speak text) and `IStreamingAvatarSpeaker` (speak a text stream), so the batch and streaming engines plug in uniformly. |
-| `SpeechRecognizer.cs` | Base class for the STT engines: owns the streaming front-end (energy VAD that buffers the 8kHz mic PCM into utterances). Concrete engines only implement `TranscribeAsync`. |
-| `SherpaSpeechRecognizer.cs` | Local **in-process** STT via sherpa-onnx, sharing the TTS engine's native stack. Auto-detects the model family (NeMo transducer like Parakeet, or Whisper ONNX exports). Preferred when a model folder exists; validate with `--stt-test` (a TTS→STT round trip). |
-| `ElevenLabsSpeechRecognizer.cs` | Cloud ElevenLabs "scribe" speech-to-text — POSTs each utterance (as a WAV) to the API. Used when `ELEVENLABS_API_KEY` is set. |
-| `ElevenLabsStreamingSpeechRecognizer.cs` | Low-latency realtime STT — streams the 8kHz mic over a WebSocket (Scribe v2) with server-side VAD. Enabled with `ELEVENLABS_STREAMING=true`. |
-| `ISpeechRecognizer.cs` | The listening contract (`StartAsync` / `Write` / `OnRecognized`), so the batch and streaming recognisers plug in uniformly. |
-| `ILlmClient.cs` | The reply-generation contract (one-shot + sentence stream) both LLM clients implement, plus the shared Max persona prompt. |
-| `LlamaSharpLlmClient.cs` | **In-process** LLM via LLamaSharp (llama.cpp) — runs the same GGUF models as Ollama with no external server. Set `LLM_GGUF`. |
-| `LocalLlmClient.cs` | OpenAI-compatible HTTP chat client (Ollama / LM Studio / hosted gateway) for generating in-character replies. |
-| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/ask`. Routes both the Ask box and recognised speech through one shared `AskAsync`. |
-| `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, plus the Say / Ask text boxes. |
+| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`. Loads the engines once, then gives each call an `AgentSession` with Max's instructions, greeting and avatar. |
+| `ChatClients.cs` | Two small `IChatClient`s: one for an OpenAI-compatible endpoint (Ollama / LM Studio / hosted gateway), and an echo for when no LLM is configured. |
+| `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, and a speech log fed by `/events`. |
+| `../MaxHeadroomAvatars/Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, and SkiaSharp compositing (matte, animated background, VHS grade, sway + blinks). No Python, no sidecar. It buffers the voice and paces the mouth itself. |
+| `../MaxHeadroomAvatars/CartoonAvatarRenderer.cs` | The SkiaSharp cartoon. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
+| `../MaxHeadroomAvatars/MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
+
+The engines are the library's packages: `SIPSorcery.RealtimeAgents.Sherpa` (the Piper voice
+and Parakeet or Whisper recognition), `SIPSorcery.RealtimeAgents.LlamaSharp` (a GGUF model as
+an `IChatClient`) and `SIPSorcery.RealtimeAgents.ElevenLabs` (the cloud voice and recognition).
 
 ## Everything in-process (the default)
 
@@ -116,9 +111,9 @@ Invoke-WebRequest -Uri "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-G
   `NEURAL_EYES=x,y,w,h` (coordinates at 640x480 — eyeball them in any image editor). The
   baked defaults match the bundled Max persona.
 
-Sanity-check each engine without a browser: `dotnet run -- --tts-test "hi"`,
-`-- --stt-test "hi"` (a TTS→STT round trip), `-- --llm-test "hi"`,
-`-- --avatar-test <raw-pcm> <out-dir>`.
+Sanity-check each engine without a browser: `dotnet run -- --tts-test "hi"` (the
+configured voice, to `tts_test.wav`), `-- --stt-test "hi"` (a sherpa TTS→STT round trip),
+`-- --llm-test "hi"`, `-- --avatar-test <raw-16kHz-pcm> <out-dir>`.
 
 | Engine | Conventional path (auto-detected) | Override |
 |---|---|---|
@@ -130,8 +125,8 @@ Sanity-check each engine without a browser: `dotnet run -- --tts-test "hi"`,
 | Face box / eyes | baked defaults for the bundled persona | `NEURAL_FACE_BOX` / `NEURAL_EYES` |
 | Renderer choice | `wav2lip` when its files exist, else the cartoon | `AVATAR_RENDERER` (`wav2lip`/`cartoon`) |
 
-When a model folder is missing the app degrades gracefully (cartoon renderer, verbatim
-replies, speaking without listening) — and the sections below describe the cloud
+When a model folder is missing the app degrades gracefully (cartoon renderer, Max
+repeating what you say, speaking without listening) — and the sections below describe the cloud
 alternatives (ElevenLabs, OpenAI-compatible LLM gateways), which take priority per
 their own env vars.
 
@@ -155,19 +150,17 @@ their own env vars.
    ```
 
    Find voice ids in your ElevenLabs dashboard or via `GET https://api.elevenlabs.io/v1/voices`.
-   The app requests raw `pcm_16000` audio, so there is no MP3 decode or resample — it feeds
-   straight into the same lip-sync pipeline as the local engine.
+   The package requests raw `pcm_16000` audio, so there is no MP3 decode — it feeds
+   straight into the same playout and lip sync as the local engine.
 
    **Low-latency streaming (`ELEVENLABS_STREAMING=true`).** Switches both directions to
    ElevenLabs WebSockets:
-   - **TTS** opens `/stream-input`, is fed the LLM's token stream as it is generated, and
-     plays audio chunks as they arrive — so the avatar starts talking sooner. Lip-sync is
-     driven by the amplitude of each audio chunk as it plays (an earlier version used the
-     API's alignment timestamps, but those drift against chunked playback and froze the mouth
-     partway through long sentences).
-   - **STT** opens `/v1/speech-to-text/realtime` (Scribe v2) and streams the 8kHz mic straight
+   - **TTS** opens `/stream-input`, is fed the LLM's reply as it is generated, and
+     plays audio chunks as they arrive — so the avatar starts talking sooner. The avatar
+     moves its mouth from the audio itself, as with the local voice.
+   - **STT** opens `/v1/speech-to-text/realtime` (Scribe v2) and streams the mic straight
      up with **server-side VAD** — no local buffer-until-silence — so listening is lower
-     latency. Final (`committed`) transcripts drive the same LLM→speak path.
+     latency. Final (`committed`) transcripts go to the LLM as the local recogniser's do.
    ```powershell
    $env:ELEVENLABS_STREAMING = "true"
    ```
@@ -179,7 +172,9 @@ their own env vars.
    [Ollama](https://ollama.com)/LM Studio, or a hosted gateway. Set `LLM_ENDPOINT` to
    its URL and `LLM_MODEL` accordingly (e.g. `http://localhost:11434/v1/chat/completions`
    + `llama3.2` for Ollama, or `anthropic/claude-3.5-sonnet` on OpenRouter with
-   `LLM_API_KEY` sent as a Bearer token). `LLM_GGUF` takes priority when both are set.
+   `LLM_API_KEY` sent as a Bearer token). `LLM_GGUF` takes priority when both are set. The
+   client is `OpenAiCompatibleChatClient` in `ChatClients.cs`; any other `IChatClient` (the
+   Microsoft.Extensions.AI OpenAI or Azure ones, say) drops in the same way.
    To GPU-offload the in-process engine instead, add a LLamaSharp backend package
    (e.g. `LLamaSharp.Backend.Vulkan`) and set `LLM_GPU_LAYERS=-1`.
 
@@ -192,8 +187,8 @@ dotnet run
 Then browse to <https://localhost:5443> (accept the dev cert), click **Connect**
 and the avatar should appear and greet you. The browser asks for **microphone**
 permission — grant it and just **talk to him**; what you say is recognised and
-answered. You can also use the **Say** box to speak text verbatim, the **Ask** box
-to route a prompt through the LLM, or **Mute mic** to stop listening. Use a headset
+answered, and both sides appear in the speech log. You can also use the **Say** box to
+make him say something verbatim, or **Mute mic** to stop listening. Use a headset
 (or rely on the browser's echo cancellation) so he doesn't hear himself.
 
 Render a still frame without a call (sanity check):
@@ -256,17 +251,16 @@ generally require a STUN/TURN configuration appropriate to that network.
 ## Notes / next steps
 
 - The CARTOON renderer's lip-sync maps audio loudness onto a handful of the 22 viseme
-  ids (0-21) in `MaxHeadroomVideoSource._visemeShapes` — approximate compared to
+  ids (0-21) in `CartoonAvatarRenderer._visemeShapes` — approximate compared to
   phoneme-accurate visemes. For tighter sync, extract the TTS engine's phoneme sequence
   (sherpa's Piper voices phonemise via eSpeak NG) and map phonemes→viseme ids instead of
   the amplitude envelope. The Wav2Lip renderer needs none of this — its model generates
   the mouth directly from the audio.
-- Audio is G.711 from `AudioExtrasSource.SendAudioFromStream` (TTS PCM resampled to 16kHz).
-  The audio track is send/recv and pinned to PCMU, so the received mic is a deterministic
-  8kHz stream the recogniser consumes; speech-to-text is therefore telephone-grade. Pinning
-  Opus (wideband) would improve recognition.
-- The demo drives a single connected viewer; the most recent peer connection
-  receives `/say`, `/ask` and the microphone.
+- The audio track is send/recv. The media stream offers Opus first, then G.711 and G.722,
+  so a browser's microphone reaches the recogniser as wideband speech; each engine
+  resamples to the rate it needs.
+- Each call has its own session, listening to its own microphone; `/say` goes to the most
+  recently connected one.
 - Everything runs in one process with no cloud dependency. The Linux container uses CPU
   execution for speech, LLM and Wav2Lip; DirectML remains the Windows execution provider.
   Wav2Lip on CPU is functional but may not sustain 25 fps on all hosts.

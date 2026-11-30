@@ -1,10 +1,9 @@
 //-----------------------------------------------------------------------------
 // Filename: Avatars.cs
 //
-// Description: What the bench can put on a call: the avatars (WebRTCMaxHeadroom's
-// cartoon and Wav2Lip head, brought onto the RealtimeAgents seam by BenchAvatar, and
-// the Avatars package's VRM and voice meter baseline) and the video encoders, each
-// measured as it runs.
+// Description: What the bench can put on a call: the avatars (the cartoon and Wav2Lip
+// head from the MaxHeadroomAvatars example library, and the Avatars package's VRM and
+// voice meter baseline) and the video encoders, each measured as it runs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -16,14 +15,13 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
-#nullable enable
-
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MaxHeadroomAvatars;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.RealtimeAgents;
 using SIPSorcery.RealtimeAgents.Avatars;
@@ -53,16 +51,11 @@ public static class Catalog
     public static List<AvatarOption> Avatars(Lazy<GlbAvatarModel>? vrm, string? vrmUnavailable, ILoggerFactory loggerFactory) =>
     [
         new("cartoon", "Cartoon", "SkiaSharp-drawn, its mouth picked from the voice's loudness as it plays (reacts at once).",
-            encoder => new BenchAvatar(new demo.MaxHeadroomVideoSource(encoder))),
+            encoder => new BenchAvatar(new CartoonAvatarRenderer(encoder, loggerFactory))),
         new("wav2lip", "Wav2Lip", "A photo's mouth redrawn by the Wav2Lip model (onnxruntime), buffering the audio and pacing itself.",
-            encoder =>
-            {
-                var renderer = new demo.Wav2LipAvatarRenderer(encoder);
-                // Its BeginSpeech drops the buffered audio, which is what an abort needs.
-                return new BenchAvatar(renderer, abort: () => { renderer.BeginSpeech(); renderer.EndSpeech(); });
-            })
+            encoder => new BenchAvatar(new Wav2LipAvatarRenderer(encoder, loggerFactory)))
         {
-            Unavailable = demo.Wav2LipAvatarRenderer.FilesPresent() ? null
+            Unavailable = Wav2LipAvatarRenderer.FilesPresent() ? null
                 : "Its model or persona isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see WebRTCMaxHeadroom's README).",
         },
         new("vrm", "VRM · CPU", "A VRM avatar drawn in process by the Avatars package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
@@ -216,35 +209,18 @@ public sealed class TimingVideoEncoder : IVideoEncoder
 }
 
 /// <summary>
-/// An avatar as the bench runs it: a RealtimeAgents renderer, or one of
-/// WebRTCMaxHeadroom's brought onto that seam (the same mouth calls, plus
-/// <see cref="AbortSpeech"/>, which the example's interface lacks). Counts the
-/// frames the renderer sends.
+/// An avatar as the bench runs it: a renderer, passed through, with its frames and
+/// aborts counted.
 /// </summary>
-public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
+public sealed class BenchAvatar : IAvatarRenderer
 {
-    private readonly IVideoSource _inner;
-    private readonly SIPSorcery.RealtimeAgents.IAvatarMouth _mouth;
-    private readonly IDisposable _owner;
+    private readonly IAvatarRenderer _inner;
     private long _lastFrameAt;
 
-    /// <param name="inner">The renderer.</param>
-    /// <param name="abort">Drops buffered speech and closes the mouth; EndSpeech if null (a mouth that buffers nothing).</param>
-    public BenchAvatar(demo.IAvatarRenderer inner, Action? abort = null)
-        : this(inner, new DemoMouth(inner, abort ?? inner.EndSpeech), inner)
-    {
-    }
-
-    public BenchAvatar(SIPSorcery.RealtimeAgents.IAvatarRenderer inner)
-        : this(inner, inner, inner)
-    {
-    }
-
-    private BenchAvatar(IVideoSource inner, SIPSorcery.RealtimeAgents.IAvatarMouth mouth, IDisposable owner)
+    /// <param name="inner">The renderer, which this owns.</param>
+    public BenchAvatar(IAvatarRenderer inner)
     {
         _inner = inner;
-        _mouth = mouth;
-        _owner = owner;
         _inner.OnVideoSourceEncodedSample += Relay;
     }
 
@@ -253,18 +229,18 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
 
     public int Aborts { get; private set; }
 
-    public bool PacesAudioInternally => _mouth.PacesAudioInternally;
+    public bool PacesAudioInternally => _inner.PacesAudioInternally;
 
-    public void BeginSpeech() => _mouth.BeginSpeech();
+    public void BeginSpeech() => _inner.BeginSpeech();
 
-    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => _mouth.PushAudio(pcm16, sampleRateHz);
+    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => _inner.PushAudio(pcm16, sampleRateHz);
 
-    public void EndSpeech() => _mouth.EndSpeech();
+    public void EndSpeech() => _inner.EndSpeech();
 
     public void AbortSpeech()
     {
         Aborts++;
-        _mouth.AbortSpeech();
+        _inner.AbortSpeech();
     }
 
     public event EncodedSampleDelegate? OnVideoSourceEncodedSample;
@@ -316,7 +292,7 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
     public void Dispose()
     {
         _inner.OnVideoSourceEncodedSample -= Relay;
-        _owner.Dispose();
+        _inner.Dispose();
     }
 
     private void Relay(uint durationRtpUnits, byte[] sample)
@@ -328,19 +304,5 @@ public sealed class BenchAvatar : SIPSorcery.RealtimeAgents.IAvatarRenderer
             FrameGaps.Add((now - last) * 1000.0 / Stopwatch.Frequency);
         }
         OnVideoSourceEncodedSample?.Invoke(durationRtpUnits, sample);
-    }
-
-    /// <summary>The example's mouth, with the abort its interface lacks.</summary>
-    private sealed class DemoMouth(demo.IAvatarMouth inner, Action abort) : SIPSorcery.RealtimeAgents.IAvatarMouth
-    {
-        public bool PacesAudioInternally => inner.PacesAudioInternally;
-
-        public void BeginSpeech() => inner.BeginSpeech();
-
-        public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz) => inner.PushAudio(pcm16, sampleRateHz);
-
-        public void EndSpeech() => inner.EndSpeech();
-
-        public void AbortSpeech() => abort();
     }
 }

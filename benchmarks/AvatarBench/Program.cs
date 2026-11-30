@@ -21,8 +21,6 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
-#nullable enable
-
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -135,7 +133,7 @@ public class Program
         if (avatars.Single(a => a.Id == "wav2lip").Unavailable == null)
         {
             // Pays the model load and DirectML compile now rather than on the first call.
-            _ = demo.Wav2LipAvatarRenderer.PreloadAsync();
+            _ = MaxHeadroomAvatars.Wav2LipAvatarRenderer.PreloadAsync();
         }
         if (vrm != null)
         {

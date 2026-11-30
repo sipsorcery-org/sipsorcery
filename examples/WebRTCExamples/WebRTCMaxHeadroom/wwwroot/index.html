@@ -24,8 +24,8 @@
         .activity-entry { margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid #26345a; white-space: pre-wrap; overflow-wrap: anywhere; }
         .activity-entry:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
         .activity-prefix { display: inline-block; min-width: 34px; margin-right: 5px; font-size: 0.75em; font-weight: bold; letter-spacing: 0.04em; }
-        .activity-entry.stt .activity-prefix { color: #5bd9f0; }
-        .activity-entry.llm .activity-prefix { color: #e0a020; }
+        .activity-entry.caller .activity-prefix { color: #5bd9f0; }
+        .activity-entry.agent .activity-prefix { color: #e0a020; }
         .activity-empty { color: #6f8290; font-style: italic; }
     </style>
 </head>
@@ -56,19 +56,13 @@
     <div class="row">
         <label>Mic:</label>
         <button id="micBtn" onclick="toggleMic();" disabled>Mute mic</button>
-        <span id="micStatus">not connected &ndash; talk to Max once connected, or use Say/Ask below</span>
+        <span id="micStatus">not connected &ndash; talk to Max once connected</span>
     </div>
 
     <div class="row">
         <label>Say:</label>
-        <input type="text" id="sayText" placeholder="Type text to speak verbatim..." />
+        <input type="text" id="sayText" placeholder="Type text for Max to say verbatim..." />
         <button onclick="post('/say', 'sayText');">Speak</button>
-    </div>
-
-    <div class="row">
-        <label>Ask:</label>
-        <input type="text" id="askText" placeholder="Ask the LLM something..." />
-        <button onclick="post('/ask', 'askText');">Ask</button>
     </div>
 
     <footer class="rights-notice" role="note">
@@ -98,7 +92,7 @@
             // Capture the microphone and send it on a send/recv audio track so you can TALK to Max
             // (the server runs speech-to-text on it). Echo cancellation keeps the avatar's own voice
             // out of the mic, so it stays full duplex - you can talk over him. If the mic is denied or
-            // unavailable, fall back to receive-only audio and use the Say/Ask boxes instead.
+            // unavailable, fall back to receive-only audio: Max can still be made to Say things.
             try {
                 micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
                 pc.addTrack(micStream.getAudioTracks()[0], micStream);
@@ -106,7 +100,7 @@
             } catch (err) {
                 console.warn("Microphone unavailable:", err);
                 pc.addTransceiver("audio", { direction: "recvonly" });
-                document.querySelector('#micStatus').textContent = "mic unavailable (" + err.name + ") – use Say/Ask";
+                document.querySelector('#micStatus').textContent = "mic unavailable (" + err.name + ") – Max can't hear you";
             }
             pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -175,13 +169,13 @@
             };
             activityStream.onmessage = event => {
                 const message = JSON.parse(event.data);
-                if (message.type === 'stt' || message.type === 'llm') {
-                    appendActivity(message.type, message.text);
+                if (message.type === 'caller' || message.type === 'agent') {
+                    appendActivity(message.type, message.text, message.interrupted);
                 }
             };
         }
 
-        function appendActivity(type, text) {
+        function appendActivity(type, text, interrupted) {
             if (!text) return;
             const feed = document.querySelector('#activityFeed');
             feed.querySelector('.activity-empty')?.remove();
@@ -190,8 +184,8 @@
 
             const prefix = document.createElement('span');
             prefix.className = 'activity-prefix';
-            prefix.textContent = type === 'stt' ? 'STT:' : 'LLM:';
-            entry.append(prefix, document.createTextNode(text));
+            prefix.textContent = type === 'caller' ? 'You:' : 'Max:';
+            entry.append(prefix, document.createTextNode(interrupted ? text + ' …' : text));
             feed.prepend(entry);
 
             while (feed.children.length > 50) {

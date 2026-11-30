@@ -22,12 +22,16 @@
 //   frame <- grade( blend( warp(zoom(blink(persona+mouth))), background(t) ) )
 // The mouth advances only as fast as its audio's mel is available (never outruns the
 // model's ~200ms look-ahead); the background advances every tick so silence never
-// freezes the scene. Audio arrives via IAvatarRenderer.PushAudio - burst-pushed by the
-// speaker since PacesAudioInternally is true - and the mel is recomputed incrementally
-// on a background task, never on the render thread.
+// freezes the scene. Audio arrives via PushAudio - burst-pushed by the agent session
+// since PacesAudioInternally is true, and resampled to the model's 16 kHz - and the mel
+// is recomputed incrementally on a background task, never on the render thread. The
+// frame timer and the encoding are the RealtimeAgents library's AvatarRendererBase.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 30 Nov 2026  Aaron Clauson   Moved from WebRTCMaxHeadroom onto AvatarRendererBase.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -43,12 +47,13 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
+using SIPSorcery.RealtimeAgents;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
 
-namespace demo;
+namespace MaxHeadroomAvatars;
 
-public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
+public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
 {
     public const int WIDTH = 640;
     public const int HEIGHT = 480;
@@ -58,7 +63,6 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
     private static readonly SKSamplingOptions LowSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
     private static readonly SKSamplingOptions MediumSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
 
-    private const int VIDEO_SAMPLING_RATE = 90000;
     private const int FPS = 25;
     private const int IMG_SIZE = 96;               // Wav2Lip face crop.
     private const int MEL_STEP = 16;               // mel columns per inference window.
@@ -67,11 +71,8 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
     private const int ZOOM_TOP = 70;               // top crop offset in zoomed px.
     private const int BG_EVERY = 3;                // re-render the slow background every Nth tick.
 
-    public static readonly List<VideoFormat> SupportedFormats = new()
-    {
-        new VideoFormat(VideoCodecsEnum.H264, 100, VIDEO_SAMPLING_RATE, "packetization-mode=1")
-    };
-
+    // For the static paths (the DirectML binding, the shared model, the matte); an
+    // instance logs through the base's Logger.
     private static readonly ILogger logger = SIPSorcery.LogFactory.CreateLogger<Wav2LipAvatarRenderer>();
 
     // sherpa-onnx (TTS/STT) owns runtimes/win-*/native/onnxruntime.dll: its CPU build needs a
@@ -201,8 +202,6 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         }
     });
 
-    private readonly MediaFormatManager<VideoFormat> _formatManager = new(SupportedFormats);
-    private readonly IVideoEncoder _videoEncoder;
     private readonly MelSpectrogram _mel = new();
 
     // Model.
@@ -221,7 +220,9 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
 
     // Audio -> mouth state (locked).
     private readonly object _audioLock = new();
-    private readonly List<short> _pcm = new();
+    private readonly List<short> _pcm = new();          // the utterance so far, at the model's 16 kHz.
+    private StreamingResampler _resampler;              // from the voice's rate, when it isn't 16 kHz.
+    private int _utterance;                             // bumped per utterance, so a stale mel refresh is dropped.
     private float[,] _melMatrix;
     private int _melSolidCols;                          // columns whose audio can no longer change.
     private bool _melDirty;
@@ -231,28 +232,24 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
     private byte[] _lastMouth;                          // last live 96x96 BGR mouth.
     private readonly System.Diagnostics.Stopwatch _speechClock = new();   // utterance wall clock.
 
-    // Render loop.
-    private Timer _renderTimer;
-    private readonly object _renderLock = new();        // held while a tick renders; Dispose waits for it.
-    private readonly System.Diagnostics.Stopwatch _videoClock = new();    // for truthful RTP durations.
-    private long _lastEmitMs = -1;
+    // Render loop (the base's timer thread).
     private SKBitmap _bgCache;
     private int _bgCacheIdx = int.MinValue;
     private int _frameIdx;
-    private bool _isStarted, _isPaused, _isClosed, _faulted;
 
-    public event EncodedSampleDelegate OnVideoSourceEncodedSample;
-    public event SourceErrorDelegate OnVideoSourceError;
-#pragma warning disable CS0067
-    public event RawVideoSampleDelegate OnVideoSourceRawSample;
-    public event RawVideoSampleFasterDelegate OnVideoSourceRawSampleFaster;
-#pragma warning restore CS0067
-
-    public Wav2LipAvatarRenderer(IVideoEncoder encoder,
+    /// <param name="encoder">
+    /// The encoder for the video, which the renderer owns; its formats are the ones offered.
+    /// Null for raw BGR frames only.
+    /// </param>
+    /// <param name="loggerFactory">Logging; none if null.</param>
+    /// <param name="modelPath">wav2lip_gan.onnx; WAV2LIP_ONNX or the conventional path if null.</param>
+    /// <param name="personaPath">The face image; NEURAL_PERSONA or the conventional path if null.</param>
+    /// <param name="mattePath">The figure's matte; NEURAL_MATTE or the conventional path if null.</param>
+    public Wav2LipAvatarRenderer(IVideoEncoder encoder, ILoggerFactory loggerFactory = null,
         string modelPath = null, string personaPath = null, string mattePath = null)
+        : base(encoder, VideoPixelFormatsEnum.Bgr,
+            new AvatarRendererOptions { Width = WIDTH, Height = HEIGHT, FrameRate = FPS, LoggerFactory = loggerFactory })
     {
-        _videoEncoder = encoder;
-
         modelPath ??= DefaultModelPath();
         personaPath ??= DefaultPersonaPath();
         mattePath ??= Environment.GetEnvironmentVariable("NEURAL_MATTE") ?? @"C:\tools\wav2lip\persona_alpha.png";
@@ -278,138 +275,82 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         personaOpaque.Dispose();
 
         BuildGradeTables(_matteAlpha, out _postByte, out _biasPost, out _gradeM);
-
-        _renderTimer = new Timer(RenderTick, null, Timeout.Infinite, Timeout.Infinite);
     }
 
-    // --- IAvatarRenderer ------------------------------------------------------------------
+    // --- The mouth --------------------------------------------------------------------------
 
     /// <summary>The renderer buffers PCM and paces the mouth itself - burst-push audio.</summary>
-    public bool PacesAudioInternally => true;
+    public override bool PacesAudioInternally => true;
 
-    public void BeginSpeech()
+    public override void BeginSpeech()
     {
         lock (_audioLock)
         {
-            _pcm.Clear();
-            _melMatrix = null;
-            _melSolidCols = 0;
-            _melDirty = false;
-            _mouthFrame = -1;
-            _lastMouth = null;
+            ResetAudio();
             _speechClock.Restart();
             _speaking = true;
         }
     }
 
-    public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRate)
+    public override void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz)
     {
-        if (pcm16.Length == 0 || _isClosed)
+        if (pcm16.Length == 0)
         {
             return;
         }
         lock (_audioLock)
         {
-            foreach (var s in pcm16) { _pcm.Add(s); }
+            if (sampleRateHz == MelSpectrogram.SampleRate)
+            {
+                foreach (var s in pcm16) { _pcm.Add(s); }
+            }
+            else
+            {
+                if (_resampler == null || _resampler.InputRateHz != sampleRateHz)
+                {
+                    _resampler = new StreamingResampler(sampleRateHz, MelSpectrogram.SampleRate);
+                }
+                _pcm.AddRange(_resampler.Process(pcm16));
+            }
             _melDirty = true;
         }
     }
 
-    public void EndSpeech() => _speaking = false;
+    /// <summary>The voice has finished; the face goes back to its idle mouth.</summary>
+    public override void EndSpeech() => _speaking = false;
 
-    // --- IVideoSource plumbing --------------------------------------------------------------
-
-    public List<VideoFormat> GetVideoSourceFormats() => _formatManager.GetSourceFormats();
-    public void SetVideoSourceFormat(VideoFormat videoFormat) => _formatManager.SetSelectedFormat(videoFormat);
-    public void RestrictFormats(Func<VideoFormat, bool> filter) => _formatManager.RestrictFormats(filter);
-    public void ForceKeyFrame() => _videoEncoder?.ForceKeyFrame();
-    public bool HasEncodedVideoSubscribers() => OnVideoSourceEncodedSample != null;
-    public bool IsVideoSourcePaused() => _isPaused;
-
-    public void ExternalVideoSourceRawSample(uint durationMilliseconds, int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat) =>
-        throw new NotImplementedException("The Wav2Lip renderer generates its own frames from audio.");
-    public void ExternalVideoSourceRawSampleFaster(uint durationMilliseconds, RawImage rawImage) =>
-        throw new NotImplementedException("The Wav2Lip renderer generates its own frames from audio.");
-
-    public Task StartVideo()
+    /// <summary>Cut short: drops the buffered audio and goes back to the idle mouth at once.</summary>
+    public override void AbortSpeech()
     {
-        if (!_isStarted)
+        lock (_audioLock)
         {
-            _isStarted = true;
-            _videoClock.Restart();
-            _renderTimer.Change(0, 1000 / FPS);
+            _speaking = false;
+            ResetAudio();
         }
-        return Task.CompletedTask;
     }
 
-    public Task PauseVideo() { _isPaused = true; return Task.CompletedTask; }
-    public Task ResumeVideo() { _isPaused = false; return Task.CompletedTask; }
-    public Task CloseVideo()
+    /// <summary>Clears the utterance's audio and mouth state; called under the audio lock.</summary>
+    private void ResetAudio()
     {
-        _isClosed = true;
-        _renderTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-        return Task.CompletedTask;
+        _utterance++;
+        _pcm.Clear();
+        _resampler = null;
+        _melMatrix = null;
+        _melSolidCols = 0;
+        _melDirty = false;
+        _mouthFrame = -1;
+        _lastMouth = null;
     }
 
     // --- Render loop --------------------------------------------------------------------
 
-    private void RenderTick(object state)
+    /// <summary>Draws the next frame on the base's timer thread, one at a time (the DirectML
+    /// session crashes with an access violation on a concurrent Run), as BGR.</summary>
+    protected override byte[] DrawFrame(TimeSpan sinceLastFrame)
     {
-        if (_isClosed || _isPaused || _faulted || _videoEncoder == null ||
-            OnVideoSourceEncodedSample == null || _formatManager.SelectedFormat.IsEmpty())
-        {
-            return;
-        }
-
-        // System.Threading.Timer OVERLAPS callbacks when one runs longer than the period.
-        // Everything below (the DirectML session especially, which crashes with an access
-        // violation on concurrent Run) assumes single-threaded rendering, so drop this tick
-        // if the previous one is still going - a late frame beats a dead process. Dispose
-        // takes the same lock, so it never frees the persona, the background or the encoder
-        // under a frame.
-        if (!Monitor.TryEnter(_renderLock))
-        {
-            return;
-        }
-
-        try
-        {
-            if (_isClosed)
-            {
-                return;
-            }
-
-            var mouth = NextMouth();
-            var bgr = RenderFrame(mouth, _frameIdx);
-            _frameIdx++;
-
-            var encoded = _videoEncoder.EncodeVideo(WIDTH, HEIGHT, bgr, VideoPixelFormatsEnum.Bgr,
-                _formatManager.SelectedFormat.Codec);
-            if (encoded != null)
-            {
-                // Truthful RTP durations: a fixed 3600/frame lets the video RTP clock fall
-                // behind wall time whenever a tick runs long or drops, and the browser's
-                // RTCP-based A/V sync then plays the video (and its lip sync) late. Advance
-                // the clock by the ACTUAL elapsed time between emitted frames instead.
-                long now = _videoClock.ElapsedMilliseconds;
-                uint durationRtpTS = _lastEmitMs < 0
-                    ? VIDEO_SAMPLING_RATE / FPS
-                    : (uint)Math.Clamp((now - _lastEmitMs) * (VIDEO_SAMPLING_RATE / 1000), 900, 4 * 3600);
-                _lastEmitMs = now;
-                OnVideoSourceEncodedSample?.Invoke(durationRtpTS, encoded);
-            }
-        }
-        catch (Exception excp)
-        {
-            _faulted = true;
-            _renderTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            logger.LogError(excp, "Fatal error in Wav2Lip render loop; stopping video.");
-            OnVideoSourceError?.Invoke(excp.Message);
-        }
-        finally
-        {
-            Monitor.Exit(_renderLock);
-        }
+        var bgr = RenderFrame(NextMouth(), _frameIdx);
+        _frameIdx++;
+        return bgr;
     }
 
     /// <summary>The mouth for this tick, ANCHORED TO THE UTTERANCE WALL CLOCK. The audio track
@@ -425,7 +366,7 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
             return _idleMouth;
         }
 
-        // The frame whose audio is sounding now (the speaker starts playback _visemeLeadMs
+        // The frame whose audio is sounding now (the session starts playback its AvatarLead
         // after BeginSpeech, which covers the video path's extra latency).
         int target = (int)(_speechClock.ElapsedMilliseconds * FPS / 1000);
 
@@ -466,9 +407,11 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         try
         {
             short[] snapshot;
+            int utterance;
             lock (_audioLock)
             {
                 snapshot = _pcm.ToArray();
+                utterance = _utterance;
                 _melDirty = false;
             }
             if (snapshot.Length < MelSpectrogram.SampleRate / 10)
@@ -478,6 +421,10 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
             var mel = _mel.Compute(snapshot);
             lock (_audioLock)
             {
+                if (utterance != _utterance)
+                {
+                    return;   // the utterance ended or was cut short while this ran.
+                }
                 _melMatrix = mel;
                 // Columns near the end were computed against zero padding that more audio
                 // would change; only trust the "solid" ones (frame window fully in-signal).
@@ -486,7 +433,7 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         }
         catch (Exception excp)
         {
-            logger.LogWarning(excp, "Mel refresh failed.");
+            Logger.LogWarning(excp, "Mel refresh failed.");
         }
         finally
         {
@@ -1043,21 +990,13 @@ public sealed class Wav2LipAvatarRenderer : IAvatarRenderer
         EndSpeech();
     }
 
-    public void Dispose()
+    /// <summary>Frees the persona and the background; the base calls this once the last frame
+    /// has finished, as both are drawn from (and the background replaced) under a frame.</summary>
+    protected override void Dispose(bool disposing)
     {
-        _isClosed = true;
-        // Waits for a frame still rendering: it draws from the persona and the background
-        // (and replaces the background, so both would dispose it) and encodes with the
-        // encoder, and freeing any of them under it is a native use-after-free. The timer
-        // goes inside too, as a failing frame stops it.
-        lock (_renderLock)
-        {
-            _renderTimer?.Dispose();
-            // _session is shared for the app's lifetime (renderers are per-connection).
-            _persona?.Dispose();
-            _bgCache?.Dispose();
-            _bgCache = null;
-            _videoEncoder?.Dispose();
-        }
+        // _session is shared for the app's lifetime (renderers are per-connection).
+        _persona.Dispose();
+        _bgCache?.Dispose();
+        _bgCache = null;
     }
 }

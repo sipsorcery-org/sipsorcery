@@ -40,9 +40,9 @@ are several times slower in Debug.
 
 ## The pieces
 
-- **Avatars**: WebRTCMaxHeadroom's SkiaSharp cartoon (reacts to the voice as it plays) and
-  its Wav2Lip head (buffers the audio and paces itself), linked from that example and put on
-  the RealtimeAgents seam by `BenchAvatar`; and a **VRM** avatar from the
+- **Avatars**: the SkiaSharp cartoon (reacts to the voice as it plays) and the Wav2Lip head
+  (buffers the audio and paces itself), from the MaxHeadroomAvatars example library that
+  WebRTCMaxHeadroom uses; and a **VRM** avatar from the
   `SIPSorcery.RealtimeAgents.Avatars` package, drawn on the CPU in process (reacts at once,
   like the cartoon; maxheadroom's Seed-san by default, `--vrm <file>` or `AVATAR_GLB_PATH`
   for another, with its `.vrma` actions from `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma`

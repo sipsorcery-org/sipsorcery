@@ -1,45 +1,39 @@
 ﻿//-----------------------------------------------------------------------------
-// Filename: MaxHeadroomVideoSource.cs
+// Filename: CartoonAvatarRenderer.cs
 //
-// Description: A SIPSorcery IVideoSource that renders a stylised "Max Headroom"
-// style talking head with SkiaSharp. The mouth shape is driven by the
-// CurrentViseme property (an Azure Speech viseme id, 0-21) which the
-// AzureTtsSpeaker updates in sync with the synthesised audio. A few retro
-// glitch / scanline effects are layered on top to get the 80s CGI look.
+// Description: The WebRTCMaxHeadroom cartoon: a talking head drawn with
+// SkiaSharp, on the RealtimeAgents library's AvatarRendererBase. The mouth
+// shape is an Azure Speech viseme id (0-21), picked from the loudness of the
+// audio the session pushes as it's spoken. The base runs the frame timer and
+// the encoding; this draws each frame and converts it to BGR.
 //
-// The source owns an IVideoEncoder (passed to the constructor). Each rendered
-// frame is encoded in the render loop and emitted on OnVideoSourceEncodedSample,
-// which Program.cs wires straight to RTCPeerConnection.SendVideo - the same
-// pattern the in-box VideoTestPatternSource uses. The unencoded BGR frame is
-// still published on OnVideoSourceRawSample for any raw subscribers (e.g. a
-// local preview). When no encoder is supplied the source renders raw frames
-// only, which is all the --snapshot preview path needs.
+// With no encoder the renderer only raises raw BGR frames, which is all the
+// --snapshot preview needs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 30 Nov 2026  Aaron Clauson   Moved from WebRTCMaxHeadroom (was
+//                              MaxHeadroomVideoSource) onto AvatarRendererBase.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.RealtimeAgents;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
 
-namespace demo
+namespace MaxHeadroomAvatars
 {
-    public class MaxHeadroomVideoSource : IAvatarRenderer
+    public class CartoonAvatarRenderer : AvatarRendererBase
     {
         public const int WIDTH = 640;
         public const int HEIGHT = 480;
-
-        private const int VIDEO_SAMPLING_RATE = 90000;
         private const int DEFAULT_FRAMES_PER_SECOND = 25;
-        private const int H264_SUGGESTED_FORMAT_ID = 100;
 
         // Lip-sync heuristic (the "how do I turn audio into a face" logic that a neural renderer
         // would do with a model). A window's RMS is normalised by a fixed reference to a 0..1
@@ -50,11 +44,6 @@ namespace demo
         private static readonly int[] MidVisemes = { 4, 1 };        // ~0.4 open
         private static readonly int[] HighVisemes = { 2, 11, 9 };   // ~0.6-0.8 open
         private int _visemeRotation;
-
-        public static readonly List<VideoFormat> SupportedFormats = new List<VideoFormat>
-        {
-            new VideoFormat(VideoCodecsEnum.H264, H264_SUGGESTED_FORMAT_ID, VIDEO_SAMPLING_RATE, "packetization-mode=1")
-        };
 
         // Azure viseme id (0-21) -> mouth shape parameters: openness, horizontal
         // spread and lip rounding (each 0..1). Same mapping used in the design
@@ -85,22 +74,21 @@ namespace demo
             (0.00f, 0.86f, 0.15f), // 21 p b m
         };
 
-        private static readonly ILogger logger = SIPSorcery.LogFactory.CreateLogger<MaxHeadroomVideoSource>();
-
-        private readonly MediaFormatManager<VideoFormat> _formatManager = new(SupportedFormats);
         private readonly SKBitmap _bitmap = new(WIDTH, HEIGHT, SKColorType.Bgra8888, SKAlphaType.Premul);
         private readonly byte[] _bgrBuffer = new byte[WIDTH * HEIGHT * 3];
         private readonly Random _rng = new();
-
-        private Timer _renderTimer;
-        private int _frameSpacingMs = 1000 / DEFAULT_FRAMES_PER_SECOND;
         private int _frameCount;
-        private readonly object _renderLock = new();   // held while a tick renders and encodes; Dispose waits for it.
-        private long _lastFrameAt;       // Stopwatch timestamp of the last frame sent.
-        private bool _isStarted;
-        private bool _isPaused;
-        private bool _isClosed;
-        private bool _faulted;
+
+        /// <param name="encoder">
+        /// The encoder for the video, which the renderer owns; its formats are the ones
+        /// offered. Null for raw BGR frames only (the snapshot preview).
+        /// </param>
+        /// <param name="loggerFactory">Logging; none if null.</param>
+        public CartoonAvatarRenderer(IVideoEncoder encoder = null, ILoggerFactory loggerFactory = null)
+            : base(encoder, VideoPixelFormatsEnum.Bgr,
+                new AvatarRendererOptions { Width = WIDTH, Height = HEIGHT, FrameRate = DEFAULT_FRAMES_PER_SECOND, LoggerFactory = loggerFactory })
+        {
+        }
 
         // Animation state, written by the speaker thread, read by the render thread.
         private volatile int _currentViseme;
@@ -112,20 +100,19 @@ namespace demo
         /// <summary>When true a little extra "live" jitter/glitch is added.</summary>
         public bool IsSpeaking { get => _isSpeaking; set => _isSpeaking = value; }
 
-        // --- IAvatarRenderer: driven by the speaker's audio ---------------------------------
-
-        /// <summary>The amplitude heuristic reacts instantly, so pushes must be paced to playback.</summary>
-        public bool PacesAudioInternally => false;
+        // --- The mouth: driven by the session's audio ----------------------------------------
+        // PacesAudioInternally stays false: the amplitude heuristic reacts at once, so the
+        // session pushes the audio in time with playback.
 
         /// <summary>Enter the talking state (adds glitch liveliness while an utterance plays).</summary>
-        public void BeginSpeech() => _isSpeaking = true;
+        public override void BeginSpeech() => _isSpeaking = true;
 
         /// <summary>
         /// Drive the mouth from a window of the audio that is currently sounding: take its RMS,
         /// normalise to a 0..1 loudness and pick a viseme. A neural renderer would instead enqueue
         /// this PCM to its model; here the "model" is the amplitude->viseme mapping.
         /// </summary>
-        public void PushAudio(ReadOnlySpan<short> pcm16, int sampleRate)
+        public override void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz)
         {
             if (pcm16.Length == 0)
             {
@@ -143,7 +130,7 @@ namespace demo
         }
 
         /// <summary>Leave the talking state and close the mouth.</summary>
-        public void EndSpeech()
+        public override void EndSpeech()
         {
             _currentViseme = 0;
             _isSpeaking = false;
@@ -161,145 +148,19 @@ namespace demo
             return band[_visemeRotation++ % band.Length];
         }
 
-        public event RawVideoSampleDelegate OnVideoSourceRawSample;
-        public event EncodedSampleDelegate OnVideoSourceEncodedSample;
-        public event SourceErrorDelegate OnVideoSourceError;
-
-#pragma warning disable CS0067
-        public event RawVideoSampleFasterDelegate OnVideoSourceRawSampleFaster;
-#pragma warning restore CS0067
-
-        private readonly IVideoEncoder _videoEncoder;
-
-        /// <param name="encoder">
-        /// Encoder used to turn each rendered frame into an encoded sample fired on
-        /// <see cref="OnVideoSourceEncodedSample"/>. If null the source only produces
-        /// raw BGR frames (e.g. for the snapshot preview).
-        /// </param>
-        public MaxHeadroomVideoSource(IVideoEncoder encoder = null)
+        /// <summary>Draws the next frame on the base's timer thread, as BGR.</summary>
+        protected override byte[] DrawFrame(TimeSpan sinceLastFrame)
         {
-            _videoEncoder = encoder;
-            _renderTimer = new Timer(RenderFrame, null, Timeout.Infinite, Timeout.Infinite);
-        }
+            _frameCount++;
 
-        public List<VideoFormat> GetVideoSourceFormats() => _formatManager.GetSourceFormats();
-        public void SetVideoSourceFormat(VideoFormat videoFormat) => _formatManager.SetSelectedFormat(videoFormat);
-        public void RestrictFormats(Func<VideoFormat, bool> filter) => _formatManager.RestrictFormats(filter);
-        public void ForceKeyFrame() => _videoEncoder?.ForceKeyFrame();
-        public bool HasEncodedVideoSubscribers() => OnVideoSourceEncodedSample != null;
-        public bool IsVideoSourcePaused() => _isPaused;
-
-        public void ExternalVideoSourceRawSample(uint durationMilliseconds, int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat) =>
-            throw new NotImplementedException("The Max Headroom source generates its own frames.");
-        public void ExternalVideoSourceRawSampleFaster(uint durationMilliseconds, RawImage rawImage) =>
-            throw new NotImplementedException("The Max Headroom source generates its own frames.");
-
-        public Task StartVideo()
-        {
-            if (!_isStarted)
+            using (var canvas = new SKCanvas(_bitmap))
             {
-                _isStarted = true;
-                _renderTimer.Change(0, _frameSpacingMs);
-            }
-            return Task.CompletedTask;
-        }
-
-        public Task PauseVideo()
-        {
-            _isPaused = true;
-            _renderTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            return Task.CompletedTask;
-        }
-
-        public Task ResumeVideo()
-        {
-            _isPaused = false;
-            _renderTimer.Change(0, _frameSpacingMs);
-            return Task.CompletedTask;
-        }
-
-        public Task CloseVideo()
-        {
-            if (!_isClosed)
-            {
-                _isClosed = true;
-                _renderTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            }
-            return Task.CompletedTask;
-        }
-
-        private void RenderFrame(object state)
-        {
-            bool hasRawSubscribers = OnVideoSourceRawSample != null;
-            bool hasEncodedSubscribers = _videoEncoder != null && OnVideoSourceEncodedSample != null && !_formatManager.SelectedFormat.IsEmpty();
-
-            if (_isClosed || _isPaused || _faulted || (!hasRawSubscribers && !hasEncodedSubscribers))
-            {
-                return;
+                DrawScene(canvas, _frameCount);
+                //ApplyGlitch(canvas, _frameCount);
             }
 
-            // Timer ticks overlap when a frame takes longer than its slot (a slow encoder).
-            // Skip the tick rather than queue behind the encoder: queued frames would put
-            // the video further behind the voice with every late one, and race on the
-            // shared bitmap. Dispose takes the same lock, so it never frees the bitmap or
-            // the encoder under a frame.
-            if (!Monitor.TryEnter(_renderLock))
-            {
-                return;
-            }
-
-            try
-            {
-                if (_isClosed)
-                {
-                    return;
-                }
-
-                _frameCount++;
-
-                using (var canvas = new SKCanvas(_bitmap))
-                {
-                    DrawScene(canvas, _frameCount);
-                    //ApplyGlitch(canvas, _frameCount);
-                }
-
-                BgraToBgr(_bitmap.GetPixelSpan(), _bgrBuffer);
-
-                OnVideoSourceRawSample?.Invoke((uint)_frameSpacingMs, WIDTH, HEIGHT, _bgrBuffer, VideoPixelFormatsEnum.Bgr);
-
-                if (hasEncodedSubscribers)
-                {
-                    var encodedBuffer = _videoEncoder.EncodeVideo(WIDTH, HEIGHT, _bgrBuffer, VideoPixelFormatsEnum.Bgr, _formatManager.SelectedFormat.Codec);
-
-                    if (encodedBuffer != null)
-                    {
-                        // The time that really passed since the last frame, so the video's RTP
-                        // clock keeps to the audio's when ticks are skipped.
-                        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-                        uint fps = _frameSpacingMs > 0 ? 1000u / (uint)_frameSpacingMs : DEFAULT_FRAMES_PER_SECOND;
-                        uint durationRtpTS = _lastFrameAt == 0
-                            ? VIDEO_SAMPLING_RATE / fps
-                            : (uint)Math.Round(System.Diagnostics.Stopwatch.GetElapsedTime(_lastFrameAt, now).TotalSeconds * VIDEO_SAMPLING_RATE);
-                        _lastFrameAt = now;
-                        OnVideoSourceEncodedSample?.Invoke(durationRtpTS, encodedBuffer);
-                    }
-                }
-            }
-            catch (Exception excp)
-            {
-                // A render/encode failure here (e.g. the negotiated codec is missing from the
-                // FFmpeg build) is not transient - it recurs on every frame. Stop the render loop
-                // and surface the error once via OnVideoSourceError rather than logging it ~25x a
-                // second.
-                _faulted = true;
-                _renderTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                logger.LogError(excp, "Fatal error in MaxHeadroomVideoSource render loop; stopping video.");
-                OnVideoSourceError?.Invoke(excp.Message);
-            }
-            finally
-            {
-                Monitor.Exit(_renderLock);
-            }
+            BgraToBgr(_bitmap.GetPixelSpan(), _bgrBuffer);
+            return _bgrBuffer;
         }
 
         /// <summary>
@@ -701,18 +562,10 @@ namespace demo
             }
         }
 
-        public void Dispose()
+        /// <summary>Frees the bitmap; the base calls this once the last frame has finished.</summary>
+        protected override void Dispose(bool disposing)
         {
-            _isClosed = true;
-            // Waits for a frame still rendering: it draws on the bitmap and encodes with the
-            // encoder, and freeing either under it is a native use-after-free. The timer goes
-            // inside too, as a failing frame stops it.
-            lock (_renderLock)
-            {
-                _renderTimer?.Dispose();
-                _bitmap?.Dispose();
-                _videoEncoder?.Dispose();
-            }
+            _bitmap.Dispose();
         }
     }
 }

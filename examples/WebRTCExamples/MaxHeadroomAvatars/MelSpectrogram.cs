@@ -28,7 +28,7 @@ using System;
 using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
 
-namespace demo;
+namespace MaxHeadroomAvatars;
 
 public sealed class MelSpectrogram
 {
