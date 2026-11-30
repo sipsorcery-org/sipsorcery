@@ -308,7 +308,7 @@ public sealed class Bench
     private CancellationTokenSource _playing = new();
     private TimeSpan _lead;
 
-    public Bench(IReadOnlyList<CannedLine> lines, SherpaVoice? voice, TimeSpan lead, ILoggerFactory loggerFactory)
+    public Bench(IReadOnlyList<CannedLine> lines, ISpeechSynthesizer? voice, TimeSpan lead, ILoggerFactory loggerFactory)
     {
         Lines = lines;
         Voice = voice;
@@ -320,7 +320,7 @@ public sealed class Bench
 
     public IReadOnlyList<CannedLine> Lines { get; }
 
-    public SherpaVoice? Voice { get; }
+    public ISpeechSynthesizer? Voice { get; }
 
     public BenchCall? Call
     {

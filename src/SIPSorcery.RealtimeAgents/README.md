@@ -104,14 +104,21 @@ await agent.StartAsync(media);
 |---|---|---|
 | `IAgentMediaStream` | One call's media, both ways: decoded caller audio in, agent speech out; optional DTMF, text, video track. Adapters bind it to a transport. | (new) MaxHeadroom's peer connection; the softphone's relay |
 | `IAgentSession` (+ `AgentSessionOptions`) | The host's view: state, transcript, tool activity; Say, Interrupt, Pause/Resume, Detach. | (new) the receptionist's needs |
-| `ISpeechRecognizer` | Caller PCM in; utterance, partial and speech-onset (barge-in) events out. | sherpa-onnx, ElevenLabs batch + realtime |
-| `IChatClient` (Microsoft.Extensions.AI) | The model, for the cascade: history in, streamed reply out, tools. | LLamaSharp, any OpenAI-compatible endpoint |
-| `ISpeechSynthesizer` (+ `IStreamingSpeechSynthesizer`) | Text in, `AudioSegment` stream out. Engine only. | sherpa-onnx, ElevenLabs batch + websocket |
+| `ISpeechRecognizer` | Caller PCM in; utterance, partial and speech-onset (barge-in) events out. | `SherpaSpeechRecognizer`, `ElevenLabsSpeechRecognizer`, `ElevenLabsRealtimeSpeechRecognizer` |
+| `IChatClient` (Microsoft.Extensions.AI) | The model, for the cascade: history in, streamed reply out, tools. | `LlamaChatClient`, any OpenAI-compatible endpoint |
+| `ISpeechSynthesizer` (+ `IStreamingSpeechSynthesizer`) | Text in, `AudioSegment` stream out. Engine only. | `SherpaSpeechSynthesizer`, `ElevenLabsSpeechSynthesizer`, `ElevenLabsStreamingSpeechSynthesizer` |
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
 | `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | MaxHeadroom (cartoon, Wav2Lip); `GlbAvatarRenderer` |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
+
+Two pieces are here for engine authors. `SegmentingSpeechRecognizer` is the listening half
+of a recogniser whose engine transcribes whole utterances: it resamples the caller's audio
+to 16 kHz, cuts it into utterances by loudness (with pre-roll, and a minimum length so a
+cough doesn't interrupt the agent), raises `OnSpeechStarted` for barge-in and hands each
+utterance to the engine in turn. `StreamingResampler` converts a call's 8 or 48 kHz audio to
+a model's rate and back.
 
 ## Design decisions
 
@@ -161,8 +168,10 @@ await agent.StartAsync(media);
 | Package | Holds |
 |---|---|
 | `SIPSorcery.RealtimeAgents` | These contracts, `AgentSession`, and media-stream adapters for SIPSorcery types. |
-| `SIPSorcery.RealtimeAgents.Local` | sherpa-onnx speech in and out, LLamaSharp (native dependencies). |
-| Cloud engine packages | ElevenLabs; a speech-to-speech provider. |
+| `SIPSorcery.RealtimeAgents.Sherpa` | Speech in and out with sherpa-onnx, offline: Parakeet or Whisper recognition, Piper voices. Native (about 30 MB a platform). |
+| `SIPSorcery.RealtimeAgents.LlamaSharp` | A GGUF model in process with LLamaSharp (llama.cpp), as an `IChatClient`. Native. |
+| `SIPSorcery.RealtimeAgents.ElevenLabs` | ElevenLabs speech in and out: HTTP per sentence or utterance, or streamed over WebSockets. No dependencies. |
+| Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
 | `SIPSorcery.RealtimeAgents.GlbAvatar` | A glTF/GLB/VRM avatar drawn on the CPU in process: skinning, morph-target lip sync, liveness and VRM Animation actions. Pure managed (SharpGLTF); the port of maxheadroom's FastAvatar. |
 | Avatars | The cartoon and Wav2Lip, as packages or kept as examples. Check Wav2Lip's licence before packaging: its original weights are, as far as we know, for non-commercial use. |
 | Unity, Godot | Implement `IAvatarMouth` in their own repos. |

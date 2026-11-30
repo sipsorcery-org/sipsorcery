@@ -21,6 +21,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
     <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents.GlbAvatar\SIPSorcery.RealtimeAgents.GlbAvatar.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorcery.RealtimeAgents.ElevenLabs\SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Kestrel stands in for the ElevenLabs WebSocket APIs. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
 </Project>

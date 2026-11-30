@@ -12,6 +12,7 @@
 //
 // History:
 // 29 Nov 2026  Aaron Clauson   Created.
+// 30 Nov 2026  Aaron Clauson   Made public, for the engine packages.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -24,9 +25,10 @@ namespace SIPSorcery.RealtimeAgents;
 
 /// <summary>
 /// A streaming windowed-sinc resampler for 16-bit mono PCM. Not thread-safe:
-/// one instance per stream.
+/// one instance per stream. Engines use it to take a call's audio at whatever
+/// rate it was negotiated at (8 kHz G.711, 48 kHz Opus) to their model's rate.
 /// </summary>
-internal sealed class StreamingResampler
+public sealed class StreamingResampler
 {
     /// <summary>Zero crossings of the sinc on each side of the centre tap.</summary>
     private const int ZeroCrossings = 12;
@@ -46,6 +48,7 @@ internal sealed class StreamingResampler
     private int _count;
     private double _position;
 
+    /// <summary>A resampler from <paramref name="inputRateHz"/> to <paramref name="outputRateHz"/>. Equal rates pass audio straight through.</summary>
     public StreamingResampler(int inputRateHz, int outputRateHz)
     {
         if (inputRateHz <= 0) { throw new ArgumentOutOfRangeException(nameof(inputRateHz)); }
@@ -85,8 +88,10 @@ internal sealed class StreamingResampler
         _position = _taps;
     }
 
+    /// <summary>The rate of the audio given to <see cref="Process"/>.</summary>
     public int InputRateHz { get; }
 
+    /// <summary>The rate of the audio it returns.</summary>
     public int OutputRateHz { get; }
 
     /// <summary>Resamples a block. Output lags input by a few samples until <see cref="Flush"/>.</summary>

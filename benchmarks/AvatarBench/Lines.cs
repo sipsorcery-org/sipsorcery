@@ -24,7 +24,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Microsoft.Extensions.Logging;
-using SherpaOnnx;
+using SIPSorcery.RealtimeAgents.Sherpa;
 
 namespace AvatarBench;
 
@@ -34,26 +34,13 @@ public sealed record CannedLine(string Id, string Label, string Text, short[] Pc
     public int DurationMs => (int)((long)Pcm.Length * 1000 / RateHz);
 }
 
-/// <summary>
-/// A local sherpa-onnx VITS voice (the same one WebRTCMaxHeadroom speaks with).
-/// Not thread safe on its own, so calls are serialised.
-/// </summary>
-public sealed class SherpaVoice : IDisposable
+/// <summary>The local voice that speaks the lines: a sherpa-onnx VITS voice from SIPSorcery.RealtimeAgents.Sherpa.</summary>
+public static class LocalVoice
 {
     public const string DEFAULT_MODEL_DIR = @"C:\tools\sherpa-tts\vits-piper-en_US-ryan-high";
 
-    private readonly OfflineTts _tts;
-
-    private SherpaVoice(OfflineTts tts, string name)
-    {
-        _tts = tts;
-        Name = name;
-    }
-
-    public string Name { get; }
-
     /// <summary>Loads the voice in <paramref name="modelDir"/>, or returns null (and why) when it can't.</summary>
-    public static SherpaVoice? TryLoad(string? modelDir, ILogger logger)
+    public static SherpaSpeechSynthesizer? TryLoad(string? modelDir, ILoggerFactory loggerFactory, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(modelDir) || !Directory.Exists(modelDir))
         {
@@ -63,18 +50,7 @@ public sealed class SherpaVoice : IDisposable
 
         try
         {
-            var model = Directory.EnumerateFiles(modelDir, "*.onnx").FirstOrDefault()
-                ?? throw new FileNotFoundException($"No .onnx voice model in {modelDir}.");
-            var config = new OfflineTtsConfig();
-            config.Model.Vits.Model = model;
-            config.Model.Vits.Tokens = Path.Combine(modelDir, "tokens.txt");
-            config.Model.Vits.DataDir = Path.Combine(modelDir, "espeak-ng-data");
-            config.Model.NumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
-            config.Model.Provider = "cpu";
-
-            var voice = new SherpaVoice(new OfflineTts(config), Path.GetFileNameWithoutExtension(model));
-            logger.LogInformation("Loaded the voice {Voice} ({Rate} Hz).", voice.Name, voice._tts.SampleRate);
-            return voice;
+            return SherpaSpeechSynthesizer.Load(modelDir, new SherpaSpeechSynthesizerOptions { LoggerFactory = loggerFactory });
         }
         catch (Exception excp)
         {
@@ -82,25 +58,6 @@ public sealed class SherpaVoice : IDisposable
             return null;
         }
     }
-
-    public (short[] Pcm, int RateHz) Speak(string text)
-    {
-        OfflineTtsGeneratedAudio audio;
-        lock (_tts)
-        {
-            audio = _tts.Generate(text, 1.0f, 0);
-        }
-
-        var floats = audio.Samples;
-        var pcm = new short[floats.Length];
-        for (int i = 0; i < floats.Length; i++)
-        {
-            pcm[i] = (short)Math.Clamp(floats[i] * 32767f, short.MinValue, short.MaxValue);
-        }
-        return (pcm, audio.SampleRate);
-    }
-
-    public void Dispose() => _tts.Dispose();
 }
 
 public static class LineLibrary
@@ -110,7 +67,7 @@ public static class LineLibrary
     /// are missing (or all, with <paramref name="remake"/>) when there's a voice, as
     /// babble when there isn't; then any other WAV in the folder with a .txt beside it.
     /// </summary>
-    public static List<CannedLine> Load(string scriptPath, string dir, SherpaVoice? voice, bool remake, ILogger logger)
+    public static List<CannedLine> Load(string scriptPath, string dir, SherpaSpeechSynthesizer? voice, bool remake, ILogger logger)
     {
         var lines = new List<CannedLine>();
         var scripted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -128,8 +85,7 @@ public static class LineLibrary
 
             if (voice != null && (remake || !File.Exists(wav)))
             {
-                var (pcm, rate) = voice.Speak(text);
-                WavFile.Write(wav, pcm, rate);
+                WavFile.Write(wav, voice.Synthesize(text), voice.SampleRateHz);
                 File.WriteAllText(Path.ChangeExtension(wav, ".txt"), text);
                 made++;
             }

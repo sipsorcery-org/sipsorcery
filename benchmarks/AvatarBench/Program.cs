@@ -144,7 +144,7 @@ public class Program
         }
 
         string root = FindBenchRoot(builder.Environment.ContentRootPath);
-        var voice = SherpaVoice.TryLoad(config["voice"] ?? Environment.GetEnvironmentVariable("SHERPA_MODEL_DIR") ?? SherpaVoice.DEFAULT_MODEL_DIR, logger);
+        var voice = LocalVoice.TryLoad(config["voice"] ?? Environment.GetEnvironmentVariable("SHERPA_MODEL_DIR") ?? LocalVoice.DEFAULT_MODEL_DIR, factory, logger);
         string linesDir = config["lines"] ?? Path.Combine(root, "lines");
         var lines = LineLibrary.Load(Path.Combine(root, "lines.txt"), linesDir, voice, remakeLines, logger);
         logger.LogInformation("{Count} lines ({Seconds:0} s of speech) from {Dir}.", lines.Count, lines.Sum(l => l.DurationMs) / 1000.0, linesDir);
@@ -173,7 +173,7 @@ public class Program
             avatars = avatars.Select(a => new { id = a.Id, name = a.Name, description = a.Description, hasVideo = a.Create != null, unavailable = a.Unavailable }),
             videos = videos.Select(v => new { id = v.Id, name = v.Name, codec = v.Codec.ToString(), unavailable = v.Unavailable }),
             lines = lines.Select(l => new { id = l.Id, label = l.Label, text = l.Text, durationMs = l.DurationMs, source = l.Source }),
-            voice = voice?.Name,
+            voice = voice?.VoiceName,
             leadMs = (int)bench.Lead.TotalMilliseconds,
         });
 

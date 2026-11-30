@@ -31,17 +31,17 @@ namespace AvatarBench;
 
 /// <summary>
 /// Plays a canned line when asked for its text, in 100 ms segments as a
-/// streaming synthesiser would. Anything else is spoken by the local voice,
-/// or babbled when there isn't one.
+/// streaming synthesiser would. Anything else is spoken by the voice, or
+/// babbled when there isn't one.
 /// </summary>
-public sealed class CannedSynthesizer : ISpeechSynthesizer
+public sealed class CannedSynthesizer : ISpeechSynthesizer, IWarmable
 {
     private const int SEGMENT_MS = 100;
 
     private readonly Dictionary<string, CannedLine> _byText;
-    private readonly SherpaVoice? _voice;
+    private readonly ISpeechSynthesizer? _voice;
 
-    public CannedSynthesizer(IEnumerable<CannedLine> lines, SherpaVoice? voice)
+    public CannedSynthesizer(IEnumerable<CannedLine> lines, ISpeechSynthesizer? voice)
     {
         _byText = lines.GroupBy(l => l.Text.Trim()).ToDictionary(g => g.Key, g => g.First());
         _voice = voice;
@@ -50,20 +50,16 @@ public sealed class CannedSynthesizer : ISpeechSynthesizer
     public async IAsyncEnumerable<AudioSegment> SynthesizeAsync(string text,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        short[] pcm;
-        int rate;
-        if (_byText.TryGetValue(text.Trim(), out var line))
+        if (!_byText.ContainsKey(text.Trim()) && _voice != null)
         {
-            (pcm, rate) = (line.Pcm, line.RateHz);
+            await foreach (var segment in _voice.SynthesizeAsync(text, cancellationToken).ConfigureAwait(false))
+            {
+                yield return segment;
+            }
+            yield break;
         }
-        else if (_voice != null)
-        {
-            (pcm, rate) = await Task.Run(() => _voice.Speak(text), cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            (pcm, rate) = Babble.Make(text);
-        }
+
+        var (pcm, rate) = _byText.TryGetValue(text.Trim(), out var line) ? (line.Pcm, line.RateHz) : Babble.Make(text);
 
         int step = rate * SEGMENT_MS / 1000;
         for (int offset = 0; offset < pcm.Length; offset += step)
@@ -72,6 +68,10 @@ public sealed class CannedSynthesizer : ISpeechSynthesizer
             yield return new AudioSegment(pcm.AsMemory(offset, Math.Min(step, pcm.Length - offset)), rate);
         }
     }
+
+    /// <summary>The session warms its engines as a call starts; the voice's first line is the slow one.</summary>
+    public Task WarmUpAsync(CancellationToken cancellationToken = default) =>
+        _voice is IWarmable warmable ? warmable.WarmUpAsync(cancellationToken) : Task.CompletedTask;
 
     public void Dispose()
     {

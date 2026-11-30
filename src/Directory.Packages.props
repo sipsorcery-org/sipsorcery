@@ -19,6 +19,8 @@
     <PackageVersion Include="DnsClient"                                     Version="1.8.0" />
     <PackageVersion Include="FFmpeg.AutoGen"                                Version="8.1.0" />
     <PackageVersion Include="LanguageExt.Core"                              Version="4.4.9" />
+    <PackageVersion Include="LLamaSharp"                                    Version="0.27.0" />
+    <PackageVersion Include="LLamaSharp.Backend.Cpu"                        Version="0.27.0" />
     <PackageVersion Include="Livekit.Server.Sdk.Dotnet"                     Version="1.2.2" />
     <PackageVersion Include="MathNet.Numerics"                              Version="5.0.0" />
     <PackageVersion Include="Microsoft.Bcl.HashCode"                        Version="6.0.0" />
@@ -33,6 +35,7 @@
          the build fails with CS0246. NAudio.WinMM itself targets net9.0-windows7.0, so referencing
          it directly restores those types without forcing every consumer up to 19041. -->
     <PackageVersion Include="NAudio.WinMM"                                  Version="3.0.0" />
+    <PackageVersion Include="org.k2fsa.sherpa.onnx"                         Version="1.13.5" />
     <PackageVersion Include="Polyfill"                                      Version="11.4.5" />
     <PackageVersion Include="Serilog.Sinks.Console"                         Version="6.1.1" />
     <PackageVersion Include="SharpGLTF.Core"                                Version="1.0.6" />
