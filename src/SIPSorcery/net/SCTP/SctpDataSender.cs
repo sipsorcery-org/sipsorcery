@@ -390,7 +390,7 @@ namespace SIPSorcery.Net
                 if (_peerSupportsForwardTsn)
                 {
                     // RFC3758 3.5 A4: C1-C3 run after the normal SACK processing.
-                    SendForwardTsnIfRequired(ForwardTsnTrigger.Sack, DateTime.Now);
+                    SendForwardTsnIfRequired(ForwardTsnTrigger.Sack, DateTime.UtcNow);
                 }
 
                 // SACK's will normally allow more data to be sent.
@@ -426,7 +426,7 @@ namespace SIPSorcery.Net
             int dataCount = count < 0 ? data.Length - offset : count;
 
             // The lifetime of a timed message starts when it is handed to SCTP (RFC8832 5.1).
-            var message = new SctpOutboundMessage(streamID, ppid, unordered, reliability, DateTime.Now);
+            var message = new SctpOutboundMessage(streamID, ppid, unordered, reliability, DateTime.UtcNow);
 
             // The lock keeps the fragments of one message contiguous in the queue.
             lock (_sendQueue)
@@ -654,7 +654,7 @@ namespace SIPSorcery.Net
                 var outstandingBytes = _outstandingBytes;
                 // DateTime.Now calls have been a tiny bit expensive in the past so get a small saving by only
                 // calling once per loop.
-                DateTime now = DateTime.Now;
+                DateTime now = DateTime.UtcNow;
 
                 int burstSize = (_inRetransmitMode || _inFastRecoveryMode || _congestionWindow < outstandingBytes || _receiverWindow == 0) ? 1 : MAX_BURST;
                 int chunksSent = 0;
@@ -719,7 +719,7 @@ namespace SIPSorcery.Net
                             continue;
                         }
 
-                        chunk.LastSentAt = DateTime.Now;
+                        chunk.LastSentAt = DateTime.UtcNow;
                         chunk.SendCount += 1;
 
                         logger.LogTrace("SCTP retransmitting data chunk for TSN {TSN}, data length {DataLength}, flags {ChunkFlags}, send count {SendCount}.", chunk.TSN, chunk.UserData.Length, chunk.ChunkFlags, chunk.SendCount);
@@ -741,7 +741,7 @@ namespace SIPSorcery.Net
                             continue;
                         }
 
-                        dataChunk.LastSentAt = DateTime.Now;
+                        dataChunk.LastSentAt = DateTime.UtcNow;
                         dataChunk.SendCount = 1;
 
                         logger.LogTrace("SCTP sending data chunk for TSN {TSN}, data length {UserDataLength}, flags {ChunkFlags:X2}, send count {SendCount}.", dataChunk.TSN, dataChunk.UserData.Length, dataChunk.ChunkFlags, dataChunk.SendCount);
@@ -1134,7 +1134,7 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            var rttMilliseconds = (DateTime.Now - acknowledgedChunk.LastSentAt).TotalMilliseconds;
+            var rttMilliseconds = (DateTime.UtcNow - acknowledgedChunk.LastSentAt).TotalMilliseconds;
 
             if (!_hasRoundTripTime)
             {
