@@ -3,8 +3,8 @@
 //
 // Description: A WebRTC demo of a talking "Max Headroom" avatar, put on the call by
 // the SIPSorcery.RealtimeAgents library: an AgentSession per call, on a
-// PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head or a SkiaSharp
-// cartoon, both from the MaxHeadroomAvatars example library.
+// PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head (the Wav2LipAvatar
+// example library, with Max's look in MaxWav2LipAvatarRenderer) or a SkiaSharp cartoon.
 //
 // The whole AI stack runs IN-PROCESS by default: speech recognition and the voice
 // via sherpa-onnx, replies via LLamaSharp and the lip sync via onnxruntime. Each
@@ -79,6 +79,7 @@ using SIPSorcery.RealtimeAgents.LlamaSharp;
 using SIPSorcery.RealtimeAgents.Sherpa;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
+using Wav2LipAvatar;
 
 namespace demo;
 
@@ -175,7 +176,7 @@ class Program
             var bytes = File.ReadAllBytes(argv[avatarTestIdx + 1]);
             var pcm = new short[bytes.Length / 2];
             Buffer.BlockCopy(bytes, 0, pcm, 0, pcm.Length * 2);
-            using var renderer = new Wav2LipAvatarRenderer(encoder: null, _loggerFactory);
+            using var renderer = new MaxWav2LipAvatarRenderer(encoder: null, _loggerFactory);
             var sw = Stopwatch.StartNew();
             renderer.TestRenderFrames(pcm, argv[avatarTestIdx + 2], AVATAR_TEST_FRAMES);
             _logger.LogInformation("Rendered {Count} in-process frames in {Ms} ms ({PerFrame:F1} ms/frame) to {Dir}.",
@@ -223,7 +224,7 @@ class Program
         // cartoon needs nothing, so it's the fallback). AVATAR_RENDERER overrides: wav2lip | cartoon.
         var rendererKind = Environment.GetEnvironmentVariable("AVATAR_RENDERER");
         _useWav2Lip = string.IsNullOrWhiteSpace(rendererKind)
-            ? Wav2LipAvatarRenderer.FilesPresent()
+            ? MaxWav2LipAvatarRenderer.FilesPresent()
             : string.Equals(rendererKind, "wav2lip", StringComparison.OrdinalIgnoreCase);
         _logger.LogInformation("The avatar is the {Kind}{Default}.", _useWav2Lip ? "in-process Wav2Lip head" : "cartoon",
             string.IsNullOrWhiteSpace(rendererKind) ? " (AVATAR_RENDERER not set)" : string.Empty);
@@ -234,7 +235,7 @@ class Program
         _engines = Task.Run(LoadEnginesAsync);
         if (_useWav2Lip)
         {
-            _ = Wav2LipAvatarRenderer.PreloadAsync();
+            _ = MaxWav2LipAvatarRenderer.PreloadAsync();
         }
 
         var builder = WebApplication.CreateBuilder();
@@ -307,7 +308,7 @@ class Program
         var pc = new RTCPeerConnection(config);
 
         AvatarRendererBase renderer = _useWav2Lip
-            ? new Wav2LipAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory)
+            ? new MaxWav2LipAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory)
             : new CartoonAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory);
 
         // The media stream adds the tracks: a send/recv audio track (the voice out, the mic in;

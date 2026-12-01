@@ -16,6 +16,7 @@
 //
 // History:
 // 29 Nov 2026  Aaron Clauson   Created.
+// 01 Dec 2026  Aaron Clauson   Wav2Lip on a photo of your own, set here.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -38,6 +39,7 @@ using Serilog.Events;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Net;
 using SIPSorceryMedia.FFmpeg;
+using Wav2LipAvatar;
 
 namespace AvatarBench;
 
@@ -65,12 +67,19 @@ public class Program
                               default is maxheadroom's Seed-san, at C:\dev\maxheadroom.
           --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR). The default is a vrma
                               folder beside the model, or up to two folders above it.
-
-        Wav2Lip reads its files from WAV2LIP_ONNX, NEURAL_PERSONA and NEURAL_MATTE, as
-        WebRTCMaxHeadroom does.
+          --wav2lip-model <file>
+                              The Wav2Lip model (WAV2LIP_ONNX). The default is wav2lip_gan.onnx, or
+                              wav2lip.onnx, in C:\tools\wav2lip\wav2lip-onnx\checkpoints.
+          --persona <file>    The photo Wav2Lip animates (WAV2LIP_PERSONA): front-facing, mouth
+                              closed, stretched to 640x480. Wav2Lip needs it and --face-box.
+          --face-box <box>    Where the face is in that 640x480 frame, eyebrows to chin
+                              (WAV2LIP_FACE_BOX): top,bottom,left,right in pixels.
+          --eyes <boxes>      The eyes, to blink (WAV2LIP_EYES): x,y,width,height in pixels, the
+                              two separated by ';'.
         """;
 
     private const string DEFAULT_VRM = @"C:\dev\maxheadroom\src\Max\AvatarModels\male\Seed-san.vrm";
+    private const string DEFAULT_WAV2LIP_DIR = @"C:\tools\wav2lip\wav2lip-onnx\checkpoints";
 
     public record SayRequest(string? Line, string? Text, int? CutAfterMs);
 
@@ -126,14 +135,14 @@ public class Program
             logger.LogWarning("{Unavailable}", ffmpegUnavailable);
         }
 
-        UseWav2LipModelIfOnlyThePlainOneIsThere(logger);
         var (vrm, vrmUnavailable) = VrmModel(config, factory, logger);
-        var avatars = Catalog.Avatars(vrm, vrmUnavailable, factory);
+        var (wav2lip, wav2lipUnavailable) = Wav2LipSettings(config, factory, logger);
+        var avatars = Catalog.Avatars(vrm, vrmUnavailable, wav2lip, wav2lipUnavailable, factory);
         var videos = Catalog.Videos(ffmpegUnavailable);
-        if (avatars.Single(a => a.Id == "wav2lip").Unavailable == null)
+        if (wav2lip != null)
         {
             // Pays the model load and DirectML compile now rather than on the first call.
-            _ = MaxHeadroomAvatars.Wav2LipAvatarRenderer.PreloadAsync();
+            _ = Wav2LipAvatarRenderer.PreloadAsync(wav2lip.ModelPath);
         }
         if (vrm != null)
         {
@@ -291,24 +300,61 @@ public class Program
     }
 
     /// <summary>
-    /// Wav2Lip looks for wav2lip_gan.onnx; point it at the plain wav2lip.onnx beside
-    /// it when that's the one there is.
+    /// The Wav2Lip head's model, from --wav2lip-model, WAV2LIP_ONNX or the usual folder, and
+    /// the photo it animates, from --persona or WAV2LIP_PERSONA, with the face's box and eyes
+    /// in it. There's no default photo, so it's unavailable until one is set. Null, with the
+    /// reason, when something's missing or wrong.
     /// </summary>
-    private static void UseWav2LipModelIfOnlyThePlainOneIsThere(Microsoft.Extensions.Logging.ILogger logger)
+    private static (Wav2LipAvatarOptions? Options, string? Unavailable) Wav2LipSettings(
+        IConfiguration config, ILoggerFactory factory, Microsoft.Extensions.Logging.ILogger logger)
     {
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAV2LIP_ONNX")))
+        string? model = Setting(config, "wav2lip-model", "WAV2LIP_ONNX")
+            ?? new[] { "wav2lip_gan.onnx", "wav2lip.onnx" }.Select(f => Path.Combine(DEFAULT_WAV2LIP_DIR, f)).FirstOrDefault(File.Exists);
+        if (model == null || !File.Exists(model))
         {
-            return;
+            return (null, $"Its model isn't on disk ({model ?? DEFAULT_WAV2LIP_DIR}); set --wav2lip-model or WAV2LIP_ONNX.");
         }
 
-        const string checkpoints = @"C:\tools\wav2lip\wav2lip-onnx\checkpoints";
-        string gan = Path.Combine(checkpoints, "wav2lip_gan.onnx");
-        string plain = Path.Combine(checkpoints, "wav2lip.onnx");
-        if (!File.Exists(gan) && File.Exists(plain))
+        string? persona = Setting(config, "persona", "WAV2LIP_PERSONA");
+        string? faceBox = Setting(config, "face-box", "WAV2LIP_FACE_BOX");
+        if (persona == null || faceBox == null)
         {
-            Environment.SetEnvironmentVariable("WAV2LIP_ONNX", plain);
-            logger.LogInformation("Using {Model} for Wav2Lip (no wav2lip_gan.onnx).", plain);
+            return (null, "It needs a photo of a face and where the face is in it: set --persona and --face-box (WAV2LIP_PERSONA, WAV2LIP_FACE_BOX).");
         }
+        if (!File.Exists(persona))
+        {
+            return (null, $"Its photo isn't on disk ({persona}).");
+        }
+
+        try
+        {
+            var options = new Wav2LipAvatarOptions
+            {
+                ModelPath = model,
+                PersonaPath = persona,
+                FaceBox = Wav2LipAvatarOptions.ParseFaceBox(faceBox)!.Value,
+                Eyes = Wav2LipAvatarOptions.ParseEyes(Setting(config, "eyes", "WAV2LIP_EYES")!),
+                LoggerFactory = factory,
+            };
+            options.Validate();
+            logger.LogInformation("Wav2Lip on {Persona}, face box {FaceBox}, with {Model}.", persona, options.FaceBox, model);
+            return (options, null);
+        }
+        catch (Exception excp) when (excp is FormatException or ArgumentException)
+        {
+            return (null, excp.Message);
+        }
+    }
+
+    /// <summary>A setting from the command line or, failing that, the environment; null if neither has it.</summary>
+    private static string? Setting(IConfiguration config, string key, string environmentVariable)
+    {
+        string? value = config[key];
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            value = Environment.GetEnvironmentVariable(environmentVariable);
+        }
+        return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     /// <summary>The folder with lines.txt: the content root, or up from the binaries when run from elsewhere.</summary>

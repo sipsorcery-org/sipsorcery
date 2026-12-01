@@ -1,21 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The WebRTCMaxHeadroom avatars, a cartoon and a Wav2Lip head, on the RealtimeAgents
-       library's AvatarRendererBase. Not packed: they're examples, shared by WebRTCMaxHeadroom
-       and the avatar bench (benchmarks/AvatarBench). -->
+  <!-- A talking head from one photo, Wav2Lip, on the RealtimeAgents library's
+       AvatarRendererBase. Not packed: it's an example, shared by WebRTCMaxHeadroom (which
+       adds Max's look) and the avatar bench (benchmarks/AvatarBench). -->
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>12.0</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <RootNamespace>MaxHeadroomAvatars</RootNamespace>
+    <RootNamespace>Wav2LipAvatar</RootNamespace>
     <IsPackable>false</IsPackable>
-    <!-- SkiaSharp 4's SKPath obsoletions, in the cartoon. -->
+    <!-- SkiaSharp 4's DrawBitmap obsoletions (the overloads without SKSamplingOptions). -->
     <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- SkiaSharp draws both avatars; onnxruntime runs Wav2Lip (DirectML on any DX12 GPU on
+    <!-- SkiaSharp composites the frame; onnxruntime runs Wav2Lip (DirectML on any DX12 GPU on
          Windows, CPU elsewhere); MathNet is the FFT in Wav2Lip's mel front-end. -->
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />

@@ -1,15 +1,17 @@
 //-----------------------------------------------------------------------------
 // Filename: Avatars.cs
 //
-// Description: What the bench can put on a call: the avatars (the cartoon and Wav2Lip
-// head from the MaxHeadroomAvatars example library, and the Avatars package's glTF
-// avatar and voice meter baseline) and the video encoders, each measured as it runs.
+// Description: What the bench can put on a call: the avatars (the Avatars package's
+// cartoon face, glTF avatar and voice meter baseline, and the Wav2Lip head from the
+// Wav2LipAvatar example library) and the video encoders, each measured as it runs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
 // 29 Nov 2026  Aaron Clauson   Created.
+// 01 Dec 2026  Aaron Clauson   Off WebRTCMaxHeadroom's avatars: the package's
+//                              cartoon face, and Wav2Lip on a photo of your own.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -21,12 +23,12 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using MaxHeadroomAvatars;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.RealtimeAgents;
 using SIPSorcery.RealtimeAgents.Avatars;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
+using Wav2LipAvatar;
 
 namespace AvatarBench;
 
@@ -48,15 +50,17 @@ public static class Catalog
 
     /// <param name="vrm">The glTF avatar's model, loaded on first use; null if its file isn't there.</param>
     /// <param name="vrmUnavailable">Why there's no glTF avatar, when there isn't.</param>
-    public static List<AvatarOption> Avatars(Lazy<GlbAvatarModel>? vrm, string? vrmUnavailable, ILoggerFactory loggerFactory) =>
+    /// <param name="wav2lip">The Wav2Lip head's model and photo; null if they aren't set or there.</param>
+    /// <param name="wav2lipUnavailable">Why there's no Wav2Lip head, when there isn't.</param>
+    public static List<AvatarOption> Avatars(Lazy<GlbAvatarModel>? vrm, string? vrmUnavailable,
+        Wav2LipAvatarOptions? wav2lip, string? wav2lipUnavailable, ILoggerFactory loggerFactory) =>
     [
-        new("cartoon", "Cartoon", "SkiaSharp-drawn, its mouth picked from the voice's loudness as it plays (reacts at once).",
-            encoder => new BenchAvatar(new CartoonAvatarRenderer(encoder, loggerFactory))),
+        new("cartoon", "Cartoon face", "A flat cartoon face drawn by the Avatars package, its mouth shaped by the voice's loudness and brightness as it plays (reacts at once).",
+            encoder => new BenchAvatar(new CartoonFaceRenderer(encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory }))),
         new("wav2lip", "Wav2Lip", "A photo's mouth redrawn by the Wav2Lip model (onnxruntime), buffering the audio and pacing itself.",
-            encoder => new BenchAvatar(new Wav2LipAvatarRenderer(encoder, loggerFactory)))
+            encoder => new BenchAvatar(new Wav2LipAvatarRenderer(encoder, wav2lip!)))
         {
-            Unavailable = Wav2LipAvatarRenderer.FilesPresent() ? null
-                : "Its model or persona isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see WebRTCMaxHeadroom's README).",
+            Unavailable = wav2lipUnavailable,
         },
         new("vrm", "glTF · CPU", "A glTF, GLB or VRM model drawn in process by the Avatars package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
             encoder => new BenchAvatar(new GlbAvatarRenderer(vrm!.Value, encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory })))

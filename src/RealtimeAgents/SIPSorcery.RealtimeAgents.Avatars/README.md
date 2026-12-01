@@ -7,9 +7,10 @@ native library, so they run wherever .NET does.
 | Avatar | What it is |
 |---|---|
 | `GlbAvatarRenderer` | A glTF, GLB or VRM model: skinning, lip sync from the voice, blinking and breathing, and VRM Animation actions. The port of maxheadroom's FastAvatar, a minimal take on what the Godot avatar did. |
+| `CartoonFaceRenderer` | A flat cartoon face with the glTF avatar's lip sync: its mouth takes the vowel shapes from the voice, and it blinks, looks about and lifts its eyebrows as it speaks. Cheap at any size. |
 | `VoiceMeterRenderer` | The voice's level as a bar that opens like a mouth, over a strip of the last few seconds. It costs next to nothing to draw, so it's a baseline for judging another avatar's sync, or a face for an agent that hasn't got one. |
 
-Both are built on the core package's `AvatarRendererBase`, which is also the place to start
+All three are built on the core package's `AvatarRendererBase`, which is also the place to start
 for an avatar of your own: it runs the frame timer, encoding and shutdown, and a subclass
 draws frames and moves its mouth. See the core package's README. An avatar that needs a
 native library (a graphics or ML runtime) belongs in a package of its own, so this one stays
@@ -91,6 +92,23 @@ i9-10900 (10 cores). The model was Seed-san, a 45,000-triangle VRM 1.0, at 640x4
 
 Loading Seed-san, with its 15 textures and 18 actions, takes under a second. Set the log
 level to Debug for the renderer's own frame rate and timings every 10 s.
+
+## The cartoon face
+
+```csharp
+var avatar = new CartoonFaceRenderer(new VP9Codec(), new AvatarRendererOptions { LoggerFactory = loggerFactory });
+```
+
+A round yellow face on a dark background, drawn anti-aliased straight into BGRA. Its mouth
+has the glTF avatar's lip sync: each window of speech sets it straight away, the voice's
+loudness opening it and its brightness choosing between an open "aa" and a spread "ee",
+eased so it doesn't snap. Open, it shows teeth and a tongue; shut, it smiles. It blinks every
+few seconds, its eyes wander a little, and its eyebrows lift while it speaks.
+
+The face is drawn once and each frame redraws only the eyes, eyebrows and mouth over a copy
+of it: about 0.7 ms a frame at 640x480 and 1.4 ms at 1280x720 on the i9-10900, before
+encoding. It fills most of the frame's shorter side, at any size. It's also a short example
+of drawing an avatar of your own on `AvatarRendererBase` with no graphics library.
 
 ## The voice meter
 

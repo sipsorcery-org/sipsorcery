@@ -25,7 +25,7 @@
     <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
     <Title>SIPSorcery.RealtimeAgents.Avatars</Title>
     <Summary>Ready-made avatars for SIPSorcery.RealtimeAgents, drawn on the CPU in process: a glTF/GLB/VRM model and a voice meter.</Summary>
-    <Description>Avatars for a SIPSorcery.RealtimeAgents agent, all pure managed. GlbAvatarRenderer draws a glTF, GLB or VRM model with a CPU rasterizer: skinning, morph-target lip sync from the voice's loudness, blinking and a breathing sway, and VRM Animation (.vrma) actions. VoiceMeterRenderer draws the voice's level as an opening bar, a near-free baseline. No GPU, game engine or native libraries.
+    <Description>Avatars for a SIPSorcery.RealtimeAgents agent, all pure managed. GlbAvatarRenderer draws a glTF, GLB or VRM model with a CPU rasterizer: skinning, morph-target lip sync from the voice's loudness, blinking and a breathing sway, and VRM Animation (.vrma) actions. CartoonFaceRenderer draws a flat cartoon face with the same lip sync, blinking and wandering eyes. VoiceMeterRenderer draws the voice's level as an opening bar, a near-free baseline. No GPU, game engine or native libraries.
     </Description>
     <Company>SIP Sorcery PTY LTD</Company>
     <Product>SIPSorcery.RealtimeAgents.Avatars</Product>

@@ -40,20 +40,25 @@ are several times slower in Debug.
 
 ## The pieces
 
-- **Avatars**: the SkiaSharp cartoon (reacts to the voice as it plays) and the Wav2Lip head
-  (buffers the audio and paces itself), from the MaxHeadroomAvatars example library that
-  WebRTCMaxHeadroom uses; and a **glTF** avatar from the
-  `SIPSorcery.RealtimeAgents.Avatars` package, drawn on the CPU in process (reacts at once,
-  like the cartoon; maxheadroom's Seed-san by default, `--vrm <file>` or `AVATAR_GLB_PATH`
-  for another, with its `.vrma` actions from `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma`
-  folder near the model). The baseline is the same package's **voice meter**
-  (`VoiceMeterRenderer`): a bar that opens with the voice's level, as a mouth would, over a
-  strip of the last 3 s of levels. It reacts to the audio at once, like the cartoon, but is
-  drawn straight into I420 at next to no cost, so its frames are never late: any offset it
-  shows between the bar and the sound is the video path's own. Wav2Lip needs
-  its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
-  WebRTCMaxHeadroom's README). The glTF avatar is the one the WebRTCVrmAvatar example puts
-  on a call.
+- **Avatars**: from the `SIPSorcery.RealtimeAgents.Avatars` package, all drawn on the CPU in
+  process and reacting to the voice as it plays:
+  - the **cartoon face** (`CartoonFaceRenderer`), a flat face that blinks, with a mouth
+    shaped by the voice's loudness and brightness;
+  - a **glTF** avatar (`GlbAvatarRenderer`): maxheadroom's Seed-san by default,
+    `--vrm <file>` or `AVATAR_GLB_PATH` for another, with its `.vrma` actions from
+    `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma` folder near the model. It's the one the
+    WebRTCVrmAvatar example puts on a call;
+  - the **voice meter** (`VoiceMeterRenderer`), the baseline: a bar that opens with the
+    voice's level, as a mouth would, over a strip of the last 3 s of levels. It's drawn
+    straight into I420 at next to no cost, so its frames are never late: any offset it shows
+    between the bar and the sound is the video path's own.
+
+  And the **Wav2Lip** head, from the [Wav2LipAvatar](../../examples/RealtimeAgents/Wav2LipAvatar)
+  example library: a photo whose mouth the Wav2Lip model redraws, buffering the audio and
+  pacing itself. It needs the model (`wav2lip_gan.onnx` or `wav2lip.onnx` in
+  `C:\tools\wav2lip\wav2lip-onnx\checkpoints`, or `--wav2lip-model`) and a photo of your own,
+  with the face's box in it; see [Wav2Lip](#wav2lip) below. Until then the page shows it as
+  unavailable.
 - **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
 - **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench
@@ -80,4 +85,24 @@ are several times slower in Debug.
 --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
 --vrm <file>        The glTF avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH).
 --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR).
+--wav2lip-model <file>
+                    The Wav2Lip model (WAV2LIP_ONNX).
+--persona <file>    The photo Wav2Lip animates (WAV2LIP_PERSONA).
+--face-box <box>    Where the face is in it, top,bottom,left,right (WAV2LIP_FACE_BOX).
+--eyes <boxes>      Its eyes, to blink, x,y,width,height;... (WAV2LIP_EYES).
 ```
+
+## Wav2Lip
+
+The Wav2Lip head animates a photo you supply; the bench has none of its own. Use one you have
+the rights to (a generated face works), front-facing with the mouth closed. It's stretched to
+640x480, so a 4:3 photo keeps its shape. Then tell the bench where the face is in that
+640x480 frame, from the eyebrows to the chin, as `top,bottom,left,right`; a roughly square box,
+snug to the face, works best. The eyes are optional and make it blink.
+
+```
+dotnet run -c Release -- --persona face.jpg --face-box 120,380,200,440 --eyes "250,190,50,30;340,190,50,30"
+```
+
+A box outside the frame, or one that won't parse, shows on the page as the reason Wav2Lip is
+unavailable.

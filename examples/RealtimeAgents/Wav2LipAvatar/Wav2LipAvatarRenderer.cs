@@ -1,37 +1,38 @@
 ﻿//-----------------------------------------------------------------------------
 // Filename: Wav2LipAvatarRenderer.cs
 //
-// Description: The fully IN-PROCESS photoreal avatar - a C# port of the Python
-// prototype sidecar it was developed against (see git history). Wav2Lip runs via onnxruntime
-// (DirectML on any DX12 GPU, CPU fallback), the mel front-end is the validated
-// MelSpectrogram port, and all compositing (mouth paste, matte blend, animated
-// cube-corner background, VHS grade, head sway + blinks) is SkiaSharp. No Python,
-// no WebSocket, no external process.
+// Description: A talking head from one photo, fully IN-PROCESS - a C# port of the
+// Python prototype sidecar it was developed against (see git history). Wav2Lip runs via
+// onnxruntime (DirectML on any DX12 GPU, CPU fallback), the mel front-end is the
+// validated MelSpectrogram port, and the compositing (mouth paste, optional matte,
+// blinks) is SkiaSharp. No Python, no WebSocket, no external process.
 //
-// Select with AVATAR_RENDERER=wav2lip. Configuration (env):
-//   WAV2LIP_ONNX     path to wav2lip_gan.onnx        (default C:\tools\wav2lip\wav2lip-onnx\checkpoints\wav2lip_gan.onnx)
-//   NEURAL_PERSONA   front-facing face image          (default C:\tools\wav2lip\persona.jpg)
-//   NEURAL_MATTE     grayscale figure matte PNG       (default C:\tools\wav2lip\persona_alpha.png)
-//   NEURAL_FACE_BOX  y1,y2,x1,x2 face box at 640x480  (default = the bundled Max persona's)
-//   NEURAL_EYES      x,y,w,h[;x,y,w,h] blink eyes     (default = the Max persona's lit eye)
-// The face box / eye rects are static per persona (the Python side detected them with
-// Haar cascades; here they are config - re-detect once when you swap the persona).
+// The photo and its geometry come from Wav2LipAvatarOptions. The face box and eye
+// rects are fixed per photo (the Python side detected them with Haar cascades; here
+// they're configuration - measure them once for each photo).
 //
 // Pipeline per 25fps tick (mirrors the sidecar's emitter):
 //   mouth <- ONNX(mel window) while speaking, else the precomputed idle mouth
-//   frame <- grade( blend( warp(zoom(blink(persona+mouth))), background(t) ) )
+//   frame <- ToBgr( FigureTransform(blink(photo+mouth)) over DrawBackground )
+// The three hooks are a subclass's: by default the background is black, the photo is
+// drawn as it is and the colours are left alone. WebRTCMaxHeadroom overrides them for
+// Max's look.
+//
 // The mouth advances only as fast as its audio's mel is available (never outruns the
-// model's ~200ms look-ahead); the background advances every tick so silence never
-// freezes the scene. Audio arrives via PushAudio - burst-pushed by the agent session
-// since PacesAudioInternally is true, and resampled to the model's 16 kHz - and the mel
-// is recomputed incrementally on a background task, never on the render thread. The
-// frame timer and the encoding are the RealtimeAgents library's AvatarRendererBase.
+// model's ~200ms look-ahead); the frame advances every tick so silence never freezes
+// the scene. Audio arrives via PushAudio - burst-pushed by the agent session since
+// PacesAudioInternally is true, and resampled to the model's 16 kHz - and the mel is
+// recomputed incrementally on a background task, never on the render thread. The frame
+// timer and the encoding are the RealtimeAgents library's AvatarRendererBase.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
 // 30 Nov 2026  Aaron Clauson   Moved from WebRTCMaxHeadroom onto AvatarRendererBase.
+// 01 Dec 2026  Aaron Clauson   Options instead of environment variables, and hooks
+//                              for an app's own look; Max Headroom's went to
+//                              WebRTCMaxHeadroom.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -50,25 +51,31 @@ using SIPSorcery.RealtimeAgents;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
 
-namespace MaxHeadroomAvatars;
+namespace Wav2LipAvatar;
 
-public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
+/// <summary>
+/// A photo whose mouth Wav2Lip redraws from the voice. It buffers the voice and paces the
+/// mouth itself (<see cref="PacesAudioInternally"/>), so the session pushes audio as fast
+/// as it has it. Frames are 640x480 BGR at 25 fps.
+/// </summary>
+/// <remarks>
+/// Subclass it for a look of your own: <see cref="DrawBackground"/> draws behind the figure
+/// (seen through the matte), <see cref="FigureTransform"/> moves the figure, and
+/// <see cref="ToBgr"/> can grade the finished frame. All three run on the render thread.
+/// </remarks>
+public class Wav2LipAvatarRenderer : AvatarRendererBase
 {
     public const int WIDTH = 640;
     public const int HEIGHT = 480;
 
     // SkiaSharp 3 removed SKPaint.FilterQuality and SKFilterQuality; sampling is chosen per
     // draw/resize call instead. These are the documented equivalents of the old quality levels.
-    private static readonly SKSamplingOptions LowSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
     private static readonly SKSamplingOptions MediumSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
 
     private const int FPS = 25;
     private const int IMG_SIZE = 96;               // Wav2Lip face crop.
     private const int MEL_STEP = 16;               // mel columns per inference window.
     private const double MEL_PER_FRAME = 80.0 / FPS;
-    private const float ZOOM = 1.25f;              // figure fills the frame (per reference).
-    private const int ZOOM_TOP = 70;               // top crop offset in zoomed px.
-    private const int BG_EVERY = 3;                // re-render the slow background every Nth tick.
 
     // For the static paths (the DirectML binding, the shared model, the matte); an
     // instance logs through the base's Logger.
@@ -145,46 +152,17 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
             return new InferenceSession(path, so);
         });
 
-    /// <summary>Conventional model location, overridable with WAV2LIP_ONNX.</summary>
-    private static string DefaultModelPath() =>
-        Environment.GetEnvironmentVariable("WAV2LIP_ONNX")
-            ?? @"C:\tools\wav2lip\wav2lip-onnx\checkpoints\wav2lip_gan.onnx";
-
-    /// <summary>Conventional persona location (first of persona.jpg/png/webp - the decoder
-    /// sniffs content, so the extension is cosmetic), overridable with NEURAL_PERSONA.</summary>
-    private static string DefaultPersonaPath()
-    {
-        var env = Environment.GetEnvironmentVariable("NEURAL_PERSONA");
-        if (!string.IsNullOrWhiteSpace(env))
-        {
-            return env;
-        }
-        foreach (var name in new[] { "persona.jpg", "persona.png", "persona.webp" })
-        {
-            var candidate = Path.Combine(@"C:\tools\wav2lip", name);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-        return @"C:\tools\wav2lip\persona.jpg";
-    }
-
-    /// <summary>True when the model and persona files this renderer needs are on disk -
-    /// used to make the in-process photoreal head the default renderer.</summary>
-    public static bool FilesPresent() =>
-        File.Exists(DefaultModelPath()) && File.Exists(DefaultPersonaPath());
-
     /// <summary>
-    /// Loads the shared model session and runs one dummy inference at app start, so the first
-    /// connection doesn't pay the model load + DirectML kernel compilation (~1-2s).
+    /// Loads the shared model session and runs one dummy inference, so the first connection
+    /// doesn't pay the model load + DirectML kernel compilation (~1-2s). Call it at app start.
     /// </summary>
-    public static Task PreloadAsync() => Task.Run(() =>
+    /// <param name="modelPath">The model the renderers will use, <see cref="Wav2LipAvatarOptions.ModelPath"/>.</param>
+    public static Task PreloadAsync(string modelPath) => Task.Run(() =>
     {
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var session = GetSharedSession(DefaultModelPath());
+            var session = GetSharedSession(modelPath);
             lock (session)   // the DML EP does not support concurrent Run.
             {
                 using var _ = session.Run(new[]
@@ -208,14 +186,11 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
     private readonly DenseTensor<float> _faceInput;     // [1,6,96,96], constant for a static persona.
     private readonly byte[] _idleMouth;                 // 96x96 BGR from a silence mel.
 
-    // Persona / scene (all fixed per session).
+    // Persona (all fixed per session).
     private readonly SKBitmap _persona;                 // BGRA premultiplied by the repaired matte.
-    private readonly float[] _matteAlpha;               // repaired matte, per pixel 0..1.
+    private readonly float[] _matteAlpha;               // repaired matte, per pixel 0..1 (all 1 with none).
     private readonly (int y1, int y2, int x1, int x2) _faceBox;
     private readonly (int x, int y, int w, int h)[] _eyes;
-    private readonly byte[] _postByte;                  // scanline*vignette per pixel, 0..255.
-    private readonly byte[] _biasPost;                  // grade bias * post, per pixel BGR.
-    private readonly int[] _gradeM;                     // 3x3 colour matrix, Q8 fixed point.
 
     // Audio -> mouth state (locked).
     private readonly object _audioLock = new();
@@ -232,35 +207,35 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
     private readonly System.Diagnostics.Stopwatch _speechClock = new();   // utterance wall clock.
 
     // Render loop (the base's timer thread).
-    private SKBitmap _bgCache;
-    private int _bgCacheIdx = int.MinValue;
     private int _frameIdx;
 
     /// <param name="encoder">
     /// The encoder for the video, which the renderer owns; its formats are the ones offered.
     /// Null for raw BGR frames only.
     /// </param>
-    /// <param name="loggerFactory">Logging; none if null.</param>
-    /// <param name="modelPath">wav2lip_gan.onnx; WAV2LIP_ONNX or the conventional path if null.</param>
-    /// <param name="personaPath">The face image; NEURAL_PERSONA or the conventional path if null.</param>
-    /// <param name="mattePath">The figure's matte; NEURAL_MATTE or the conventional path if null.</param>
-    public Wav2LipAvatarRenderer(IVideoEncoder encoder, ILoggerFactory loggerFactory = null,
-        string modelPath = null, string personaPath = null, string mattePath = null)
+    /// <param name="options">The model, the photo and its geometry.</param>
+    /// <exception cref="ArgumentException">The options are incomplete or out of the frame.</exception>
+    /// <exception cref="FileNotFoundException">The photo can't be read.</exception>
+    public Wav2LipAvatarRenderer(IVideoEncoder encoder, Wav2LipAvatarOptions options)
         : base(encoder, VideoPixelFormatsEnum.Bgr,
-            new AvatarRendererOptions { Width = WIDTH, Height = HEIGHT, FrameRate = FPS, LoggerFactory = loggerFactory })
+            new AvatarRendererOptions { Width = WIDTH, Height = HEIGHT, FrameRate = FPS, LoggerFactory = options?.LoggerFactory })
     {
-        modelPath ??= DefaultModelPath();
-        personaPath ??= DefaultPersonaPath();
-        mattePath ??= Environment.GetEnvironmentVariable("NEURAL_MATTE") ?? @"C:\tools\wav2lip\persona_alpha.png";
-        _faceBox = ParseBox(Environment.GetEnvironmentVariable("NEURAL_FACE_BOX")) ?? (140, 406, 223, 479);
-        _eyes = ParseEyes(Environment.GetEnvironmentVariable("NEURAL_EYES")) ?? new[] { (275, 213, 62, 62) };
+        if (options == null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+        options.Validate();
 
-        _session = GetSharedSession(modelPath);
+        var box = options.FaceBox;
+        _faceBox = (box.Top, box.Bottom, box.Left, box.Right);
+        _eyes = (options.Eyes ?? Array.Empty<SKRectI>()).Select(e => (e.Left, e.Top, e.Width, e.Height)).ToArray();
+
+        _session = GetSharedSession(options.ModelPath);
 
         // Persona at target size; raw pixels are needed for the model's face crop BEFORE
         // the matte alpha is applied.
-        using var raw = SKBitmap.Decode(personaPath)
-            ?? throw new FileNotFoundException($"Could not read persona image {personaPath}.");
+        using var raw = SKBitmap.Decode(options.PersonaPath)
+            ?? throw new FileNotFoundException($"Could not read persona image {options.PersonaPath}.");
         var personaOpaque = raw.Resize(new SKImageInfo(WIDTH, HEIGHT, SKColorType.Bgra8888, SKAlphaType.Premul),
             MediumSampling);
 
@@ -269,11 +244,44 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
 
         // Matte -> repaired alpha, baked into the persona's alpha channel (premultiplied) so
         // one SrcOver draw does the whole figure/background blend, warped and all.
-        _matteAlpha = LoadRepairedMatte(mattePath);
+        _matteAlpha = LoadRepairedMatte(options.MattePath);
         _persona = ApplyMatte(personaOpaque, _matteAlpha);
         personaOpaque.Dispose();
+    }
 
-        BuildGradeTables(_matteAlpha, out _postByte, out _biasPost, out _gradeM);
+    // --- The look: a subclass's -------------------------------------------------------------
+
+    /// <summary>
+    /// Draws what's behind the figure, which shows only where the matte lets it through.
+    /// Nothing (black) unless overridden. Called once a frame, on the render thread.
+    /// </summary>
+    /// <param name="canvas">The 640x480 frame, cleared to black.</param>
+    /// <param name="frameIndex">Frames drawn so far; at 25 fps, the seconds are this over 25.</param>
+    protected virtual void DrawBackground(SKCanvas canvas, int frameIndex)
+    {
+    }
+
+    /// <summary>
+    /// Where the figure goes: a transform from the photo's 640x480 to the frame, to zoom or
+    /// sway it. The identity unless overridden. Called once a frame, on the render thread.
+    /// </summary>
+    /// <param name="frameIndex">Frames drawn so far; at 25 fps, the seconds are this over 25.</param>
+    protected virtual SKMatrix FigureTransform(int frameIndex) => SKMatrix.Identity;
+
+    /// <summary>
+    /// Converts the finished frame to the BGR that's sent; an override can grade the colours
+    /// as it goes. A straight copy unless overridden. Called once a frame, on the render thread.
+    /// </summary>
+    /// <param name="bgra">The frame, 640x480 BGRA, opaque.</param>
+    /// <param name="bgr">Where to write it, 640x480 BGR.</param>
+    protected virtual void ToBgr(ReadOnlySpan<byte> bgra, byte[] bgr)
+    {
+        for (int s = 0, d = 0; d < bgr.Length; s += 4, d += 3)
+        {
+            bgr[d] = bgra[s];
+            bgr[d + 1] = bgra[s + 1];
+            bgr[d + 2] = bgra[s + 2];
+        }
     }
 
     // --- The mouth --------------------------------------------------------------------------
@@ -484,27 +492,22 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
 
     // --- Frame composition (port of the sidecar's _finish) --------------------------------
 
-    /// <summary>Composites one full frame: mouth+blink on the matted persona, warped by the
-    /// liveness pose over the animated background, then the VHS grade. Returns BGR24.</summary>
+    /// <summary>Composites one full frame: mouth+blink on the matted persona, placed by
+    /// <see cref="FigureTransform"/> over <see cref="DrawBackground"/>, then
+    /// <see cref="ToBgr"/>. Returns BGR24.</summary>
     private byte[] RenderFrame(byte[] mouth96, int idx)
     {
         double t = idx / (double)FPS;
-
-        if (_bgCache == null || idx - _bgCacheIdx >= BG_EVERY || idx < _bgCacheIdx)
-        {
-            _bgCache?.Dispose();
-            _bgCache = RenderBackground(t);
-            _bgCacheIdx = idx;
-        }
 
         using var frame = new SKBitmap(new SKImageInfo(WIDTH, HEIGHT, SKColorType.Bgra8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(frame))
         using (var paint = new SKPaint())
         {
-            canvas.DrawBitmap(_bgCache, SKRect.Create(WIDTH, HEIGHT), LowSampling, paint);
+            canvas.Clear(SKColors.Black);
+            DrawBackground(canvas, idx);
 
-            // Figure layer: persona copy + live mouth + blink, drawn through zoom*pose so the
-            // matte alpha warps with it (one SrcOver draw = the whole blend).
+            // Figure layer: persona copy + live mouth + blink, drawn through the figure's
+            // transform so the matte alpha moves with it (one SrcOver draw = the whole blend).
             using var fg = new SKBitmap(_persona.Info);
             _persona.CopyTo(fg);
             using (var fgCanvas = new SKCanvas(fg))
@@ -517,12 +520,16 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
                 }
             }
 
-            canvas.SetMatrix(PoseMatrix(t).PreConcat(ZoomMatrix()));
+            canvas.SetMatrix(FigureTransform(idx));
             canvas.DrawBitmap(fg, 0, 0, paint);
             canvas.ResetMatrix();
         }
 
-        return GradeToBgr(frame);
+        var bgr = new byte[WIDTH * HEIGHT * 3];
+        ReadOnlySpan<byte> bgra;
+        unsafe { bgra = new ReadOnlySpan<byte>((byte*)frame.GetPixels().ToPointer(), WIDTH * HEIGHT * 4); }
+        ToBgr(bgra, bgr);
+        return bgr;
     }
 
     private void DrawMouth(SKCanvas fgCanvas, byte[] mouth96)
@@ -594,37 +601,6 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
         }
     }
 
-    private static SKMatrix ZoomMatrix()
-    {
-        int x0 = (int)(WIDTH * ZOOM - WIDTH) / 2;
-        var m = SKMatrix.CreateScale(ZOOM, ZOOM);
-        return SKMatrix.CreateTranslation(-x0, -ZOOM_TOP).PreConcat(m);
-    }
-
-    /// <summary>Head micro-sway plus the occasional held "snap" (Max's signature jerks).</summary>
-    private static SKMatrix PoseMatrix(double t)
-    {
-        double dx = 2.5 * Math.Sin(t * 0.7) + 1.5 * Math.Sin(t * 1.31);
-        double dy = 1.2 * Math.Sin(t * 0.9 + 1.0);
-        double rot = 0.7 * Math.Sin(t * 0.53);
-
-        const double period = 3.7;
-        int k = (int)(t / period);
-        if (t - k * period < 0.24)
-        {
-            uint rng = (uint)(k * 2654435761) & 0xFFFF;
-            // NOTE: cast before subtracting - with uint operands C# picks UNSIGNED arithmetic
-            // (the int constants convert to uint), so e.g. 1u - 2 wraps to 4 billion and the
-            // "small tilt" becomes a ~90 degree spin.
-            dx += ((int)(rng % 9) - 4) * 1.6;
-            dy += ((int)((rng >> 4) % 5) - 2) * 1.0;
-            rot += ((int)((rng >> 8) % 5) - 2) * 0.6;
-        }
-
-        var m = SKMatrix.CreateRotationDegrees((float)rot, WIDTH / 2f, HEIGHT * 0.55f);
-        return SKMatrix.CreateTranslation((float)dx, (float)dy).PreConcat(m);
-    }
-
     /// <summary>0..1 lid closure; a ~200ms triangular blink at a pseudo-random point in each ~3.3s window.</summary>
     private static double BlinkAmount(double t)
     {
@@ -633,126 +609,6 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
         double start = ((uint)(k * 40503) & 0xFFFF) % 100 / 100.0 * (period - 0.3);
         double ph = t - k * period - start;
         return ph >= 0 && ph < 0.20 ? 1.0 - Math.Abs(ph / 0.10 - 1.0) : 0.0;
-    }
-
-    // --- Background (port of the sidecar's isometric room-corner louvres) -----------------
-
-    private SKBitmap RenderBackground(double t)
-    {
-        // Half resolution (the upscale softens like the reference's VHS bloom).
-        int bw = WIDTH / 2, bh = HEIGHT / 2;
-        var bmp = new SKBitmap(new SKImageInfo(bw, bh, SKColorType.Bgra8888, SKAlphaType.Premul));
-        using var canvas = new SKCanvas(bmp);
-        canvas.Clear(SKColors.Black);
-
-        float vx = (float)(bw * 0.46 + 20 * Math.Cos(t * 0.13));
-        float vy = (float)(bh * 0.76 + 12 * Math.Sin(t * 0.11));
-        // Shallow, near-symmetric louvres per the reference (~15-18 deg from horizontal), meeting at
-        // the central vertical seam - not the old steep 45 deg left wall.
-        double aL = (17.0 + 3.0 * Math.Sin(t * 0.08)) * Math.PI / 180.0;
-        double aR = (15.0 + 3.0 * Math.Sin(t * 0.06 + 1.0)) * Math.PI / 180.0;
-        float diag = (float)Math.Sqrt(bw * bw + bh * bh);
-        float R = 2f * diag;
-        const float spacing = 13f;
-        float phWall = (float)(t * 5.0 % spacing);
-        float phFloor = (float)(t * 4.0 % spacing);
-
-        var dL = ((float)-Math.Cos(aL), (float)Math.Sin(aL));
-        var dR = ((float)Math.Cos(aR), (float)Math.Sin(aR));
-        float degL = (float)(Math.Atan2(dL.Item2, dL.Item1) * 180.0 / Math.PI);
-        float degR = (float)(Math.Atan2(dR.Item2, dR.Item1) * 180.0 / Math.PI);
-
-        // (wedge start, wedge end, rule dir or null for floor, hue)
-        // hue0 is HALF the final Skia hue (it is *2 below). Per the reference: left wall magenta
-        // (~300), right wall green (~120), floor a purple blend behind the shoulders.
-        var regions = new (float a1, float a2, (float, float)? dir, float hue)[]
-        {
-            (degL, 270f, dL, 150f),     // left wall  -> ~300 magenta.
-            (-90f, degR, dR, 60f),      // right wall -> ~120 green.
-            (degR, degL, null, 30f),    // floor: rules parallel to the LEFT wall's (~60 yellow).
-        };
-
-        for (int f = 0; f < regions.Length; f++)
-        {
-            var (a1, a2, dir, hue0) = regions[f];
-            float hue = (float)(hue0 + 8 * Math.Sin(t * 0.07 + f * 2.1)) * 2f;   // Skia hue is 0..360.
-
-            using var wedge = new SKPath();
-            wedge.MoveTo(vx, vy);
-            for (int i = 0; i <= 13; i++)
-            {
-                double deg = (a1 + (a2 - a1) * i / 13.0) * Math.PI / 180.0;
-                wedge.LineTo(vx + R * (float)Math.Cos(deg), vy + R * (float)Math.Sin(deg));
-            }
-            wedge.Close();
-
-            canvas.Save();
-            canvas.ClipPath(wedge, antialias: true);
-            canvas.DrawColor(SKColor.FromHsv(hue, 82f, 10f));   // near-black tinted panel.
-
-            using var halo = new SKPaint { IsAntialias = true, StrokeWidth = 4, Color = SKColor.FromHsv(hue, 84f, 45f) };
-            using var core = new SKPaint { IsAntialias = true, StrokeWidth = 1, Color = SKColor.FromHsv(hue - 12f, 51f, 100f) };
-
-            if (dir.HasValue)
-            {
-                var (dx, dy) = dir.Value;
-                for (int k = 0; k < 80; k++)
-                {
-                    float fy = vy - (k * spacing + phWall);
-                    if (fy < -diag) { break; }
-                    canvas.DrawLine(vx, fy, vx + dx * R, fy + dy * R, halo);
-                    canvas.DrawLine(vx, fy, vx + dx * R, fy + dy * R, core);
-                }
-            }
-            else
-            {
-                var (dx, dy) = dL;
-                float px2 = (float)Math.Sin(aL), py2 = (float)Math.Cos(aL);   // step dir.
-                for (int m = -40; m <= 40; m++)
-                {
-                    float off = m * spacing + phFloor;
-                    float px = vx + px2 * off, py = vy + py2 * off;
-                    canvas.DrawLine(px - dx * R, py - dy * R, px + dx * R, py + dy * R, halo);
-                    canvas.DrawLine(px - dx * R, py - dy * R, px + dx * R, py + dy * R, core);
-                }
-            }
-            canvas.Restore();
-        }
-
-        // Faint fold + seams.
-        using var seam = new SKPaint { IsAntialias = true, StrokeWidth = 1, Color = new SKColor(16, 16, 24) };
-        canvas.DrawLine(vx, vy, vx, vy - R, seam);
-        canvas.DrawLine(vx, vy, vx + dL.Item1 * R, vy + dL.Item2 * R, seam);
-        canvas.DrawLine(vx, vy, vx + dR.Item1 * R, vy + dR.Item2 * R, seam);
-
-        return bmp;
-    }
-
-    // --- VHS grade + BGR conversion --------------------------------------------------------
-
-    /// <summary>Applies the colour grade (desat/dim matrix, wash+warm bias, scanline/vignette
-    /// post map) while converting the composited BGRA frame to the encoder's BGR24.</summary>
-    private byte[] GradeToBgr(SKBitmap frame)
-    {
-        var bgr = new byte[WIDTH * HEIGHT * 3];
-        ReadOnlySpan<byte> src;
-        unsafe { src = new ReadOnlySpan<byte>((byte*)frame.GetPixels().ToPointer(), WIDTH * HEIGHT * 4); }
-
-        int m00 = _gradeM[0], m01 = _gradeM[1];
-        for (int p = 0, s = 0, d = 0; p < WIDTH * HEIGHT; p++, s += 4, d += 3)
-        {
-            int b = src[s], g = src[s + 1], r = src[s + 2];
-            // Desat+dim matrix: diag m00, off-diag m01 (symmetric across channels).
-            int b2 = (m00 * b + m01 * (g + r)) >> 8;
-            int g2 = (m00 * g + m01 * (b + r)) >> 8;
-            int r2 = (m00 * r + m01 * (b + g)) >> 8;
-            int post = _postByte[p];
-            int bp = p * 3;
-            bgr[d + 0] = (byte)Math.Min(255, ((b2 * post) >> 8) + _biasPost[bp + 0]);
-            bgr[d + 1] = (byte)Math.Min(255, ((g2 * post) >> 8) + _biasPost[bp + 1]);
-            bgr[d + 2] = (byte)Math.Min(255, ((r2 * post) >> 8) + _biasPost[bp + 2]);
-        }
-        return bgr;
     }
 
     // --- One-time setup helpers -----------------------------------------------------------
@@ -792,11 +648,16 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
     }
 
     /// <summary>Loads the figure matte and repairs it for a bust portrait: boost weak (dark
-    /// suit) alpha, fill down in the shoulder zone, feather. Returns per-pixel 0..1.</summary>
+    /// suit) alpha, fill down in the shoulder zone, feather. Returns per-pixel 0..1; all 1
+    /// (the whole photo) with no matte.</summary>
     private static float[] LoadRepairedMatte(string mattePath)
     {
         var m = new float[WIDTH * HEIGHT];
-        if (File.Exists(mattePath))
+        if (string.IsNullOrWhiteSpace(mattePath))
+        {
+            Array.Fill(m, 1f);
+        }
+        else if (File.Exists(mattePath))
         {
             using var raw = SKBitmap.Decode(mattePath);
             using var resized = raw.Resize(new SKImageInfo(WIDTH, HEIGHT, SKColorType.Bgra8888, SKAlphaType.Premul),
@@ -906,52 +767,6 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
         return matted;
     }
 
-    /// <summary>Precomputes the grade: Q8 colour matrix, scanline*vignette post map, bias*post.</summary>
-    private static void BuildGradeTables(float[] alpha, out byte[] postByte, out byte[] biasPost, out int[] gradeM)
-    {
-        // out = ((0.88*I + 0.04*ones) * 0.92) * rgb * post + bias * post   (bias BGR = 10,14,20).
-        gradeM = new[] { (int)Math.Round((0.88 * 0.92 + 0.12 / 3.0 * 0.92) * 256),   // diag incl. own share.
-                         (int)Math.Round(0.12 / 3.0 * 0.92 * 256) };
-
-        postByte = new byte[WIDTH * HEIGHT];
-        biasPost = new byte[WIDTH * HEIGHT * 3];
-        Span<float> bias = stackalloc float[] { 10f, 14f, 20f };
-        for (int y = 0; y < HEIGHT; y++)
-        {
-            float ry = (y - HEIGHT / 2f) / (HEIGHT / 2f);
-            float scan = y % 3 == 0 ? 0.84f : 1.0f;
-            for (int x = 0; x < WIDTH; x++)
-            {
-                float rx = (x - WIDTH / 2f) / (WIDTH / 2f);
-                float vig = Math.Clamp(1.06f - 0.30f * (rx * rx + ry * ry), 0.60f, 1.0f);
-                float post = vig * scan;
-                int p = y * WIDTH + x;
-                postByte[p] = (byte)(post * 255f);
-                for (int c = 0; c < 3; c++)
-                {
-                    biasPost[p * 3 + c] = (byte)Math.Clamp(bias[c] * post, 0f, 255f);
-                }
-            }
-        }
-    }
-
-    private static (int, int, int, int)? ParseBox(string s)
-    {
-        var parts = s?.Split(',');
-        return parts?.Length == 4
-            ? (int.Parse(parts[0]), int.Parse(parts[1]), int.Parse(parts[2]), int.Parse(parts[3]))
-            : null;
-    }
-
-    private static (int, int, int, int)[] ParseEyes(string s) =>
-        string.IsNullOrWhiteSpace(s)
-            ? null
-            : s.Split(';').Select(e =>
-              {
-                  var p = e.Split(',');
-                  return (int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
-              }).ToArray();
-
     // --- Offline smoke test ----------------------------------------------------------------
 
     /// <summary>Renders <paramref name="count"/> frames driven by <paramref name="pcm16"/> to
@@ -989,13 +804,11 @@ public sealed class Wav2LipAvatarRenderer : AvatarRendererBase
         EndSpeech();
     }
 
-    /// <summary>Frees the persona and the background; the base calls this once the last frame
-    /// has finished, as both are drawn from (and the background replaced) under a frame.</summary>
+    /// <summary>Frees the persona; the base calls this once the last frame has finished,
+    /// as it's drawn from under a frame. An override must call this one.</summary>
     protected override void Dispose(bool disposing)
     {
         // _session is shared for the app's lifetime (renderers are per-connection).
         _persona.Dispose();
-        _bgCache?.Dispose();
-        _bgCache = null;
     }
 }

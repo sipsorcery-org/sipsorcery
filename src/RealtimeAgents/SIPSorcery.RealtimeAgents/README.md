@@ -110,7 +110,7 @@ await agent.StartAsync(media);
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
-| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The MaxHeadroomAvatars example (cartoon, Wav2Lip); `GlbAvatarRenderer`, `VoiceMeterRenderer` |
+| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The Avatars package's `CartoonFaceRenderer`, `GlbAvatarRenderer` and `VoiceMeterRenderer`; the Wav2LipAvatar example |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
 
 Two pieces are here for engine authors. `SegmentingSpeechRecognizer` is the listening half
@@ -210,8 +210,8 @@ audio and paces itself overrides `PacesAudioInternally` and `AbortSpeech`.
 | `SIPSorcery.RealtimeAgents.LlamaSharp` | A GGUF model in process with LLamaSharp (llama.cpp), as an `IChatClient`. Native. |
 | `SIPSorcery.RealtimeAgents.ElevenLabs` | ElevenLabs speech in and out: HTTP per sentence or utterance, or streamed over WebSockets. No dependencies. |
 | Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
-| `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar) and a voice meter. |
-| Cartoon, Wav2Lip | Kept as examples, in the MaxHeadroomAvatars library (`examples/RealtimeAgents`), not packed. They bring native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
+| `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar), a cartoon face and a voice meter. |
+| Wav2Lip | Kept as an example, the Wav2LipAvatar library (`examples/RealtimeAgents/Wav2LipAvatar`), not packed. It brings native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. WebRTCMaxHeadroom dresses it in Max's look, beside its own SkiaSharp cartoon. |
 | Unity, Godot | Implement `IAvatarMouth` in their own projects: the engine draws and sends the video, and the session only moves the mouth. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have

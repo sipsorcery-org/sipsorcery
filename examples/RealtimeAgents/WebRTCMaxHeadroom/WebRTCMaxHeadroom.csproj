@@ -5,6 +5,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>12.0</LangVersion>
     <RootNamespace>demo</RootNamespace>
+    <!-- SkiaSharp 4's SKPath obsoletions, in the cartoon and Max's Wav2Lip background. -->
+    <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,13 +17,16 @@
     <PackageReference Include="Serilog.AspNetCore" />
     <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+    <!-- Draws the cartoon and Max's look over the Wav2Lip head. -->
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The avatars, a Wav2Lip head and a cartoon, with the RealtimeAgents library under them.
-         They bring SkiaSharp and onnxruntime, and the DirectML onnxruntime_directml.dll that
-         keeps out of sherpa's way (see MaxHeadroomAvatars.csproj). -->
-    <ProjectReference Include="..\MaxHeadroomAvatars\MaxHeadroomAvatars.csproj" />
+    <!-- The Wav2Lip head, with the RealtimeAgents library under it. It brings onnxruntime, and
+         the DirectML onnxruntime_directml.dll that keeps out of sherpa's way (see
+         Wav2LipAvatar.csproj). -->
+    <ProjectReference Include="..\Wav2LipAvatar\Wav2LipAvatar.csproj" />
     <!-- The engines: sherpa-onnx for the voice and speech recognition, LLamaSharp for the
          replies, both in process; ElevenLabs for both speech engines in the cloud. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
