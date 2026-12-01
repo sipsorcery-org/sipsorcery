@@ -260,163 +260,214 @@ a=rtpmap:96 VP8/90000";
 
         /// <summary>
         /// REGRESSION GUARD (issue #1793). When two media sections in the same BUNDLE
-        /// group offer the same payload type for different formats (here the audio
-        /// section's automatically added telephone-event/8000 on 101 and a caller-assigned
-        /// AV1 video codec also on 101) the offer is still generated, but a warning must
-        /// be logged: RFC 8843 requires payload types to be unique across a BUNDLE group,
-        /// and peers that demux by payload type misroute the colliding stream. Before the
-        /// fix nothing in the stack flagged the collision.
+        /// group use the same payload type for different codec configurations (here the
+        /// audio section's automatically added telephone-event/8000 on 101 and a
+        /// caller-assigned AV1 video codec also on 101) the offer is still generated, but
+        /// the collision must be reported: RFC 8843 section 9.1.1 only allows a payload
+        /// type to be reused across bundled sections for an identical codec configuration.
         /// </summary>
         [Fact]
-        public void BundlePayloadTypeCollision_LogsWarning()
+        public void BundlePayloadTypeCollision_InOffer_IsFound()
         {
-            var warnings = new List<string>();
-            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
-            try
+            using (var pc = BuildCollidingPeerConnection())
             {
-                var videoTrack = new MediaStreamTrack(
-                    SDPMediaTypesEnum.video,
-                    false,
-                    new List<SDPAudioVideoMediaFormat>
-                    {
-                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
-                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 101, "AV1", 90000),
-                    },
-                    MediaStreamStatusEnum.SendRecv);
+                SDP sdp = SdpAssert.Parse(pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false }).sdp);
 
-                using (var pc = new PeerConnectionBuilder()
-                    .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
-                    .WithTrack(videoTrack)
-                    .Build())
-                {
-                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
-                }
-
-                Assert.Contains(warnings, w =>
-                    w.Contains("101") && w.Contains("BUNDLE") &&
-                    w.Contains("AV1") && w.Contains("telephone-event"));
-            }
-            finally
-            {
-                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+                var collision = Assert.Single(RTCPeerConnection.FindBundlePayloadTypeCollisions(sdp.Media));
+                Assert.Equal(101, collision.PayloadID);
+                Assert.Contains("telephone-event", collision.FormatA);
+                Assert.Contains("AV1", collision.FormatB);
             }
         }
 
         /// <summary>
-        /// No false positives: a default audio+video offer, with no payload type shared
-        /// across its media sections, logs no collision warning. NOTE: this is a
-        /// false-positive control only - it still passes if collision detection is
-        /// removed entirely; BundlePayloadTypeCollision_LogsWarning is the guard that
-        /// pins the detection itself.
+        /// The offer path logs the collision as a warning that names the payload type and the
+        /// BUNDLE rule.
+        /// </summary>
+        [Fact]
+        public void BundlePayloadTypeCollision_InOffer_LogsWarning()
+        {
+            var recorder = new RecordingLogger();
+            using (var pc = BuildCollidingPeerConnection())
+            {
+                pc.BundleWarningLogger = recorder;
+                pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
+            }
+
+            var warning = Assert.Single(recorder.Warnings);
+            Assert.Contains("101", warning);
+            Assert.Contains("BUNDLE", warning);
+            Assert.Contains("AV1", warning);
+            Assert.Contains("telephone-event", warning);
+        }
+
+        /// <summary>
+        /// The answer path goes through the same code and logs the collision too.
+        /// </summary>
+        [Fact]
+        public void BundlePayloadTypeCollision_InAnswer_LogsWarning()
+        {
+            var recorder = new RecordingLogger();
+            using (var offerer = BuildCollidingPeerConnection())
+            using (var answerer = BuildCollidingPeerConnection())
+            {
+                var offer = offerer.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
+                answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer.sdp });
+
+                answerer.BundleWarningLogger = recorder;
+                answerer.createAnswer(new RTCAnswerOptions { X_WaitForIceGatheringToComplete = false });
+            }
+
+            var warning = Assert.Single(recorder.Warnings);
+            Assert.Contains("101", warning);
+            Assert.Contains("BUNDLE", warning);
+        }
+
+        /// <summary>
+        /// False-positive control for the logging path: an offer without a shared payload
+        /// type logs nothing.
         /// </summary>
         [Fact]
         public void NoBundlePayloadTypeCollision_LogsNoWarning()
         {
-            var warnings = new List<string>();
-            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
-            try
+            var recorder = new RecordingLogger();
+            using (var pc = new PeerConnectionBuilder()
+                .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                .WithVideoTrack(96, "VP8", 90000)
+                .Build())
             {
-                using (var pc = new PeerConnectionBuilder()
-                    .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
-                    .WithVideoTrack(96, "VP8", 90000)
-                    .Build())
-                {
-                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
-                }
-
-                Assert.DoesNotContain(warnings, w => w.Contains("BUNDLE"));
+                pc.BundleWarningLogger = recorder;
+                pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
             }
-            finally
+
+            Assert.Empty(recorder.Warnings);
+        }
+
+        /// <summary>
+        /// False-positive control: a default audio+video offer, with no payload type shared
+        /// across its media sections, has no collision. This passes without detection too;
+        /// BundlePayloadTypeCollision_InOffer_IsFound is the guard that pins the detection.
+        /// </summary>
+        [Fact]
+        public void NoBundlePayloadTypeCollision_FindsNothing()
+        {
+            using (var pc = new PeerConnectionBuilder()
+                .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                .WithVideoTrack(96, "VP8", 90000)
+                .Build())
             {
-                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+                SDP sdp = SdpAssert.Parse(pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false }).sdp);
+
+                Assert.Empty(RTCPeerConnection.FindBundlePayloadTypeCollisions(sdp.Media));
             }
         }
 
         /// <summary>
-        /// Case control: SDP codec names are case-insensitive, so the same payload type
-        /// offered for the same codec spelled differently ("VP8" vs "vp8") is the same
-        /// format offered twice, not a collision, and must not warn. Passes before the
-        /// fix as well (no detection at all); it pins the OrdinalIgnoreCase comparison
-        /// in LogBundlePayloadTypeCollisions, which a plain ordinal != would violate.
+        /// Reusing a payload type is allowed when the codec configuration is identical. SDP
+        /// codec names are case-insensitive, so "opus" and "OPUS" with the same clock rate,
+        /// channels and format parameters are one configuration.
         /// </summary>
         [Fact]
-        public void SameCodecDifferentCase_LogsNoWarning()
+        public void SamePayloadTypeSameConfiguration_IsNotACollision()
         {
-            var warnings = new List<string>();
-            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
-            try
-            {
-                var audioTrack = new MediaStreamTrack(
-                    SDPMediaTypesEnum.audio,
-                    false,
-                    new List<SDPAudioVideoMediaFormat>
-                    {
-                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2),
-                    },
-                    MediaStreamStatusEnum.SendRecv);
-                var videoTrack = new MediaStreamTrack(
-                    SDPMediaTypesEnum.video,
-                    false,
-                    new List<SDPAudioVideoMediaFormat>
-                    {
-                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 111, "OPUS", 48000, 2),
-                    },
-                    MediaStreamStatusEnum.SendRecv);
+            var first = Announcement("0", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2, "minptime=10"));
+            var second = Announcement("1", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "OPUS", 48000, 2, "minptime=10"));
 
-                using (var pc = new PeerConnectionBuilder()
-                    .WithTrack(audioTrack)
-                    .WithTrack(videoTrack)
-                    .Build())
-                {
-                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
-                }
+            Assert.Empty(RTCPeerConnection.FindBundlePayloadTypeCollisions(new[] { first, second }));
+        }
 
-                Assert.DoesNotContain(warnings, w => w.Contains("BUNDLE"));
-            }
-            finally
+        /// <summary>
+        /// Format parameters are compared as a set: a different order, white space around the
+        /// separators or a different case in the parameter names is the same configuration.
+        /// </summary>
+        [Fact]
+        public void SamePayloadTypeFmtpDifferingInOrderOrWhitespace_IsNotACollision()
+        {
+            var first = Announcement("0", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2, "minptime=10;useinbandfec=1"));
+            var second = Announcement("1", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2, " UseInbandFec=1 ; minptime=10;"));
+
+            Assert.Empty(RTCPeerConnection.FindBundlePayloadTypeCollisions(new[] { first, second }));
+        }
+
+        /// <summary>
+        /// A payload type reused with a different media type, clock rate, channel count or
+        /// format parameters is a collision, even when the codec name matches.
+        /// </summary>
+        [Fact]
+        public void SamePayloadTypeDifferentConfiguration_IsACollision()
+        {
+            var baseline = Announcement("0", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2, "minptime=10"));
+
+            var others = new Dictionary<string, SDPMediaAnnouncement>
             {
-                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+                ["media type"] = Announcement("1", SDPMediaTypesEnum.video, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 111, "opus", 48000)),
+                ["clock rate"] = Announcement("1", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 16000, 2, "minptime=10")),
+                ["channels"] = Announcement("1", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 1, "minptime=10")),
+                ["fmtp"] = Announcement("1", SDPMediaTypesEnum.audio, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2, "minptime=20")),
+            };
+
+            foreach (var other in others)
+            {
+                var collisions = RTCPeerConnection.FindBundlePayloadTypeCollisions(new[] { baseline, other.Value });
+
+                Assert.True(collisions.Count == 1, $"Expected one collision when only the {other.Key} differs.");
+                Assert.Equal(111, collisions[0].PayloadID);
+                Assert.Equal("0", collisions[0].MediaIDA);
+                Assert.Equal("1", collisions[0].MediaIDB);
             }
         }
 
-        private sealed class RecordingLoggerFactory : ILoggerFactory
+        /// <summary>
+        /// The media type alone separates two configurations: the same name, clock rate and
+        /// parameters in a video and a text section is a collision.
+        /// </summary>
+        [Fact]
+        public void SamePayloadTypeOnlyMediaTypeDiffers_IsACollision()
         {
-            private readonly List<string> _warnings;
+            var video = Announcement("0", SDPMediaTypesEnum.video, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "x-test", 90000));
+            var text = Announcement("1", SDPMediaTypesEnum.text, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.text, 100, "x-test", 90000));
 
-            public RecordingLoggerFactory(List<string> warnings)
-            {
-                _warnings = warnings;
-            }
+            Assert.Single(RTCPeerConnection.FindBundlePayloadTypeCollisions(new[] { video, text }));
+        }
 
-            public void AddProvider(ILoggerProvider provider)
-            { }
-
-            public ILogger CreateLogger(string categoryName) => new RecordingLogger(_warnings);
-
-            public void Dispose()
-            { }
-
-            private sealed class RecordingLogger : ILogger
-            {
-                private readonly List<string> _warnings;
-
-                public RecordingLogger(List<string> warnings)
+        private static RTCPeerConnection BuildCollidingPeerConnection()
+        {
+            var videoTrack = new MediaStreamTrack(
+                SDPMediaTypesEnum.video,
+                false,
+                new List<SDPAudioVideoMediaFormat>
                 {
-                    _warnings = warnings;
-                }
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 101, "AV1", 90000),
+                },
+                MediaStreamStatusEnum.SendRecv);
 
-                public System.IDisposable BeginScope<TState>(TState state) => null;
+            return new PeerConnectionBuilder()
+                .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                .WithTrack(videoTrack)
+                .Build();
+        }
 
-                public bool IsEnabled(LogLevel logLevel) => true;
+        private sealed class RecordingLogger : ILogger
+        {
+            public List<string> Warnings { get; } = new List<string>();
 
-                public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, System.Exception exception, System.Func<TState, System.Exception, string> formatter)
+            public System.IDisposable BeginScope<TState>(TState state) => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, System.Exception exception, System.Func<TState, System.Exception, string> formatter)
+            {
+                if (logLevel == LogLevel.Warning)
                 {
-                    if (logLevel >= LogLevel.Warning)
-                    {
-                        _warnings.Add(formatter(state, exception));
-                    }
+                    Warnings.Add(formatter(state, exception));
                 }
             }
+        }
+
+        private static SDPMediaAnnouncement Announcement(string mediaID, SDPMediaTypesEnum kind, SDPAudioVideoMediaFormat format)
+        {
+            return new SDPMediaAnnouncement(kind, 9, new List<SDPAudioVideoMediaFormat> { format }) { MediaID = mediaID };
         }
     }
 }
