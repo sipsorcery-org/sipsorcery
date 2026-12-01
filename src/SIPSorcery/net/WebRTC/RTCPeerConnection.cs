@@ -1190,6 +1190,45 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Logs a warning for each RTP payload type that two media sections in the BUNDLE
+        /// group offer for different formats. RFC 8843 section 5.1 requires payload types to
+        /// be unique across a BUNDLE group: the bundled sections share one RTP session, so a
+        /// number that identifies two different formats is ambiguous for payload type
+        /// demuxing. The offer is still generated (peers that demux by SSRC accept it), but
+        /// without a warning the collision stays invisible until media is misrouted (#1793).
+        /// The logger is resolved at log time so the no-collision path allocates nothing.
+        /// </summary>
+        private void LogBundlePayloadTypeCollisions(List<SDPMediaAnnouncement> bundledAnnouncements)
+        {
+            var formatsById = new Dictionary<int, (string MediaID, SDPAudioVideoMediaFormat Format)>();
+
+            foreach (var ann in bundledAnnouncements)
+            {
+                foreach (var format in ann.MediaFormats.Values)
+                {
+                    if (formatsById.TryGetValue(format.ID, out var existing))
+                    {
+                        // SDP codec names are case-insensitive (RFC 4855 / RFC 8866), so a case-only
+                        // difference is the same format offered twice, not a collision.
+                        if (!string.Equals(existing.Format.Name(), format.Name(), StringComparison.OrdinalIgnoreCase) ||
+                            existing.Format.ClockRate() != format.ClockRate())
+                        {
+                            LogFactory.CreateLogger<RTCPeerConnection>().LogWarning(
+                                "Payload type {PayloadID} is offered as {FormatA}/{ClockRateA} in m={MediaIDA} and as {FormatB}/{ClockRateB} in m={MediaIDB}, but payload types must be unique across a BUNDLE group (RFC 8843).",
+                                format.ID,
+                                existing.Format.Name(), existing.Format.ClockRate(), existing.MediaID,
+                                format.Name(), format.ClockRate(), ann.MediaID);
+                        }
+                    }
+                    else
+                    {
+                        formatsById.Add(format.ID, (ann.MediaID, format));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Generates the SDP for an offer that can be made to a remote peer.
         /// </summary>
         /// <remarks>
@@ -1733,6 +1772,8 @@ namespace SIPSorcery.Net
                 {
                     offerSdp.Group += $" {ann.MediaID}";
                 }
+
+                LogBundlePayloadTypeCollisions(bundledAnnouncements);
 
                 // Per RFC 8843 the ICE attributes are only read from the m= section matching the
                 // BUNDLE-tag, which is the first identification-tag in the a=group:BUNDLE list.
