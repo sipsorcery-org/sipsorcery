@@ -76,9 +76,9 @@ namespace SIPSorcery.SoftPhone
         /// <param name="sipSockets">The SIP socket settings to create the channels from.</param>
         /// <returns>A list of the SIP channels that could be created. Sockets that could not be
         /// used are logged and skipped rather than preventing the application from starting.</returns>
-        private static List<SIPChannel> CreateSIPChannels(List<SIPSocketSettings> sipSockets)
+        private static List<ISIPChannel> CreateSIPChannels(List<SIPSocketSettings> sipSockets)
         {
-            var sipChannels = new List<SIPChannel>();
+            var sipChannels = new List<ISIPChannel>();
 
             foreach (var sipSocket in sipSockets)
             {
@@ -154,7 +154,7 @@ namespace SIPSorcery.SoftPhone
                     if (m_sipSockets?.Count > 0)
                     {
                         // Set up the SIP channels based on the appsettings.json file.
-                        List<SIPChannel> sipChannels = CreateSIPChannels(m_sipSockets);
+                        List<ISIPChannel> sipChannels = CreateSIPChannels(m_sipSockets);
                         if (sipChannels.Count > 0)
                         {
                             SIPTransport.AddSIPChannel(sipChannels);
@@ -187,7 +187,7 @@ namespace SIPSorcery.SoftPhone
                             tcpChannel = new SIPTCPChannel(new IPEndPoint(IPAddress.Any, 0));
                         }
 
-                        SIPTransport.AddSIPChannel(new List<SIPChannel> { udpChannel, tcpChannel });
+                        SIPTransport.AddSIPChannel(new List<ISIPChannel> { udpChannel, tcpChannel });
                     }
                 });
 
