@@ -26,7 +26,7 @@ All audio is 16 kHz PCM both ways: nothing to decode, and the call's audio (8 kH
 var elevenLabs = new ElevenLabsOptions
 {
     ApiKey = Environment.GetEnvironmentVariable("ELEVENLABS_API_KEY")!,
-    VoiceId = "21m00Tcm4TlvDq8ikWAM",   // The default: the premade voice Rachel.
+    VoiceId = "OZ0L6eISlOejga3XjDFt",   // The default: Talia - Warm Soft Guide.
     LoggerFactory = loggerFactory,
 };
 

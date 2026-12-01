@@ -36,8 +36,8 @@ public sealed class AgentEngines
     private const string LlmDir = @"C:\tools\llm";
 
     // ElevenLabs voices for each gender, unless ELEVENLABS_VOICE_ID picks one for both.
-    private const string ElevenLabsMaleVoice = "N2lVS1w4EtoT3dr4eOWO";   // Callum.
-    private const string ElevenLabsFemaleVoice = "21m00Tcm4TlvDq8ikWAM"; // Rachel.
+    private const string ElevenLabsMaleVoice = "fs2OqxduwXgp9foh2xjK";   // Callum - Husky Trickster.
+    private const string ElevenLabsFemaleVoice = "OZ0L6eISlOejga3XjDFt"; // Talia - Warm Soft Guide.
 
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;

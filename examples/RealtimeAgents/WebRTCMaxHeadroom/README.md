@@ -141,7 +141,7 @@ their own env vars.
 
    ```powershell
    $env:ELEVENLABS_API_KEY   = "<your key>"
-   $env:ELEVENLABS_VOICE_ID  = "21m00Tcm4TlvDq8ikWAM"   # optional, TTS voice, default "Rachel"
+   $env:ELEVENLABS_VOICE_ID  = "fs2OqxduwXgp9foh2xjK"   # optional, TTS voice, default "Callum - Husky Trickster"
    $env:ELEVENLABS_MODEL     = "eleven_turbo_v2_5"        # optional, TTS model, low-latency default
    $env:ELEVENLABS_STT_MODEL = "scribe_v1"                # optional, STT model default
    ```

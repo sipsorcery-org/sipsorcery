@@ -97,6 +97,9 @@ class Program
     private const string DEFAULT_SHERPA_STT_ROOT = @"C:\tools\sherpa-stt";
     private const string DEFAULT_LLM_DIR = @"C:\tools\llm";
 
+    // Max's ElevenLabs voice, Callum - Husky Trickster, unless ELEVENLABS_VOICE_ID picks another.
+    private const string DEFAULT_ELEVENLABS_VOICE_ID = "fs2OqxduwXgp9foh2xjK";
+
     private const int AVATAR_TEST_FRAMES = 100;
 
     private static ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
@@ -557,7 +560,7 @@ class Program
         return new ElevenLabsOptions
         {
             ApiKey = key,
-            VoiceId = Env("ELEVENLABS_VOICE_ID") ?? defaults.VoiceId,
+            VoiceId = Env("ELEVENLABS_VOICE_ID") ?? DEFAULT_ELEVENLABS_VOICE_ID,
             SpeechModel = Env("ELEVENLABS_MODEL") ?? defaults.SpeechModel,
             TranscriptionModel = Env("ELEVENLABS_STT_MODEL") ?? defaults.TranscriptionModel,
             RealtimeTranscriptionModel = Env("ELEVENLABS_STT_REALTIME_MODEL") ?? defaults.RealtimeTranscriptionModel,

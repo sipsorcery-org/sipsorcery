@@ -38,8 +38,12 @@ public sealed class ElevenLabsOptions
     /// <summary>The API key, sent as the xi-api-key header.</summary>
     public required string ApiKey { get; init; }
 
-    /// <summary>The voice to speak with. Default "21m00Tcm4TlvDq8ikWAM", the premade voice Rachel.</summary>
-    public string VoiceId { get; init; } = "21m00Tcm4TlvDq8ikWAM";
+    /// <summary>
+    /// The voice to speak with. Default "OZ0L6eISlOejga3XjDFt", Talia - Warm Soft Guide.
+    /// It was the premade voice Rachel, which ElevenLabs has retired along with the other
+    /// premade voices.
+    /// </summary>
+    public string VoiceId { get; init; } = "OZ0L6eISlOejga3XjDFt";
 
     /// <summary>The text-to-speech model. Default "eleven_turbo_v2_5", for low latency.</summary>
     public string SpeechModel { get; init; } = "eleven_turbo_v2_5";
