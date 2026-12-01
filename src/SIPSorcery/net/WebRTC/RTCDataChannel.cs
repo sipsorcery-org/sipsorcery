@@ -56,9 +56,25 @@ namespace SIPSorcery.Net
 
         public bool ordered { get; set; }
 
-        public ushort? maxPacketLifeTime { get; set; }
+        public ushort? maxPacketLifeTime
+        {
+            get => _maxPacketLifeTime;
+            set
+            {
+                _maxPacketLifeTime = value;
+                _partialReliability = CreatePartialReliability();
+            }
+        }
 
-        public ushort? maxRetransmits { get; set; }
+        public ushort? maxRetransmits
+        {
+            get => _maxRetransmits;
+            set
+            {
+                _maxRetransmits = value;
+                _partialReliability = CreatePartialReliability();
+            }
+        }
 
         public string protocol { get; set; }
 
@@ -80,6 +96,15 @@ namespace SIPSorcery.Net
         public bool IsOpened { get; internal set; } = false;
 
         private RTCSctpTransport _transport;
+
+        private ushort? _maxPacketLifeTime;
+        private ushort? _maxRetransmits;
+
+        /// <summary>
+        /// Rebuilt whenever <see cref="maxRetransmits"/> or <see cref="maxPacketLifeTime"/> is set,
+        /// so sends don't allocate a policy per message.
+        /// </summary>
+        private SctpPartialReliability _partialReliability = SctpPartialReliability.Reliable;
 
         /// <summary>
         /// Set once the DCEP ACK, or any other message, has been received on the channel. Until
@@ -283,13 +308,13 @@ namespace SIPSorcery.Net
                 offset,
                 count,
                 unordered,
-                GetPartialReliability());
+                _partialReliability);
         }
 
         /// <summary>
         /// Maps the W3C reliability attributes to an SCTP partial reliability policy.
         /// </summary>
-        private SctpPartialReliability GetPartialReliability()
+        private SctpPartialReliability CreatePartialReliability()
         {
             if (maxRetransmits.HasValue)
             {
@@ -310,7 +335,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private (DataChannelTypes channelType, uint reliability) GetDcepChannelType()
         {
-            switch (GetPartialReliability())
+            switch (_partialReliability)
             {
                 case SctpPartialReliability.LimitedRetransmissions limited:
                     return (ordered ? DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT : DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT_UNORDERED,
