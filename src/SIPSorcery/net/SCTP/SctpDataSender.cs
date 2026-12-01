@@ -205,7 +205,7 @@ namespace SIPSorcery.Net
         // Only touched by the send thread.
         private SctpOutboundMessage _messageInProgress;
         private ushort _messageInProgressSeqNum;
-        private bool _messageInProgressFullyDequeued = true;
+        private bool _messageInProgressFullyAssigned = true;
         private bool _discardMessageInProgress;
         private bool _abandonedSinceForwardTsnCheck;
 
@@ -854,11 +854,11 @@ namespace SIPSorcery.Net
         private bool TryAssignTsn(SctpPendingFragment fragment, DateTime now, out SctpDataChunk dataChunk)
         {
             var message = fragment.Message;
-            _messageInProgressFullyDequeued = fragment.Ending;
 
             if (fragment.Begining)
             {
                 _messageInProgress = message;
+                _messageInProgressFullyAssigned = false;
 
                 // RFC3758 4.1 TR3: an expired message is not assigned a TSN. Allowed without
                 // FORWARD TSN support as nothing about the message has reached the peer.
@@ -879,8 +879,8 @@ namespace SIPSorcery.Net
                 SctpPartialReliabilityRules.IsLifetimeExpired(message, now))
             {
                 // RFC3758 4.1 TR4: earlier fragments already have TSNs so the whole message is abandoned.
+                AbandonUnsentFragment(fragment);
                 AbandonMessage(message);
-                _discardMessageInProgress = true;
             }
 
             if (_discardMessageInProgress)
@@ -889,7 +889,18 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            dataChunk =
+            dataChunk = CreateDataChunk(fragment);
+            return true;
+        }
+
+        /// <summary>
+        /// Assigns the next TSN to a fragment of the message in progress. Send thread only.
+        /// </summary>
+        private SctpDataChunk CreateDataChunk(SctpPendingFragment fragment)
+        {
+            var message = fragment.Message;
+
+            var dataChunk =
                 new SctpDataChunk(
                     message.Unordered,
                     fragment.Begining,
@@ -904,8 +915,9 @@ namespace SIPSorcery.Net
                 };
 
             TSN = (TSN == UInt32.MaxValue) ? 0 : TSN + 1;
+            _messageInProgressFullyAssigned = fragment.Ending;
 
-            return true;
+            return dataChunk;
         }
 
         private ushort GetNextStreamSeqNum(ushort streamID)
@@ -948,14 +960,37 @@ namespace SIPSorcery.Net
                 }
             }
 
-            if (message == _messageInProgress && !_messageInProgressFullyDequeued)
+            // Fragments of one message are queued contiguously, so the head of the queue is its next fragment.
+            if (message == _messageInProgress &&
+                !_messageInProgressFullyAssigned &&
+                !_discardMessageInProgress &&
+                _sendQueue.TryDequeue(out var nextFragment))
             {
-                _discardMessageInProgress = true;
+                AbandonUnsentFragment(nextFragment);
+                count++;
             }
 
             _abandonedSinceForwardTsnCheck = true;
 
             logger.LogDebug("SCTP sender abandoned {Count} chunk(s) of a message on stream {StreamID}.", count, message.StreamID);
+        }
+
+        /// <summary>
+        /// Gives an unsent fragment of the message in progress a TSN and abandons it without sending
+        /// it, then drops the message's remaining fragments. Without this, if every fragment already
+        /// sent has been acknowledged, no FORWARD TSN would tell the peer to drop the partial message
+        /// or skip its stream sequence number. Send thread only.
+        /// </summary>
+        private void AbandonUnsentFragment(SctpPendingFragment fragment)
+        {
+            var abandoned = CreateDataChunk(fragment);
+
+            lock (_partialReliabilityLock)
+            {
+                _abandonedChunks.TryAdd(abandoned.TSN, abandoned);
+            }
+
+            _discardMessageInProgress = true;
         }
 
         private bool IsForwardTsnOutstanding()

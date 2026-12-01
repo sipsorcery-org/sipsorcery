@@ -178,6 +178,50 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A timed message that expires after its sent fragments are all acknowledged has nothing
+        /// outstanding to abandon, so an unsent fragment takes a TSN for the FORWARD TSN to cover.
+        /// Otherwise the peer holds the partial message and every later message on the stream.
+        /// </summary>
+        [Fact]
+        public async Task TimedMessageExpiringAfterItsSentFragmentsAreAckedIsStillForwarded()
+        {
+            const ushort mtu = 4;
+            const uint initialTSN = 100;
+            var toPeer = new ConcurrentQueue<SctpChunk>();
+            // A 4 byte MTU gives a 16 byte congestion window, so only the first 4 fragments go out.
+            var sender = new SctpDataSender("dummy", toPeer.Enqueue, mtu, initialTSN, 100_000, toPeer.Enqueue);
+            sender.SetPeerSupportsForwardTsn(true);
+            var receiver = new SctpDataReceiver(100_000, mtu, initialTSN);
+            var delivered = new List<SctpDataFrame>();
+
+            void DeliverToPeer()
+            {
+                while (toPeer.TryDequeue(out var chunk))
+                {
+                    delivered.AddRange(chunk is SctpDataChunk data
+                        ? receiver.OnDataChunk(data)
+                        : receiver.OnForwardTsnChunk((SctpForwardCumulativeTSNChunk)chunk));
+                }
+            }
+
+            sender.SendData(0, PPID, Enumerable.Repeat((byte)1, 40).ToArray(), 0, 40, false, new SctpPartialReliability.Timed(300));
+            sender.StartSending();
+            await WaitUntilAsync(() => toPeer.Count == 4);
+            DeliverToPeer();
+
+            await Task.Delay(500);
+            sender.SendData(0, PPID, new byte[] { 2 }, 0, 1, false, SctpPartialReliability.Reliable);
+            sender.GotSack(receiver.GetSackChunk());
+
+            await WaitUntilAsync(() => toPeer.OfType<SctpForwardCumulativeTSNChunk>().Any() && toPeer.OfType<SctpDataChunk>().Any());
+            DeliverToPeer();
+
+            var frame = Assert.Single(delivered);
+            Assert.Equal(new byte[] { 2 }, frame.UserData);
+            sender.Close();
+        }
+
+        /// <summary>
         /// Without FORWARD TSN support a TSN can't be skipped, so delivery stays reliable (RFC3758 3.3).
         /// </summary>
         [Fact]
