@@ -271,6 +271,36 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(11U, receiver.CumulativeAckTSN);
         }
 
+        /// <summary>
+        /// A FORWARD TSN further ahead than any DATA chunk would be accepted is ignored, so it
+        /// can't make the peer's real DATA chunks look old.
+        /// </summary>
+        [Theory]
+        [InlineData(100U, 110U)]
+        [InlineData(101U, 10U)]
+        public void ForwardTsnBeyondTheReceiveWindowIsIgnored(uint distance, uint expectedCumulativeTSN)
+        {
+            // The minimum window of 100 TSNs applies.
+            var receiver = new SctpDataReceiver(1000, 100, 10);
+            receiver.OnDataChunk(Unordered(10));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(10 + distance));
+
+            Assert.Equal(expectedCumulativeTSN, receiver.CumulativeAckTSN);
+        }
+
+        [Fact]
+        public void DataStillFlowsAfterAForwardTsnBeyondTheReceiveWindow()
+        {
+            var receiver = new SctpDataReceiver(1000, 100, 10);
+            receiver.OnDataChunk(Unordered(10));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(0x7FFFFFFFU));
+
+            Assert.Single(receiver.OnDataChunk(Unordered(11)));
+            Assert.Equal(11U, receiver.CumulativeAckTSN);
+        }
+
         [Fact]
         public void ForwardTsnCanSkipTheInitialTSN()
         {

@@ -349,6 +349,13 @@ namespace SIPSorcery.Net
                     return frames;
                 }
 
+                if (GetDistance(currentCumulativeTSN, newCumulativeTSN) > _windowSize)
+                {
+                    // The same bound as DATA chunks. Accepting it would make the peer's real DATA look old.
+                    logger.LogWarning("SCTP receiver ignoring FORWARD TSN {NewCumulativeTSN} beyond the window size of {WindowSize} from cumulative TSN {CumulativeTSN}.", newCumulativeTSN, _windowSize, currentCumulativeTSN);
+                    return frames;
+                }
+
                 RemovePartialMessagesSkippedBy(newCumulativeTSN);
 
                 foreach (var tsn in _forwardTSN.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
