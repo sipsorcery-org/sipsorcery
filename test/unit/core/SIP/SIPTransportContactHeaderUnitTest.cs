@@ -166,6 +166,39 @@ namespace SIPSorcery.SIP.UnitTests
             }
         }
 
+        /// <summary>
+        /// REGRESSION GUARD (issue #1794). A REGISTER whose Contact is the wildcard placeholder
+        /// (the caller deferred Contact population to the transport) must still get the transport
+        /// override when sent over a non-UDP transport: otherwise the registrar stores a binding
+        /// with no transport parameter, which defaults to UDP, for an agent listening only on
+        /// TCP/TLS. The REGISTER exemption exists so a caller that supplied a real Contact can
+        /// overrule the scheme; it was never meant to cover the placeholder case, where the
+        /// caller supplied nothing to overrule with.
+        /// </summary>
+        [Fact]
+        public void RegisterRequest_PlaceholderContact_NonUdpSend_AppliesTransportOverride()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new SIPTransport();
+            try
+            {
+                var header = ParseRequest("REGISTER", "<sip:0.0.0.0:0>").Header;
+                var sendFrom = new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Loopback, 5060);
+
+                var adjusted = transport.AdjustHeadersForEndPoint(sendFrom, header);
+
+                // Host override applied: the placeholder is replaced with the send end point.
+                Assert.StartsWith("127.0.0.1", adjusted.Contact[0].ContactURI.Host);
+                // Transport override applied (issue #1794): must be tcp, not the default udp.
+                Assert.Equal(SIPProtocolsEnum.tcp, adjusted.Contact[0].ContactURI.Protocol);
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
         // ---- helpers ----
 
         private static SIPRequest ParseRequest(string method, string contact)
