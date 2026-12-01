@@ -32,36 +32,6 @@ namespace SIPSorcery.Sys
     /// </summary>
     public class NetServices
     {
-        /// <summary>
-        /// On Windows, stops ICMP "port unreachable" errors being delivered to a UDP socket. Without
-        /// this, sending a datagram to a port that is not listening makes the socket's next receive
-        /// fail with SocketException (ConnectionReset), which receive loops tend to treat as fatal.
-        /// Does nothing on other platforms, which do not report ICMP errors on unconnected UDP sockets.
-        /// </summary>
-        /// <param name="socket">A UDP socket.</param>
-        public static void DisableUdpConnectionReset(Socket socket)
-        {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return;
-            }
-
-            const int SIO_UDP_CONNRESET = -1744830452;
-
-            try
-            {
-                socket.IOControl(SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
-            }
-            catch (SocketException excp)
-            {
-                logger.LogWarning(excp, "Unable to disable UDP connection reset handling on {LocalEndPoint}. Continuing with the socket.", socket.LocalEndPoint);
-            }
-            catch (NotSupportedException excp)
-            {
-                logger.LogWarning(excp, "Disabling UDP connection reset handling is not supported on {LocalEndPoint}. Continuing with the socket.", socket.LocalEndPoint);
-            }
-        }
-
         private const int RTP_RECEIVE_BUFFER_SIZE = 1000000;
         private const int RTP_SEND_BUFFER_SIZE = 1000000;
 
@@ -387,11 +357,28 @@ namespace SIPSorcery.Sys
 
             if (success)
             {
-                if (protocolType == ProtocolType.Udp)
+                // On Windows, suppress ICMP "Port Unreachable" errors from being delivered to UDP sockets.
+                // Without this, sending a UDP packet to a destination that's not listening causes the next
+                // ReceiveFromAsync to fail with SocketException (ConnectionReset). During WebRTC ICE/DTLS
+                // negotiation this creates a tight error loop that delays connection establishment.
+                if (protocolType == ProtocolType.Udp && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    DisableUdpConnectionReset(socket);
-                }
+                    const int SIO_UDP_CONNRESET = -1744830452;
 
+                    try
+                    {
+                        socket.IOControl(SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
+                    }
+                    catch (SocketException excp)
+                    {
+                        logger.LogWarning(excp, "CreateBoundSocket was unable to disable UDP connection reset handling on {logEp}. Continuing with bound socket.", logEp);
+                    }
+                    catch (NotSupportedException excp)
+                    {
+                        logger.LogWarning(excp, "CreateBoundSocket does not support disabling UDP connection reset handling on {logEp}. Continuing with bound socket.", logEp);
+                    }
+                }
+            
                 return socket;
             }
             else

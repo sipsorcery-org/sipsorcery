@@ -388,7 +388,6 @@ namespace SIPSorcery.Net
             if (_config.EnableUdp)
             {
                 _udpSocket = new UdpClient(new IPEndPoint(_config.ListenAddress, _config.Port));
-                NetServices.DisableUdpConnectionReset(_udpSocket.Client);
                 _ = ReceiveUdpAsync();
                 logger.LogDebug("TURN server UDP listener started on {Address}:{Port}.",
                     _config.ListenAddress, _config.Port);
@@ -613,12 +612,6 @@ namespace SIPSorcery.Net
                         result = await _udpSocket.ReceiveAsync().ConfigureAwait(false);
                     }
                     catch (ObjectDisposedException) { break; }
-                    catch (SocketException resetExcp) when (resetExcp.SocketErrorCode == SocketError.ConnectionReset)
-                    {
-                        // An ICMP port unreachable for an earlier send, typically to a client that has
-                        // gone. It says nothing about this socket, so keep serving everyone else.
-                        continue;
-                    }
                     catch (SocketException) { break; }
 
                     // Processing a datagram is isolated from the receive loop. The datagram is
@@ -986,7 +979,6 @@ namespace SIPSorcery.Net
             if (_config.RelayPortMin <= 0 || _config.RelayPortMax < _config.RelayPortMin)
             {
                 socket = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
-                NetServices.DisableUdpConnectionReset(socket.Client);
                 return true;
             }
 
@@ -999,7 +991,6 @@ namespace SIPSorcery.Net
                 try
                 {
                     socket = new UdpClient(new IPEndPoint(IPAddress.Any, port));
-                    NetServices.DisableUdpConnectionReset(socket.Client);
                     return true;
                 }
                 catch (SocketException)
@@ -1201,11 +1192,6 @@ namespace SIPSorcery.Net
                         result = await allocation.RelaySocket.ReceiveAsync().ConfigureAwait(false);
                     }
                     catch (ObjectDisposedException) { break; }
-                    catch (SocketException resetExcp) when (resetExcp.SocketErrorCode == SocketError.ConnectionReset)
-                    {
-                        // An ICMP port unreachable for an earlier relay to a peer that has gone.
-                        continue;
-                    }
                     catch (SocketException) { break; }
 
                     var now = DateTime.UtcNow;
