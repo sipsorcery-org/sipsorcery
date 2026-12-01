@@ -257,5 +257,166 @@ a=rtpmap:96 VP8/90000";
                 Assert.Equal("BUNDLE 0 1", sdp.Group);
             }
         }
+
+        /// <summary>
+        /// REGRESSION GUARD (issue #1793). When two media sections in the same BUNDLE
+        /// group offer the same payload type for different formats (here the audio
+        /// section's automatically added telephone-event/8000 on 101 and a caller-assigned
+        /// AV1 video codec also on 101) the offer is still generated, but a warning must
+        /// be logged: RFC 8843 requires payload types to be unique across a BUNDLE group,
+        /// and peers that demux by payload type misroute the colliding stream. Before the
+        /// fix nothing in the stack flagged the collision.
+        /// </summary>
+        [Fact]
+        public void BundlePayloadTypeCollision_LogsWarning()
+        {
+            var warnings = new List<string>();
+            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
+            try
+            {
+                var videoTrack = new MediaStreamTrack(
+                    SDPMediaTypesEnum.video,
+                    false,
+                    new List<SDPAudioVideoMediaFormat>
+                    {
+                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
+                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 101, "AV1", 90000),
+                    },
+                    MediaStreamStatusEnum.SendRecv);
+
+                using (var pc = new PeerConnectionBuilder()
+                    .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                    .WithTrack(videoTrack)
+                    .Build())
+                {
+                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
+                }
+
+                Assert.Contains(warnings, w =>
+                    w.Contains("101") && w.Contains("BUNDLE") &&
+                    w.Contains("AV1") && w.Contains("telephone-event"));
+            }
+            finally
+            {
+                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+            }
+        }
+
+        /// <summary>
+        /// No false positives: a default audio+video offer, with no payload type shared
+        /// across its media sections, logs no collision warning. NOTE: this is a
+        /// false-positive control only - it still passes if collision detection is
+        /// removed entirely; BundlePayloadTypeCollision_LogsWarning is the guard that
+        /// pins the detection itself.
+        /// </summary>
+        [Fact]
+        public void NoBundlePayloadTypeCollision_LogsNoWarning()
+        {
+            var warnings = new List<string>();
+            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
+            try
+            {
+                using (var pc = new PeerConnectionBuilder()
+                    .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                    .WithVideoTrack(96, "VP8", 90000)
+                    .Build())
+                {
+                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
+                }
+
+                Assert.DoesNotContain(warnings, w => w.Contains("BUNDLE"));
+            }
+            finally
+            {
+                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+            }
+        }
+
+        /// <summary>
+        /// Case control: SDP codec names are case-insensitive, so the same payload type
+        /// offered for the same codec spelled differently ("VP8" vs "vp8") is the same
+        /// format offered twice, not a collision, and must not warn. Passes before the
+        /// fix as well (no detection at all); it pins the OrdinalIgnoreCase comparison
+        /// in LogBundlePayloadTypeCollisions, which a plain ordinal != would violate.
+        /// </summary>
+        [Fact]
+        public void SameCodecDifferentCase_LogsNoWarning()
+        {
+            var warnings = new List<string>();
+            SIPSorcery.LogFactory.Set(new RecordingLoggerFactory(warnings));
+            try
+            {
+                var audioTrack = new MediaStreamTrack(
+                    SDPMediaTypesEnum.audio,
+                    false,
+                    new List<SDPAudioVideoMediaFormat>
+                    {
+                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus", 48000, 2),
+                    },
+                    MediaStreamStatusEnum.SendRecv);
+                var videoTrack = new MediaStreamTrack(
+                    SDPMediaTypesEnum.video,
+                    false,
+                    new List<SDPAudioVideoMediaFormat>
+                    {
+                        new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 111, "OPUS", 48000, 2),
+                    },
+                    MediaStreamStatusEnum.SendRecv);
+
+                using (var pc = new PeerConnectionBuilder()
+                    .WithTrack(audioTrack)
+                    .WithTrack(videoTrack)
+                    .Build())
+                {
+                    pc.createOffer(new RTCOfferOptions { X_WaitForIceGatheringToComplete = false });
+                }
+
+                Assert.DoesNotContain(warnings, w => w.Contains("BUNDLE"));
+            }
+            finally
+            {
+                SIPSorcery.LogFactory.Set(Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+            }
+        }
+
+        private sealed class RecordingLoggerFactory : ILoggerFactory
+        {
+            private readonly List<string> _warnings;
+
+            public RecordingLoggerFactory(List<string> warnings)
+            {
+                _warnings = warnings;
+            }
+
+            public void AddProvider(ILoggerProvider provider)
+            { }
+
+            public ILogger CreateLogger(string categoryName) => new RecordingLogger(_warnings);
+
+            public void Dispose()
+            { }
+
+            private sealed class RecordingLogger : ILogger
+            {
+                private readonly List<string> _warnings;
+
+                public RecordingLogger(List<string> warnings)
+                {
+                    _warnings = warnings;
+                }
+
+                public System.IDisposable BeginScope<TState>(TState state) => null;
+
+                public bool IsEnabled(LogLevel logLevel) => true;
+
+                public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, System.Exception exception, System.Func<TState, System.Exception, string> formatter)
+                {
+                    if (logLevel >= LogLevel.Warning)
+                    {
+                        _warnings.Add(formatter(state, exception));
+                    }
+                }
+            }
+        }
     }
 }
