@@ -372,7 +372,13 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void StreamPacketsReceviedOutOfOrder()
         {
-            SctpDataReceiver receiver = new SctpDataReceiver(0, 0, uint.MaxValue);
+            // Streams start at sequence number 0, so deliver up to 65534 to test the sequence number wrap.
+            const uint initialTSN = uint.MaxValue - ushort.MaxValue;
+            SctpDataReceiver receiver = new SctpDataReceiver(0, 0, initialTSN);
+            for (ushort seqNum = 0; seqNum < ushort.MaxValue; seqNum++)
+            {
+                Assert.Single(receiver.OnDataChunk(new SctpDataChunk(false, true, true, initialTSN + seqNum, 0, seqNum, 0, new byte[] { 0x00 })));
+            }
 
             SctpDataChunk chunk0 = new SctpDataChunk(false, true, true, uint.MaxValue, 0, ushort.MaxValue, 0, new byte[] { 0x00 });
             SctpDataChunk chunk1 = new SctpDataChunk(false, true, true, 0, 0, 0, 0, new byte[] { 0x00 });

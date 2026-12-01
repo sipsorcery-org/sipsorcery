@@ -111,8 +111,14 @@ namespace SIPSorcery.Net
         private Dictionary<uint, SctpDataChunk> _fragmentedChunks = new Dictionary<uint, SctpDataChunk>();
 
         /// <summary>
+        /// The latest stream sequence number before the first message on a stream, which is
+        /// always sequence number 0 (RFC4960 6.5).
+        /// </summary>
+        private const ushort STREAM_SEQNUM_BEFORE_FIRST = ushort.MaxValue;
+
+        /// <summary>
         /// Keeps track of the latest sequence number for each stream. Used to ensure
-        /// stream chunks are delivered in order.
+        /// stream chunks are delivered in order. A stream with no entry has delivered nothing.
         /// </summary>
         private Dictionary<ushort, ushort> _streamLatestSeqNums = new Dictionary<ushort, ushort>();
 
@@ -416,13 +422,7 @@ namespace SIPSorcery.Net
         private List<SctpDataFrame> SkipStreamSequence(ushort streamID, ushort skippedSeqNum)
         {
             var frames = new List<SctpDataFrame>();
-
-            if (!_streamLatestSeqNums.TryGetValue(streamID, out var latest))
-            {
-                // Nothing delivered or held on this stream yet.
-                _streamLatestSeqNums[streamID] = skippedSeqNum;
-                return frames;
-            }
+            ushort latest = GetLatestSeqNum(streamID);
 
             if (!IsNewerSeqNum(latest, skippedSeqNum))
             {
@@ -459,6 +459,9 @@ namespace SIPSorcery.Net
 
             return frames;
         }
+
+        private ushort GetLatestSeqNum(ushort streamID) =>
+            _streamLatestSeqNums.TryGetValue(streamID, out var latest) ? latest : STREAM_SEQNUM_BEFORE_FIRST;
 
         /// <summary>
         /// Gets a SACK chunk that represents the current state of the receiver.
@@ -543,13 +546,9 @@ namespace SIPSorcery.Net
                 // This is a stream chunk. Need to ensure in order delivery.
                 var sortedFrames = new List<SctpDataFrame>();
 
-                if (!_streamLatestSeqNums.ContainsKey(frame.StreamID))
-                {
-                    // First frame for this stream.
-                    _streamLatestSeqNums.Add(frame.StreamID, frame.StreamSeqNum);
-                    sortedFrames.Add(frame);
-                }
-                else if ((ushort)(_streamLatestSeqNums[frame.StreamID] + 1) == frame.StreamSeqNum)
+                // A stream starts at sequence number 0, so a later message that arrives first is
+                // held rather than delivered ahead of it.
+                if ((ushort)(GetLatestSeqNum(frame.StreamID) + 1) == frame.StreamSeqNum)
                 {
                     // Expected seqnum for stream.
                     _streamLatestSeqNums[frame.StreamID] = frame.StreamSeqNum;

@@ -338,6 +338,32 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Single(receiver.OnDataChunk(Ordered(4, 4)));
         }
 
+        /// <summary>
+        /// If the first message on a stream (such as a DCEP OPEN) is lost, a later message that
+        /// arrives first must wait for it rather than be delivered ahead of it.
+        /// </summary>
+        [Fact]
+        public void LaterMessageArrivingBeforeTheFirstOnAStreamWaitsForIt()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0);
+
+            Assert.Empty(receiver.OnDataChunk(Ordered(1, 1)));
+            var released = receiver.OnDataChunk(Ordered(0, 0));
+
+            Assert.Equal(new ushort[] { 0, 1 }, released.Select(x => x.StreamSeqNum).ToArray());
+        }
+
+        [Fact]
+        public void ForwardTsnSkippingTheFirstMessageOnAStreamReleasesTheNext()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0);
+            Assert.Empty(receiver.OnDataChunk(Ordered(1, 1)));
+
+            var released = receiver.OnForwardTsnChunk(ForwardTsn(0, new SctpForwardTsnStreamSequence(0, 0)));
+
+            Assert.Equal(new ushort[] { 1 }, released.Select(x => x.StreamSeqNum).ToArray());
+        }
+
         [Fact]
         public void ForwardTsnChunkRoundTrips()
         {
