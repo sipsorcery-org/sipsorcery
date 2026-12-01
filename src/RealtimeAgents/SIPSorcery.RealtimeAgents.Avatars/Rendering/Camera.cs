@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: Camera.cs
 //
 // Description: Part of the pure-managed CPU glTF/GLB/VRM avatar renderer,
@@ -15,9 +15,6 @@
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.IO;
 using System.Numerics;
 using SIPSorcery.RealtimeAgents.Avatars.Scene;
 

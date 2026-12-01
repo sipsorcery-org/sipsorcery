@@ -1,7 +1,8 @@
 # SIPSorcery.RealtimeAgents.LlamaSharp
 
 **Status: prototype.** A language model for a [SIPSorcery.RealtimeAgents](../SIPSorcery.RealtimeAgents)
-agent, in process: a GGUF model run by [LLamaSharp](https://github.com/SciSharp/LLamaSharp)
+agent, in process: a GPT-Generated Unified Format (GGUF) model, that bundles model weights, tokenizer data, 
+and architecture metadata into one self-contained files, run by [LLamaSharp](https://github.com/SciSharp/LLamaSharp)
 (llama.cpp), as a Microsoft.Extensions.AI `IChatClient`. No model server to install or run.
 
 ## What it does
