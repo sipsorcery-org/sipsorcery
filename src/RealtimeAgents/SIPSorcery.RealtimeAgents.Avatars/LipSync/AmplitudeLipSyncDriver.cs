@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: AmplitudeLipSyncDriver.cs
 //
 // Description: Part of the pure-managed CPU glTF/GLB/VRM avatar renderer,
@@ -15,9 +15,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.IO;
+
 namespace SIPSorcery.RealtimeAgents.Avatars.LipSync;
 
 /// <summary>

@@ -61,7 +61,7 @@ public class Program
           --stun <url>        A STUN server for the ICE candidates.
           --bind-port <port>  The UDP port for the media. The default lets the OS choose.
           --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
-          --vrm <file>        The VRM avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH). The
+          --vrm <file>        The glTF avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH). The
                               default is maxheadroom's Seed-san, at C:\dev\maxheadroom.
           --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR). The default is a vrma
                               folder beside the model, or up to two folders above it.
@@ -261,7 +261,7 @@ public class Program
     }
 
     /// <summary>
-    /// The VRM avatar's model, from --vrm, AVATAR_GLB_PATH or the default, and its
+    /// The glTF avatar's model, from --vrm, AVATAR_GLB_PATH or the default, and its
     /// actions, from --vrma, AVATAR_VRMA_DIR or a vrma folder near it. Loaded on first
     /// use; null, with the reason, when the file isn't there.
     /// </summary>
@@ -285,7 +285,7 @@ public class Program
             }
         }
 
-        logger.LogInformation("VRM avatar {Model}, actions from {Actions}.", path, actions ?? "nowhere");
+        logger.LogInformation("glTF avatar {Model}, actions from {Actions}.", path, actions ?? "nowhere");
         return (new Lazy<SIPSorcery.RealtimeAgents.Avatars.GlbAvatarModel>(
             () => SIPSorcery.RealtimeAgents.Avatars.GlbAvatarModel.Load(path, actions, loggerFactory: factory)), null);
     }

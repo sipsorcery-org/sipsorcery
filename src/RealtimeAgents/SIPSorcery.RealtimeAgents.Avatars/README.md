@@ -15,7 +15,7 @@ draws frames and moves its mouth. See the core package's README. An avatar that 
 native library (a graphics or ML runtime) belongs in a package of its own, so this one stays
 pure managed.
 
-## The VRM avatar
+## The glTF avatar
 
 - **Draws the model**: skinning, morph targets and textures, with the rasterizer split across
   the cores. The model stays loaded and each frame only re-poses and redraws it.
@@ -100,7 +100,7 @@ var avatar = new VoiceMeterRenderer(new VP9Codec(), new AvatarRendererOptions { 
 
 The bar shows the RMS of the audio pushed since the last frame, from -50 dBFS (shut) to
 0 dBFS (fully open), and the strip below it the last 80 frames' levels (3.2 s at 25 fps).
-It reacts to the audio at once, as the VRM avatar does, and is drawn straight into I420 at
+It reacts to the audio at once, as the glTF avatar does, and is drawn straight into I420 at
 next to no cost, so its frames are never late: any offset it shows between the bar and
 the sound belongs to the video path (the encoder, the network, the viewer's jitter buffer),
 not to the avatar. The layout scales with the frame size.

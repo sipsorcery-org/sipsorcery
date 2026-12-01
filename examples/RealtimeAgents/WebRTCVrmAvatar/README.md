@@ -1,7 +1,7 @@
 # WebRTC VRM Avatar
 
-A talking 3D avatar, a **VRM**, **GLB** or **glTF** model, drawn on the CPU in process by
-[SIPSorcery.RealtimeAgents.Avatars](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents.Avatars)
+A talking 3D avatar, a Virtual Reality Model (**VRM**, see [VRM Consortium](https://vrm-consortium.org/en/)), 
+**GLB** or **glTF** model, drawn on the CPU in process by [SIPSorcery.RealtimeAgents.Avatars](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents.Avatars)
 and streamed to a browser over **WebRTC**. No GPU, game engine or native library is involved
 in the picture: the model is rasterised in managed code and VP9-encoded by vp9.net.
 
@@ -11,8 +11,8 @@ The talking is the same as [WebRTCMaxHeadroom](../WebRTCMaxHeadroom)'s: the
 LLamaSharp LLM, or ElevenLabs in the cloud). You **talk to it**: browser mic → speech-to-text →
 LLM → spoken reply, and talking over it stops it to listen.
 
-This example was WebRTCGodotAvatar, which rendered a VRM or Live2D avatar in Godot 4.7. That
-version is in the git history.
+This example was originally WebRTCGodotAvatar, which rendered a VRM or Live2D avatar in the 
+Godot 4.7. gaming engine. That version is in the git history.
 
 ## How it works
 

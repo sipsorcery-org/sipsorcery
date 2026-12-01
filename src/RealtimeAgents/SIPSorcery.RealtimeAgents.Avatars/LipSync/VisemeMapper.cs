@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: VisemeMapper.cs
 //
 // Description: Part of the pure-managed CPU glTF/GLB/VRM avatar renderer,
@@ -16,8 +16,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.IO;
 using SIPSorcery.RealtimeAgents.Avatars.Animation;
 using SIPSorcery.RealtimeAgents.Avatars.Scene;
 

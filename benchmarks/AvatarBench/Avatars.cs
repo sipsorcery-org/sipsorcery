@@ -2,8 +2,8 @@
 // Filename: Avatars.cs
 //
 // Description: What the bench can put on a call: the avatars (the cartoon and Wav2Lip
-// head from the MaxHeadroomAvatars example library, and the Avatars package's VRM and
-// voice meter baseline) and the video encoders, each measured as it runs.
+// head from the MaxHeadroomAvatars example library, and the Avatars package's glTF
+// avatar and voice meter baseline) and the video encoders, each measured as it runs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -46,8 +46,8 @@ public static class Catalog
 {
     private const int BITRATE_KBPS = 1000;
 
-    /// <param name="vrm">The VRM avatar's model, loaded on first use; null if its file isn't there.</param>
-    /// <param name="vrmUnavailable">Why there's no VRM avatar, when there isn't.</param>
+    /// <param name="vrm">The glTF avatar's model, loaded on first use; null if its file isn't there.</param>
+    /// <param name="vrmUnavailable">Why there's no glTF avatar, when there isn't.</param>
     public static List<AvatarOption> Avatars(Lazy<GlbAvatarModel>? vrm, string? vrmUnavailable, ILoggerFactory loggerFactory) =>
     [
         new("cartoon", "Cartoon", "SkiaSharp-drawn, its mouth picked from the voice's loudness as it plays (reacts at once).",
@@ -58,7 +58,7 @@ public static class Catalog
             Unavailable = Wav2LipAvatarRenderer.FilesPresent() ? null
                 : "Its model or persona isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see WebRTCMaxHeadroom's README).",
         },
-        new("vrm", "VRM · CPU", "A VRM avatar drawn in process by the Avatars package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
+        new("vrm", "glTF · CPU", "A glTF, GLB or VRM model drawn in process by the Avatars package's CPU rasterizer, its mouth opened by the voice's loudness as it plays (reacts at once).",
             encoder => new BenchAvatar(new GlbAvatarRenderer(vrm!.Value, encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory })))
         {
             Unavailable = vrmUnavailable,

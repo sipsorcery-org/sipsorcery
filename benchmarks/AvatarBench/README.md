@@ -42,7 +42,7 @@ are several times slower in Debug.
 
 - **Avatars**: the SkiaSharp cartoon (reacts to the voice as it plays) and the Wav2Lip head
   (buffers the audio and paces itself), from the MaxHeadroomAvatars example library that
-  WebRTCMaxHeadroom uses; and a **VRM** avatar from the
+  WebRTCMaxHeadroom uses; and a **glTF** avatar from the
   `SIPSorcery.RealtimeAgents.Avatars` package, drawn on the CPU in process (reacts at once,
   like the cartoon; maxheadroom's Seed-san by default, `--vrm <file>` or `AVATAR_GLB_PATH`
   for another, with its `.vrma` actions from `--vrma <dir>`, `AVATAR_VRMA_DIR` or a `vrma`
@@ -52,7 +52,7 @@ are several times slower in Debug.
   drawn straight into I420 at next to no cost, so its frames are never late: any offset it
   shows between the bar and the sound is the video path's own. Wav2Lip needs
   its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
-  WebRTCMaxHeadroom's README). The VRM avatar is the one the WebRTCVrmAvatar example puts
+  WebRTCMaxHeadroom's README). The glTF avatar is the one the WebRTCVrmAvatar example puts
   on a call.
 - **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
@@ -78,6 +78,6 @@ are several times slower in Debug.
 --stun <url>        A STUN server for the ICE candidates.
 --bind-port <port>  The UDP port for the media.
 --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
---vrm <file>        The VRM avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH).
+--vrm <file>        The glTF avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH).
 --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR).
 ```
