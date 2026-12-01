@@ -199,6 +199,36 @@ namespace SIPSorcery.SIP.UnitTests
             }
         }
 
+        /// <summary>
+        /// An explicit transport parameter on a placeholder Contact is the caller's choice and is kept
+        /// (issue #1491: a client registering over a secure WebSocket channel can ask for transport=ws).
+        /// Only a placeholder without a transport parameter is stamped with the send protocol.
+        /// </summary>
+        [Theory]
+        [InlineData("<sip:0.0.0.0:0;transport=ws>", SIPProtocolsEnum.wss, SIPProtocolsEnum.ws)]
+        [InlineData("<sip:0.0.0.0:0;transport=udp>", SIPProtocolsEnum.tcp, SIPProtocolsEnum.udp)]
+        public void RegisterRequest_PlaceholderContactWithExplicitTransport_KeepsTransport(string contact, SIPProtocolsEnum sendProtocol, SIPProtocolsEnum expected)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new SIPTransport();
+            try
+            {
+                var header = ParseRequest("REGISTER", contact).Header;
+                var sendFrom = new SIPEndPoint(sendProtocol, IPAddress.Loopback, 5060);
+
+                var adjusted = transport.AdjustHeadersForEndPoint(sendFrom, header);
+
+                // The placeholder host is still replaced, the explicit transport is not.
+                Assert.StartsWith("127.0.0.1", adjusted.Contact[0].ContactURI.Host);
+                Assert.Equal(expected, adjusted.Contact[0].ContactURI.Protocol);
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
         // ---- helpers ----
 
         private static SIPRequest ParseRequest(string method, string contact)
