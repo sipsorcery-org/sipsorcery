@@ -27,6 +27,9 @@ pure managed.
 - **Actions**: `TriggerAction("jump")` plays a VRM Animation (`.vrma`) clip. The camera
   pulls back from the face to the whole body, the clip plays once, and the camera comes back
   in.
+- **Switching**: `SwitchModel(model)` draws another model from the next frame on, mid-call
+  included, without stopping the video. The WebRTCVrmAvatar example uses it to change the
+  avatar from its web page.
 
 ```csharp
 // Load once and share: renderers only read the model.

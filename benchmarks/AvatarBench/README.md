@@ -52,8 +52,8 @@ are several times slower in Debug.
   drawn straight into I420 at next to no cost, so its frames are never late: any offset it
   shows between the bar and the sound is the video path's own. Wav2Lip needs
   its model and persona on disk (`WAV2LIP_ONNX`, `NEURAL_PERSONA`, `NEURAL_MATTE`; see
-  WebRTCMaxHeadroom's README). Godot is listed but not available: it's a Godot process
-  with its own capture and WebRTC (see WebRTCGodotAvatar), not an avatar the bench can host.
+  WebRTCMaxHeadroom's README). The VRM avatar is the one the WebRTCVrmAvatar example puts
+  on a call.
 - **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
 - **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench

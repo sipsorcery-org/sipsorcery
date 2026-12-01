@@ -21,9 +21,9 @@ RUN apt-get update \
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_VERSION} AS build
 WORKDIR /src
 COPY . .
-RUN dotnet restore examples/WebRTCExamples/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
+RUN dotnet restore examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
         --runtime linux-x64 \
-    && dotnet publish examples/WebRTCExamples/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
+    && dotnet publish examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
         --configuration Release \
         --runtime linux-x64 \
         --self-contained false \

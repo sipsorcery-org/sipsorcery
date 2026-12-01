@@ -71,6 +71,8 @@
   </Folder>
   <Folder Name="/examples/RealtimeAgents/">
     <Project Path="examples/RealtimeAgents/MaxHeadroomAvatars/MaxHeadroomAvatars.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCVrmAvatar/WebRTCVrmAvatar.csproj" />
   </Folder>
   <Folder Name="/examples/SIPExamples/">
     <Project Path="examples/SIPExamples/AsteriskIce/AsteriskIce.csproj" />
@@ -136,7 +138,6 @@
     <Project Path="examples/WebRTCExamples/WebRTCGetStarted/WebRTCGetStarted.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCGetStartedCodecs/WebRTCGetStartedCodecs.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCGetStartedDataChannel/WebRTCGetStartedDataChannel.csproj" />
-    <Project Path="examples/WebRTCExamples/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCMp4Source/WebRTCMp4Source.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCNoSignalling/WebRTCNoSignalling.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCNostrSignalling/WebRTCNostrSignalling.csproj" />

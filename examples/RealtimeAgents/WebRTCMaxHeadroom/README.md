@@ -30,7 +30,7 @@ PushAudio / EndSpeech / AbortSpeech), so the animation engine is swappable via
 `AVATAR_RENDERER`: the **fully in-process** `Wav2LipAvatarRenderer` (`wav2lip` — photoreal
 Wav2Lip via onnxruntime + SkiaSharp) or `CartoonAvatarRenderer` (`cartoon` — SkiaSharp;
 lip-sync is an amplitude→viseme heuristic). Both live in the
-[MaxHeadroomAvatars](../../RealtimeAgents/MaxHeadroomAvatars) example library, which the
+[MaxHeadroomAvatars](../MaxHeadroomAvatars) example library, which the
 [avatar bench](../../../benchmarks/AvatarBench) shares, and are built on the library's
 `AvatarRendererBase`, which runs their frame timer and encoding.
 
@@ -44,9 +44,9 @@ deployment is `dotnet publish` plus model files on disk — no Python, no venvs,
 | `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`. Loads the engines once, then gives each call an `AgentSession` with Max's instructions, greeting and avatar. |
 | `EchoChatClient.cs` | The stand-in `IChatClient` when no LLM is configured: Max repeats what you say. |
 | `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, and a speech log fed by `/events`. |
-| `../../RealtimeAgents/MaxHeadroomAvatars/Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, and SkiaSharp compositing (matte, animated background, VHS grade, sway + blinks). No Python, no sidecar. It buffers the voice and paces the mouth itself. |
-| `../../RealtimeAgents/MaxHeadroomAvatars/CartoonAvatarRenderer.cs` | The SkiaSharp cartoon. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
-| `../../RealtimeAgents/MaxHeadroomAvatars/MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
+| `../MaxHeadroomAvatars/Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, and SkiaSharp compositing (matte, animated background, VHS grade, sway + blinks). No Python, no sidecar. It buffers the voice and paces the mouth itself. |
+| `../MaxHeadroomAvatars/CartoonAvatarRenderer.cs` | The SkiaSharp cartoon. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
+| `../MaxHeadroomAvatars/MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
 
 The engines are the library's packages: `SIPSorcery.RealtimeAgents.Sherpa` (the Piper voice
 and Parakeet or Whisper recognition), `SIPSorcery.RealtimeAgents.LlamaSharp` (a GGUF model as
@@ -210,7 +210,7 @@ Build from the repository root (the project references other projects in this re
 
 ```powershell
 docker build `
-  -f examples/WebRTCExamples/WebRTCMaxHeadroom/Dockerfile `
+  -f examples/RealtimeAgents/WebRTCMaxHeadroom/Dockerfile `
   -t sipsorcery/webrtc-max-headroom:local .
 ```
 

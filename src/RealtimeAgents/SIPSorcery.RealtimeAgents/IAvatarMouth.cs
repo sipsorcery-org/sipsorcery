@@ -8,9 +8,9 @@
 //  * In-process renderers (the WebRTCMaxHeadroom SkiaSharp cartoon and Wav2Lip
 //    head) implement the composed IAvatarRenderer, which is this interface
 //    plus IVideoSource - the pipeline also owns their video track.
-//  * Engine-hosted avatars (the WebRTCGodotAvatar Godot VRM/Live2D prototype,
-//    a Unity puppet) implement ONLY this interface. The engine owns its own
-//    capture -> encode -> send path and the pipeline never sees the video.
+//  * Engine-hosted avatars (a Godot or Unity scene) implement ONLY this
+//    interface. The engine owns its own capture -> encode -> send path and
+//    the pipeline never sees the video.
 //
 // The same decoupling LiveKit's avatar agents use (TTS audio in, the animation
 // engine does whatever it likes with it) and bitHuman's push_audio()/flush().

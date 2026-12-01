@@ -1,6 +1,6 @@
 # MaxHeadroomAvatars
 
-The two avatars from [WebRTCMaxHeadroom](../../WebRTCExamples/WebRTCMaxHeadroom), as a class library that the
+The two avatars from [WebRTCMaxHeadroom](../WebRTCMaxHeadroom), as a class library that the
 example and the [avatar bench](../../../benchmarks/AvatarBench) share. Both are built on the
 [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents) library's
 `AvatarRendererBase`, which runs the frame timer and the encoding, so an `AgentSession` can

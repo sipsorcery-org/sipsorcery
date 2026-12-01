@@ -1,0 +1,11 @@
+.git
+.github
+.vs
+.vscode
+**/bin
+**/obj
+**/TestResults
+**/*.user
+examples/RealtimeAgents/WebRTCMaxHeadroom/ggml-base.en.bin
+examples/RealtimeAgents/WebRTCMaxHeadroom/maxheadroom_viseme*.png
+examples/RealtimeAgents/WebRTCMaxHeadroom/tts_test.wav

@@ -2,10 +2,10 @@
 
 **Status: prototype.** The seams and the host-facing surface for realtime voice (and
 optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMaxHeadroom`
-example and the `WebRTCGodotAvatar` prototype and checked against a third consumer, an AI
+example and the Godot avatar prototype (since replaced by `WebRTCVrmAvatar`) and checked against a third consumer, an AI
 receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes,
 and `PeerConnectionMediaStream`, the first media-stream adapter, which the avatar bench
-(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom and WebRTCGodotAvatar
+(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom and WebRTCVrmAvatar
 examples run on it; the other adapters and the softphone are next. Nothing here is stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
@@ -212,7 +212,7 @@ audio and paces itself overrides `PacesAudioInternally` and `AbortSpeech`.
 | Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
 | `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar) and a voice meter. |
 | Cartoon, Wav2Lip | Kept as examples, in the MaxHeadroomAvatars library (`examples/RealtimeAgents`), not packed. They bring native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
-| Unity, Godot | Implement `IAvatarMouth` in their own projects. WebRTCGodotAvatar's `SpeechMouth` is one. |
+| Unity, Godot | Implement `IAvatarMouth` in their own projects: the engine draws and sends the video, and the session only moves the mouth. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have
 taken a host app down). The media stream is kept small and plain so engines could later run in a
@@ -227,9 +227,11 @@ Three consumers, no special cases between them:
    and any regression shows at once.
 2. **The softphone receptionist**: SIP, audio only, tools behind a policy, Take over
    (`Detach`), hold (`Pause`), probably a cloud speech-to-speech engine.
-3. **WebRTCGodotAvatar**: an engine-hosted avatar, the mouth only. Ported: an `AgentSession`
-   per call drives its `IAvatarMouth`, and its own capture and VP8 encoder are the stream's
-   video source.
+3. **An engine-hosted avatar**, the mouth only. WebRTCGodotAvatar was this one, and ran on
+   an `AgentSession` per call driving its `IAvatarMouth`, with its own capture and VP8
+   encoder as the stream's video source. It has since become WebRTCVrmAvatar, drawn in
+   process by the Avatars package, so for now only the unit tests' fakes take the mouth-only
+   path.
 
 ## Not in this cut
 

@@ -1,6 +1,6 @@
 // The speech and AI engines the avatar talks with, from the SIPSorcery.RealtimeAgents engine
-// packages. They're loaded once, off the main thread, and shared by every call; each call gets
-// its own speech recogniser and AgentSession (see AvatarStreamer.HandleOfferAsync).
+// packages. They're loaded once, in the background, and shared by every call; each call gets
+// its own speech recogniser and AgentSession (see Program.CreatePeerConnection).
 //
 // - Voice: ElevenLabs when ELEVENLABS_API_KEY is set, otherwise a local sherpa (Piper) voice.
 //   It follows the avatar's gender, and switches mid-call when the avatar is switched.
@@ -24,6 +24,8 @@ using SIPSorcery.RealtimeAgents;
 using SIPSorcery.RealtimeAgents.ElevenLabs;
 using SIPSorcery.RealtimeAgents.LlamaSharp;
 using SIPSorcery.RealtimeAgents.Sherpa;
+
+namespace WebRTCVrmAvatar;
 
 /// <summary>The voice to speak with: a sherpa voice folder, or with ElevenLabs a voice for the gender.</summary>
 public sealed record VoiceChoice(string SherpaVoiceDir, bool Female);

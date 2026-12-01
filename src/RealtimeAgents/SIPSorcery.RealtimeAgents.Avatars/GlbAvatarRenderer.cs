@@ -13,6 +13,7 @@
 // History:
 // 30 Nov 2026  Aaron Clauson   Created, from maxheadroom's FastGlbAvatarRenderer.
 // 30 Nov 2026  Aaron Clauson   Moved onto AvatarRendererBase.
+// 01 Dec 2026  Aaron Clauson   SwitchModel, to change the avatar mid-call.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -49,7 +50,8 @@ namespace SIPSorcery.RealtimeAgents.Avatars;
 /// <para>
 /// <see cref="TriggerAction"/> plays one of the model's VRM Animation clips: the
 /// camera pulls back from the face to the whole body, the clip plays once, and the
-/// camera comes back in.
+/// camera comes back in. <see cref="SwitchModel"/> puts a different model in its place
+/// without stopping the video.
 /// </para>
 /// <para>
 /// Frames are BGRA, which every SIPSorcery video encoder takes. The renderer owns
@@ -76,18 +78,17 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
 
     private static readonly double TicksToSeconds = 1.0 / Stopwatch.Frequency;
 
-    private readonly GlbAvatarModel _model;
+    // The model asked for last; the one drawn changes over to it on the next frame.
+    private volatile GlbAvatarModel _model;
 
-    // The pipeline: this renderer's pose of the shared model, drawn into its own frame.
-    private readonly Pose _pose = new();
-    private readonly PoseEvaluator _evaluator;
-    private readonly VisemeMapper _visemes;
-    private readonly LivenessAnimator _liveness;
+    // The model being drawn, posed and framed: render loop only. A switch builds its
+    // replacement off the render loop and hands it over here.
+    private ModelScene _scene;
+    private ModelScene? _nextScene;
+
     private readonly AmplitudeLipSyncDriver _lipSync = new();
     private readonly SoftwareRasterizer _rasterizer = new();
     private readonly Framebuffer _frame;
-    private readonly Camera _faceCamera;
-    private readonly Camera _bodyCamera;
 
     // The mouth: set by the audio, read by the render loop.
     private readonly object _mouthLock = new();
@@ -99,9 +100,9 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
     // Actions: queued by TriggerAction, run by the render loop.
     private enum ActionPhase { Idle, ZoomOut, Play, ZoomIn }
 
-    private sealed record QueuedAction(string Name, VrmaPlayer Player);
+    private sealed record QueuedAction(GlbAvatarModel Model, string Name, VrmaPlayer Player);
 
-    private volatile QueuedAction? _queuedAction;
+    private QueuedAction? _queuedAction;
     private ActionPhase _phase = ActionPhase.Idle;
     private VrmaPlayer? _action;
     private double _actionTime;
@@ -118,32 +119,39 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
         : base(encoder, VideoPixelFormatsEnum.Bgra, options)
     {
         _model = model ?? throw new ArgumentNullException(nameof(model));
-
-        var skinned = model.Skinned;
-        _evaluator = new PoseEvaluator(skinned);
-        _visemes = new VisemeMapper(skinned);
-        _liveness = new LivenessAnimator(skinned);
+        _scene = new ModelScene(model, (float)Width / Height);
         _frame = new Framebuffer(Width, Height);
-
-        if (model.FacesAway)
-        {
-            _pose.ModelTransform = Matrix4x4.CreateRotationY(MathF.PI);
-        }
-        RestorePose();
-
-        // Both shots are framed on the rest pose: the face (the centre of the mesh with
-        // the morph targets) for talking, the whole body for actions.
-        var rest = _evaluator.Evaluate(_pose);
-        float aspect = (float)Width / Height;
-        _faceCamera = FaceCamera(skinned, rest, aspect);
-        _bodyCamera = Camera.FrameModel(rest, aspect);
     }
 
-    /// <summary>The model this renderer draws.</summary>
+    /// <summary>The model this renderer draws, or is about to: the last one given to <see cref="SwitchModel"/>.</summary>
     public GlbAvatarModel Model => _model;
 
     /// <summary>The actions <see cref="TriggerAction"/> can play.</summary>
     public IReadOnlyList<string> ActionNames => _model.ActionNames;
+
+    /// <summary>
+    /// Draws a different model from the next frame on, without stopping the video. A
+    /// running or queued action is dropped; the mouth carries on with the voice. Safe
+    /// from any thread. The new model is posed and framed on the calling thread, so
+    /// the render loop doesn't stall on it.
+    /// </summary>
+    /// <param name="model">The avatar to draw, which any number of renderers can share.</param>
+    public void SwitchModel(GlbAvatarModel model)
+    {
+        if (model == null)
+        {
+            throw new ArgumentNullException(nameof(model));
+        }
+
+        var scene = new ModelScene(model, (float)Width / Height);
+        lock (_mouthLock)
+        {
+            _model = model;
+            _nextScene = scene;
+            _queuedAction = null;
+        }
+        Logger.LogDebug("Avatar switching to model {Model}.", model.Name);
+    }
 
     /// <summary>
     /// Plays the action a word names: an exact match, else the first action whose
@@ -154,12 +162,16 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
     /// <returns>True if an action matched and was queued.</returns>
     public bool TriggerAction(string word)
     {
-        if (!_model.TryFindAction(word, out var name, out var player))
+        lock (_mouthLock)
         {
-            return false;
+            var model = _model;
+            if (!model.TryFindAction(word, out var name, out var player))
+            {
+                return false;
+            }
+            _queuedAction = new QueuedAction(model, name, player);
+            return true;
         }
-        _queuedAction = new QueuedAction(name, player);
-        return true;
     }
 
     // --- The mouth ---------------------------------------------------------------------
@@ -235,7 +247,7 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
         UpdateMouth(start, dt);
 
         _frame.Clear(BACKGROUND_R, BACKGROUND_G, BACKGROUND_B, 255);
-        _rasterizer.Render(_evaluator.Evaluate(_pose), camera, _frame);
+        _rasterizer.Render(_scene.Evaluator.Evaluate(_scene.Pose), camera, _frame);
         return _frame.Color;
     }
 
@@ -252,23 +264,43 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
         double tau = Total(target) >= Total(_mouth) ? MOUTH_ATTACK_SECONDS : MOUTH_RELEASE_SECONDS;
         float alpha = (float)(1.0 - Math.Exp(-dt / tau));
         _mouth = _mouth.LerpTo(target, alpha);
-        _visemes.Apply(_pose, _mouth);
+        _scene.Visemes.Apply(_scene.Pose, _mouth);
     }
 
-    // Idle liveness, or an action: zoom out to the body, play it once, zoom back in.
+    // A model switch, else idle liveness or an action: zoom out to the body, play it
+    // once, zoom back in.
     private void UpdateBodyAndCamera(double now, double dt, out Camera camera)
     {
-        if (_phase == ActionPhase.Idle && Interlocked.Exchange(ref _queuedAction, null) is { } queued)
+        QueuedAction? queued = null;
+        lock (_mouthLock)
+        {
+            if (_nextScene != null)
+            {
+                _scene = _nextScene;
+                _nextScene = null;
+                _phase = ActionPhase.Idle;         // The old model's action goes with it.
+                _action = null;
+                Logger.LogDebug("Avatar model {Model} now drawn.", _scene.Model.Name);
+            }
+            if (_phase == ActionPhase.Idle && _queuedAction != null)
+            {
+                queued = _queuedAction;
+                _queuedAction = null;
+            }
+        }
+
+        var scene = _scene;
+        if (queued != null && queued.Model == scene.Model)
         {
             _action = queued.Player;
             _phase = ActionPhase.ZoomOut;
             _phaseStart = now;
             _actionTime = 0;
-            _liveness.SwayScale = 0f;              // The clip moves the body; liveness only blinks.
-            Logger.LogDebug("Avatar {Model} action {Name} started.", _model.Name, queued.Name);
+            scene.Liveness.SwayScale = 0f;         // The clip moves the body; liveness only blinks.
+            Logger.LogDebug("Avatar {Model} action {Name} started.", scene.Model.Name, queued.Name);
         }
 
-        _liveness.Update(_pose, now);
+        scene.Liveness.Update(scene.Pose, now);
 
         float zoom = 0f;                           // 0 is the face, 1 the whole body.
         switch (_phase)
@@ -277,7 +309,7 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
             {
                 double elapsed = now - _phaseStart;
                 zoom = Smooth((float)Math.Clamp(elapsed / ZOOM_SECONDS, 0, 1));
-                _action!.Apply(_pose, 0f);         // Holds the first pose while the camera pulls back.
+                _action!.Apply(scene.Pose, 0f);    // Holds the first pose while the camera pulls back.
                 if (elapsed >= ZOOM_SECONDS)
                 {
                     _phase = ActionPhase.Play;
@@ -288,7 +320,7 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
             case ActionPhase.Play:
                 zoom = 1f;
                 _actionTime += dt;
-                _action!.Apply(_pose, (float)Math.Min(_actionTime, _action.Duration));
+                _action!.Apply(scene.Pose, (float)Math.Min(_actionTime, _action.Duration));
                 if (_actionTime >= _action.Duration)
                 {
                     _phase = ActionPhase.ZoomIn;
@@ -300,28 +332,19 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
             {
                 double elapsed = now - _phaseStart;
                 zoom = Smooth((float)Math.Clamp(1 - elapsed / ZOOM_SECONDS, 0, 1));
-                _action!.Apply(_pose, _action.Duration);   // Holds the last pose while the camera comes in.
+                _action!.Apply(scene.Pose, _action.Duration);   // Holds the last pose while the camera comes in.
                 if (elapsed >= ZOOM_SECONDS)
                 {
                     _phase = ActionPhase.Idle;
                     _action = null;
-                    _liveness.SwayScale = 1f;
-                    RestorePose();                 // Drops the clip's bones, back to the relaxed arms.
+                    scene.Liveness.SwayScale = 1f;
+                    scene.RestorePose();           // Drops the clip's bones, back to the relaxed arms.
                 }
                 break;
             }
         }
 
-        camera = Lerp(_faceCamera, _bodyCamera, zoom);
-    }
-
-    private void RestorePose()
-    {
-        _pose.NodeOverrides.Clear();
-        foreach (var bone in _model.RestPose)
-        {
-            _pose.NodeOverrides[bone.Key] = bone.Value;
-        }
+        camera = Lerp(scene.FaceCamera, scene.BodyCamera, zoom);
     }
 
     private static float Total(in VisemeWeights w) => w.Aa + w.Ih + w.Ou + w.Ee + w.Oh;
@@ -349,26 +372,77 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
         };
     }
 
-    // Frames the face, the centre of the mesh carrying the morph targets, or the whole
-    // model when there's no such mesh.
-    private static Camera FaceCamera(SkinnedModel skinned, AvatarModel posed, float aspect)
+    /// <summary>
+    /// A model as one renderer draws it: its pose, the evaluator, mouth and liveness
+    /// that work on that pose, and the two shots, all framed on the rest pose.
+    /// </summary>
+    private sealed class ModelScene
     {
-        int face = skinned.Meshes.FindIndex(m => m.MorphTargetNames.Length > 0);
-        if (face < 0)
+        public ModelScene(GlbAvatarModel model, float aspect)
         {
-            return Camera.FrameModel(posed, aspect);
+            Model = model;
+            var skinned = model.Skinned;
+            Evaluator = new PoseEvaluator(skinned);
+            Visemes = new VisemeMapper(skinned);
+            Liveness = new LivenessAnimator(skinned);
+
+            if (model.FacesAway)
+            {
+                Pose.ModelTransform = Matrix4x4.CreateRotationY(MathF.PI);
+            }
+            RestorePose();
+
+            // Both shots are framed on the rest pose: the face (the centre of the mesh
+            // with the morph targets) for talking, the whole body for actions.
+            var rest = Evaluator.Evaluate(Pose);
+            FaceCamera = FrameFace(skinned, rest, aspect);
+            BodyCamera = Camera.FrameModel(rest, aspect);
         }
 
-        var min = new Vector3(float.MaxValue);
-        var max = new Vector3(float.MinValue);
-        foreach (var primitive in posed.Meshes[face].Primitives)
+        public GlbAvatarModel Model { get; }
+
+        public Pose Pose { get; } = new();
+
+        public PoseEvaluator Evaluator { get; }
+
+        public VisemeMapper Visemes { get; }
+
+        public LivenessAnimator Liveness { get; }
+
+        public Camera FaceCamera { get; }
+
+        public Camera BodyCamera { get; }
+
+        public void RestorePose()
         {
-            foreach (var p in primitive.Positions)
+            Pose.NodeOverrides.Clear();
+            foreach (var bone in Model.RestPose)
             {
-                min = Vector3.Min(min, p);
-                max = Vector3.Max(max, p);
+                Pose.NodeOverrides[bone.Key] = bone.Value;
             }
         }
-        return Camera.FrameFace(posed, aspect, headHeight: HEAD_HEIGHT, targetOverride: (min + max) * 0.5f);
+
+        // Frames the face, the centre of the mesh carrying the morph targets, or the
+        // whole model when there's no such mesh.
+        private static Camera FrameFace(SkinnedModel skinned, AvatarModel posed, float aspect)
+        {
+            int face = skinned.Meshes.FindIndex(m => m.MorphTargetNames.Length > 0);
+            if (face < 0)
+            {
+                return Camera.FrameModel(posed, aspect);
+            }
+
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            foreach (var primitive in posed.Meshes[face].Primitives)
+            {
+                foreach (var p in primitive.Positions)
+                {
+                    min = Vector3.Min(min, p);
+                    max = Vector3.Max(max, p);
+                }
+            }
+            return Camera.FrameFace(posed, aspect, headHeight: HEAD_HEIGHT, targetOverride: (min + max) * 0.5f);
+        }
     }
 }

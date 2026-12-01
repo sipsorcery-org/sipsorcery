@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VRM Avatar over WebRTC</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: #1b1e26;
+      --text: #e8eaf0;
+      --muted: #8b91a1;
+      --accent: #7dd3fc;
+      --border: #2c313d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 640px; margin: 0 auto; }
+    h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+    .lede { color: var(--muted); margin: 0 0 16px; }
+    video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #000;
+      border-radius: 8px;
+    }
+    .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+    .row label { color: var(--muted); min-width: 56px; }
+    select, input, button {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+    }
+    select, input { flex: 1; min-width: 0; }
+    button { cursor: pointer; }
+    button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+    button.primary { background: #1e3a4c; border-color: #2f5d78; }
+    #status { color: var(--accent); min-height: 1.5em; margin-top: 12px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>VRM avatar over WebRTC</h1>
+  <p class="lede">Drawn on the CPU by SIPSorcery.RealtimeAgents.Avatars. Connect, then talk to it: the browser microphone goes to its speech recognition.</p>
+
+  <video id="video" autoplay playsinline></video>
+
+  <div class="row">
+    <button id="connect" class="primary">Connect</button>
+    <button id="close" disabled>Close</button>
+  </div>
+  <div class="row">
+    <label for="avatar">Avatar</label>
+    <select id="avatar"></select>
+    <button id="switch">Switch</button>
+  </div>
+  <div class="row">
+    <label for="action">Action</label>
+    <select id="action"></select>
+    <button id="play">Play</button>
+  </div>
+  <div class="row">
+    <label for="say">Say</label>
+    <input id="say" placeholder="A line for the avatar to say verbatim" />
+    <button id="sayButton">Say</button>
+  </div>
+  <div id="status"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let pc = null;
+
+function setStatus(text) { $('status').textContent = text; }
+
+async function connect() {
+  $('connect').disabled = true;
+  pc = new RTCPeerConnection();
+  pc.ontrack = e => { $('video').srcObject = e.streams[0]; };
+  pc.onconnectionstatechange = () => {
+    setStatus('Connection ' + pc.connectionState + '.');
+    if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) {
+      closeCall();
+    }
+  };
+
+  // The audio before the video, as the server adds them. The microphone goes out so the
+  // avatar can listen; without one, the call only receives.
+  setStatus('Asking for the microphone...');
+  try {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mic.getAudioTracks().forEach(track => pc.addTrack(track, mic));
+  } catch (err) {
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+  }
+  pc.addTransceiver('video', { direction: 'recvonly' });
+
+  // Sent without waiting for ICE gathering: the server finds the browser's address from
+  // its connectivity checks.
+  await pc.setLocalDescription(await pc.createOffer());
+  setStatus('Calling... the first call waits for the speech and AI models to load.');
+  const response = await fetch('/offer', { method: 'POST', body: JSON.stringify(pc.localDescription) });
+  if (!response.ok) {
+    setStatus('The call failed: ' + await response.text());
+    closeCall();
+    return;
+  }
+  await pc.setRemoteDescription(await response.json());
+  $('close').disabled = false;
+}
+
+function closeCall() {
+  if (pc) {
+    pc.getSenders().forEach(sender => sender.track && sender.track.stop());
+    pc.close();
+    pc = null;
+  }
+  $('video').srcObject = null;
+  $('connect').disabled = false;
+  $('close').disabled = true;
+}
+
+async function loadAvatars() {
+  const data = await (await fetch('/avatars')).json();
+  const select = $('avatar');
+  select.innerHTML = '';
+  data.avatars.forEach(avatar => {
+    const option = document.createElement('option');
+    option.value = avatar.name;
+    option.textContent = avatar.gender ? avatar.name + ' (' + avatar.gender + ')' : avatar.name;
+    select.appendChild(option);
+  });
+  if (data.current) { select.value = data.current; }
+  const none = data.avatars.length === 0;
+  select.disabled = none;
+  $('switch').disabled = none;
+  if (none) { setStatus('No avatar models found; the voice meter stands in. See the README.'); }
+}
+
+async function loadActions() {
+  const data = await (await fetch('/actions')).json();
+  const select = $('action');
+  select.innerHTML = '';
+  data.actions.forEach(name => {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  const none = data.actions.length === 0;
+  select.disabled = none;
+  $('play').disabled = none;
+}
+
+async function post(path, body, done) {
+  const response = await fetch(path, { method: 'POST', body: body });
+  setStatus(response.ok ? done : await response.text());
+  return response.ok;
+}
+
+$('connect').onclick = () => connect().catch(err => { setStatus(err.message); closeCall(); });
+$('close').onclick = closeCall;
+$('switch').onclick = async () => {
+  const name = $('avatar').value;
+  setStatus('Switching to ' + name + '...');
+  if (await post('/avatar', name, 'Showing ' + name + '.')) { await loadActions(); }
+};
+$('play').onclick = () => post('/action', $('action').value, 'Playing ' + $('action').value + '.');
+$('sayButton').onclick = () => { const text = $('say').value.trim(); if (text) { post('/say', text, ''); } };
+$('say').onkeydown = e => { if (e.key === 'Enter') { $('sayButton').click(); } };
+
+loadAvatars().then(loadActions).catch(err => setStatus(err.message));
+</script>
+</body>
+</html>

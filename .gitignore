@@ -418,8 +418,8 @@ MigrationBackup/
 
 src/SIPSorcery.Diagnostics/benchmarks/results
 
-examples/WebRTCExamples/WebRTCMaxHeadroom/*.bin
-examples/WebRTCExamples/WebRTCMaxHeadroom/*.wav
+examples/RealtimeAgents/WebRTCMaxHeadroom/*.bin
+examples/RealtimeAgents/WebRTCMaxHeadroom/*.wav
 # The avatar bench speaks its canned lines into here on first run.
 benchmarks/AvatarBench/lines/
 

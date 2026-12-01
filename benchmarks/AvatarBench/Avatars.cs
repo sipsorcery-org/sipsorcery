@@ -65,10 +65,6 @@ public static class Catalog
         },
         new("voice", "Voice meter", "The voice's level as a bar that opens like a mouth, over a strip of the last 3 s. It costs next to nothing to draw, so it's the baseline: any offset it shows is the video path's own.",
             encoder => new BenchAvatar(new VoiceMeterRenderer(encoder, new AvatarRendererOptions { LoggerFactory = loggerFactory }))),
-        new("godot", "Godot", "An engine-hosted face: the WebRTCGodotAvatar example sends its own video.", null)
-        {
-            Unavailable = "It owns its WebRTC and playout; it needs porting onto IAvatarMouth before the bench can drive it.",
-        },
     ];
 
     public static List<VideoOption> Videos(string? ffmpegUnavailable) =>

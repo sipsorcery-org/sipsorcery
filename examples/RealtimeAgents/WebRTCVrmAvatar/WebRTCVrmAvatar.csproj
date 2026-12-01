@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>WebRTCVrmAvatar</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Properties\launchSettings.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" />
+    <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The face: a VRM, GLB or glTF model drawn on the CPU, and VP9 encoded in managed
+         code. Nothing native for the picture. -->
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <ProjectReference Include="..\..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <!-- The talking: SIPSorcery.RealtimeAgents (an AgentSession per call) and its engine
+         packages, the same ones WebRTCMaxHeadroom uses: sherpa-onnx for the voice and speech
+         recognition, LLamaSharp for the replies, ElevenLabs for both speech engines in the cloud. -->
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.LlamaSharp\SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.ElevenLabs\SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+    <ProjectReference Include="..\..\..\src\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+</Project>
