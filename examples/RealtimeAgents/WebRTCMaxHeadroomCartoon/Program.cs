@@ -58,6 +58,7 @@ using MaxHeadroomAvatars;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenAI;
@@ -347,8 +348,12 @@ class Program
         }
     }
 
-    /// <summary>Streams the conversation to each open browser using server-sent events.</summary>
-    private static async Task StreamUiEvents(HttpContext context)
+    /// <summary>
+    /// Streams the conversation to each open browser using server-sent events. The stream ends
+    /// when the browser goes or the app stops: an open one would otherwise hold up Ctrl+C until
+    /// Kestrel gives up on it (HostOptions.ShutdownTimeout, 30 s) and aborts the connection.
+    /// </summary>
+    private static async Task StreamUiEvents(HttpContext context, IHostApplicationLifetime lifetime)
     {
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
@@ -362,19 +367,22 @@ class Program
         });
         _uiEventClients[clientId] = channel;
 
+        using var done = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+        var token = done.Token;
+
         try
         {
-            await context.Response.WriteAsync(": connected\n\n", context.RequestAborted);
-            await context.Response.Body.FlushAsync(context.RequestAborted);
-            await foreach (var message in channel.Reader.ReadAllAsync(context.RequestAborted))
+            await context.Response.WriteAsync(": connected\n\n", token);
+            await context.Response.Body.FlushAsync(token);
+            await foreach (var message in channel.Reader.ReadAllAsync(token))
             {
-                await context.Response.WriteAsync($"data: {message}\n\n", context.RequestAborted);
-                await context.Response.Body.FlushAsync(context.RequestAborted);
+                await context.Response.WriteAsync($"data: {message}\n\n", token);
+                await context.Response.Body.FlushAsync(token);
             }
         }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // The browser closed or refreshed the page.
+            // The browser closed or refreshed the page, or the app is stopping.
         }
         finally
         {
