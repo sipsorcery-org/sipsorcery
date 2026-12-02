@@ -49,18 +49,24 @@ var session = new AgentSession(new AgentSessionOptions
 ### Checking the voice
 
 The API only speaks with a voice that's on the account: its own, the default voices, and Voice
-Library voices once they're added to it (**My Voices**). The default, Talia, is a Library voice.
-Any other voice fails with `voice_not_found` on the call's first sentence, so look it up at
-startup instead:
+Library voices once they're added to it (**My Voices**), and some Library voices only on a paid
+plan. The default, Talia, is a Library voice. Any other voice fails on the call's first
+sentence, so check it at startup instead:
 
 ```csharp
-var voice = await ElevenLabsVoices.GetAsync(elevenLabs);          // Null: not on the account.
-var theirs = await ElevenLabsVoices.ListAsync(elevenLabs, "male"); // The account's own voices.
+bool speaks = await ElevenLabsVoices.CanSpeakAsync(elevenLabs);       // Says "Hi." with it.
+var voice = await ElevenLabsVoices.GetAsync(elevenLabs);              // Null: not on the account.
+var theirs = await ElevenLabsVoices.ListAsync(elevenLabs, "male");     // The account's voices.
+var standIn = await ElevenLabsVoices.FindSpeakingVoiceAsync(elevenLabs, "male");
 ```
 
-Both need a key with the `voices_read` permission (a 401 without it), and neither uses any
-credits. WebRTCMaxCartoon and WebRTCVrmAvatar use them to swap a voice the account doesn't have
-for one it does.
+`CanSpeakAsync` is the sure check, for a few characters of credit: a voice can be on the
+account and still be refused. It's false when the voice is refused, and throws when the key,
+the quota or the service is. `GetAsync` and `ListAsync` use no credits but need the key's
+`voices_read` permission (a 401 without it). `FindSpeakingVoiceAsync` tries a few of the
+account's voices, of the gender first and the default and its own before Library ones.
+WebRTCMaxCartoon and WebRTCVrmAvatar use them to swap a voice the account won't speak with for
+one it will.
 
 ## Notes
 

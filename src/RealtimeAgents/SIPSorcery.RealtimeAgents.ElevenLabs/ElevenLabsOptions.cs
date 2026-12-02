@@ -185,22 +185,62 @@ internal static class ElevenLabsApi
     }
 
     /// <summary>The error's body, for a failed request's exception.</summary>
-    public static async Task<HttpRequestException> ErrorAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken)
+    public static async Task<HttpRequestException> ErrorAsync(HttpResponseMessage response, string what, CancellationToken cancellationToken) =>
+        Error(response, what, await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>A failed request's exception, with what the API said.</summary>
+    public static HttpRequestException Error(HttpResponseMessage response, string what, string body)
     {
-        string detail;
+        if (body.Length > 500)
+        {
+            body = body.Substring(0, 500);
+        }
+        return new HttpRequestException($"ElevenLabs {what} failed with {(int)response.StatusCode} {response.ReasonPhrase}: {body}",
+            null, response.StatusCode);
+    }
+
+    /// <summary>A response's body; empty if it can't be read.</summary>
+    public static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         try
         {
-            detail = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception excp) when (excp is HttpRequestException or IOException)
         {
-            detail = string.Empty;
+            return string.Empty;
         }
-        if (detail.Length > 500)
+    }
+
+    /// <summary>
+    /// ElevenLabs' code for an error, e.g. "voice_not_found", from its body: detail.code,
+    /// detail.status, or a detail that's only a string. Null if there's none.
+    /// </summary>
+    public static string? ErrorCode(string body)
+    {
+        try
         {
-            detail = detail.Substring(0, 500);
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("detail", out var detail))
+            {
+                return null;
+            }
+            if (detail.ValueKind == JsonValueKind.String)
+            {
+                return detail.GetString();
+            }
+            foreach (var name in new[] { "code", "status" })
+            {
+                if (detail.ValueKind == JsonValueKind.Object && detail.TryGetProperty(name, out var code) && code.ValueKind == JsonValueKind.String)
+                {
+                    return code.GetString();
+                }
+            }
+            return null;
         }
-        return new HttpRequestException($"ElevenLabs {what} failed with {(int)response.StatusCode} {response.ReasonPhrase}: {detail}",
-            null, response.StatusCode);
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 }

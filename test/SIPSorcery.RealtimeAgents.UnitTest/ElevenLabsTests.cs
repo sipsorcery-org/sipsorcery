@@ -249,14 +249,105 @@ public class ElevenLabsTests
         Assert.Equal("Callum - Husky Trickster (voice-1)", voice!.ToString());
     }
 
-    [Fact]
-    public async Task VoiceLookupIsNullForAVoiceNotOnTheAccount()
+    // The lookup answers a voice that isn't on the account with a 400, as a live account did, and
+    // text-to-speech with a 404.
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task VoiceLookupIsNullForAVoiceNotOnTheAccount(HttpStatusCode status)
     {
-        var handler = new FakeHandler(_ => Json(HttpStatusCode.NotFound,
-            "{\"detail\":{\"type\":\"not_found\",\"code\":\"voice_not_found\",\"message\":\"A voice with voice_id 'library-voice' was not found.\"}}"));
+        var handler = new FakeHandler(_ => Json(status,
+            "{\"detail\":{\"type\":\"not_found\",\"code\":\"voice_not_found\",\"message\":\"A voice with ID 'library-voice' was not found.\",\"status\":\"voice_not_found\",\"request_id\":\"r1\"}}"));
 
         Assert.Null(await ElevenLabsVoices.GetAsync(Options(handler), "library-voice"));
         Assert.Equal("https://api.test/v1/voices/library-voice", Assert.Single(handler.Requests).Uri);
+    }
+
+    [Fact]
+    public async Task VoiceLookupThrowsAnyOtherBadRequest()
+    {
+        var handler = new FakeHandler(_ => Json(HttpStatusCode.BadRequest, "{\"detail\":{\"status\":\"invalid_request\",\"message\":\"Bad id.\"}}"));
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => ElevenLabsVoices.GetAsync(Options(handler)));
+        Assert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task SpeakCheckSaysAWordWithTheVoice()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[3200]) });
+
+        Assert.True(await ElevenLabsVoices.CanSpeakAsync(Options(handler), "voice-2"));
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://api.test/v1/text-to-speech/voice-2?output_format=pcm_16000", request.Uri);
+        Assert.Equal(KEY, request.ApiKey);
+        using var body = JsonDocument.Parse(request.Body);
+        Assert.Equal("Hi.", body.RootElement.GetProperty("text").GetString());
+        Assert.Equal("tts-model", body.RootElement.GetProperty("model_id").GetString());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "{\"detail\":{\"code\":\"voice_not_found\",\"message\":\"A voice with voice_id 'voice-1' was not found.\"}}")]
+    [InlineData(HttpStatusCode.PaymentRequired, "{\"detail\":{\"status\":\"payment_required\",\"message\":\"This voice is not available for free users.\"}}")]
+    [InlineData(HttpStatusCode.Unauthorized, "{\"detail\":{\"status\":\"voice_not_allowed\",\"message\":\"Not on this plan.\"}}")]
+    public async Task SpeakCheckIsFalseWhenTheVoiceIsRefused(HttpStatusCode status, string json)
+    {
+        var handler = new FakeHandler(_ => Json(status, json));
+
+        Assert.False(await ElevenLabsVoices.CanSpeakAsync(Options(handler)));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "{\"detail\":{\"status\":\"invalid_api_key\",\"message\":\"Invalid API key.\"}}")]
+    [InlineData(HttpStatusCode.Unauthorized, "{\"detail\":{\"status\":\"quota_exceeded\",\"message\":\"No characters left.\"}}")]
+    [InlineData(HttpStatusCode.TooManyRequests, "{\"detail\":{\"status\":\"too_many_concurrent_requests\",\"message\":\"Slow down.\"}}")]
+    [InlineData(HttpStatusCode.InternalServerError, "oops")]
+    public async Task SpeakCheckThrowsARefusalThatIsNotAboutTheVoice(HttpStatusCode status, string body)
+    {
+        var handler = new FakeHandler(_ => Json(status, body));
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => ElevenLabsVoices.CanSpeakAsync(Options(handler)));
+        Assert.Equal(status, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task StandInSearchTriesTheGenderAndTheAccountsOwnVoicesFirst()
+    {
+        const string list = "{\"voices\":[" +
+            "{\"voice_id\":\"library-male\",\"name\":\"Library\",\"category\":\"professional\",\"labels\":{\"gender\":\"male\"}}," +
+            "{\"voice_id\":\"premade-female\",\"name\":\"Alice\",\"category\":\"premade\",\"labels\":{\"gender\":\"female\"}}," +
+            "{\"voice_id\":\"generated-male\",\"name\":\"Designed\",\"category\":\"generated\",\"labels\":{\"gender\":\"male\"}}," +
+            "{\"voice_id\":\"premade-male\",\"name\":\"Brian\",\"category\":\"premade\",\"labels\":{\"gender\":\"male\"}}," +
+            "{\"voice_id\":\"voice-1\",\"name\":\"Configured\",\"category\":\"premade\",\"labels\":{\"gender\":\"male\"}}" +
+            "],\"has_more\":false}";
+        var handler = new FakeHandler(request => request.Method == HttpMethod.Get
+            ? Json(HttpStatusCode.OK, list)
+            : request.RequestUri!.AbsolutePath.EndsWith("/generated-male")
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[320]) }
+                : Json(HttpStatusCode.NotFound, "{\"detail\":{\"code\":\"voice_not_found\",\"message\":\"Not found.\"}}"));
+
+        var voice = await ElevenLabsVoices.FindSpeakingVoiceAsync(Options(handler), "male");
+
+        Assert.Equal("generated-male", voice?.VoiceId);
+        Assert.Equal(new[]
+        {
+            "https://api.test/v2/voices?page_size=100",
+            "https://api.test/v1/text-to-speech/premade-male?output_format=pcm_16000",
+            "https://api.test/v1/text-to-speech/generated-male?output_format=pcm_16000",
+        }, handler.Requests.Select(r => r.Uri));
+    }
+
+    [Fact]
+    public async Task StandInSearchGivesUpAfterItsTries()
+    {
+        var handler = new FakeHandler(request => request.Method == HttpMethod.Get
+            ? Json(HttpStatusCode.OK, "{\"voices\":[{\"voice_id\":\"a\"},{\"voice_id\":\"b\"},{\"voice_id\":\"c\"}],\"has_more\":false}")
+            : Json(HttpStatusCode.BadRequest, "{\"detail\":{\"code\":\"voice_not_found\",\"message\":\"Not found.\"}}"));
+
+        Assert.Null(await ElevenLabsVoices.FindSpeakingVoiceAsync(Options(handler), maxTries: 2));
+        Assert.Equal(3, handler.Requests.Count);
     }
 
     [Fact]

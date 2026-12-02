@@ -28,9 +28,10 @@
 //
 // Configuration (environment variables):
 //   ELEVENLABS_API_KEY   - the voice and speech recognition. Without it the cartoon
-//                          shows, but can't speak or listen. The voice is looked up
-//                          at startup: if the account doesn't have it, one of the
-//                          account's own voices stands in.
+//                          shows, but can't speak or listen. The voice is checked at
+//                          startup by saying "Hi." (a few characters of credit): if
+//                          the account won't speak with it, one of the account's own
+//                          voices that will stands in.
 //   ELEVENLABS_VOICE_ID / ELEVENLABS_MODEL / ELEVENLABS_STT_MODEL /
 //   ELEVENLABS_STT_REALTIME_MODEL / ELEVENLABS_STREAMING / ELEVENLABS_BASE_URL -
 //                          optional ElevenLabs choices.
@@ -49,8 +50,8 @@
 //                              cloud engines, leaving it Wav2Lip and the local ones.
 // 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroomCartoon.
 // 02 Dec 2026  Aaron Clauson   The boxy cartoon back, picked on the page.
-// 02 Dec 2026  Aaron Clauson   The voice looked up at startup, with a stand-in from
-//                              the account when it doesn't have it.
+// 02 Dec 2026  Aaron Clauson   The voice checked at startup, with a stand-in from the
+//                              account when it won't speak with it.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -100,8 +101,9 @@ class Program
     private const string DEFAULT_ELEVENLABS_VOICE_ID = "fs2OqxduwXgp9foh2xjK";
     private const string DEFAULT_ELEVENLABS_VOICE_NAME = "Callum - Husky Trickster";
 
-    // How long the startup voice lookup can take before the voice is used unchecked.
-    private static readonly TimeSpan VOICE_LOOKUP_TIMEOUT = TimeSpan.FromSeconds(10);
+    // How long the startup voice checks can take, a stand-in search included, before the voice
+    // is used unchecked.
+    private static readonly TimeSpan VOICE_CHECK_TIMEOUT = TimeSpan.FromSeconds(20);
 
     // The OpenAI model, unless LLM_MODEL picks another; and the one an OpenAI-compatible
     // endpoint (Ollama, say) is asked for.
@@ -519,60 +521,82 @@ class Program
 
     /// <summary>
     /// The voice to speak with, and what it is for /diagnostics. It's the configured one if the
-    /// ElevenLabs account has it. If not, a call would fail on the greeting ("voice_not_found"),
-    /// so one of the account's own voices stands in, a male one if there is; with none, there's
-    /// no voice. A key that can't look voices up gets the configured voice unchecked.
+    /// ElevenLabs account will speak with it, checked by saying "Hi." (a few characters of
+    /// credit). If not, a call would fail on the greeting, so one of the account's own voices
+    /// that speaks stands in, a male one if there is; with none, there's no voice. A key or a
+    /// quota that won't speak at all means no voice; no answer means the voice is used unchecked.
     /// </summary>
     private static async Task<(ElevenLabsOptions Voice, object Info)> ChooseVoiceAsync(ElevenLabsOptions elevenLabs, string mode)
     {
         var configured = elevenLabs.VoiceId;
-        using var timeout = new CancellationTokenSource(VOICE_LOOKUP_TIMEOUT);
+        using var timeout = new CancellationTokenSource(VOICE_CHECK_TIMEOUT);
 
-        ElevenLabsVoice voice;
+        bool speaks;
         try
         {
-            voice = await ElevenLabsVoices.GetAsync(elevenLabs, cancellationToken: timeout.Token);
+            speaks = await ElevenLabsVoices.CanSpeakAsync(elevenLabs, cancellationToken: timeout.Token);
+        }
+        catch (System.Net.Http.HttpRequestException excp) when (excp.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.TooManyRequests)
+        {
+            // The key or the quota, not the voice: no voice would speak.
+            _logger.LogError("ElevenLabs won't speak with this key: {Error}", excp.Message);
+            return (null, AppDiagnostics.Off($"No voice: ElevenLabs won't speak with this key. {excp.Message}"));
         }
         catch (Exception excp) when (excp is System.Net.Http.HttpRequestException or OperationCanceledException)
         {
-            var why = excp switch
-            {
-                System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized } =>
-                    "the key can't look voices up (that needs its voices_read permission)",
-                OperationCanceledException => "the lookup timed out",
-                _ => excp.Message,
-            };
-            _logger.LogWarning("Couldn't check the ElevenLabs voice {VoiceId}, so it's used unchecked: {Why}.", configured, why);
+            var why = excp is OperationCanceledException ? "the check timed out" : excp.Message;
+            _logger.LogWarning("Couldn't check the ElevenLabs voice {VoiceId}, so it's used unchecked: {Why}", configured, why);
             return (elevenLabs, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = configured, check = $"unchecked: {why}", model = elevenLabs.SpeechModel, mode });
         }
 
-        if (voice != null)
+        // Its name, and whether the account has it at all. The lookup needs the key's voices_read
+        // permission, so it may not say.
+        ElevenLabsVoice voice = null;
+        bool? onAccount = null;
+        try
         {
-            _logger.LogInformation("Max's voice is {Voice}.", voice);
-            return (elevenLabs, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = voice.ToString(), model = elevenLabs.SpeechModel, mode });
+            voice = await ElevenLabsVoices.GetAsync(elevenLabs, cancellationToken: timeout.Token);
+            onAccount = voice != null;
+        }
+        catch (Exception excp) when (excp is System.Net.Http.HttpRequestException or OperationCanceledException)
+        {
+            _logger.LogDebug("Couldn't look up the ElevenLabs voice {VoiceId}: {Error}", configured, excp.Message);
+        }
+
+        if (speaks)
+        {
+            var name = voice?.ToString() ?? configured;
+            _logger.LogInformation("Max's voice is {Voice}.", name);
+            return (elevenLabs, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = name, model = elevenLabs.SpeechModel, mode });
         }
 
         var which = configured == DEFAULT_ELEVENLABS_VOICE_ID
             ? $"Max's voice, {DEFAULT_ELEVENLABS_VOICE_NAME} ({configured}),"
             : $"The voice {configured} (ELEVENLABS_VOICE_ID)";
-        var problem = $"{which} isn't on this ElevenLabs account. Add it to My Voices from the Voice Library, " +
-            "or set ELEVENLABS_VOICE_ID to one of the account's voices.";
+        var problem = onAccount == true
+            ? $"{which} is on this ElevenLabs account, but ElevenLabs won't speak with it (some Voice Library voices " +
+              "need a paid plan). Set ELEVENLABS_VOICE_ID to another of the account's voices."
+            : $"{which} isn't on this ElevenLabs account. Add it to My Voices from the Voice Library, " +
+              "or set ELEVENLABS_VOICE_ID to one of the account's voices.";
 
         ElevenLabsVoice standIn = null;
+        var noStandIn = "None of the account's other voices would speak";
         try
         {
-            standIn = (await ElevenLabsVoices.ListAsync(elevenLabs, "male", 1, timeout.Token)).FirstOrDefault()
-                ?? (await ElevenLabsVoices.ListAsync(elevenLabs, max: 1, cancellationToken: timeout.Token)).FirstOrDefault();
+            standIn = await ElevenLabsVoices.FindSpeakingVoiceAsync(elevenLabs, "male", cancellationToken: timeout.Token);
         }
         catch (Exception excp) when (excp is System.Net.Http.HttpRequestException or OperationCanceledException)
         {
-            _logger.LogWarning("Couldn't list the ElevenLabs account's voices: {Error}", excp.Message);
+            _logger.LogWarning("Couldn't find a stand-in among the account's voices: {Error}", excp.Message);
+            noStandIn = excp is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }
+                ? "The key can't list the account's voices to find a stand-in (that needs its voices_read permission)"
+                : "The account's voices couldn't be checked for a stand-in";
         }
 
         if (standIn == null)
         {
-            _logger.LogWarning("{Problem} There's no other voice to stand in, so the avatar can't speak or listen.", problem);
-            return (null, AppDiagnostics.Off($"No voice: {problem} There's no other voice on it to stand in, so the avatar can't speak or listen."));
+            _logger.LogWarning("{Problem} {NoStandIn}, so the avatar can't speak or listen.", problem, noStandIn);
+            return (null, AppDiagnostics.Off($"No voice: {problem} {noStandIn}, so the avatar can't speak or listen."));
         }
 
         _logger.LogWarning("{Problem} Speaking with {StandIn} until then.", problem, standIn);
