@@ -27,6 +27,19 @@
         .activity-entry.caller .activity-prefix { color: #5bd9f0; }
         .activity-entry.agent .activity-prefix { color: #e0a020; }
         .activity-empty { color: #6f8290; font-style: italic; }
+        .diagnostics { width: 640px; margin: 12px 0 0; color: #d8e8ee; background: #101735; border: 1px solid #246980; }
+        .diagnostics summary { padding: 7px 10px; color: #5bd9f0; font-weight: bold; cursor: pointer; }
+        .diagnostics-bar { display: flex; gap: 10px; align-items: center; padding: 0 10px 8px; color: #91a9b2; font-size: 0.8em; }
+        .diagnostics-bar button { padding: 3px 10px; }
+        .diagnostics-body { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 14px; padding: 0 10px 10px; }
+        .diagnostics table { border-collapse: collapse; width: 100%; font-size: 0.8em; }
+        .diagnostics caption { padding: 4px 0; color: #5bd9f0; font-weight: bold; text-align: left; }
+        .diagnostics th, .diagnostics td { padding: 2px 6px 2px 0; border-bottom: 1px solid #26345a; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+        .diagnostics th { width: 38%; color: #91a9b2; font-weight: normal; }
+        .diagnostics td.good { color: #65d78a; }
+        .diagnostics td.warn { color: #e0a020; }
+        .diagnostics td.bad { color: #ef6f61; }
+        .diagnostics td.off { color: #6f8290; }
     </style>
 </head>
 <body>
@@ -64,6 +77,15 @@
         <input type="text" id="sayText" placeholder="Type text for Max to say verbatim..." />
         <button onclick="post('/say', 'sayText');">Speak</button>
     </div>
+
+    <details class="diagnostics" id="diagnostics">
+        <summary>Diagnostics</summary>
+        <div class="diagnostics-bar">
+            <button type="button" id="diagRefresh">Refresh</button>
+            <span id="diagUpdated">What the app is running with: the avatar, video, speech recognition, model and voice.</span>
+        </div>
+        <div class="diagnostics-body" id="diagBody"></div>
+    </details>
 
     <footer class="rights-notice" role="note">
         <strong>Unofficial, non-commercial homage.</strong>
@@ -200,6 +222,63 @@
             document.querySelector('#micBtn').disabled = true;
             document.querySelector('#micStatus').textContent = "not connected";
         }
+
+        // The Diagnostics panel: GET /diagnostics, refreshed every few seconds while it's open.
+        const DIAG_LABELS = {
+            avatar: 'Avatar', video: 'Video', stt: 'Speech recognition (STT)', llm: 'Model (LLM)', tts: 'Voice (TTS)',
+            call: 'Call', runtime: 'Runtime', dotnet: '.NET', os: 'OS', sipsorcery: 'SIPSorcery', realtimeAgents: 'RealtimeAgents',
+            stun: 'STUN', waitForIceGathering: 'Wait for ICE gathering', gpuLayers: 'GPU layers', lipSync: 'Lip sync',
+        };
+        const DIAG_STATUS = { ready: 'good', connected: 'good', loading: 'warn', 'stand-in': 'warn', new: 'warn', connecting: 'warn', off: 'bad', failed: 'bad', disconnected: 'bad' };
+        let diagTimer;
+
+        function diagLabel(key) {
+            if (DIAG_LABELS[key]) return DIAG_LABELS[key];
+            const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+            return words.charAt(0).toUpperCase() + words.slice(1);
+        }
+
+        function renderDiagnostics(data) {
+            const body = document.getElementById('diagBody');
+            body.replaceChildren();
+            for (const [section, fields] of Object.entries(data)) {
+                if (!fields || typeof fields !== 'object') continue;
+                const table = document.createElement('table');
+                table.createCaption().textContent = diagLabel(section);
+                for (const [name, value] of Object.entries(fields)) {
+                    const th = document.createElement('th');
+                    th.scope = 'row';
+                    th.textContent = diagLabel(name);
+                    const td = document.createElement('td');
+                    td.textContent = value === null || value === '' ? '–' : typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value);
+                    if (name === 'status') td.className = DIAG_STATUS[value] || 'off';
+                    table.insertRow().append(th, td);
+                }
+                body.append(table);
+            }
+        }
+
+        async function loadDiagnostics() {
+            const updated = document.getElementById('diagUpdated');
+            try {
+                const response = await fetch(document.querySelector('#serverurl').value.replace(/\/$/, '') + '/diagnostics', { cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                renderDiagnostics(await response.json());
+                updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
+            } catch (err) {
+                updated.textContent = "Couldn't get the diagnostics: " + err.message;
+            }
+        }
+
+        document.getElementById('diagnostics').addEventListener('toggle', event => {
+            clearInterval(diagTimer);
+            if (event.target.open) {
+                loadDiagnostics();
+                diagTimer = setInterval(loadDiagnostics, 3000);
+            }
+        });
+        document.getElementById('diagRefresh').onclick = loadDiagnostics;
+
 
         document.querySelector('#serverurl').value = BASE_URL;
         connectActivityStream(BASE_URL);

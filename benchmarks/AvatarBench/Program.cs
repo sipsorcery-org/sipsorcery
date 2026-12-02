@@ -203,6 +203,9 @@ public class Program
 
         app.MapGet("/stats", () => bench.Stats());
 
+        // The avatar and encoder on the call, the voice, the call and the runtime, for the page's Diagnostics panel.
+        app.MapGet("/diagnostics", () => Results.Json(AppDiagnostics.Report(bench, avatars, videos, voice, config["stun"])));
+
         app.Lifetime.ApplicationStarted.Register(() =>
             logger.LogInformation("Open {Urls} in a browser, pick an avatar and an encoder, and connect.", string.Join(" or ", app.Urls)));
 

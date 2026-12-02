@@ -132,6 +132,17 @@
         .says tr.cut td { color: var(--warn); }
         .rec { color: var(--bad); font-weight: 600; }
         a { color: var(--accent); }
+        .diagnostics summary { cursor: pointer; }
+        .diagnostics summary h2 { display: inline; }
+        .diagnostics[open] summary { margin-bottom: 10px; }
+        .diagnostics-body { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 16px; margin-top: 8px; }
+        .diagnostics caption { padding: 4px 0; font-weight: 600; text-align: left; }
+        .diagnostics th { width: 38%; }
+        .diagnostics td { overflow-wrap: anywhere; }
+        .diagnostics td.good { color: var(--good); }
+        .diagnostics td.warn { color: var(--warn); }
+        .diagnostics td.bad { color: var(--bad); }
+        .diagnostics td.off { color: var(--muted); }
     </style>
 </head>
 <body>
@@ -180,6 +191,17 @@
                     <button id="recBtn" disabled>Start recording</button>
                     <span id="recLink" class="note">Records what the browser plays, to step through frame by frame.</span>
                 </div>
+            </section>
+
+            <section>
+                <details class="diagnostics" id="diagnostics">
+                    <summary><h2>Diagnostics</h2></summary>
+                    <div class="row">
+                        <button type="button" id="diagRefresh">Refresh</button>
+                        <span id="diagUpdated" class="note">What the bench is running with: the avatar and encoder on the call, the voice, the call.</span>
+                    </div>
+                    <div class="diagnostics-body" id="diagBody"></div>
+                </details>
             </section>
         </div>
 
@@ -607,6 +629,64 @@
         };
         $("sayText").onkeydown = e => e.key === "Enter" && $("sayBtn").click();
         $("recBtn").onclick = () => recorder ? stopRecording() : startRecording();
+
+        // --- Diagnostics. ---
+        // The Diagnostics panel: GET /diagnostics, refreshed every few seconds while it's open.
+        const DIAG_LABELS = {
+            avatar: "Avatar", video: "Video", stt: "Speech recognition (STT)", llm: "Model (LLM)", tts: "Voice (TTS)",
+            call: "Call", runtime: "Runtime", dotnet: ".NET", os: "OS", sipsorcery: "SIPSorcery", realtimeAgents: "RealtimeAgents",
+            stun: "STUN", waitForIceGathering: "Wait for ICE gathering", gpuLayers: "GPU layers", lipSync: "Lip sync",
+        };
+        const DIAG_STATUS = { ready: "good", connected: "good", loading: "warn", "stand-in": "warn", new: "warn", connecting: "warn", off: "bad", failed: "bad", disconnected: "bad" };
+        let diagTimer;
+
+        function diagLabel(key) {
+            if (DIAG_LABELS[key]) return DIAG_LABELS[key];
+            const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+            return words.charAt(0).toUpperCase() + words.slice(1);
+        }
+
+        function renderDiagnostics(data) {
+            const body = document.getElementById("diagBody");
+            body.replaceChildren();
+            for (const [section, fields] of Object.entries(data)) {
+                if (!fields || typeof fields !== "object") continue;
+                const table = document.createElement("table");
+                table.createCaption().textContent = diagLabel(section);
+                for (const [name, value] of Object.entries(fields)) {
+                    const th = document.createElement("th");
+                    th.scope = "row";
+                    th.textContent = diagLabel(name);
+                    const td = document.createElement("td");
+                    td.textContent = value === null || value === "" ? "–" : typeof value === "boolean" ? (value ? "yes" : "no") : String(value);
+                    if (name === "status") td.className = DIAG_STATUS[value] || "off";
+                    table.insertRow().append(th, td);
+                }
+                body.append(table);
+            }
+        }
+
+        async function loadDiagnostics() {
+            const updated = document.getElementById("diagUpdated");
+            try {
+                const response = await fetch("diagnostics", { cache: "no-store" });
+                if (!response.ok) throw new Error("HTTP " + response.status);
+                renderDiagnostics(await response.json());
+                updated.textContent = "Updated " + new Date().toLocaleTimeString();
+            } catch (err) {
+                updated.textContent = "Couldn't get the diagnostics: " + err.message;
+            }
+        }
+
+        document.getElementById("diagnostics").addEventListener("toggle", event => {
+            clearInterval(diagTimer);
+            if (event.target.open) {
+                loadDiagnostics();
+                diagTimer = setInterval(loadDiagnostics, 3000);
+            }
+        });
+        document.getElementById("diagRefresh").onclick = loadDiagnostics;
+
 
         loadCatalog();
         showStats();

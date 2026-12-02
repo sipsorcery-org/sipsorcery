@@ -46,6 +46,7 @@ public sealed class AgentEngines
     private readonly Dictionary<string, ISpeechSynthesizer> _voices = new();
     private readonly object _voicesLock = new();
     private volatile AvatarVoice? _voice;
+    private volatile string? _voiceKey;
     private int _voiceRequest;
 
     private AgentEngines(ILoggerFactory loggerFactory)
@@ -64,6 +65,35 @@ public sealed class AgentEngines
 
     /// <summary>The model, shared by every call. An echo when none is configured.</summary>
     public IChatClient ChatClient { get; private set; } = new EchoChatClient();
+
+    /// <summary>The speech recognition, for /diagnostics.</summary>
+    public object SttInfo { get; private set; } = AppDiagnostics.Loading;
+
+    /// <summary>The model, for /diagnostics.</summary>
+    public object LlmInfo { get; private set; } = AppDiagnostics.Loading;
+
+    /// <summary>The voice speaking now, for /diagnostics; it follows the avatar.</summary>
+    public object TtsInfo => (_voice?.Current, _voiceKey) switch
+    {
+        (SherpaSpeechSynthesizer sherpa, _) => new
+        {
+            status = "ready",
+            engine = "sherpa-onnx",
+            where = "in process",
+            voice = sherpa.VoiceName,
+            sampleRate = $"{sherpa.SampleRateHz} Hz",
+        },
+        ({ }, var voiceId) => new
+        {
+            status = "ready",
+            engine = "ElevenLabs",
+            where = "cloud",
+            voice = voiceId,
+            model = _elevenLabs?.SpeechModel,
+            mode = _streaming ? "streaming (WebSocket)" : "batch",
+        },
+        _ => AppDiagnostics.Off("No voice: download one to C:\\tools\\sherpa-tts, or set ELEVENLABS_API_KEY. The avatar can't speak."),
+    };
 
     /// <summary>Loads and warms the engines, starting with <paramref name="voice"/>.</summary>
     public static async Task<AgentEngines> LoadAsync(VoiceChoice voice, ILoggerFactory loggerFactory)
@@ -121,6 +151,7 @@ public sealed class AgentEngines
             {
                 _voice.Current = synthesizer;
             }
+            _voiceKey = key;
         }
         _logger.LogInformation("Speaking with the voice {Voice}.", key);
     }
@@ -172,6 +203,14 @@ public sealed class AgentEngines
                 ? () => new ElevenLabsRealtimeSpeechRecognizer(elevenLabs)
                 : () => new ElevenLabsSpeechRecognizer(elevenLabs);
             _logger.LogInformation("Speech recognition is ElevenLabs ({Mode}).", _streaming ? "realtime" : "batch");
+            SttInfo = new
+            {
+                status = "ready",
+                engine = "ElevenLabs",
+                where = "cloud",
+                model = _streaming ? elevenLabs.RealtimeTranscriptionModel : elevenLabs.TranscriptionModel,
+                mode = _streaming ? "streaming (WebSocket)" : "batch",
+            };
         }
         else
         {
@@ -180,10 +219,20 @@ public sealed class AgentEngines
             {
                 CreateRecognizer = () => new SherpaSpeechRecognizer(model);
                 await WarmUpAsync(new SherpaSpeechRecognizer(model)).ConfigureAwait(false);
+                SttInfo = new
+                {
+                    status = "ready",
+                    engine = "sherpa-onnx",
+                    where = "in process",
+                    model = model.Name,
+                    family = model.Family,
+                    provider = Env("SHERPA_STT_PROVIDER") ?? "cpu",
+                };
             }
             else
             {
                 _logger.LogWarning("No speech recognition configured (download a model to C:\\tools\\sherpa-stt or set SHERPA_STT_DIR / ELEVENLABS_API_KEY). The avatar can speak but not listen.");
+                SttInfo = AppDiagnostics.Off("No speech recognition: download a model to C:\\tools\\sherpa-stt, or set SHERPA_STT_DIR or ELEVENLABS_API_KEY. The avatar can't listen.");
             }
         }
 
@@ -193,6 +242,30 @@ public sealed class AgentEngines
             ChatClient = chat;
             await WarmUpAsync(chat).ConfigureAwait(false);
         }
+        LlmInfo = ChatClient switch
+        {
+            LlamaChatClient llama => new
+            {
+                status = "ready",
+                engine = "LLamaSharp (llama.cpp)",
+                where = "in process",
+                model = llama.ModelName,
+                gpuLayers = Env("LLM_GPU_LAYERS") ?? "0",
+            },
+            _ when ChatClient.GetService<ChatClientMetadata>() is { } metadata => new
+            {
+                status = "ready",
+                engine = metadata.ProviderName,
+                where = AppDiagnostics.Endpoint(metadata.ProviderUri),
+                model = metadata.DefaultModelId,
+            },
+            _ => new
+            {
+                status = "stand-in",
+                engine = "Echo: the avatar repeats what you say",
+                reason = "No model: put a .gguf in C:\\tools\\llm, or set LLM_GGUF or LLM_ENDPOINT.",
+            },
+        };
     }
 
     /// <summary>

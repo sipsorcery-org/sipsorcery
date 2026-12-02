@@ -115,6 +115,10 @@ public sealed class AvatarCatalog
         _models.GetOrAdd(entry.Path, path => new Lazy<GlbAvatarModel>(
             () => GlbAvatarModel.Load(path, ActionsFolder, loggerFactory: _loggerFactory))).Value;
 
+    /// <summary>The model if it's already loaded, without loading it; null if it isn't (or couldn't be).</summary>
+    public GlbAvatarModel? Loaded(Entry entry) =>
+        _models.TryGetValue(entry.Path, out var model) && model.IsValueCreated ? model.Value : null;
+
     // The nearest female or male folder between the catalog's folder and the file.
     private static string? GenderFromPath(string folder, string file)
     {

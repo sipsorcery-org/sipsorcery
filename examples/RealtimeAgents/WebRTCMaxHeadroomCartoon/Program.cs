@@ -19,6 +19,9 @@
 //   GET  /events - server-sent events, a JSON {type, text, interrupted} for each
 //                  line of the conversation ("caller" or "agent"), for the page's
 //                  speech log.
+//   GET  /diagnostics - JSON: the avatar, video encoder, speech recognition,
+//                  model and voice in use, the call and the runtime, for the
+//                  page's Diagnostics panel. No keys or passwords.
 //
 // Configuration (environment variables):
 //   ELEVENLABS_API_KEY   - the voice and speech recognition. Without it the cartoon
@@ -98,14 +101,21 @@ class Program
     private static Engines _engines;
 
     // The demo drives a single connected viewer.
-    private static AgentSession _session;
+    private static LiveCall _call;
 
     private static TimeSpan _avatarLead = TimeSpan.Zero;
     private static bool _waitForIceGatheringToSendAnswer;
     private static string _stunUrl;
 
-    /// <summary>The engines: the voice and the model are shared, and each call gets a recogniser of its own.</summary>
-    private sealed record Engines(ISpeechSynthesizer Synthesizer, Func<ISpeechRecognizer> CreateRecognizer, IChatClient ChatClient);
+    /// <summary>
+    /// The engines: the voice and the model are shared, and each call gets a recogniser of its
+    /// own. Each comes with what it is, for /diagnostics.
+    /// </summary>
+    private sealed record Engines(ISpeechSynthesizer Synthesizer, Func<ISpeechRecognizer> CreateRecognizer, IChatClient ChatClient,
+        object SttInfo, object LlmInfo, object TtsInfo);
+
+    /// <summary>The connected call. It has no session when there's no voice: the face is only shown.</summary>
+    private sealed record LiveCall(RTCPeerConnection PeerConnection, PeerConnectionMediaStream Stream, AvatarRendererBase Avatar, AgentSession Session);
 
     static async Task Main()
     {
@@ -181,12 +191,13 @@ class Program
 
         app.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
         app.MapGet("/events", StreamUiEvents);
+        app.MapGet("/diagnostics", () => Results.Json(Diagnostics()));
         app.MapPost("/offer", HandleOffer);
 
         app.MapPost("/say", async (HttpRequest request) =>
         {
             var text = await ReadBody(request);
-            var session = _session;
+            var session = Volatile.Read(ref _call)?.Session;
             if (session == null)
             {
                 return Results.BadRequest(_engines.Synthesizer == null
@@ -269,6 +280,7 @@ class Program
             session.OnTranscript += PublishUiEvent;
             session.OnFailed += excp => _logger.LogError(excp, "The agent failed.");
         }
+        var call = new LiveCall(pc, stream, renderer, session);
 
         // A browser that joins late or loses packets asks for a key frame.
         pc.OnReceiveReport += (_, _, report) =>
@@ -294,7 +306,6 @@ class Program
                         {
                             // Puts the avatar's video on the call, starts listening and says the greeting.
                             await session.StartAsync(stream);
-                            _session = session;
                         }
                         else
                         {
@@ -302,6 +313,7 @@ class Program
                             await renderer.StartVideo();
                             _logger.LogWarning("Connected, but no voice is configured: the avatar can't speak or listen.");
                         }
+                        Volatile.Write(ref _call, call);
                     }
                     catch (Exception excp)
                     {
@@ -315,7 +327,7 @@ class Program
                     break;
 
                 case RTCPeerConnectionState.closed:
-                    Interlocked.CompareExchange(ref _session, null, session);
+                    Interlocked.CompareExchange(ref _call, null, call);
                     if (session != null)
                     {
                         await session.DisposeAsync();   // Disposes the avatar too.
@@ -413,6 +425,8 @@ class Program
     {
         ISpeechSynthesizer synthesizer = null;
         Func<ISpeechRecognizer> createRecognizer = null;
+        object ttsInfo = AppDiagnostics.Off("No voice: set ELEVENLABS_API_KEY. The avatar can't speak or listen.");
+        object sttInfo = AppDiagnostics.Off("No speech recognition: set ELEVENLABS_API_KEY. The avatar can't listen.");
 
         var elevenLabs = ElevenLabsFromEnvironment();
         if (elevenLabs != null)
@@ -423,6 +437,17 @@ class Program
                 ? () => new ElevenLabsRealtimeSpeechRecognizer(elevenLabs)
                 : () => new ElevenLabsSpeechRecognizer(elevenLabs);
             _logger.LogInformation("The voice and speech recognition are ElevenLabs ({Mode}).", streaming ? "streaming" : "batch");
+
+            var mode = streaming ? "streaming (WebSocket)" : "batch";
+            ttsInfo = new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = elevenLabs.VoiceId, model = elevenLabs.SpeechModel, mode };
+            sttInfo = new
+            {
+                status = "ready",
+                engine = "ElevenLabs",
+                where = "cloud",
+                model = streaming ? elevenLabs.RealtimeTranscriptionModel : elevenLabs.TranscriptionModel,
+                mode,
+            };
         }
         else
         {
@@ -430,7 +455,39 @@ class Program
         }
 
         var chatClient = Load("the LLM", CreateChatClient) ?? new EchoChatClient();
-        return new Engines(synthesizer, createRecognizer, chatClient);
+        object llmInfo = chatClient.GetService<ChatClientMetadata>() is { } metadata
+            ? new { status = "ready", engine = metadata.ProviderName, where = AppDiagnostics.Endpoint(metadata.ProviderUri), model = metadata.DefaultModelId }
+            : new { status = "stand-in", engine = "Echo: Max repeats what you say", reason = "No model: set OPENAI_API_KEY, or LLM_ENDPOINT for an OpenAI-compatible server." };
+
+        return new Engines(synthesizer, createRecognizer, chatClient, sttInfo, llmInfo, ttsInfo);
+    }
+
+    /// <summary>
+    /// GET /diagnostics: the avatar, the video encoder, the speech recognition, the model and the
+    /// voice the app is running with, the call and the runtime.
+    /// </summary>
+    private static object Diagnostics()
+    {
+        var call = Volatile.Read(ref _call);
+
+        return new
+        {
+            app = "WebRTCMaxHeadroomCartoon",
+            avatar = new
+            {
+                status = "ready",
+                engine = "SkiaSharp cartoon",
+                where = "in process",
+                lipSync = "the voice's loudness, as viseme mouth shapes",
+                lead = $"{_avatarLead.TotalMilliseconds:0} ms",
+            },
+            video = new { codec = "H264", encoder = "FFmpeg" },
+            stt = _engines.SttInfo,
+            llm = _engines.LlmInfo,
+            tts = _engines.TtsInfo,
+            call = AppDiagnostics.Call(call?.PeerConnection, call?.Stream, call?.Avatar, call?.Session, _stunUrl, _waitForIceGatheringToSendAnswer),
+            runtime = AppDiagnostics.Runtime(),
+        };
     }
 
     private static T Load<T>(string what, Func<T> load) where T : class

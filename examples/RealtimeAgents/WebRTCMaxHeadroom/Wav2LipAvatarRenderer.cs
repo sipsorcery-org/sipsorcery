@@ -69,13 +69,13 @@ public class Wav2LipAvatarRenderer : AvatarRendererBase
 {
     public const int WIDTH = 640;
     public const int HEIGHT = 480;
+    public const int FPS = 25;
 
     // SkiaSharp 3 removed SKPaint.FilterQuality and SKFilterQuality; sampling is chosen per
     // draw/resize call instead. These are the documented equivalents of the old quality levels.
     private static readonly SKSamplingOptions MediumSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
 
-    private const int FPS = 25;
-    private const int IMG_SIZE = 96;               // Wav2Lip face crop.
+    private const int IMG_SIZE = 96;              // Wav2Lip face crop.
     private const int MEL_STEP = 16;               // mel columns per inference window.
     private const double MEL_PER_FRAME = 80.0 / FPS;
 
@@ -130,16 +130,21 @@ public class Wav2LipAvatarRenderer : AvatarRendererBase
     // kernel compilation) is heavy and stateless, so share one per model path for the app's life.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, InferenceSession> _sessions = new();
 
+    /// <summary>The model's execution provider, DirectML or CPU, once it's loaded; null until then.</summary>
+    public static string ExecutionProvider { get; private set; }
+
     private static InferenceSession GetSharedSession(string modelPath) =>
         _sessions.GetOrAdd(Path.GetFullPath(modelPath), path =>
         {
             // DirectML (any DX12 GPU) on Windows; the Linux container uses CPU onnxruntime.
             var so = new SessionOptions { EnableMemoryPattern = false, ExecutionMode = ExecutionMode.ORT_SEQUENTIAL };
+            var provider = "CPU";
             if (OperatingSystem.IsWindows())
             {
                 try
                 {
                     so.AppendExecutionProvider_DML(0);
+                    provider = "DirectML";
                     logger.LogInformation("Wav2Lip (in-process) using the DirectML execution provider.");
                 }
                 catch (Exception)
@@ -151,7 +156,9 @@ public class Wav2LipAvatarRenderer : AvatarRendererBase
             {
                 logger.LogInformation("Wav2Lip (in-process) using the CPU execution provider.");
             }
-            return new InferenceSession(path, so);
+            var session = new InferenceSession(path, so);
+            ExecutionProvider = provider;
+            return session;
         });
 
     /// <summary>

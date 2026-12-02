@@ -30,10 +30,11 @@ cartoon and serves the page.
 
 | File | Role |
 |------|------|
-| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`. Sets up the engines, then gives each call an `AgentSession` with Max's instructions, greeting and cartoon. |
+| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`, `/diagnostics`. Sets up the engines, then gives each call an `AgentSession` with Max's instructions, greeting and cartoon. |
+| `AppDiagnostics.cs` | The parts of `GET /diagnostics` any of the demos would report the same way: an engine that's loading or off, the call, and the runtime. `Program.Diagnostics` adds the engines. No keys, and no STUN or endpoint credentials, go in it. |
 | `CartoonAvatarRenderer.cs` | The SkiaSharp cartoon, on the library's `AvatarRendererBase`. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
 | `EchoChatClient.cs` | The stand-in `IChatClient` when no LLM is configured: Max repeats what you say. |
-| `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, and a speech log fed by `/events`. |
+| `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, a speech log fed by `/events`, and a **Diagnostics** panel fed by `/diagnostics`: the avatar, video encoder, speech recognition, model and voice in use, the call and the runtime. |
 
 ## Run
 

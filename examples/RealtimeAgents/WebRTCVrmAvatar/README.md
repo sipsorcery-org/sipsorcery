@@ -98,9 +98,13 @@ Then browse to <http://localhost:8081>, click **Connect** and speak. The page ca
 - **Play** one of the avatar's actions. The camera pulls back to the whole body, the clip plays
   once, and the camera comes back in.
 - **Say** a line: the avatar says it verbatim.
+- Open **Diagnostics** to see what it's running with: the avatar, the video encoder, the speech
+  recognition, the model and the voice (which follows the avatar), the call and the runtime.
 
-The page uses `GET /avatars`, `POST /avatar <name>`, `GET /actions`, `POST /action <name>` and
-`POST /say <text>`, alongside `POST /offer` for the call.
+The page uses `GET /avatars`, `POST /avatar <name>`, `GET /actions`, `POST /action <name>`,
+`POST /say <text>` and `GET /diagnostics`, alongside `POST /offer` for the call. The
+diagnostics (`AppDiagnostics.cs`, and `AgentEngines` for the engines) have no keys or
+passwords in them.
 
 ## Options
 

@@ -19,6 +19,9 @@ Open http://localhost:8090, pick an avatar and an encoder, and connect. Then:
 - Type a line to hear it in the local voice (or as babble without one).
 - **Record** what the browser plays, then step through the WebM frame by frame to measure
   the offset between a lip closure and its sound.
+- Open **Diagnostics** (`GET /diagnostics`, in `AppDiagnostics.cs`) for the avatar and
+  encoder on the call, the voice, the call's media and the runtime, in the same shape as the
+  realtime agent demos' (the bench has no speech recognition or model).
 
 ## What's measured
 

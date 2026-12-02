@@ -219,6 +219,9 @@ public sealed class BenchAvatar : IAvatarRenderer
         _inner.OnVideoSourceEncodedSample += Relay;
     }
 
+    /// <summary>The renderer this passes through to.</summary>
+    public IAvatarRenderer Inner => _inner;
+
     /// <summary>The gap before each frame, in milliseconds.</summary>
     public Rolling FrameGaps { get; } = new(TimeSpan.FromSeconds(3));
 

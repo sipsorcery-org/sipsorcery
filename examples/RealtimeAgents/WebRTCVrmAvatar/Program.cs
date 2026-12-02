@@ -86,8 +86,11 @@ class Program
     private static AvatarCatalog.Entry? _avatar;
     private static GlbAvatarRenderer? _renderer;
     private static RTCPeerConnection? _pc;
-    private static AgentSession? _session;
+    private static LiveCall? _call;
     private static readonly SemaphoreSlim _offerLock = new(1, 1);
+
+    /// <summary>The connected call. It has no session when there's no voice: the avatar is only shown.</summary>
+    private sealed record LiveCall(RTCPeerConnection PeerConnection, PeerConnectionMediaStream Stream, AvatarRendererBase Avatar, AgentSession? Session);
 
     static async Task Main(string[] args)
     {
@@ -161,6 +164,7 @@ class Program
         app.MapPost("/avatar", SwitchAvatar);
         app.MapGet("/actions", ListActions);
         app.MapPost("/action", PlayAction);
+        app.MapGet("/diagnostics", () => Results.Json(Diagnostics()));
 
         _logger.LogInformation("Browse to {Url} and click Connect.", Env("ASPNETCORE_URLS") ?? DEFAULT_URL);
         await app.RunAsync();
@@ -281,6 +285,7 @@ class Program
                 line.Speaker == TranscriptSpeaker.Caller ? "Caller" : "Avatar", line.Text, line.Interrupted ? " ..." : string.Empty);
             session.OnFailed += excp => _logger.LogError(excp, "The agent failed.");
         }
+        var call = new LiveCall(pc, stream, avatar, session);
 
         // A browser that joins late or loses packets asks for a key frame.
         pc.OnReceiveReport += (_, _, report) =>
@@ -305,7 +310,6 @@ class Program
                         {
                             // Puts the avatar's video on the call, starts listening and says the greeting.
                             await session.StartAsync(stream);
-                            Volatile.Write(ref _session, session);
                         }
                         else
                         {
@@ -313,6 +317,7 @@ class Program
                             await avatar.StartVideo();
                             _logger.LogWarning("Connected, but no voice is configured: the avatar can't speak or listen.");
                         }
+                        Volatile.Write(ref _call, call);
                     }
                     catch (Exception excp)
                     {
@@ -326,7 +331,7 @@ class Program
                     break;
 
                 case RTCPeerConnectionState.closed:
-                    Interlocked.CompareExchange(ref _session, null, session);
+                    Interlocked.CompareExchange(ref _call, null, call);
                     Interlocked.CompareExchange(ref _pc, null, pc);
                     lock (_avatarLock)
                     {
@@ -352,7 +357,7 @@ class Program
     private static async Task<IResult> Say(HttpRequest request)
     {
         var text = await ReadBody(request);
-        var session = Volatile.Read(ref _session);
+        var session = Volatile.Read(ref _call)?.Session;
         if (session == null)
         {
             return Results.Text(_engines.IsCompletedSuccessfully && _engines.Result.Voice == null
@@ -462,6 +467,59 @@ class Program
             _logger.LogError(excp, "Couldn't load the avatar model {Path}.", entry.Path);
             return null;
         }
+    }
+
+    /// <summary>
+    /// GET /diagnostics: the avatar, the video encoder, the speech recognition, the model and the
+    /// voice the app is running with, the call and the runtime. The engines show as loading until
+    /// they're loaded and warmed.
+    /// </summary>
+    private static object Diagnostics()
+    {
+        var engines = _engines is { IsCompletedSuccessfully: true } loaded ? loaded.Result : null;
+        var entry = Volatile.Read(ref _avatar);
+        var model = entry == null ? null : _catalog.Loaded(entry);
+        var call = Volatile.Read(ref _call);
+
+        object avatar = entry == null
+            ? new
+            {
+                status = "off",
+                engine = "Voice meter",
+                where = "in process",
+                reason = $"No avatar models (.vrm, .glb, .gltf) in {_catalog.Folder}; set AVATAR_MODELS_DIR or --models.",
+            }
+            : new
+            {
+                status = model == null ? "loading" : "ready",
+                engine = "glTF/VRM CPU rasteriser (SIPSorcery.RealtimeAgents.Avatars)",
+                where = "in process",
+                model = entry.Name,
+                gender = entry.Gender,
+                file = entry.Path,
+                triangles = model?.TriangleCount,
+                actions = model?.ActionNames.Count,
+                lipSync = model is { LipSyncMorphs.Count: > 0 } ? string.Join(", ", model.LipSyncMorphs) : null,
+                frame = $"{WIDTH}x{HEIGHT} at {FRAME_RATE} fps",
+            };
+
+        return new
+        {
+            app = "WebRTCVrmAvatar",
+            avatar,
+            video = new
+            {
+                codec = "VP9",
+                encoder = "vp9.net (managed)",
+                bitrate = $"{VIDEO_BITRATE_KBPS} kbps",
+                keyFrameInterval = $"{KEY_FRAME_INTERVAL} frames",
+            },
+            stt = engines?.SttInfo ?? AppDiagnostics.Loading,
+            llm = engines?.LlmInfo ?? AppDiagnostics.Loading,
+            tts = engines?.TtsInfo ?? AppDiagnostics.Loading,
+            call = AppDiagnostics.Call(call?.PeerConnection, call?.Stream, call?.Avatar, call?.Session, _stunUrl, _waitForIceGathering),
+            runtime = AppDiagnostics.Runtime(),
+        };
     }
 
     // --- The voice ---------------------------------------------------------------------
