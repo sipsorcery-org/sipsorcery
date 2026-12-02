@@ -52,6 +52,12 @@ namespace SIPSorcery.SIP
         private static readonly ILogger logger = LogFactory.CreateLogger<SIPTransport>();
 
         /// <summary>
+        /// The name of the <see cref="ActivitySource"/> that SIP sends are traced on. Pass it to
+        /// OpenTelemetry's AddSource, or match it in an <see cref="ActivityListener"/>.
+        /// </summary>
+        public const string ActivitySourceName = "SIPSorcery.SIP";
+
+        /// <summary>
         /// Determines whether the transport later will queue incoming requests for processing on a separate thread of process
         /// immediately on the same thread. Most SIP elements with the exception of Stateless Proxies will typically want to 
         /// queue incoming SIP messages.
@@ -490,7 +496,12 @@ namespace SIPSorcery.SIP
         /// queued and the send will need to be called again.</param>
         /// <returns>Will return InPorgress for a DNS cache miss. HostNotFound for a cache hit on a 
         /// failure response. Otherwise the result of the send attempt.</returns>
-        public async Task<SocketError> SendRequestAsync(SIPRequest sipRequest, bool waitForDns = false)
+        public Task<SocketError> SendRequestAsync(SIPRequest sipRequest, bool waitForDns = false) =>
+            SIPTransportDiagnostics.IsEnabled ?
+                SIPTransportDiagnostics.TraceSendAsync(sipRequest, () => SendRequestCoreAsync(sipRequest, waitForDns)) :
+                SendRequestCoreAsync(sipRequest, waitForDns);
+
+        private async Task<SocketError> SendRequestCoreAsync(SIPRequest sipRequest, bool waitForDns)
         {
             if (sipRequest == null)
             {
@@ -509,7 +520,7 @@ namespace SIPSorcery.SIP
 
             if (cacheResult != null && cacheResult != SIPEndPoint.Empty)
             {
-                return await SendRequestAsync(cacheResult, sipRequest).ConfigureAwait(false);
+                return await SendRequestCoreAsync(cacheResult, sipRequest).ConfigureAwait(false);
             }
             else
             {
@@ -529,7 +540,7 @@ namespace SIPSorcery.SIP
 
                     if (cacheResult != null && cacheResult != SIPEndPoint.Empty)
                     {
-                        return await SendRequestAsync(cacheResult, sipRequest).ConfigureAwait(false);
+                        return await SendRequestCoreAsync(cacheResult, sipRequest).ConfigureAwait(false);
                     }
                     else
                     {
@@ -553,7 +564,12 @@ namespace SIPSorcery.SIP
         /// </summary>
         /// <param name="dstEndPoint">The destination end point to send the request to.</param>
         /// <param name="sipRequest">The SIP request to send.</param>
-        public Task<SocketError> SendRequestAsync(SIPEndPoint dstEndPoint, SIPRequest sipRequest)
+        public Task<SocketError> SendRequestAsync(SIPEndPoint dstEndPoint, SIPRequest sipRequest) =>
+            SIPTransportDiagnostics.IsEnabled ?
+                SIPTransportDiagnostics.TraceSendAsync(sipRequest, () => SendRequestCoreAsync(dstEndPoint, sipRequest)) :
+                SendRequestCoreAsync(dstEndPoint, sipRequest);
+
+        private Task<SocketError> SendRequestCoreAsync(SIPEndPoint dstEndPoint, SIPRequest sipRequest)
         {
             if (dstEndPoint == null)
             {
@@ -613,6 +629,7 @@ namespace SIPSorcery.SIP
             sipRequest.Header.ContentLength = (sipRequest.BodyBuffer != null) ? sipRequest.BodyBuffer.Length : 0;
 
             SIPRequestOutTraceEvent?.Invoke(sendFromSIPEndPoint, dstEndPoint, sipRequest);
+            SIPTransportDiagnostics.SetEndPoints(sendFromSIPEndPoint, dstEndPoint);
 
             // The client web socket channel serves both ws and wss destinations, so whether a secure send is required
             // can't be determined from the channel alone and the destination protocol has to be taken into account.
@@ -681,7 +698,12 @@ namespace SIPSorcery.SIP
         /// <param name="waitForDns">If true the request will wait for any required DNS lookup to 
         /// complete. This can potentially take many seconds. If false the DNS lookup will be
         /// queued and the send will need to be called again.</param>
-        public async Task<SocketError> SendResponseAsync(SIPResponse sipResponse, bool waitForDns = false)
+        public Task<SocketError> SendResponseAsync(SIPResponse sipResponse, bool waitForDns = false) =>
+            SIPTransportDiagnostics.IsEnabled ?
+                SIPTransportDiagnostics.TraceSendAsync(sipResponse, () => SendResponseCoreAsync(sipResponse, waitForDns)) :
+                SendResponseCoreAsync(sipResponse, waitForDns);
+
+        private async Task<SocketError> SendResponseCoreAsync(SIPResponse sipResponse, bool waitForDns)
         {
             if (sipResponse == null)
             {
@@ -701,7 +723,7 @@ namespace SIPSorcery.SIP
 
                 if (cacheResult != null && cacheResult != SIPEndPoint.Empty)
                 {
-                    return await SendResponseAsync(cacheResult, sipResponse).ConfigureAwait(false);
+                    return await SendResponseCoreAsync(cacheResult, sipResponse).ConfigureAwait(false);
 
                 }
                 else
@@ -714,7 +736,7 @@ namespace SIPSorcery.SIP
 
                         if (cacheResult != null && cacheResult != SIPEndPoint.Empty)
                         {
-                            return await SendResponseAsync(cacheResult, sipResponse).ConfigureAwait(false);
+                            return await SendResponseCoreAsync(cacheResult, sipResponse).ConfigureAwait(false);
                         }
                         else
                         {
@@ -741,7 +763,12 @@ namespace SIPSorcery.SIP
         /// </summary>
         /// <param name="dstEndPoint">The destination end point to send the response to.</param>
         /// <param name="sipResponse">The SIP response to send.</param>
-        public Task<SocketError> SendResponseAsync(SIPEndPoint dstEndPoint, SIPResponse sipResponse)
+        public Task<SocketError> SendResponseAsync(SIPEndPoint dstEndPoint, SIPResponse sipResponse) =>
+            SIPTransportDiagnostics.IsEnabled ?
+                SIPTransportDiagnostics.TraceSendAsync(sipResponse, () => SendResponseCoreAsync(dstEndPoint, sipResponse)) :
+                SendResponseCoreAsync(dstEndPoint, sipResponse);
+
+        private Task<SocketError> SendResponseCoreAsync(SIPEndPoint dstEndPoint, SIPResponse sipResponse)
         {
             if (dstEndPoint == null)
             {
@@ -783,6 +810,7 @@ namespace SIPSorcery.SIP
                     sipResponse.Header.ContentLength = (sipResponse.BodyBuffer != null) ? sipResponse.BodyBuffer.Length : 0;
 
                     SIPResponseOutTraceEvent?.Invoke(sendFromSIPEndPoint, dstEndPoint, sipResponse);
+                    SIPTransportDiagnostics.SetEndPoints(sendFromSIPEndPoint, dstEndPoint);
 
                     // Now have a destination and sending channel, go ahead and forward.
                     return sendFromChannel.SendAsync(dstEndPoint, sipResponse.GetBytes(), false, sipResponse.SendFromHintConnectionID);
