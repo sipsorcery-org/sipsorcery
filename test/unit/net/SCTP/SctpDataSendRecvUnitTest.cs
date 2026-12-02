@@ -84,7 +84,8 @@ namespace SIPSorcery.Net.UnitTests
                 sender.SendData(0, 0, new byte[] { 0x00, 0x01, 0x02 });
             }
 
-            // TSN is advanced synchronously by SendData so this is not timing dependent.
+            // TSNs are assigned as chunks are first transmitted (RFC3758 4.1 TR3) so wait for all five.
+            await WaitForConditionAsync(() => sender.TSN == initialTSN + 5, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 5, sender.TSN);
 
             // Poll (rather than sleeping a fixed amount) for the fast retransmit to recover the gap. Because
@@ -166,16 +167,19 @@ namespace SIPSorcery.Net.UnitTests
             // The first chunk's initial transmission is dropped, so the cumulative ACK can only reach
             // initialTSN via the RTO retransmit - reaching it proves the retransmit path ran.
             sender.SendData(0, 0, new byte[] { 0x55 });
+            await WaitForConditionAsync(() => sender.TSN == initialTSN + 1, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 1, sender.TSN);
             await WaitForConditionAsync(() => receiver.CumulativeAckTSN == initialTSN, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN, receiver.CumulativeAckTSN);
 
             sender.SendData(0, 0, new byte[] { 0x55 });
+            await WaitForConditionAsync(() => sender.TSN == initialTSN + 2, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 2, sender.TSN);
             await WaitForConditionAsync(() => receiver.CumulativeAckTSN == initialTSN + 1, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 1, receiver.CumulativeAckTSN);
 
             sender.SendData(0, 0, new byte[] { 0x55 });
+            await WaitForConditionAsync(() => sender.TSN == initialTSN + 3, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 3, sender.TSN);
             await WaitForConditionAsync(() => receiver.CumulativeAckTSN == initialTSN + 2, TimeSpan.FromSeconds(5));
             Assert.Equal(initialTSN + 2, receiver.CumulativeAckTSN);

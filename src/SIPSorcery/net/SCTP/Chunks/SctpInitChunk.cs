@@ -9,9 +9,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 18 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  Forward-TSN-Supported parameter and a parameter parsing fix.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -41,7 +45,9 @@ namespace SIPSorcery.Net
         CookiePreservative = 9,
         HostNameAddress = 11,
         SupportedAddressTypes = 12,
-        EcnCapable = 32768
+        EcnCapable = 32768,
+        SupportedExtensions = 32776,    // RFC5061 4.2.7.
+        ForwardTSNSupported = 49152     // RFC3758 3.1.
     }
 
     /// <summary>
@@ -103,6 +109,13 @@ namespace SIPSorcery.Net
         /// receiver of the INIT for a longer life-span of the State Cookie.
         /// </summary>
         public uint CookiePreservative;
+
+        /// <summary>
+        /// Indicates the sender of the INIT or INIT ACK supports the FORWARD TSN chunk
+        /// (RFC3758 3.1). Set on parse if the peer sent the Forward-TSN-Supported parameter
+        /// or listed FORWARD TSN in a Supported Extensions parameter (RFC5061 4.2.7).
+        /// </summary>
+        public bool ForwardTSNSupported;
 
         /// <summary>
         /// The sender of INIT uses this parameter to pass its Host Name (in
@@ -194,6 +207,12 @@ namespace SIPSorcery.Net
                     SctpPadding.PadTo4ByteBoundary(StateCookie.Length);
             }
 
+            if (ForwardTSNSupported)
+            {
+                // The Forward-TSN-Supported parameter has no value, its length is just the header.
+                len += SctpTlvChunkParameter.SCTP_PARAMETER_HEADER_LENGTH;
+            }
+
             foreach (var unrecognised in UnrecognizedPeerParameters)
             {
                 len += SctpTlvChunkParameter.SCTP_PARAMETER_HEADER_LENGTH +
@@ -254,6 +273,12 @@ namespace SIPSorcery.Net
             {
                 varParams.Add(
                     new SctpTlvChunkParameter((ushort)SctpInitChunkParameterType.StateCookie, StateCookie));
+            }
+
+            if (ForwardTSNSupported)
+            {
+                varParams.Add(
+                    new SctpTlvChunkParameter((ushort)SctpInitChunkParameterType.ForwardTSNSupported, Array.Empty<byte>()));
             }
 
             foreach (var unrecognised in UnrecognizedPeerParameters)
@@ -335,7 +360,7 @@ namespace SIPSorcery.Net
             int paramPosn = startPosn + FIXED_PARAMETERS_LENGTH;
             int paramsBufferLength = chunkLen - SCTP_CHUNK_HEADER_LENGTH - FIXED_PARAMETERS_LENGTH;
 
-            if (paramPosn < paramsBufferLength)
+            if (paramsBufferLength > 0)
             {
                 bool stopProcessing = false;
 
@@ -376,6 +401,19 @@ namespace SIPSorcery.Net
                             break;
 
                         case (ushort)SctpInitChunkParameterType.EcnCapable:
+                            break;
+
+                        case (ushort)SctpInitChunkParameterType.ForwardTSNSupported:
+                            initChunk.ForwardTSNSupported = true;
+                            break;
+
+                        case (ushort)SctpInitChunkParameterType.SupportedExtensions:
+                            // Each byte of the value is a supported chunk type.
+                            if (varParam.ParameterValue != null &&
+                                Array.IndexOf(varParam.ParameterValue, (byte)SctpChunkType.FORWARDTSN) >= 0)
+                            {
+                                initChunk.ForwardTSNSupported = true;
+                            }
                             break;
 
                         case (ushort)SctpInitChunkParameterType.StateCookie:

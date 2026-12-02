@@ -6,9 +6,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 29 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  FORWARD TSN receipt and RFC1982 TSN comparison.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -84,11 +88,6 @@ namespace SIPSorcery.Net
         private const ushort WINDOW_SIZE_MINIMUM = 100;
 
         /// <summary>
-        /// The maximum number of out of order frames that will be queued per stream ID.
-        /// </summary>
-        private const int MAXIMUM_OUTOFORDER_FRAMES = 25;
-
-        /// <summary>
         /// The maximum size of an SCTP fragmented message.
         /// </summary>
         private const int MAX_FRAME_SIZE = 262144;
@@ -107,8 +106,14 @@ namespace SIPSorcery.Net
         private Dictionary<uint, SctpDataChunk> _fragmentedChunks = new Dictionary<uint, SctpDataChunk>();
 
         /// <summary>
+        /// The latest stream sequence number before the first message on a stream, which is
+        /// always sequence number 0 (RFC4960 6.5).
+        /// </summary>
+        private const ushort STREAM_SEQNUM_BEFORE_FIRST = ushort.MaxValue;
+
+        /// <summary>
         /// Keeps track of the latest sequence number for each stream. Used to ensure
-        /// stream chunks are delivered in order.
+        /// stream chunks are delivered in order. A stream with no entry has delivered nothing.
         /// </summary>
         private Dictionary<ushort, ushort> _streamLatestSeqNums = new Dictionary<ushort, ushort>();
 
@@ -250,12 +255,13 @@ namespace SIPSorcery.Net
                     }
                     else
                     {
-                        if (!dataChunk.Unordered &&
-                            _streamOutOfOrderFrames.TryGetValue(dataChunk.StreamID, out var outOfOrder) &&
-                            outOfOrder.Count >= MAXIMUM_OUTOFORDER_FRAMES)
+                        if (MayBeHeld(dataChunk) &&
+                            HeldBytes + (uint)dataChunk.UserData.Length > _receiveWindow)
                         {
-                            // Stream is nearing capacity, only chunks that advance _lastInOrderTSN can be accepted. 
-                            logger.LogWarning("Stream {StreamID} is at buffer capacity. Rejected out-of-order data chunk TSN {TSN}.", dataChunk.StreamID, dataChunk.TSN);
+                            // Held data is bounded by the advertised window, not a count, so a partially
+                            // reliable sender is never left to abandon a chunk that arrived (RFC4960 6.2).
+                            // Only chunks that advance _lastInOrderTSN can be accepted.
+                            logger.LogWarning("SCTP data receiver window is full. Rejected out-of-order data chunk TSN {TSN} on stream {StreamID}.", dataChunk.TSN, dataChunk.StreamID);
                             processFrame = false;
                         }
                         else
@@ -320,6 +326,154 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Handler for a FORWARD TSN chunk from a peer that has abandoned DATA chunks.
+        /// </summary>
+        /// <remarks>
+        /// https://datatracker.ietf.org/doc/html/rfc3758#section-3.6. The caller is responsible
+        /// for sending a SACK afterwards, as for a DATA chunk, including for an out of date chunk.
+        /// </remarks>
+        /// <param name="forwardTsn">The FORWARD TSN chunk received.</param>
+        /// <returns>Ordered frames that were waiting on skipped stream sequence numbers and are
+        /// now deliverable, in delivery order.</returns>
+        public List<SctpDataFrame> OnForwardTsnChunk(SctpForwardCumulativeTSNChunk forwardTsn)
+        {
+            var frames = new List<SctpDataFrame>();
+
+            unchecked
+            {
+                uint currentCumulativeTSN = _inOrderReceiveCount > 0 ? _lastInOrderTSN : _initialTSN - 1;
+                uint newCumulativeTSN = forwardTsn.NewCumulativeTSN;
+
+                if (!IsNewer(currentCumulativeTSN, newCumulativeTSN))
+                {
+                    // Out of date, the cumulative TSN MUST NOT be updated.
+                    logger.LogDebug("SCTP receiver ignoring out of date FORWARD TSN {NewCumulativeTSN}, cumulative TSN {CumulativeTSN}.", newCumulativeTSN, currentCumulativeTSN);
+                    return frames;
+                }
+
+                if (GetDistance(currentCumulativeTSN, newCumulativeTSN) > _windowSize)
+                {
+                    // The same bound as DATA chunks. Accepting it would make the peer's real DATA look old.
+                    logger.LogWarning("SCTP receiver ignoring FORWARD TSN {NewCumulativeTSN} beyond the window size of {WindowSize} from cumulative TSN {CumulativeTSN}.", newCumulativeTSN, _windowSize, currentCumulativeTSN);
+                    return frames;
+                }
+
+                RemovePartialMessagesSkippedBy(newCumulativeTSN);
+
+                foreach (var tsn in _forwardTSN.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
+                {
+                    _forwardTSN.Remove(tsn);
+                }
+
+                _inOrderReceiveCount += GetDistance(currentCumulativeTSN, newCumulativeTSN);
+                _lastInOrderTSN = newCumulativeTSN;
+
+                // Further advance over anything already received beyond the new point.
+                while (_forwardTSN.Remove(_lastInOrderTSN + 1))
+                {
+                    _lastInOrderTSN++;
+                    _inOrderReceiveCount++;
+                }
+
+                logger.LogTrace("SCTP receiver FORWARD TSN {NewCumulativeTSN} moved cumulative TSN from {OldTSN} to {CumulativeTSN}.", newCumulativeTSN, currentCumulativeTSN, _lastInOrderTSN);
+            }
+
+            foreach (var streamSequence in forwardTsn.StreamSequences)
+            {
+                frames.AddRange(SkipStreamSequence(streamSequence.StreamID, streamSequence.StreamSeqNum));
+            }
+
+            return frames;
+        }
+
+        /// <summary>
+        /// Removes partially reassembled messages that are missing a TSN at or before the new
+        /// cumulative TSN, since those TSNs will now never arrive.
+        /// </summary>
+        private void RemovePartialMessagesSkippedBy(uint newCumulativeTSN)
+        {
+            unchecked
+            {
+                foreach (var tsn in _fragmentedChunks.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
+                {
+                    _fragmentedChunks.Remove(tsn);
+                }
+
+                // Messages are not interleaved, so a run of received non-beginning fragments directly
+                // after the new point belongs to a message that began at or before it. A missing TSN
+                // ends the run as it could be the start of a new message.
+                uint next = newCumulativeTSN + 1;
+                while (_fragmentedChunks.TryGetValue(next, out var fragment) && !fragment.Begining)
+                {
+                    _fragmentedChunks.Remove(next);
+                    next++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves an ordered stream past a skipped stream sequence number, releasing any frames held
+        /// for reordering at or before it, and then any frames that follow on consecutively.
+        /// </summary>
+        private List<SctpDataFrame> SkipStreamSequence(ushort streamID, ushort skippedSeqNum)
+        {
+            var frames = new List<SctpDataFrame>();
+            ushort latest = GetLatestSeqNum(streamID);
+
+            if (!IsNewerSeqNum(latest, skippedSeqNum))
+            {
+                return frames;
+            }
+
+            unchecked
+            {
+                _streamOutOfOrderFrames.TryGetValue(streamID, out var outOfOrder);
+
+                if (outOfOrder != null)
+                {
+                    foreach (var seqNum in outOfOrder.Keys
+                        .Where(x => IsNewerSeqNum(latest, x) && !IsNewerSeqNum(skippedSeqNum, x))
+                        .OrderBy(x => (ushort)(x - latest))
+                        .ToList())
+                    {
+                        frames.Add(outOfOrder[seqNum]);
+                        outOfOrder.Remove(seqNum);
+                    }
+                }
+
+                latest = skippedSeqNum;
+
+                while (outOfOrder != null && outOfOrder.TryGetValue((ushort)(latest + 1), out var next))
+                {
+                    latest++;
+                    frames.Add(next);
+                    outOfOrder.Remove(latest);
+                }
+
+                _streamLatestSeqNums[streamID] = latest;
+            }
+
+            return frames;
+        }
+
+        /// <summary>
+        /// The bytes of user data received but not yet delivered: message fragments awaiting
+        /// reassembly and ordered frames awaiting an earlier stream sequence number.
+        /// </summary>
+        private uint HeldBytes =>
+            (uint)(_fragmentedChunks.Values.Sum(x => (long)x.UserData.Length) +
+                _streamOutOfOrderFrames.Values.Sum(stream => stream.Values.Sum(x => (long)x.UserData.Length)));
+
+        /// <summary>
+        /// Whether a chunk could be held rather than delivered at once. A complete unordered
+        /// message never is.
+        /// </summary>
+        private static bool MayBeHeld(SctpDataChunk chunk) => !(chunk.Unordered && chunk.Begining && chunk.Ending);
+
+        private ushort GetLatestSeqNum(ushort streamID) =>
+            _streamLatestSeqNums.TryGetValue(streamID, out var latest) ? latest : STREAM_SEQNUM_BEFORE_FIRST;
+
+        /// <summary>
         /// Gets a SACK chunk that represents the current state of the receiver.
         /// </summary>
         /// <returns>A SACK chunk that can be sent to the remote peer to update the ACK TSN and
@@ -329,7 +483,9 @@ namespace SIPSorcery.Net
             // Can't create a SACK until the initial DATA chunk has been received.
             if (_inOrderReceiveCount > 0)
             {
-                SctpSackChunk sack = new SctpSackChunk(_lastInOrderTSN, _receiveWindow);
+                uint heldBytes = HeldBytes;
+                uint arwnd = heldBytes < _receiveWindow ? _receiveWindow - heldBytes : 0;
+                SctpSackChunk sack = new SctpSackChunk(_lastInOrderTSN, arwnd);
                 sack.GapAckBlocks = GetForwardTSNGaps();
                 sack.DuplicateTSN = _duplicateTSN.Keys.ToList();
                 return sack;
@@ -402,13 +558,9 @@ namespace SIPSorcery.Net
                 // This is a stream chunk. Need to ensure in order delivery.
                 var sortedFrames = new List<SctpDataFrame>();
 
-                if (!_streamLatestSeqNums.ContainsKey(frame.StreamID))
-                {
-                    // First frame for this stream.
-                    _streamLatestSeqNums.Add(frame.StreamID, frame.StreamSeqNum);
-                    sortedFrames.Add(frame);
-                }
-                else if ((ushort)(_streamLatestSeqNums[frame.StreamID] + 1) == frame.StreamSeqNum)
+                // A stream starts at sequence number 0, so a later message that arrives first is
+                // held rather than delivered ahead of it.
+                if ((ushort)(GetLatestSeqNum(frame.StreamID) + 1) == frame.StreamSeqNum)
                 {
                     // Expected seqnum for stream.
                     _streamLatestSeqNums[frame.StreamID] = frame.StreamSeqNum;
@@ -537,25 +689,28 @@ namespace SIPSorcery.Net
         /// or false if not.</returns>
         public static bool IsNewer(uint tsn, uint receivedTSN)
         {
-            if (tsn < uint.MaxValue / 2 && receivedTSN > uint.MaxValue / 2)
-            {
-                // TSN wrap has occurred and the received TSN is old.
-                return false;
-            }
-            else if (tsn > uint.MaxValue / 2 && receivedTSN < uint.MaxValue / 2)
-            {
-                // TSN wrap has occurred and the received TSN is new.
-                return true;
-            }
-            else
-            {
-                return receivedTSN > tsn;
-            }
+            // Serial number arithmetic (RFC1982) as RFC4960 1.6 and RFC3758 2 require. Comparing
+            // halves of the number space instead got TSNs either side of 2^31 the wrong way round.
+            uint distance = unchecked(receivedTSN - tsn);
+            return distance != 0 && distance < 0x80000000U;
         }
 
         public static bool IsNewerOrEqual(uint tsn, uint receivedTSN)
         {
             return tsn == receivedTSN || IsNewer(tsn, receivedTSN);
+        }
+
+        /// <summary>
+        /// Determines if a stream sequence number is newer than another using serial number
+        /// arithmetic (RFC1982) on the 16 bit sequence space.
+        /// </summary>
+        /// <param name="seqNum">The stream sequence number to compare against.</param>
+        /// <param name="receivedSeqNum">The stream sequence number being checked.</param>
+        /// <returns>True if <paramref name="receivedSeqNum"/> is newer than <paramref name="seqNum"/>.</returns>
+        public static bool IsNewerSeqNum(ushort seqNum, ushort receivedSeqNum)
+        {
+            ushort distance = unchecked((ushort)(receivedSeqNum - seqNum));
+            return distance != 0 && distance < 0x8000;
         }
 
         /// <summary>

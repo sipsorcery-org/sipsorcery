@@ -5,9 +5,13 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 20 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
+// 30 Nov 2026  George Hazboun  PR-SCTP negotiation and FORWARD TSN receipt.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -61,7 +65,7 @@ namespace SIPSorcery.Net
     {
         public const uint DEFAULT_ADVERTISED_RECEIVE_WINDOW = 262144U;
         public const int DEFAULT_NUMBER_OUTBOUND_STREAMS = 65535;
-        public const int DEFAULT_NUMBER_INBOUND_STREAMS = 65535; 
+        public const int DEFAULT_NUMBER_INBOUND_STREAMS = 65535;
         private const byte SHUTDOWN_CHUNK_TBIT_FLAG = 0x01;
 
         /// <summary>
@@ -77,7 +81,7 @@ namespace SIPSorcery.Net
         private const int T1_COOKIE_TIMER_MILLISECONDS = 1000;
 
         private const int MAX_COOKIE_ECHO_RETRANSMITS = 3;
-         
+
         private static ILogger logger = LogFactory.CreateLogger<SctpAssociation>();
 
         SctpTransport _sctpTransport;
@@ -130,6 +134,12 @@ namespace SIPSorcery.Net
         /// included in every DATA chunk.
         /// </summary>
         public uint TSN => _dataSender.TSN;
+
+        /// <summary>
+        /// True if partially reliable messages can be abandoned on this association, which needs
+        /// the peer to have advertised FORWARD TSN support during set up (RFC3758 4.2).
+        /// </summary>
+        public bool SupportsPartialReliability => _dataSender?.PeerSupportsForwardTsn ?? false;
 
         /// <summary>
         /// A unique ID for this association. The ID is not part of the SCTP protocol. It
@@ -221,7 +231,7 @@ namespace SIPSorcery.Net
             ARwnd = DEFAULT_ADVERTISED_RECEIVE_WINDOW;
 
             _dataReceiver = new SctpDataReceiver(ARwnd, _defaultMTU, 0);
-            _dataSender = new SctpDataSender(ID, this.SendChunk, defaultMTU, Crypto.GetRandomUInt(true), DEFAULT_ADVERTISED_RECEIVE_WINDOW);
+            _dataSender = new SctpDataSender(ID, this.SendChunk, defaultMTU, Crypto.GetRandomUInt(true), DEFAULT_ADVERTISED_RECEIVE_WINDOW, this.SendChunk);
 
             State = SctpAssociationState.Closed;
         }
@@ -329,10 +339,10 @@ namespace SIPSorcery.Net
 
                 if (_dataSender == null)
                 {
-                    _dataSender = new SctpDataSender(ID, this.SendChunk, _defaultMTU, cookie.TSN, cookie.RemoteARwnd);
+                    _dataSender = new SctpDataSender(ID, this.SendChunk, _defaultMTU, cookie.TSN, cookie.RemoteARwnd, this.SendChunk);
                 }
 
-                InitRemoteProperties(cookie.RemoteTag, cookie.RemoteTSN, cookie.RemoteARwnd);
+                InitRemoteProperties(cookie.RemoteTag, cookie.RemoteTSN, cookie.RemoteARwnd, cookie.PeerSupportsForwardTsn);
 
                 var cookieAckChunk = new SctpChunk(SctpChunkType.COOKIE_ACK);
                 SendChunk(cookieAckChunk);
@@ -349,13 +359,19 @@ namespace SIPSorcery.Net
         internal void InitRemoteProperties(
             uint remoteVerificationTag,
             uint remoteInitialTSN,
-            uint remoteARwnd)
+            uint remoteARwnd,
+            bool peerSupportsForwardTsn)
         {
             _remoteVerificationTag = remoteVerificationTag;
             _remoteInitialTSN = remoteInitialTSN;
 
             _dataReceiver.SetInitialTSN(remoteInitialTSN);
             _dataSender.SetReceiverWindow(remoteARwnd);
+
+            // This end always advertises FORWARD TSN support so it is usable whenever the peer's is.
+            _dataSender.SetPeerSupportsForwardTsn(peerSupportsForwardTsn);
+
+            logger.LogDebug("SCTP association {ID} peer {Support} the FORWARD TSN chunk.", ID, peerSupportsForwardTsn ? "supports" : "does not support");
         }
 
         /// <summary>
@@ -454,6 +470,29 @@ namespace SIPSorcery.Net
 
                             break;
 
+                        case SctpChunkType.FORWARDTSN:
+                            {
+                                var forwardTsnChunk = chunk as SctpForwardCumulativeTSNChunk;
+
+                                logger.LogTrace("SCTP FORWARD TSN chunk received on ID {ID} with new cumulative TSN {NewCumulativeTSN}.", ID, forwardTsnChunk.NewCumulativeTSN);
+
+                                var releasedFrames = _dataReceiver.OnForwardTsnChunk(forwardTsnChunk);
+
+                                // RFC3758 3.6: SACK as for a DATA chunk, and also for an out of date FORWARD TSN
+                                // since that suggests the previous SACK was lost.
+                                var forwardTsnSack = _dataReceiver.GetSackChunk();
+                                if (forwardTsnSack != null)
+                                {
+                                    SendChunk(forwardTsnSack);
+                                }
+
+                                foreach (var frame in releasedFrames)
+                                {
+                                    OnData?.Invoke(frame);
+                                }
+                            }
+                            break;
+
                         case SctpChunkType.ERROR:
                             var errorChunk = chunk as SctpErrorChunk;
                             foreach (var err in errorChunk.ErrorCauses)
@@ -498,7 +537,7 @@ namespace SIPSorcery.Net
                             }
                             else
                             {
-                                InitRemoteProperties(initAckChunk.InitiateTag, initAckChunk.InitialTSN, initAckChunk.ARwnd);
+                                InitRemoteProperties(initAckChunk.InitiateTag, initAckChunk.InitialTSN, initAckChunk.ARwnd, initAckChunk.ForwardTSNSupported);
 
                                 var cookie = initAckChunk.StateCookie;
 
@@ -593,6 +632,22 @@ namespace SIPSorcery.Net
         /// <param name="count">The number of bytes to send. Defaults to -1, meaning all bytes from <paramref name="offset"/> to the end of the array.</param>
         public void SendData(ushort streamID, uint ppid, byte[] data, int offset = 0, int count = -1)
         {
+            SendData(streamID, ppid, data, offset, count, false, SctpPartialReliability.Reliable);
+        }
+
+        /// <summary>
+        /// Sends a user message to the remote peer.
+        /// </summary>
+        /// <param name="streamID">The stream ID to sent the data on.</param>
+        /// <param name="ppid">The payload protocol ID for the data.</param>
+        /// <param name="data">The byte data to send.</param>
+        /// <param name="offset">The offset in <paramref name="data"/> at which to begin sending.</param>
+        /// <param name="count">The number of bytes to send, or -1 for all bytes from <paramref name="offset"/> to the end of the array.</param>
+        /// <param name="unordered">True to send the message unordered.</param>
+        /// <param name="reliability">The partial reliability policy for the message. Only takes effect
+        /// if <see cref="SupportsPartialReliability"/> is true.</param>
+        public void SendData(ushort streamID, uint ppid, byte[] data, int offset, int count, bool unordered, SctpPartialReliability reliability)
+        {
             if (_wasAborted)
             {
                 logger.LogWarning("SCTP send data is not allowed on an aborted association.");
@@ -605,7 +660,7 @@ namespace SIPSorcery.Net
             }
             else
             {
-                _dataSender.SendData(streamID, ppid, data, offset, count);
+                _dataSender.SendData(streamID, ppid, data, offset, count, unordered, reliability);
             }
         }
 
@@ -705,6 +760,9 @@ namespace SIPSorcery.Net
                     ARwnd,
                     _numberOutboundStreams,
                     _numberInboundStreams);
+
+                // Always advertised: RFC8831 6.2 requires data channel stacks to support PR-SCTP.
+                initChunk.ForwardTSNSupported = true;
                 init.AddChunk(initChunk);
 
                 SetState(SctpAssociationState.CookieWait);

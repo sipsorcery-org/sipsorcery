@@ -275,6 +275,18 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// TSNs either side of 2^31 are compared with serial number arithmetic (RFC1982).
+        /// </summary>
+        [Fact]
+        public void CheckIsNewerAcrossTheMidpoint()
+        {
+            Assert.True(SctpDataReceiver.IsNewer(0x7FFFFFFEU, 0x80000000U));
+            Assert.True(SctpDataReceiver.IsNewer(0x7FFFFFF0U, 0x80000010U));
+            Assert.False(SctpDataReceiver.IsNewer(0x80000000U, 0x7FFFFFFEU));
+            Assert.False(SctpDataReceiver.IsNewer(0x80000010U, 0x7FFFFFF0U));
+        }
+
+        /// <summary>
         /// Checks that the expiry mechanism, removing old chunks, works correctly
         /// when single packet unordered chunks are being received in the correct order.
         /// </summary>
@@ -360,7 +372,13 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void StreamPacketsReceviedOutOfOrder()
         {
-            SctpDataReceiver receiver = new SctpDataReceiver(0, 0, uint.MaxValue);
+            // Streams start at sequence number 0, so deliver up to 65534 to test the sequence number wrap.
+            const uint initialTSN = uint.MaxValue - ushort.MaxValue;
+            SctpDataReceiver receiver = new SctpDataReceiver(0, 0, initialTSN);
+            for (ushort seqNum = 0; seqNum < ushort.MaxValue; seqNum++)
+            {
+                Assert.Single(receiver.OnDataChunk(new SctpDataChunk(false, true, true, initialTSN + seqNum, 0, seqNum, 0, new byte[] { 0x00 })));
+            }
 
             SctpDataChunk chunk0 = new SctpDataChunk(false, true, true, uint.MaxValue, 0, ushort.MaxValue, 0, new byte[] { 0x00 });
             SctpDataChunk chunk1 = new SctpDataChunk(false, true, true, 0, 0, 0, 0, new byte[] { 0x00 });
