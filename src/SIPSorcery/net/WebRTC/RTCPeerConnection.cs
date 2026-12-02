@@ -1190,6 +1190,110 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The logger for the BUNDLE payload type collision warning. It is the RTPSession logger
+        /// unless a test replaces it for this instance.
+        /// </summary>
+        internal ILogger BundleWarningLogger { get; set; } = logger;
+
+        /// <summary>
+        /// Logs a warning for each RTP payload type that two media sections in the BUNDLE
+        /// group use for different codec configurations. RFC 8843 section 9.1.1 allows a
+        /// payload type to be reused across bundled media sections only when the codec
+        /// configuration is identical (media type, encoding name, clock rate, channel count
+        /// and format parameters). Otherwise the number is ambiguous for payload type
+        /// demuxing. The SDP is still generated (peers that demux by SSRC accept it), but
+        /// without a warning the collision stays invisible until media is misrouted (#1793).
+        /// </summary>
+        private void LogBundlePayloadTypeCollisions(IEnumerable<SDPMediaAnnouncement> bundledAnnouncements)
+        {
+            foreach (var collision in FindBundlePayloadTypeCollisions(bundledAnnouncements))
+            {
+                BundleWarningLogger.LogWarning(
+                    "Payload type {PayloadID} is used for {FormatA} in m={MediaIDA} and for {FormatB} in m={MediaIDB}. Within a BUNDLE group a payload type can only be reused for an identical codec configuration (RFC 8843 section 9.1.1).",
+                    collision.PayloadID, collision.FormatA, collision.MediaIDA, collision.FormatB, collision.MediaIDB);
+            }
+        }
+
+        /// <summary>
+        /// Finds the payload types that are used for different codec configurations by
+        /// different media sections.
+        /// </summary>
+        internal static List<(int PayloadID, string MediaIDA, string FormatA, string MediaIDB, string FormatB)> FindBundlePayloadTypeCollisions(
+            IEnumerable<SDPMediaAnnouncement> bundledAnnouncements)
+        {
+            var collisions = new List<(int PayloadID, string MediaIDA, string FormatA, string MediaIDB, string FormatB)>();
+            var formatsById = new Dictionary<int, (string MediaID, SDPAudioVideoMediaFormat Format)>();
+
+            foreach (var ann in bundledAnnouncements)
+            {
+                foreach (var format in ann.MediaFormats.Values)
+                {
+                    if (!formatsById.TryGetValue(format.ID, out var existing))
+                    {
+                        formatsById.Add(format.ID, (ann.MediaID, format));
+                    }
+                    else if (!IsSameCodecConfiguration(existing.Format, format))
+                    {
+                        collisions.Add((format.ID, existing.MediaID, DescribeFormat(existing.Format), ann.MediaID, DescribeFormat(format)));
+                    }
+                }
+            }
+
+            return collisions;
+        }
+
+        private static bool IsSameCodecConfiguration(SDPAudioVideoMediaFormat a, SDPAudioVideoMediaFormat b)
+        {
+            // SDP codec names are case-insensitive (RFC 4855 / RFC 8866), so a case-only
+            // difference is the same format, not a collision.
+            return a.Kind == b.Kind &&
+                string.Equals(a.Name(), b.Name(), StringComparison.OrdinalIgnoreCase) &&
+                a.ClockRate() == b.ClockRate() &&
+                a.Channels() == b.Channels() &&
+                NormaliseFmtp(a.Fmtp) == NormaliseFmtp(b.Fmtp);
+        }
+
+        /// <summary>
+        /// The meaning of a=fmtp is specific to the format (RFC 8866 section 6.15). The formats
+        /// used with WebRTC write it as a ';' separated list of name=value pairs, where the order
+        /// of the pairs, the white space around them and the case of the names do not change
+        /// the configuration, so those are ignored when comparing.
+        /// </summary>
+        private static string NormaliseFmtp(string fmtp)
+        {
+            if (string.IsNullOrWhiteSpace(fmtp))
+            {
+                return string.Empty;
+            }
+
+            var parameters = fmtp.Split(';')
+                .Select(x => x.Trim())
+                .Where(x => x.Length > 0)
+                .Select(x =>
+                {
+                    int eq = x.IndexOf('=');
+                    return eq < 0 ? x.ToLowerInvariant() : x.Substring(0, eq).Trim().ToLowerInvariant() + "=" + x.Substring(eq + 1).Trim();
+                })
+                .OrderBy(x => x, StringComparer.Ordinal);
+
+            return string.Join(";", parameters);
+        }
+
+        private static string DescribeFormat(SDPAudioVideoMediaFormat format)
+        {
+            var description = $"{format.Kind} {format.Name()}/{format.ClockRate()}";
+            if (format.Channels() > 1)
+            {
+                description += $"/{format.Channels()}";
+            }
+            if (!string.IsNullOrEmpty(format.Fmtp))
+            {
+                description += $" ({format.Fmtp})";
+            }
+            return description;
+        }
+
+        /// <summary>
         /// Generates the SDP for an offer that can be made to a remote peer.
         /// </summary>
         /// <remarks>
@@ -1733,6 +1837,8 @@ namespace SIPSorcery.Net
                 {
                     offerSdp.Group += $" {ann.MediaID}";
                 }
+
+                LogBundlePayloadTypeCollisions(bundledAnnouncements);
 
                 // Per RFC 8843 the ICE attributes are only read from the m= section matching the
                 // BUNDLE-tag, which is the first identification-tag in the a=group:BUNDLE list.
