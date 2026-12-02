@@ -1,6 +1,6 @@
 {
   "profiles": {
-    "WebRTCMaxHeadroom": {
+    "WebRTCMaxWav2Lip": {
       "commandName": "Project",
       "launchBrowser": true,
       "environmentVariables": {

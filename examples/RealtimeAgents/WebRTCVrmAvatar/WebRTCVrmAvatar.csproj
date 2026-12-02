@@ -24,7 +24,7 @@
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <!-- The talking: SIPSorcery.RealtimeAgents (an AgentSession per call) and its engine
-         packages, the same ones WebRTCMaxHeadroom uses: sherpa-onnx for the voice and speech
+         packages, the same ones the Max demos use: sherpa-onnx for the voice and speech
          recognition, LLamaSharp for the replies, ElevenLabs for both speech engines in the cloud. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />

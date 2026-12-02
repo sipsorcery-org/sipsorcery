@@ -1,6 +1,6 @@
 {
   "profiles": {
-    "WebRTCMaxHeadroomCartoon": {
+    "WebRTCMaxCartoon": {
       "commandName": "Project",
       "launchBrowser": true,
       "environmentVariables": {

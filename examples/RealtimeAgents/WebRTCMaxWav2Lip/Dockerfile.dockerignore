@@ -1,0 +1,10 @@
+.git
+.github
+.vs
+.vscode
+**/bin
+**/obj
+**/TestResults
+**/*.user
+examples/RealtimeAgents/WebRTCMaxWav2Lip/ggml-base.en.bin
+examples/RealtimeAgents/WebRTCMaxWav2Lip/tts_test.wav

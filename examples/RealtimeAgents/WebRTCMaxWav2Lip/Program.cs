@@ -5,7 +5,7 @@
 // the SIPSorcery.RealtimeAgents library: an AgentSession per call, on a
 // PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head
 // (Wav2LipAvatarRenderer, with Max's look in MaxWav2LipAvatarRenderer). The cartoon
-// Max, with cloud engines, is the WebRTCMaxHeadroomCartoon example.
+// Max, with cloud engines, is the WebRTCMaxCartoon example.
 //
 // The whole AI stack runs IN-PROCESS: speech recognition and the voice via
 // sherpa-onnx, replies via LLamaSharp and the lip sync via onnxruntime. Each engine
@@ -47,6 +47,7 @@
 // 02 Dec 2026  Aaron Clauson   Wav2Lip and the local engines only: the cartoon,
 //                              ElevenLabs and LLM_ENDPOINT went to
 //                              WebRTCMaxHeadroomCartoon.
+// 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroom.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -211,7 +212,7 @@ class Program
         if (!MaxWav2LipAvatarRenderer.FilesPresent())
         {
             _logger.LogError("Wav2Lip's model or Max's photo isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see the README's " +
-                "model downloads). The WebRTCMaxHeadroomCartoon example is Max as a cartoon, with nothing to download.");
+                "model downloads). The WebRTCMaxCartoon example is Max as a cartoon, with nothing to download.");
             return 1;
         }
 
@@ -541,7 +542,7 @@ class Program
 
         return new
         {
-            app = "WebRTCMaxHeadroom",
+            app = "WebRTCMaxWav2Lip",
             avatar = new
             {
                 status = Wav2LipAvatarRenderer.ExecutionProvider == null ? "loading" : "ready",

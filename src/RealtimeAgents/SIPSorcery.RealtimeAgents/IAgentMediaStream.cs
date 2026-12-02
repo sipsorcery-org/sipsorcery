@@ -6,7 +6,7 @@
 // decoded caller audio in, agent speech out, and optionally DTMF, text and a
 // video track. Adapters bind it to a transport:
 //
-//  * an RTCPeerConnection (the WebRTCMaxHeadroom shape);
+//  * an RTCPeerConnection (the WebRTC demos' shape);
 //  * a SIP call's RTP session (a phone-line voice agent, no video);
 //  * an application's own media relay (e.g. the softphone's MediaRelay, so the
 //    agent answers a call the user can later take over);

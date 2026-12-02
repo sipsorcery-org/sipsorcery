@@ -41,6 +41,7 @@
 // History:
 // 02 Dec 2026  Aaron Clauson   Created, from WebRTCMaxHeadroom: its cartoon and its
 //                              cloud engines, leaving it Wav2Lip and the local ones.
+// 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroomCartoon.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -472,7 +473,7 @@ class Program
 
         return new
         {
-            app = "WebRTCMaxHeadroomCartoon",
+            app = "WebRTCMaxCartoon",
             avatar = new
             {
                 status = "ready",

@@ -1,9 +1,9 @@
 services:
-  max-headroom:
-    image: sipsorcery/webrtc-max-headroom:local
+  max-wav2lip:
+    image: sipsorcery/webrtc-max-wav2lip:local
     build:
       context: ../../..
-      dockerfile: examples/RealtimeAgents/WebRTCMaxHeadroom/Dockerfile
+      dockerfile: examples/RealtimeAgents/WebRTCMaxWav2Lip/Dockerfile
     init: true
     # WebRTC binds an OS-selected ephemeral UDP port. Host networking makes the full
     # range reachable without expanding tens of thousands of Docker NAT bindings.

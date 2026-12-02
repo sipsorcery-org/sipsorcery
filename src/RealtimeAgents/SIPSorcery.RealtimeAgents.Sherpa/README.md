@@ -67,7 +67,7 @@ Decoding and synthesis are serialised on a loaded model, one utterance or senten
 
 - sherpa-onnx brings its own onnxruntime.dll, from a newer onnxruntime than the last DirectML
   build. An app that also uses Microsoft.ML.OnnxRuntime has two packages claiming the same
-  file; the WebRTCMaxHeadroom example (`examples/RealtimeAgents/WebRTCMaxHeadroom`) shows
+  file; the WebRTCMaxWav2Lip example (`examples/RealtimeAgents/WebRTCMaxWav2Lip`) shows
   one way round it.
 - Voice-activity detection is by loudness. Tune it with `SpeechSegmenterOptions` for a noisy
   line.

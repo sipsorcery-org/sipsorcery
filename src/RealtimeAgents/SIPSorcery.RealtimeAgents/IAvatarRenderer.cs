@@ -5,9 +5,9 @@
 // in-process: a speech-driven face (IAvatarMouth) that is also a video source
 // the pipeline can attach to a peer connection or RTP session (IVideoSource).
 //
-// Implementations from the examples: the WebRTCMaxHeadroom SkiaSharp cartoon
-// (amplitude -> viseme heuristic) and its Wav2Lip photoreal head (PCM -> an
-// audio-to-video model whose frames become the encoded samples).
+// Implementations from the examples: the WebRTCMaxCartoon SkiaSharp cartoon
+// (amplitude -> viseme heuristic) and the WebRTCMaxWav2Lip photoreal head
+// (PCM -> an audio-to-video model whose frames become the encoded samples).
 //
 // Avatars hosted in an external engine (Godot, Unity) should NOT implement
 // this interface - they own their own capture/encode/send path and implement

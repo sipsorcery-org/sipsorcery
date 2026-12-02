@@ -5,9 +5,10 @@
 // one seam that crosses into EVERY avatar host, however the video reaches the
 // viewer:
 //
-//  * In-process renderers (the WebRTCMaxHeadroom SkiaSharp cartoon and Wav2Lip
-//    head) implement the composed IAvatarRenderer, which is this interface
-//    plus IVideoSource - the pipeline also owns their video track.
+//  * In-process renderers (the WebRTCMaxCartoon SkiaSharp cartoon and the
+//    WebRTCMaxWav2Lip head) implement the composed IAvatarRenderer, which is
+//    this interface plus IVideoSource - the pipeline also owns their video
+//    track.
 //  * Engine-hosted avatars (a Godot or Unity scene) implement ONLY this
 //    interface. The engine owns its own capture -> encode -> send path and
 //    the pipeline never sees the video.

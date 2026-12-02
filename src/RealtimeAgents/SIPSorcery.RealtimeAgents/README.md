@@ -2,10 +2,10 @@
 
 **Status: prototype.** The seams and the host-facing surface for realtime voice (and
 optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMaxHeadroom`
-example and the Godot avatar prototype (since replaced by `WebRTCVrmAvatar`) and checked against a third consumer, an AI
+example (since split into `WebRTCMaxWav2Lip` and `WebRTCMaxCartoon`) and the Godot avatar prototype (since replaced by `WebRTCVrmAvatar`) and checked against a third consumer, an AI
 receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes,
 and `PeerConnectionMediaStream`, the first media-stream adapter, which the avatar bench
-(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom, WebRTCMaxHeadroomCartoon and
+(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxWav2Lip, WebRTCMaxCartoon and
 WebRTCVrmAvatar examples run on it; the other adapters and the softphone are next. Nothing here is stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
@@ -110,7 +110,7 @@ await agent.StartAsync(media);
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
-| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The Avatars package's `CartoonFaceRenderer`, `GlbAvatarRenderer` and `VoiceMeterRenderer`; WebRTCMaxHeadroom's Wav2Lip head and WebRTCMaxHeadroomCartoon's cartoon |
+| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The Avatars package's `CartoonFaceRenderer`, `GlbAvatarRenderer` and `VoiceMeterRenderer`; WebRTCMaxWav2Lip's Wav2Lip head and WebRTCMaxCartoon's cartoon |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
 
 Two pieces are here for engine authors. `SegmentingSpeechRecognizer` is the listening half
@@ -211,7 +211,7 @@ audio and paces itself overrides `PacesAudioInternally` and `AbortSpeech`.
 | `SIPSorcery.RealtimeAgents.ElevenLabs` | ElevenLabs speech in and out: HTTP per sentence or utterance, or streamed over WebSockets. No dependencies. |
 | Other cloud engine packages | A speech-to-speech provider. Any `IChatClient` (OpenAI, Azure, Ollama) works as the model without one. |
 | `SIPSorcery.RealtimeAgents.Avatars` | Ready-made avatars, pure managed and drawn on the CPU in process: a glTF/GLB/VRM model (skinning, morph-target lip sync, liveness, VRM Animation actions; the port of maxheadroom's FastAvatar), a cartoon face and a voice meter. |
-| Wav2Lip | Kept in the WebRTCMaxHeadroom example (`examples/RealtimeAgents/WebRTCMaxHeadroom`), not packed. It brings native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
+| Wav2Lip | Kept in the WebRTCMaxWav2Lip example (`examples/RealtimeAgents/WebRTCMaxWav2Lip`), not packed. It brings native libraries (SkiaSharp, onnxruntime), and Wav2Lip's original weights are, as far as we know, for non-commercial use. |
 | Unity, Godot | Implement `IAvatarMouth` in their own projects: the engine draws and sends the video, and the session only moves the mouth. |
 
 Native engines crash in ways managed code doesn't (the DirectML crash in Max would have
@@ -222,7 +222,7 @@ separate process without changing the session's surface.
 
 Three consumers, no special cases between them:
 
-1. **WebRTCMaxHeadroom**: WebRTC, an in-process avatar, the local cascade. Ported first
+1. **WebRTCMaxWav2Lip** (was WebRTCMaxHeadroom): WebRTC, an in-process avatar, the local cascade. Ported first
    (it now runs on `AgentSession` and the engine packages), since it's a working baseline
    and any regression shows at once.
 2. **The softphone receptionist**: SIP, audio only, tools behind a policy, Take over

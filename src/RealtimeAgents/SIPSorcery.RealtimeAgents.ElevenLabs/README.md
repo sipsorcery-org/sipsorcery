@@ -52,5 +52,5 @@ var session = new AgentSession(new AgentSessionOptions
   WebSockets) with what the API said. The agent session then raises `OnFailed` and detaches,
   so the call carries on without the agent.
 - The protocols are tested against a local stand-in for the API, not the live service. The
-  HTTP calls are the ones the WebRTCMaxHeadroom example made; the realtime recogniser's
+  HTTP calls are the ones the WebRTCMaxHeadroom example (now WebRTCMaxCartoon) made; the realtime recogniser's
   partial-transcript messages haven't been checked against a live account yet.

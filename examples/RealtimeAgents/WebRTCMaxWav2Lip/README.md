@@ -1,4 +1,4 @@
-# WebRTC Max Headroom Avatar
+# WebRTC Max Wav2Lip
 
 A demo that streams a **Max Headroom** talking avatar to a WebRTC browser: a photoreal
 **Wav2Lip** head driven from a single photo. You **talk to** the avatar with your
@@ -10,7 +10,7 @@ and deploys as a single service.
 Wav2Lip is the most involved avatar in these examples (an ONNX model, a mel front-end, a
 photo with its matte and geometry, two onnxruntimes side by side), so it has this demo to
 itself. For Max as a **cartoon**, with **ElevenLabs** and **OpenAI** in the cloud and no
-models to download, see [WebRTCMaxHeadroomCartoon](../WebRTCMaxHeadroomCartoon).
+models to download, see [WebRTCMaxCartoon](../WebRTCMaxCartoon).
 
 It's built on the [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents)
 library: each call is an `AgentSession` on a `PeerConnectionMediaStream`, and the engines
@@ -158,8 +158,8 @@ Build from the repository root (the project references other projects in this re
 
 ```powershell
 docker build `
-  -f examples/RealtimeAgents/WebRTCMaxHeadroom/Dockerfile `
-  -t sipsorcery/webrtc-max-headroom:local .
+  -f examples/RealtimeAgents/WebRTCMaxWav2Lip/Dockerfile `
+  -t sipsorcery/webrtc-max-wav2lip:local .
 ```
 
 The supplied Compose file maps the conventional `C:\tools` model tree into the
@@ -181,7 +181,7 @@ To run without Compose, mount the model root explicitly:
 ```powershell
 docker run --rm --network host `
   --mount type=bind,source=C:\tools,target=/models,readonly `
-  sipsorcery/webrtc-max-headroom:local
+  sipsorcery/webrtc-max-wav2lip:local
 ```
 
 The image exposes `/healthz` and has a Docker health check. For access from another
@@ -204,4 +204,4 @@ generally require a STUN/TURN configuration appropriate to that network.
 - sherpa-onnx bundles its own `onnxruntime.dll`, built against a newer onnxruntime than the
   last DirectML build on NuGet, and both packages claim the same file. So the project ships
   the DirectML build as `onnxruntime_directml.dll`, and `Wav2LipAvatarRenderer` binds the
-  onnxruntime managed API to it before its first call (see `WebRTCMaxHeadroom.csproj`).
+  onnxruntime managed API to it before its first call (see `WebRTCMaxWav2Lip.csproj`).

@@ -64,7 +64,7 @@ are several times slower in Debug.
   past it, with up to 2 s still to be said already there. It draws as cheaply as the voice
   meter, so the lead that lines up either one should be the same; a difference is the
   session's pacing. (The Wav2Lip head itself is in
-  [WebRTCMaxHeadroom](../../examples/RealtimeAgents/WebRTCMaxHeadroom).)
+  [WebRTCMaxWav2Lip](../../examples/RealtimeAgents/WebRTCMaxWav2Lip).)
 - **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
 - **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench

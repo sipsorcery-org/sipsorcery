@@ -70,8 +70,8 @@
     <Project Path="examples/OpenAIExamples/SIPSorcery.OpenAI.Realtime/SIPSorcery.OpenAI.Realtime.csproj" />
   </Folder>
   <Folder Name="/examples/RealtimeAgents/">
-    <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
-    <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroomCartoon/WebRTCMaxHeadroomCartoon.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCMaxCartoon/WebRTCMaxCartoon.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCMaxWav2Lip/WebRTCMaxWav2Lip.csproj" />
     <Project Path="examples/RealtimeAgents/WebRTCVrmAvatar/WebRTCVrmAvatar.csproj" />
   </Folder>
   <Folder Name="/examples/SIPExamples/">

@@ -1,4 +1,4 @@
-# WebRTC Max Headroom Cartoon
+# WebRTC Max Cartoon
 
 A demo that streams a talking **Max Headroom** cartoon to a WebRTC browser, with its
 speech and its replies in the cloud: **ElevenLabs** for the voice and the speech
@@ -8,7 +8,7 @@ cartoon is drawn with SkiaSharp in process, so there are no models to download: 
 keys and run.
 
 For the photoreal **Wav2Lip** Max, with everything in process and offline, see
-[WebRTCMaxHeadroom](../WebRTCMaxHeadroom).
+[WebRTCMaxWav2Lip](../WebRTCMaxWav2Lip).
 
 It's built on the [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents)
 library: each call is an `AgentSession` on a `PeerConnectionMediaStream`, and the speech
@@ -112,4 +112,4 @@ say) drops in the same way.
 - Each call has its own session, listening to its own microphone; `/say` goes to the most
   recently connected one.
 - `WAIT_FOR_ICE_GATHERING_TO_SEND_ANSWER` and `STUN_URL` (`url;username;password`) set the
-  ICE options, as in WebRTCMaxHeadroom.
+  ICE options, as in WebRTCMaxWav2Lip.

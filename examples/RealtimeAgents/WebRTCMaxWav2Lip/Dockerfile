@@ -21,9 +21,9 @@ RUN apt-get update \
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_VERSION} AS build
 WORKDIR /src
 COPY . .
-RUN dotnet restore examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
+RUN dotnet restore examples/RealtimeAgents/WebRTCMaxWav2Lip/WebRTCMaxWav2Lip.csproj \
         --runtime linux-x64 \
-    && dotnet publish examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj \
+    && dotnet publish examples/RealtimeAgents/WebRTCMaxWav2Lip/WebRTCMaxWav2Lip.csproj \
         --configuration Release \
         --runtime linux-x64 \
         --self-contained false \
@@ -69,4 +69,4 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
     CMD curl --fail --silent http://127.0.0.1:8080/healthz > /dev/null || exit 1
 
 USER app
-ENTRYPOINT ["dotnet", "WebRTCMaxHeadroom.dll"]
+ENTRYPOINT ["dotnet", "WebRTCMaxWav2Lip.dll"]
