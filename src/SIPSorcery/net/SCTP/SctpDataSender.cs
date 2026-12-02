@@ -723,7 +723,7 @@ namespace SIPSorcery.Net
                         // all are checked for abandonment and the rest are marked to be resent.
                         foreach (var chunk in _unconfirmedChunks.Values.ToList())
                         {
-                            if (_unconfirmedChunks.ContainsKey(chunk.TSN) == false)
+                            if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
                             {
                                 // Acknowledged, or abandoned with an earlier fragment of its message.
                                 continue;
@@ -758,7 +758,7 @@ namespace SIPSorcery.Net
                             break;
                         }
 
-                        if (_unconfirmedChunks.ContainsKey(chunk.TSN) == false)
+                        if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
                         {
                             // Acknowledged or abandoned since the snapshot.
                             continue;
