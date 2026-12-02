@@ -5,7 +5,7 @@ speech and its replies in the cloud: **ElevenLabs** for the voice and the speech
 recognition, and **OpenAI** (or any OpenAI-compatible endpoint) for the replies. You **talk
 to** him with your microphone, and the Say box makes him say something verbatim. The
 cartoon is drawn with SkiaSharp in process, so there are no models to download: set the API
-keys and run.
+keys and run. There are two cartoons to pick from on the page: the default one, and a boxy one.
 
 For the photoreal **Wav2Lip** Max, with everything in process and offline, see
 [WebRTCMaxWav2Lip](../WebRTCMaxWav2Lip).
@@ -30,11 +30,12 @@ cartoon and serves the page.
 
 | File | Role |
 |------|------|
-| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC), `/say`, `/events`, `/diagnostics`. Sets up the engines, then gives each call an `AgentSession` with Max's instructions, greeting and cartoon. |
+| `Program.cs` | ASP.NET host: `/offer` (send/recv WebRTC; `?avatar=cartoon` or `?avatar=boxy` picks the cartoon), `/say`, `/events`, `/diagnostics`. Sets up the engines, then gives each call an `AgentSession` with Max's instructions, greeting and cartoon. |
 | `AppDiagnostics.cs` | The parts of `GET /diagnostics` any of the demos would report the same way: an engine that's loading or off, the call, and the runtime. `Program.Diagnostics` adds the engines. No keys, and no STUN or endpoint credentials, go in it. |
 | `CartoonAvatarRenderer.cs` | The SkiaSharp cartoon, on the library's `AvatarRendererBase`. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
+| `BoxyCartoonAvatarRenderer.cs` | The boxy cartoon, from the maxheadroom repository's Max demo, on `AvatarRendererBase` in the same way. Its mouth works as the other cartoon's does. |
 | `EchoChatClient.cs` | The stand-in `IChatClient` when no LLM is configured: Max repeats what you say. |
-| `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, a speech log fed by `/events`, and a **Diagnostics** panel fed by `/diagnostics`: the avatar, video encoder, speech recognition, model and voice in use, the call and the runtime. |
+| `wwwroot/index.html` | Browser client: connect (captures the mic), the cartoon picker, a mic mute toggle, the Say box, a notice above the video when the speech recognition, model or voice is missing (from `/diagnostics`), with the controls that need it turned off, a speech log fed by `/events`, and a **Diagnostics** panel fed by `/diagnostics`: the avatar, video encoder, speech recognition, model and voice in use, the call and the runtime. |
 
 ## Run
 
@@ -44,19 +45,21 @@ $env:OPENAI_API_KEY     = "<your OpenAI key>"
 dotnet run
 ```
 
-Then browse to <https://localhost:5444> (accept the dev cert), click **Connect** and Max
-should appear and greet you. The browser asks for **microphone** permission: grant it and
-**talk to him**. What you say is recognised and answered, and both sides appear in the
-speech log. The **Say** box makes him say something verbatim, and **Mute mic** stops him
+Then browse to <https://localhost:5444> (accept the dev cert), pick a cartoon (**Avatar**,
+used from the next Connect), click **Connect** and Max should appear and greet you. The
+browser asks for **microphone** permission: grant it and **talk to him**. What you say is
+recognised and answered, and both sides appear in the speech log. The **Say** box makes him say something verbatim, and **Mute mic** stops him
 listening. Use a headset (or rely on the browser's echo cancellation) so he doesn't hear
 himself.
 
 Without `ELEVENLABS_API_KEY` the cartoon still shows, but can't speak or listen. Without a
-model, Max repeats what you say.
+model, Max repeats what you say. The page says so above the video, and turns off the Say box
+and the mic when there's no voice or speech recognition.
 
 Check each engine without a browser: `dotnet run -- --tts-test "hi"` (the ElevenLabs voice,
 to `tts_test.wav`) and `-- --llm-test "hi"` (one reply in character). `-- --snapshot` draws
-a few still frames of the cartoon to `maxheadroom_visemeN.png`.
+a few still frames of the cartoon to `maxheadroom_visemeN.png`, and `-- --snapshot boxy`
+the boxy one's to `maxheadroom_visemeN_boxy.png`.
 
 ## ElevenLabs
 

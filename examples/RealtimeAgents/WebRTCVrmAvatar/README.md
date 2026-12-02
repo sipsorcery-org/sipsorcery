@@ -101,6 +101,10 @@ Then browse to <http://localhost:8081>, click **Connect** and speak. The page ca
 - Open **Diagnostics** to see what it's running with: the avatar, the video encoder, the speech
   recognition, the model and the voice (which follows the avatar), the call and the runtime.
 
+If there's no speech recognition, model or voice, a notice above the video says which and how
+to add it. With no voice, **Say** is turned off; with no voice or no speech recognition, the
+page doesn't ask for the microphone.
+
 The page uses `GET /avatars`, `POST /avatar <name>`, `GET /actions`, `POST /action <name>`,
 `POST /say <text>` and `GET /diagnostics`, alongside `POST /offer` for the call. The
 diagnostics (`AppDiagnostics.cs`, and `AgentEngines` for the engines) have no keys or

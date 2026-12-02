@@ -27,6 +27,16 @@
         .activity-entry.caller .activity-prefix { color: #5bd9f0; }
         .activity-entry.agent .activity-prefix { color: #e0a020; }
         .activity-empty { color: #6f8290; font-style: italic; }
+        select { padding: 6px; }
+        button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+        .engine-alert { box-sizing: border-box; width: 640px; margin: 0 0 10px; padding: 8px 12px; color: #ffe0dc; background: #2c1024; border: 2px solid #ef6f61; }
+        .engine-alert.warn { color: #fbe9c2; background: #2a2210; border-color: #e0a020; }
+        .engine-alert.loading { color: #d8e8ee; background: #101735; border-color: #246980; }
+        .engine-alert ul { margin: 0; padding: 0; list-style: none; }
+        .engine-alert li { margin: 3px 0; }
+        .engine-alert li.bad strong { color: #ef6f61; }
+        .engine-alert li.warn strong { color: #e0a020; }
+        .engine-alert li.loading strong { color: #5bd9f0; }
         .diagnostics { width: 640px; margin: 12px 0 0; color: #d8e8ee; background: #101735; border: 1px solid #246980; }
         .diagnostics summary { padding: 7px 10px; color: #5bd9f0; font-weight: bold; cursor: pointer; }
         .diagnostics-bar { display: flex; gap: 10px; align-items: center; padding: 0 10px 8px; color: #91a9b2; font-size: 0.8em; }
@@ -58,12 +68,23 @@
 
     <h2>Max Headroom WebRTC Cartoon</h2>
 
+    <div class="engine-alert" id="engineAlert" role="status" hidden></div>
+
     <video controls autoplay playsinline id="videoCtl"></video>
 
     <div class="row">
         <input type="text" id="serverurl" />
         <button onclick="start();">Connect</button>
         <button onclick="closePeer();">Close</button>
+    </div>
+
+    <div class="row">
+        <label for="avatar">Avatar:</label>
+        <select id="avatar">
+            <option value="cartoon" selected>Cartoon</option>
+            <option value="boxy">Boxy cartoon</option>
+        </select>
+        <span>applies when connecting</span>
     </div>
 
     <div class="row">
@@ -75,7 +96,7 @@
     <div class="row">
         <label>Say:</label>
         <input type="text" id="sayText" placeholder="Type text for Max to say verbatim..." />
-        <button onclick="post('/say', 'sayText');">Speak</button>
+        <button id="sayBtn" onclick="post('/say', 'sayText');">Speak</button>
     </div>
 
     <details class="diagnostics" id="diagnostics">
@@ -105,6 +126,7 @@
         var activityStream;
 
         async function start() {
+            await loadEngines();
             connectActivityStream(document.querySelector('#serverurl').value);
             pc = new RTCPeerConnection({ iceServers: [{ urls: STUN_URL }] });
             pc.ontrack = evt => document.querySelector('#videoCtl').srcObject = evt.streams[0];
@@ -114,22 +136,27 @@
             // Capture the microphone and send it on a send/recv audio track so you can TALK to Max
             // (the server runs speech-to-text on it). Echo cancellation keeps the avatar's own voice
             // out of the mic, so it stays full duplex - you can talk over him. If the mic is denied or
-            // unavailable, fall back to receive-only audio: Max can still be made to Say things.
-            try {
-                micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-                pc.addTrack(micStream.getAudioTracks()[0], micStream);
-                setMicStatus(true);
-            } catch (err) {
-                console.warn("Microphone unavailable:", err);
+            // unavailable, fall back to receive-only audio: Max can still be made to Say things. With
+            // no speech recognition, or no voice, nothing on the server listens, so don't ask.
+            if (!canListen()) {
                 pc.addTransceiver("audio", { direction: "recvonly" });
-                document.querySelector('#micStatus').textContent = "mic unavailable (" + err.name + ") – Max can't hear you";
+            } else {
+                try {
+                    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+                    pc.addTrack(micStream.getAudioTracks()[0], micStream);
+                    setMicStatus(true);
+                } catch (err) {
+                    console.warn("Microphone unavailable:", err);
+                    pc.addTransceiver("audio", { direction: "recvonly" });
+                    document.querySelector('#micStatus').textContent = "mic unavailable (" + err.name + ") – Max can't hear you";
+                }
             }
             pc.addTransceiver("video", { direction: "recvonly" });
 
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
 
-            const response = await fetch(document.querySelector('#serverurl').value + "/offer", {
+            const response = await fetch(document.querySelector('#serverurl').value + "/offer?avatar=" + encodeURIComponent(document.querySelector('#avatar').value), {
                 method: "POST",
                 headers: { "Content-Type": "application/sdp" },
                 body: pc.localDescription.sdp
@@ -221,7 +248,96 @@
             await pc?.close();
             document.querySelector('#micBtn').disabled = true;
             document.querySelector('#micStatus').textContent = "not connected";
+            applyEngineControls();
         }
+
+        // Missing engines: a notice above the video, and the controls that need them turned off.
+        // From GET /diagnostics, checked when the page opens and on Connect, then every couple of
+        // seconds while one is still loading. The Diagnostics panel has the rest.
+        const ENGINES = {
+            stt: { missing: 'No speech recognition (STT)', loading: 'speech recognition' },
+            llm: { missing: 'No model (LLM)', loading: 'the model' },
+            tts: { missing: 'No voice (TTS)', loading: 'the voice' },
+        };
+        let engines = {};
+        let enginesTimer;
+
+        // A missing engine turns its controls off; one that's loading, or unknown, doesn't. With no
+        // voice there's no agent on the call, so nothing listens either.
+        function canSpeak() { return engines.tts !== 'off'; }
+        function canListen() { return canSpeak() && engines.stt !== 'off'; }
+
+        function engineDetail(section) {
+            let text = (section.reason || '').replace(/^No [^:]+:\s*/, '');
+            text = text.charAt(0).toUpperCase() + text.slice(1);
+            if (section.status === 'stand-in' && section.engine) {
+                text += ' Until then: ' + section.engine.replace(/^Echo:\s*/, '') + '.';
+            }
+            return text;
+        }
+
+        function showEngines(data) {
+            clearTimeout(enginesTimer);
+            engines = {};
+            const list = document.createElement('ul');
+            const loading = [];
+            let worst = '';
+            for (const [key, engine] of Object.entries(ENGINES)) {
+                const section = data[key] || {};
+                engines[key] = section.status;
+                if (section.status === 'loading') {
+                    loading.push(engine.loading);
+                } else if (section.status === 'off' || section.status === 'stand-in') {
+                    const kind = section.status === 'off' ? 'bad' : 'warn';
+                    if (worst !== 'bad') worst = kind;
+                    const item = document.createElement('li');
+                    item.className = kind;
+                    const title = document.createElement('strong');
+                    title.textContent = engine.missing;
+                    item.append(title, ' ' + engineDetail(section));
+                    list.append(item);
+                }
+            }
+            if (loading.length) {
+                const item = document.createElement('li');
+                item.className = 'loading';
+                const title = document.createElement('strong');
+                title.textContent = 'Loading';
+                item.append(title, ' ' + loading.join(', ') + '…');
+                list.append(item);
+                enginesTimer = setTimeout(loadEngines, 2000);
+            }
+            const alert = document.getElementById('engineAlert');
+            alert.className = 'engine-alert ' + (worst || 'loading');
+            alert.replaceChildren(list);
+            alert.hidden = list.children.length === 0;
+            applyEngineControls();
+        }
+
+        function applyEngineControls() {
+            const speak = canSpeak();
+            for (const id of ['sayText', 'sayBtn']) {
+                const control = document.getElementById(id);
+                control.disabled = !speak;
+                control.title = speak ? '' : "No voice (TTS): Max can't speak.";
+            }
+            if (!canListen()) {
+                document.querySelector('#micBtn').disabled = true;
+                document.querySelector('#micStatus').textContent = 'not listening: ' + (speak ? 'no speech recognition (STT)' : 'no voice (TTS)');
+            }
+        }
+
+        async function loadEngines() {
+            clearTimeout(enginesTimer);
+            try {
+                const response = await fetch(document.querySelector('#serverurl').value.replace(/\/$/, '') + '/diagnostics', { cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                showEngines(await response.json());
+            } catch (err) {
+                console.warn("Couldn't check the engines:", err);
+            }
+        }
+
 
         // The Diagnostics panel: GET /diagnostics, refreshed every few seconds while it's open.
         const DIAG_LABELS = {
@@ -263,7 +379,9 @@
             try {
                 const response = await fetch(document.querySelector('#serverurl').value.replace(/\/$/, '') + '/diagnostics', { cache: 'no-store' });
                 if (!response.ok) throw new Error('HTTP ' + response.status);
-                renderDiagnostics(await response.json());
+                const data = await response.json();
+                renderDiagnostics(data);
+                showEngines(data);
                 updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
             } catch (err) {
                 updated.textContent = "Couldn't get the diagnostics: " + err.message;
@@ -282,5 +400,6 @@
 
         document.querySelector('#serverurl').value = BASE_URL;
         connectActivityStream(BASE_URL);
+        loadEngines();
     </script>
 </body>

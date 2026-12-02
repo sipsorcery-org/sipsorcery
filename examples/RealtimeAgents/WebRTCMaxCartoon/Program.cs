@@ -6,7 +6,9 @@
 // PeerConnectionMediaStream. The engines are in the cloud: ElevenLabs for the
 // voice and the speech recognition, and OpenAI (or any OpenAI-compatible
 // endpoint) for the replies. The cartoon is drawn with SkiaSharp, in process, so
-// there are no models to download: only API keys.
+// there are no models to download: only API keys. There are two cartoons, the
+// page picks one for each call: CartoonAvatarRenderer (the default) and the boxy
+// one, BoxyCartoonAvatarRenderer.
 //
 // TALK to the avatar: the browser sends its microphone over the same WebRTC
 // connection, and the session recognises each utterance, asks the model and
@@ -15,6 +17,7 @@
 // Endpoints:
 //   POST /offer  - WebRTC SDP offer/answer exchange (called by the browser). The
 //                  audio track is send/recv: the avatar's voice out, the mic in.
+//                  ?avatar=cartoon (the default) or ?avatar=boxy picks the cartoon.
 //   POST /say    - body = text. The avatar says it verbatim.
 //   GET  /events - server-sent events, a JSON {type, text, interrupted} for each
 //                  line of the conversation ("caller" or "agent"), for the page's
@@ -42,6 +45,7 @@
 // 02 Dec 2026  Aaron Clauson   Created, from WebRTCMaxHeadroom: its cartoon and its
 //                              cloud engines, leaving it Wav2Lip and the local ones.
 // 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroomCartoon.
+// 02 Dec 2026  Aaron Clauson   The boxy cartoon back, picked on the page.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -94,6 +98,17 @@ class Program
     private const string DEFAULT_OPENAI_MODEL = "gpt-5-mini";
     private const string DEFAULT_ENDPOINT_MODEL = "llama3.2";
 
+    /// <summary>
+    /// The cartoons, by the name the page asks for in /offer?avatar=. Each call gets a new one,
+    /// which owns the video encoder it's given.
+    /// </summary>
+    private static readonly Dictionary<string, Func<IVideoEncoder, AvatarRendererBase>> Cartoons = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [DEFAULT_CARTOON] = encoder => new CartoonAvatarRenderer(encoder, _loggerFactory),
+        ["boxy"] = encoder => new BoxyCartoonAvatarRenderer(encoder, _loggerFactory),
+    };
+    private const string DEFAULT_CARTOON = "cartoon";
+
     private static ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
     private static Microsoft.Extensions.Logging.ILogger _logger = NullLogger.Instance;
     private static readonly ConcurrentDictionary<Guid, Channel<string>> _uiEventClients = new();
@@ -116,7 +131,8 @@ class Program
         object SttInfo, object LlmInfo, object TtsInfo);
 
     /// <summary>The connected call. It has no session when there's no voice: the face is only shown.</summary>
-    private sealed record LiveCall(RTCPeerConnection PeerConnection, PeerConnectionMediaStream Stream, AvatarRendererBase Avatar, AgentSession Session);
+    private sealed record LiveCall(RTCPeerConnection PeerConnection, PeerConnectionMediaStream Stream, string Cartoon,
+        AvatarRendererBase Avatar, AgentSession Session);
 
     static async Task Main()
     {
@@ -143,13 +159,24 @@ class Program
 
         var argv = Environment.GetCommandLineArgs();
 
-        // Quick visual sanity check: render a few frames to PNG and exit.
-        if (Array.Exists(argv, a => a == "--snapshot"))
+        // Quick visual sanity check: render a few frames to PNG and exit. "--snapshot boxy"
+        // draws the boxy cartoon.
+        int snapshotIdx = Array.IndexOf(argv, "--snapshot");
+        if (snapshotIdx >= 0)
         {
-            using var preview = new CartoonAvatarRenderer(loggerFactory: _loggerFactory);
+            bool boxy = snapshotIdx + 1 < argv.Length && string.Equals(argv[snapshotIdx + 1], "boxy", StringComparison.OrdinalIgnoreCase);
             foreach (var v in new[] { 0, 2, 7, 21 })
             {
-                preview.SaveSnapshot($"maxheadroom_viseme{v}.png", v);
+                if (boxy)
+                {
+                    using var preview = new BoxyCartoonAvatarRenderer(loggerFactory: _loggerFactory);
+                    preview.SaveSnapshot($"maxheadroom_viseme{v}_boxy.png", v);
+                }
+                else
+                {
+                    using var preview = new CartoonAvatarRenderer(loggerFactory: _loggerFactory);
+                    preview.SaveSnapshot($"maxheadroom_viseme{v}.png", v);
+                }
             }
             _logger.LogInformation("Wrote snapshot PNGs to {Dir}.", Environment.CurrentDirectory);
             return;
@@ -217,7 +244,18 @@ class Program
         var sdpOffer = await ReadBody(request);
         _logger.LogDebug("Received SDP offer:\n{offer}", sdpOffer);
 
-        var pc = CreatePeerConnection(_engines);
+        var cartoon = request.Query["avatar"].ToString();
+        if (!Cartoons.ContainsKey(cartoon))
+        {
+            if (!string.IsNullOrEmpty(cartoon))
+            {
+                _logger.LogWarning("No cartoon called {Cartoon}; using {Default}.", cartoon, DEFAULT_CARTOON);
+            }
+            cartoon = DEFAULT_CARTOON;
+        }
+        cartoon = Cartoons.Keys.First(k => string.Equals(k, cartoon, StringComparison.OrdinalIgnoreCase));
+
+        var pc = CreatePeerConnection(_engines, cartoon);
 
         var result = pc.setRemoteDescription(new RTCSessionDescriptionInit { sdp = sdpOffer, type = RTCSdpType.offer });
         if (result != SetDescriptionResultEnum.OK)
@@ -238,7 +276,7 @@ class Program
     /// A peer connection with the call's media stream and agent session on it. The session
     /// starts when the connection does, and is torn down, avatar included, when it closes.
     /// </summary>
-    private static RTCPeerConnection CreatePeerConnection(Engines engines)
+    private static RTCPeerConnection CreatePeerConnection(Engines engines, string cartoon)
     {
         var config = new RTCConfiguration
         {
@@ -252,7 +290,8 @@ class Program
 
         var pc = new RTCPeerConnection(config);
 
-        var renderer = new CartoonAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory);
+        var renderer = Cartoons[cartoon](new FFmpegVideoEncoder());
+        _logger.LogInformation("The call's cartoon is {Cartoon}.", cartoon);
 
         // The media stream adds the tracks: a send/recv audio track (the voice out, the mic in;
         // Opus, else G.711 or G.722) and the avatar's send-only video. The video is H264:
@@ -281,7 +320,7 @@ class Program
             session.OnTranscript += PublishUiEvent;
             session.OnFailed += excp => _logger.LogError(excp, "The agent failed.");
         }
-        var call = new LiveCall(pc, stream, renderer, session);
+        var call = new LiveCall(pc, stream, cartoon, renderer, session);
 
         // A browser that joins late or loses packets asks for a key frame.
         pc.OnReceiveReport += (_, _, report) =>
@@ -479,6 +518,7 @@ class Program
                 status = "ready",
                 engine = "SkiaSharp cartoon",
                 where = "in process",
+                cartoon = call?.Cartoon ?? $"no call ({string.Join(" or ", Cartoons.Keys)}; {DEFAULT_CARTOON} by default)",
                 lipSync = "the voice's loudness, as viseme mouth shapes",
                 lead = $"{_avatarLead.TotalMilliseconds:0} ms",
             },
