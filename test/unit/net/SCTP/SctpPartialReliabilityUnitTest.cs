@@ -245,6 +245,85 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Empty(SentForwardTsns(aTransport));
         }
 
+        /// <summary>
+        /// Messages held behind a gap must still be acknowledged, otherwise the sender abandons
+        /// them although they arrived.
+        /// </summary>
+        [Fact]
+        public async Task OrderedZeroRetransmitLosesOnlyTheDroppedMessage()
+        {
+            var (a, b, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            const byte lostID = 2;
+            const int count = 40;
+            int dataSeen = 0;
+            aTransport.DropOutgoing = pkt =>
+            {
+                var data = DataChunks(pkt).ToList();
+                dataSeen += data.Count;
+                // Also drop FORWARD TSNs until more than 25 messages are held behind the lost one.
+                return data.Any(c => c.UserData[0] == lostID) ||
+                    (pkt.Chunks.OfType<SctpForwardCumulativeTSNChunk>().Any() && dataSeen < 35);
+            };
+            var received = new ConcurrentQueue<byte>();
+            b.OnData += frame => received.Enqueue(frame.UserData[0]);
+
+            for (byte id = 1; id <= count; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, false, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => received.Count == count - 1);
+
+            Assert.Equal(Enumerable.Range(1, count).Select(x => (byte)x).Where(x => x != lostID), received);
+        }
+
+        /// <summary>
+        /// A retransmission timeout abandons every expired chunk at once, so a lost tail is
+        /// skipped with one FORWARD TSN rather than a few chunks per backed off timeout.
+        /// </summary>
+        [Fact]
+        public async Task LostTailIsAbandonedWithOneForwardTsn()
+        {
+            var (a, _, aTransport, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, MTU);
+            aTransport.DropOutgoing = pkt => DataChunks(pkt).Any(c => c.UserData[0] > 10);
+
+            for (byte id = 1; id <= 20; id++)
+            {
+                a.SendData(0, PPID, new[] { id }, 0, 1, true, new SctpPartialReliability.LimitedRetransmissions(0));
+            }
+
+            await WaitUntilAsync(() => SentDataChunks(aTransport).Any(c => c.UserData[0] == 20));
+            uint lastTSN = SentDataChunks(aTransport).Single(c => c.UserData[0] == 20).TSN;
+            await WaitUntilAsync(() => PeerHasAcknowledged(bTransport, lastTSN));
+
+            Assert.Equal(lastTSN, SentForwardTsns(aTransport).First().NewCumulativeTSN);
+        }
+
+        [Fact]
+        public void HeldOutOfOrderDataShrinksTheAdvertisedWindow()
+        {
+            var receiver = new SctpDataReceiver(1000, 100, 0);
+            receiver.OnDataChunk(Ordered(0, 0, 100));
+
+            Assert.Empty(receiver.OnDataChunk(Ordered(2, 2, 300)));
+
+            Assert.Equal(700U, receiver.GetSackChunk().ARwnd);
+        }
+
+        [Fact]
+        public void OutOfOrderDataBeyondTheReceiveWindowIsNotAcknowledged()
+        {
+            var receiver = new SctpDataReceiver(1000, 100, 0);
+            receiver.OnDataChunk(Ordered(0, 0, 100));
+            receiver.OnDataChunk(Ordered(2, 2, 600));
+
+            receiver.OnDataChunk(Ordered(3, 3, 600));
+
+            var sack = receiver.GetSackChunk();
+            Assert.Equal(400U, sack.ARwnd);
+            Assert.Equal(2, sack.GapAckBlocks.Single().End);
+        }
+
         [Fact]
         public void ForwardTsnMovesCumulativeTsnPastTheSkippedAndAlreadyReceivedTSNs()
         {
@@ -434,6 +513,9 @@ namespace SIPSorcery.Net.UnitTests
 
         private static SctpDataChunk Ordered(uint tsn, ushort seqNum) =>
             new SctpDataChunk(false, true, true, tsn, 0, seqNum, PPID, new byte[] { (byte)seqNum });
+
+        private static SctpDataChunk Ordered(uint tsn, ushort seqNum, int length) =>
+            new SctpDataChunk(false, true, true, tsn, 0, seqNum, PPID, new byte[length]);
 
         private static SctpForwardCumulativeTSNChunk ForwardTsn(uint newCumulativeTSN, params SctpForwardTsnStreamSequence[] streams) =>
             new SctpForwardCumulativeTSNChunk(newCumulativeTSN, streams);

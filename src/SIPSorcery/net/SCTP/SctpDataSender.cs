@@ -695,27 +695,44 @@ namespace SIPSorcery.Net
                 }
 
                 // Check if there are any unconfirmed transactions that are due for a retransmit.
-                if (chunksSent < burstSize && _unconfirmedChunks.Count > 0)
+                if (_unconfirmedChunks.Count > 0)
                 {
                     double rto = CurrentRetransmissionTimeout;
 
-                    foreach (var chunk in _unconfirmedChunks.Values
+                    var expired = _unconfirmedChunks.Values
                         .Where(x => now.Subtract(x.LastSentAt).TotalMilliseconds > rto)
-                        .Take(burstSize - chunksSent)
-                        .ToList())
-                    {
-                        if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
-                        {
-                            // Acknowledged or abandoned with an earlier fragment since the snapshot.
-                            continue;
-                        }
+                        .ToList();
 
-                        // The timer reaction applies whether the chunk is retransmitted or abandoned (RFC7496 3.1).
+                    if (expired.Count > 0)
+                    {
+                        // The timer reaction applies whether chunks are retransmitted or abandoned (RFC7496 3.1),
+                        // and once per expiry rather than per batch of chunks.
                         OnRetransmissionTimeout();
 
-                        if (MustAbandon(chunk, now))
+                        if (_peerSupportsForwardTsn)
                         {
-                            AbandonMessage(chunk.OutboundMessage);
+                            // An expiry makes every outstanding chunk due for retransmission (RFC4960 6.3.3 E3), so
+                            // all are checked for abandonment and the burst limit covers only real retransmissions.
+                            foreach (var chunk in _unconfirmedChunks.Values.ToList())
+                            {
+                                if (_unconfirmedChunks.ContainsKey(chunk.TSN) && MustAbandon(chunk, now))
+                                {
+                                    AbandonMessage(chunk.OutboundMessage);
+                                }
+                            }
+                        }
+                    }
+
+                    foreach (var chunk in expired)
+                    {
+                        if (chunksSent >= burstSize)
+                        {
+                            break;
+                        }
+
+                        if (_unconfirmedChunks.ContainsKey(chunk.TSN) == false)
+                        {
+                            // Acknowledged or abandoned since the snapshot.
                             continue;
                         }
 
