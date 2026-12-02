@@ -5,7 +5,8 @@ A talking 3D avatar, a Virtual Reality Model (**VRM**, see [VRM Consortium](http
 and streamed to a browser over **WebRTC**. No GPU, game engine or native library is involved
 in the picture: the model is rasterised in managed code and VP9-encoded by vp9.net.
 
-The talking is the same as [WebRTCMaxHeadroom](../WebRTCMaxHeadroom)'s: the
+The talking is the same as the Max Headroom demos' ([WebRTCMaxHeadroom](../WebRTCMaxHeadroom)
+in process, [WebRTCMaxHeadroomCartoon](../WebRTCMaxHeadroomCartoon) in the cloud): the
 [SIPSorcery.RealtimeAgents](../../../src/RealtimeAgents/SIPSorcery.RealtimeAgents) library (an
 `AgentSession` per call) and its engine packages (sherpa-onnx speech recognition and voices, an
 LLamaSharp LLM, or ElevenLabs in the cloud). You **talk to it**: browser mic → speech-to-text →

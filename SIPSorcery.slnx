@@ -71,6 +71,7 @@
   </Folder>
   <Folder Name="/examples/RealtimeAgents/">
     <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroomCartoon/WebRTCMaxHeadroomCartoon.csproj" />
     <Project Path="examples/RealtimeAgents/WebRTCVrmAvatar/WebRTCVrmAvatar.csproj" />
   </Folder>
   <Folder Name="/examples/SIPExamples/">

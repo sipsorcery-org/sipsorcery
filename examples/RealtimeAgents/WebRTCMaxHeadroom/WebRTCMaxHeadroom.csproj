@@ -6,7 +6,7 @@
     <LangVersion>12.0</LangVersion>
     <RootNamespace>demo</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- SkiaSharp 4's obsoletions, in the cartoon and the Wav2Lip head. -->
+    <!-- SkiaSharp 4's obsoletions, in the Wav2Lip head. -->
     <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
@@ -16,9 +16,7 @@
 
   <ItemGroup>
     <PackageReference Include="Serilog.AspNetCore" />
-    <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
-    <!-- Draws the cartoon and composites the Wav2Lip head. -->
+    <!-- Composites the Wav2Lip head. -->
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <!-- onnxruntime runs Wav2Lip: DirectML on any DX12 GPU on Windows, the portable CPU
@@ -56,10 +54,9 @@
 
   <ItemGroup>
     <!-- The engines: sherpa-onnx for the voice and speech recognition, LLamaSharp for the
-         replies, both in process; ElevenLabs for both speech engines in the cloud. -->
+         replies, both in process. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.LlamaSharp\SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
-    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.ElevenLabs\SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorcery\SIPSorcery.csproj" />
   </ItemGroup>

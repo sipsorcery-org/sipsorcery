@@ -4,13 +4,14 @@
 // Description: A WebRTC demo of a talking "Max Headroom" avatar, put on the call by
 // the SIPSorcery.RealtimeAgents library: an AgentSession per call, on a
 // PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head
-// (Wav2LipAvatarRenderer, with Max's look in MaxWav2LipAvatarRenderer) or a SkiaSharp
-// cartoon.
+// (Wav2LipAvatarRenderer, with Max's look in MaxWav2LipAvatarRenderer). The cartoon
+// Max, with cloud engines, is the WebRTCMaxHeadroomCartoon example.
 //
-// The whole AI stack runs IN-PROCESS by default: speech recognition and the voice
-// via sherpa-onnx, replies via LLamaSharp and the lip sync via onnxruntime. Each
-// engine is used when its model files are in the conventional folders (see the
-// README's "Everything in-process" section) - no env vars needed.
+// The whole AI stack runs IN-PROCESS: speech recognition and the voice via
+// sherpa-onnx, replies via LLamaSharp and the lip sync via onnxruntime. Each engine
+// is used when its model files are in the conventional folders (see the README's
+// "Everything in-process" section) - no env vars needed. Wav2Lip's model and Max's
+// photo must be there, or the app won't start.
 //
 // TALK to the avatar: the browser sends its microphone over the same WebRTC
 // connection, and the session recognises each utterance, asks the model and
@@ -28,17 +29,9 @@
 //   SHERPA_MODEL_DIR / SHERPA_STT_DIR / SHERPA_STT_PROVIDER - sherpa voice and speech
 //                          recognition model folders, and the recogniser's provider.
 //   LLM_GGUF / LLM_GPU_LAYERS - in-process LLM model path + GPU offload layers.
-//   LLM_ENDPOINT / LLM_MODEL / LLM_API_KEY - OpenAI-compatible endpoint alternative
-//                          (Ollama / LM Studio / hosted gateway), through
-//                          Microsoft.Extensions.AI.OpenAI.
-//   AVATAR_RENDERER      - wav2lip | cartoon. Defaults to wav2lip when its model
-//                          files exist.
 //   WAV2LIP_ONNX / NEURAL_PERSONA / NEURAL_MATTE / NEURAL_FACE_BOX / NEURAL_EYES -
 //                          avatar model, persona image, matte and persona geometry.
 //   VISEME_LEAD_MS       - ms to lead the mouth ahead of the audio (default 0).
-//   ELEVENLABS_API_KEY (+ ELEVENLABS_VOICE_ID/MODEL/STT_MODEL/STREAMING/...) - cloud
-//                          speech engines; when set they take priority for the voice
-//                          and speech recognition.
 //   WAIT_FOR_ICE_GATHERING_TO_SEND_ANSWER / STUN_URL - ICE options.
 //
 // Author(s):
@@ -48,13 +41,15 @@
 // 30 Nov 2026  Aaron Clauson   Moved onto AgentSession and the RealtimeAgents
 //                              engine packages; the typed /ask endpoint went.
 // 30 Nov 2026  Aaron Clauson   LLM_ENDPOINT through Microsoft.Extensions.AI.OpenAI.
+// 02 Dec 2026  Aaron Clauson   Wav2Lip and the local engines only: the cartoon,
+//                              ElevenLabs and LLM_ENDPOINT went to
+//                              WebRTCMaxHeadroomCartoon.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
-using System.ClientModel;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -64,18 +59,15 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using MaxHeadroomAvatars;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using OpenAI;
 using Serilog;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Net;
 using SIPSorcery.RealtimeAgents;
-using SIPSorcery.RealtimeAgents.ElevenLabs;
 using SIPSorcery.RealtimeAgents.LlamaSharp;
 using SIPSorcery.RealtimeAgents.Sherpa;
 using SIPSorceryMedia.Abstractions;
@@ -98,9 +90,6 @@ class Program
     private const string DEFAULT_SHERPA_STT_ROOT = @"C:\tools\sherpa-stt";
     private const string DEFAULT_LLM_DIR = @"C:\tools\llm";
 
-    // Max's ElevenLabs voice, Callum - Husky Trickster, unless ELEVENLABS_VOICE_ID picks another.
-    private const string DEFAULT_ELEVENLABS_VOICE_ID = "fs2OqxduwXgp9foh2xjK";
-
     private const int AVATAR_TEST_FRAMES = 100;
 
     private static ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
@@ -113,7 +102,6 @@ class Program
     // The demo drives a single connected viewer.
     private static AgentSession _session;
 
-    private static bool _useWav2Lip;
     private static TimeSpan _avatarLead = TimeSpan.Zero;
     private static bool _waitForIceGatheringToSendAnswer;
     private static string _stunUrl;
@@ -121,7 +109,7 @@ class Program
     /// <summary>The engines: the voice and the model are shared, and each call gets a recogniser of its own.</summary>
     private sealed record Engines(ISpeechSynthesizer Synthesizer, Func<ISpeechRecognizer> CreateRecognizer, IChatClient ChatClient);
 
-    static async Task Main()
+    static async Task<int> Main()
     {
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Debug()
@@ -146,18 +134,6 @@ class Program
 
         var argv = Environment.GetCommandLineArgs();
 
-        // Quick visual sanity check: render a few frames to PNG and exit.
-        if (Array.Exists(argv, a => a == "--snapshot"))
-        {
-            using var preview = new CartoonAvatarRenderer(loggerFactory: _loggerFactory);
-            foreach (var v in new[] { 0, 2, 7, 21 })
-            {
-                preview.SaveSnapshot($"maxheadroom_viseme{v}.png", v);
-            }
-            _logger.LogInformation("Wrote snapshot PNGs to {Dir}.", Environment.CurrentDirectory);
-            return;
-        }
-
         // Golden-file check of the C# mel front-end against a librosa-generated reference:
         //   --mel-test <raw-int16-pcm> <reference-csv>
         // (the reference was produced with Wav2Lip's Python audio.py; see MelSpectrogram.cs).
@@ -165,7 +141,7 @@ class Program
         if (melTestIdx >= 0 && melTestIdx + 2 < argv.Length)
         {
             RunMelTest(argv[melTestIdx + 1], argv[melTestIdx + 2]);
-            return;
+            return 0;
         }
 
         // Render in-process Wav2Lip frames from raw 16 kHz PCM to PNGs and exit:
@@ -182,7 +158,7 @@ class Program
             _logger.LogInformation("Rendered {Count} in-process frames in {Ms} ms ({PerFrame:F1} ms/frame) to {Dir}.",
                 AVATAR_TEST_FRAMES, sw.ElapsedMilliseconds, sw.ElapsedMilliseconds / (double)AVATAR_TEST_FRAMES,
                 argv[avatarTestIdx + 2]);
-            return;
+            return 0;
         }
 
         // Synthesise a phrase to a WAV and exit - checks the voice without a browser.
@@ -191,7 +167,7 @@ class Program
         {
             var text = ttsTestIdx + 1 < argv.Length ? argv[ttsTestIdx + 1] : "Max Headroom here, live and in stereo.";
             await RunTtsTest(text);
-            return;
+            return 0;
         }
 
         // A round trip and exit: the sherpa voice says a phrase and the sherpa recogniser
@@ -201,7 +177,7 @@ class Program
         {
             var text = sttTestIdx + 1 < argv.Length ? argv[sttTestIdx + 1] : "The quick brown fox jumps over the lazy dog.";
             RunSttTest(text);
-            return;
+            return 0;
         }
 
         // One in-character reply and exit - checks the model without a browser.
@@ -210,7 +186,7 @@ class Program
         {
             var prompt = llmTestIdx + 1 < argv.Length ? argv[llmTestIdx + 1] : "What do you think of television these days?";
             await RunLlmTest(prompt);
-            return;
+            return 0;
         }
 
         if (int.TryParse(Environment.GetEnvironmentVariable("VISEME_LEAD_MS"), out var lead))
@@ -220,23 +196,19 @@ class Program
         bool.TryParse(Environment.GetEnvironmentVariable("WAIT_FOR_ICE_GATHERING_TO_SEND_ANSWER"), out _waitForIceGatheringToSendAnswer);
         _stunUrl = Environment.GetEnvironmentVariable("STUN_URL");
 
-        // The in-process Wav2Lip head whenever its model and persona files are there (the
-        // cartoon needs nothing, so it's the fallback). AVATAR_RENDERER overrides: wav2lip | cartoon.
-        var rendererKind = Environment.GetEnvironmentVariable("AVATAR_RENDERER");
-        _useWav2Lip = string.IsNullOrWhiteSpace(rendererKind)
-            ? MaxWav2LipAvatarRenderer.FilesPresent()
-            : string.Equals(rendererKind, "wav2lip", StringComparison.OrdinalIgnoreCase);
-        _logger.LogInformation("The avatar is the {Kind}{Default}.", _useWav2Lip ? "in-process Wav2Lip head" : "cartoon",
-            string.IsNullOrWhiteSpace(rendererKind) ? " (AVATAR_RENDERER not set)" : string.Empty);
+        // The face is the Wav2Lip head, so its model and Max's photo must be on disk.
+        if (!MaxWav2LipAvatarRenderer.FilesPresent())
+        {
+            _logger.LogError("Wav2Lip's model or Max's photo isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see the README's " +
+                "model downloads). The WebRTCMaxHeadroomCartoon example is Max as a cartoon, with nothing to download.");
+            return 1;
+        }
 
         // Load and warm the engines in the background, so the app serves while they do and the
         // first call doesn't pay their one-time costs (weights page-in, DirectML kernel
         // compilation, first synthesis). A call that comes in sooner waits for them.
         _engines = Task.Run(LoadEnginesAsync);
-        if (_useWav2Lip)
-        {
-            _ = MaxWav2LipAvatarRenderer.PreloadAsync();
-        }
+        _ = MaxWav2LipAvatarRenderer.PreloadAsync();
 
         var builder = WebApplication.CreateBuilder();
         builder.Host.UseSerilog();
@@ -256,7 +228,7 @@ class Program
             if (session == null)
             {
                 return Results.BadRequest(_engines.IsCompletedSuccessfully && _engines.Result.Synthesizer == null
-                    ? "No voice configured. Download a voice folder to C:\\tools\\sherpa-tts or set SHERPA_MODEL_DIR / ELEVENLABS_API_KEY, then restart."
+                    ? "No voice configured. Download a voice folder to C:\\tools\\sherpa-tts or set SHERPA_MODEL_DIR, then restart."
                     : "No active call. Connect a viewer in the browser first.");
             }
             _ = SayAsync(session, text);
@@ -264,6 +236,7 @@ class Program
         });
 
         await app.RunAsync();
+        return 0;
     }
 
     private static async Task<IResult> HandleOffer(HttpRequest request)
@@ -307,9 +280,7 @@ class Program
 
         var pc = new RTCPeerConnection(config);
 
-        AvatarRendererBase renderer = _useWav2Lip
-            ? new MaxWav2LipAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory)
-            : new CartoonAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory);
+        var renderer = new MaxWav2LipAvatarRenderer(new FFmpegVideoEncoder(), _loggerFactory);
 
         // The media stream adds the tracks: a send/recv audio track (the voice out, the mic in;
         // Opus, else G.711 or G.722) and the avatar's send-only video. The video is H264, as
@@ -466,10 +437,10 @@ class Program
     // --- The engines --------------------------------------------------------------------
 
     /// <summary>
-    /// Loads the engines from configuration and warms them. ElevenLabs (cloud) takes the voice
-    /// and speech recognition if its API key is set, else sherpa-onnx in process when its model
-    /// folders are there. A missing engine is logged, not thrown: the avatar then can't speak
-    /// (no voice) or can't listen (no recogniser).
+    /// Loads the engines from configuration and warms them: sherpa-onnx for the voice and
+    /// speech recognition and LLamaSharp for the replies, in process, when their model files
+    /// are there. A missing engine is logged, not thrown: the avatar then can't speak (no
+    /// voice), can't listen (no recogniser) or repeats what it hears (no model).
     /// </summary>
     private static async Task<Engines> LoadEnginesAsync()
     {
@@ -477,39 +448,26 @@ class Program
         Func<ISpeechRecognizer> createRecognizer = null;
         var warmables = new List<IWarmable>();
 
-        var elevenLabs = ElevenLabsFromEnvironment();
-        if (elevenLabs != null)
+        var voice = Load("the sherpa voice", LoadSherpaVoice);
+        if (voice != null)
         {
-            bool streaming = string.Equals(Environment.GetEnvironmentVariable("ELEVENLABS_STREAMING"), "true", StringComparison.OrdinalIgnoreCase);
-            synthesizer = streaming ? new ElevenLabsStreamingSpeechSynthesizer(elevenLabs) : new ElevenLabsSpeechSynthesizer(elevenLabs);
-            createRecognizer = streaming
-                ? () => new ElevenLabsRealtimeSpeechRecognizer(elevenLabs)
-                : () => new ElevenLabsSpeechRecognizer(elevenLabs);
-            _logger.LogInformation("The voice and speech recognition are ElevenLabs ({Mode}).", streaming ? "streaming" : "batch");
+            synthesizer = voice;
+            warmables.Add(voice);
         }
-        else
+        var recognizerModel = Load("the sherpa speech recogniser", LoadSherpaRecognizerModel);
+        if (recognizerModel != null)
         {
-            var voice = Load("the sherpa voice", LoadSherpaVoice);
-            if (voice != null)
-            {
-                synthesizer = voice;
-                warmables.Add(voice);
-            }
-            var recognizerModel = Load("the sherpa speech recogniser", LoadSherpaRecognizerModel);
-            if (recognizerModel != null)
-            {
-                createRecognizer = () => new SherpaSpeechRecognizer(recognizerModel);
-                warmables.Add(new SherpaSpeechRecognizer(recognizerModel));
-            }
+            createRecognizer = () => new SherpaSpeechRecognizer(recognizerModel);
+            warmables.Add(new SherpaSpeechRecognizer(recognizerModel));
         }
 
         if (synthesizer == null)
         {
-            _logger.LogWarning("No voice configured (download a voice folder to C:\\tools\\sherpa-tts or set SHERPA_MODEL_DIR / ELEVENLABS_API_KEY). The avatar will render but can't speak or listen.");
+            _logger.LogWarning("No voice configured (download a voice folder to C:\\tools\\sherpa-tts or set SHERPA_MODEL_DIR). The avatar will render but can't speak or listen.");
         }
         else if (createRecognizer == null)
         {
-            _logger.LogWarning("No speech recognition configured (download a model folder to C:\\tools\\sherpa-stt or set SHERPA_STT_DIR / ELEVENLABS_API_KEY). The avatar can speak but not listen.");
+            _logger.LogWarning("No speech recognition configured (download a model folder to C:\\tools\\sherpa-stt or set SHERPA_STT_DIR). The avatar can speak but not listen.");
         }
 
         var chatClient = Load("the LLM", CreateChatClient) ?? new EchoChatClient();
@@ -546,27 +504,6 @@ class Program
             _logger.LogError(excp, "Couldn't load {What}.", what);
             return null;
         }
-    }
-
-    /// <summary>ElevenLabs from ELEVENLABS_API_KEY and friends; null when there's no key.</summary>
-    private static ElevenLabsOptions ElevenLabsFromEnvironment()
-    {
-        var key = Environment.GetEnvironmentVariable("ELEVENLABS_API_KEY");
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            return null;
-        }
-
-        var defaults = new ElevenLabsOptions { ApiKey = key };
-        return new ElevenLabsOptions
-        {
-            ApiKey = key,
-            VoiceId = Env("ELEVENLABS_VOICE_ID") ?? DEFAULT_ELEVENLABS_VOICE_ID,
-            SpeechModel = Env("ELEVENLABS_MODEL") ?? defaults.SpeechModel,
-            TranscriptionModel = Env("ELEVENLABS_STT_MODEL") ?? defaults.TranscriptionModel,
-            RealtimeTranscriptionModel = Env("ELEVENLABS_STT_REALTIME_MODEL") ?? defaults.RealtimeTranscriptionModel,
-            LoggerFactory = _loggerFactory,
-        };
     }
 
     /// <summary>The sherpa voice in SHERPA_MODEL_DIR, or the conventional folder; null if it isn't there.</summary>
@@ -606,8 +543,7 @@ class Program
 
     /// <summary>
     /// The model: in-process LLamaSharp when LLM_GGUF (or the first .gguf in C:\tools\llm) is
-    /// there, else an OpenAI-compatible endpoint at LLM_ENDPOINT (Ollama / LM Studio / a
-    /// hosted gateway). Null when there's neither.
+    /// there. Null when it isn't.
     /// </summary>
     private static IChatClient CreateChatClient()
     {
@@ -624,36 +560,8 @@ class Program
             return llama;
         }
 
-        var endpoint = Env("LLM_ENDPOINT");
-        if (endpoint != null)
-        {
-            var model = Env("LLM_MODEL") ?? "llama3.2";
-            var client = CreateOpenAiCompatibleClient(endpoint, model, Env("LLM_API_KEY"));
-            _logger.LogInformation("Replies from {Model} at {Endpoint}.", model, endpoint);
-            return client;
-        }
-
-        _logger.LogWarning("No LLM configured (put a .gguf in C:\\tools\\llm or set LLM_GGUF / LLM_ENDPOINT): Max repeats what you say.");
+        _logger.LogWarning("No LLM configured (put a .gguf in C:\\tools\\llm or set LLM_GGUF): Max repeats what you say.");
         return null;
-    }
-
-    /// <summary>
-    /// An OpenAI-compatible chat endpoint through Microsoft.Extensions.AI's OpenAI adapter.
-    /// LLM_ENDPOINT is the chat completions URL (e.g. http://localhost:11434/v1/chat/completions);
-    /// the OpenAI client wants the base it's under. A server without keys takes any.
-    /// </summary>
-    private static IChatClient CreateOpenAiCompatibleClient(string endpoint, string model, string apiKey)
-    {
-        const string CHAT_COMPLETIONS = "/chat/completions";
-        var baseUrl = endpoint.TrimEnd('/');
-        if (baseUrl.EndsWith(CHAT_COMPLETIONS, StringComparison.OrdinalIgnoreCase))
-        {
-            baseUrl = baseUrl[..^CHAT_COMPLETIONS.Length];
-        }
-
-        var openAi = new OpenAIClient(new ApiKeyCredential(apiKey ?? "none"),
-            new OpenAIClientOptions { Endpoint = new Uri(baseUrl) });
-        return openAi.GetChatClient(model).AsIChatClient();
     }
 
     private static string Env(string name)
@@ -665,18 +573,15 @@ class Program
     // --- Command-line checks ------------------------------------------------------------
 
     /// <summary>
-    /// Synthesises <paramref name="text"/> with the configured voice (ElevenLabs or sherpa) and
-    /// writes tts_test.wav next to the app - an engine check with no WebRTC involved (--tts-test).
+    /// Synthesises <paramref name="text"/> with the sherpa voice and writes tts_test.wav next
+    /// to the app - an engine check with no WebRTC involved (--tts-test).
     /// </summary>
     private static async Task RunTtsTest(string text)
     {
-        var elevenLabs = ElevenLabsFromEnvironment();
-        using ISpeechSynthesizer synthesizer = elevenLabs != null
-            ? new ElevenLabsSpeechSynthesizer(elevenLabs)
-            : LoadSherpaVoice();
+        using var synthesizer = LoadSherpaVoice();
         if (synthesizer == null)
         {
-            _logger.LogError("--tts-test needs a voice: SHERPA_MODEL_DIR pointing at an extracted vits-piper voice, or ELEVENLABS_API_KEY.");
+            _logger.LogError("--tts-test needs a voice: the conventional folder, or SHERPA_MODEL_DIR pointing at an extracted vits-piper voice.");
             return;
         }
 

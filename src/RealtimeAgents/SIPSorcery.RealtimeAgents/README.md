@@ -5,8 +5,8 @@ optionally avatar) agents on SIPSorcery transports, distilled from the `WebRTCMa
 example and the Godot avatar prototype (since replaced by `WebRTCVrmAvatar`) and checked against a third consumer, an AI
 receptionist in the softphone, plus `AgentSession`, the implementation, tested against fakes,
 and `PeerConnectionMediaStream`, the first media-stream adapter, which the avatar bench
-(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom and WebRTCVrmAvatar
-examples run on it; the other adapters and the softphone are next. Nothing here is stable yet.
+(`benchmarks/AvatarBench`) runs end to end. The WebRTCMaxHeadroom, WebRTCMaxHeadroomCartoon and
+WebRTCVrmAvatar examples run on it; the other adapters and the softphone are next. Nothing here is stable yet.
 
 It's an **agent** library, not an avatar library: a face is one optional output. A
 receptionist on a SIP call is an agent with no face, and needs no avatar code.
@@ -110,7 +110,7 @@ await agent.StartAsync(media);
 | `ISpeechToSpeechEngine` | A realtime model: caller audio in, agent audio, transcripts and tool calls out. Replaces the cascade. | (new) engine packages |
 | `IAgentToolPolicy` | Reviews every tool call before it runs; a refusal goes back to the model with its reason. | (new) the receptionist's transfer limits |
 | `IAvatarMouth` | Speech PCM in, face animation out. The one seam every avatar host implements. | Both examples |
-| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The Avatars package's `CartoonFaceRenderer`, `GlbAvatarRenderer` and `VoiceMeterRenderer`; WebRTCMaxHeadroom's Wav2Lip head and cartoon |
+| `IAvatarRenderer` | `IAvatarMouth` + `IVideoSource`: an in-process avatar whose video the session puts on the media stream. | The Avatars package's `CartoonFaceRenderer`, `GlbAvatarRenderer` and `VoiceMeterRenderer`; WebRTCMaxHeadroom's Wav2Lip head and WebRTCMaxHeadroomCartoon's cartoon |
 | `IWarmable` | Optional on any engine: pay first-use costs before the first call. | MaxHeadroom's warm-up |
 
 Two pieces are here for engine authors. `SegmentingSpeechRecognizer` is the listening half

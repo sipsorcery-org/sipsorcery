@@ -16,7 +16,6 @@ services:
     environment:
       ASPNETCORE_URLS: http://0.0.0.0:8080
       WAIT_FOR_ICE_GATHERING_TO_SEND_ANSWER: true
-      AVATAR_RENDERER: "${AVATAR_RENDERER:-}"
       SHERPA_MODEL_DIR: /models/sherpa-tts/vits-piper-en_US-ryan-high
       SHERPA_STT_DIR: /models/sherpa-stt/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
       SHERPA_STT_PROVIDER: cpu
@@ -27,8 +26,4 @@ services:
       NEURAL_MATTE: /models/wav2lip/persona_alpha.png
       NEURAL_FACE_BOX: "${NEURAL_FACE_BOX:-}"
       NEURAL_EYES: "${NEURAL_EYES:-}"
-      ELEVENLABS_API_KEY: "${ELEVENLABS_API_KEY:-}"
-      LLM_ENDPOINT: "${LLM_ENDPOINT:-}"
-      LLM_MODEL: "${LLM_MODEL:-}"
-      LLM_API_KEY: "${LLM_API_KEY:-}"
     restart: unless-stopped

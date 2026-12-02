@@ -20,6 +20,7 @@
 // 01 Dec 2026  Aaron Clauson   Created, from the Wav2Lip renderer's Max look and
 //                              defaults when it moved to the Wav2LipAvatar library.
 // 02 Dec 2026  Aaron Clauson   The renderer is back in this project.
+// 02 Dec 2026  Aaron Clauson   The only avatar here: the cartoon left.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -81,8 +82,8 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
         };
     }
 
-    /// <summary>True when the model and persona files are on disk - used to make the
-    /// in-process photoreal head the default renderer.</summary>
+    /// <summary>True when the model and persona files are on disk; the app won't start
+    /// without them.</summary>
     public static bool FilesPresent() => File.Exists(ModelPath()) && File.Exists(PersonaPath());
 
     /// <summary>Loads and warms the model at app start; see <see cref="Wav2LipAvatarRenderer.PreloadAsync(string)"/>.</summary>
