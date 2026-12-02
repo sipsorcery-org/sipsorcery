@@ -166,6 +166,69 @@ namespace SIPSorcery.SIP.UnitTests
             }
         }
 
+        /// <summary>
+        /// REGRESSION GUARD (issue #1794). A REGISTER whose Contact is the wildcard placeholder
+        /// (the caller deferred Contact population to the transport) must still get the transport
+        /// override when sent over a non-UDP transport: otherwise the registrar stores a binding
+        /// with no transport parameter, which defaults to UDP, for an agent listening only on
+        /// TCP/TLS. The REGISTER exemption exists so a caller that supplied a real Contact can
+        /// overrule the scheme; it was never meant to cover the placeholder case, where the
+        /// caller supplied nothing to overrule with.
+        /// </summary>
+        [Fact]
+        public void RegisterRequest_PlaceholderContact_NonUdpSend_AppliesTransportOverride()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new SIPTransport();
+            try
+            {
+                var header = ParseRequest("REGISTER", "<sip:0.0.0.0:0>").Header;
+                var sendFrom = new SIPEndPoint(SIPProtocolsEnum.tcp, IPAddress.Loopback, 5060);
+
+                var adjusted = transport.AdjustHeadersForEndPoint(sendFrom, header);
+
+                // Host override applied: the placeholder is replaced with the send end point.
+                Assert.StartsWith("127.0.0.1", adjusted.Contact[0].ContactURI.Host);
+                // Transport override applied (issue #1794): must be tcp, not the default udp.
+                Assert.Equal(SIPProtocolsEnum.tcp, adjusted.Contact[0].ContactURI.Protocol);
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// An explicit transport parameter on a placeholder Contact is the caller's choice and is kept
+        /// (issue #1491: a client registering over a secure WebSocket channel can ask for transport=ws).
+        /// Only a placeholder without a transport parameter is stamped with the send protocol.
+        /// </summary>
+        [Theory]
+        [InlineData("<sip:0.0.0.0:0;transport=ws>", SIPProtocolsEnum.wss, SIPProtocolsEnum.ws)]
+        [InlineData("<sip:0.0.0.0:0;transport=udp>", SIPProtocolsEnum.tcp, SIPProtocolsEnum.udp)]
+        public void RegisterRequest_PlaceholderContactWithExplicitTransport_KeepsTransport(string contact, SIPProtocolsEnum sendProtocol, SIPProtocolsEnum expected)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new SIPTransport();
+            try
+            {
+                var header = ParseRequest("REGISTER", contact).Header;
+                var sendFrom = new SIPEndPoint(sendProtocol, IPAddress.Loopback, 5060);
+
+                var adjusted = transport.AdjustHeadersForEndPoint(sendFrom, header);
+
+                // The placeholder host is still replaced, the explicit transport is not.
+                Assert.StartsWith("127.0.0.1", adjusted.Contact[0].ContactURI.Host);
+                Assert.Equal(expected, adjusted.Contact[0].ContactURI.Protocol);
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
         // ---- helpers ----
 
         private static SIPRequest ParseRequest(string method, string contact)
