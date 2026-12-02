@@ -234,9 +234,9 @@ namespace SIPSorcery.Net.UnitTests
         /// Creating a missing pair must not bypass message integrity or relay-only policy.
         /// </summary>
         [Theory]
-        [InlineData(RTCIceTransportPolicy.all, false)]
-        [InlineData(RTCIceTransportPolicy.relay, true)]
-        public async Task RejectedBindingRequestDoesNotCreatePair(RTCIceTransportPolicy policy, bool validIntegrity)
+        [InlineData(RTCIceTransportPolicy.all, false, 401)]
+        [InlineData(RTCIceTransportPolicy.relay, true, 403)]
+        public async Task RejectedBindingRequestDoesNotCreatePair(RTCIceTransportPolicy policy, bool validIntegrity, int expectedErrorCode)
         {
             logger.LogDebug("--> {MethodName} ({Policy}, {ValidIntegrity})",
                 TestHelper.GetCurrentMethodName(), policy, validIntegrity);
@@ -246,13 +246,15 @@ namespace SIPSorcery.Net.UnitTests
             {
                 var sourceEndPoint = (IPEndPoint)source.Client.LocalEndPoint;
                 PublishKnownRemoteCandidate(channel, sourceEndPoint, translateSource: false);
-                var replies = new List<STUNMessageTypesEnum>();
-                channel.OnStunMessageSent += (message, _, _) => replies.Add(message.Header.MessageType);
+                var replies = new List<STUNMessage>();
+                channel.OnStunMessageSent += (message, _, _) => replies.Add(message);
 
                 await channel.ProcessStunMessage(
                     CreateBindingRequest(channel, validIntegrity), sourceEndPoint, wasRelayed: false);
 
-                Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, Assert.Single(replies));
+                var reply = Assert.Single(replies);
+                Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, reply.Header.MessageType);
+                Assert.Equal(expectedErrorCode, GetErrorCode(reply));
                 Assert.Empty(channel._checklist);
                 Assert.Single(channel._remoteCandidates);
                 Assert.Null(channel.NominatedEntry);
@@ -261,6 +263,99 @@ namespace SIPSorcery.Net.UnitTests
             {
                 channel.Close();
             }
+        }
+
+        /// <summary>
+        /// RFC 8445 Section 7.3 and RFC 8489 Section 9.1.3: a binding request whose USERNAME is missing gets
+        /// a 400, and one whose USERNAME is not "local-ufrag:remote-ufrag" gets a 401, even when its
+        /// MESSAGE-INTEGRITY is valid. Neither creates a candidate pair.
+        /// </summary>
+        [Theory]
+        [InlineData("missing", 400)]
+        [InlineData("no-colon", 401)]
+        [InlineData("wrong-ufrag", 401)]
+        [InlineData("reversed", 401)]
+        [InlineData("ufrag-prefix", 401)]
+        public async Task BindingRequestWithInvalidUsernameIsRejected(string scenario, int expectedErrorCode)
+        {
+            logger.LogDebug("--> {MethodName} ({Scenario})", TestHelper.GetCurrentMethodName(), scenario);
+            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp);
+            using var source = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            try
+            {
+                var sourceEndPoint = (IPEndPoint)source.Client.LocalEndPoint;
+                PublishKnownRemoteCandidate(channel, sourceEndPoint, translateSource: false);
+                var replies = new List<STUNMessage>();
+                channel.OnStunMessageSent += (message, _, _) => replies.Add(message);
+
+                string username = scenario switch
+                {
+                    "missing" => null,
+                    "no-colon" => channel.LocalIceUser,
+                    "wrong-ufrag" => "zzzz:remote",
+                    "reversed" => $"remote:{channel.LocalIceUser}",
+                    "ufrag-prefix" => $"{channel.LocalIceUser.Substring(0, channel.LocalIceUser.Length - 1)}:remote",
+                    _ => null
+                };
+
+                var request = CreateBindingRequest(
+                    channel, validIntegrity: true, includeUsername: scenario != "missing", username: username);
+
+                await channel.ProcessStunMessage(request, sourceEndPoint, wasRelayed: false);
+
+                var reply = Assert.Single(replies);
+                Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, reply.Header.MessageType);
+                Assert.Equal(expectedErrorCode, GetErrorCode(reply));
+                Assert.Empty(channel._checklist);
+                Assert.Null(channel.NominatedEntry);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// The error response sent on the wire carries an ERROR-CODE (RFC 8489 Section 14.8) and a
+        /// FINGERPRINT (RFC 8445 Section 7.2.2) so the remote ICE agent can act on it.
+        /// </summary>
+        [Fact]
+        public async Task BindingErrorResponseOnWireHasErrorCodeAndFingerprint()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp);
+            using var source = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            try
+            {
+                var sourceEndPoint = (IPEndPoint)source.Client.LocalEndPoint;
+                PublishKnownRemoteCandidate(channel, sourceEndPoint, translateSource: false);
+                channel.StartRtpReceiver();
+                var request = CreateBindingRequest(channel, validIntegrity: false);
+
+                await channel.ProcessStunMessage(request, sourceEndPoint, wasRelayed: false);
+
+                var receiveTask = source.ReceiveAsync();
+                Assert.Same(receiveTask, await Task.WhenAny(receiveTask, Task.Delay(5000)));
+                var buffer = (await receiveTask).Buffer;
+                var response = STUNMessage.ParseSTUNMessage(buffer, buffer.Length);
+
+                Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, response.Header.MessageType);
+                Assert.Equal(request.Header.TransactionId, response.Header.TransactionId);
+                Assert.Equal(401, GetErrorCode(response));
+                Assert.Contains(response.Attributes, x => x.AttributeType == STUNAttributeTypesEnum.FingerPrint);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        private static int GetErrorCode(STUNMessage response)
+        {
+            var errorCodeAttribute = response.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode);
+            return errorCodeAttribute is STUNErrorCodeAttribute typed
+                ? typed.ErrorCode
+                : new STUNErrorCodeAttribute(errorCodeAttribute.Value).ErrorCode;
         }
 
         private static RTCIceCandidate PublishKnownRemoteCandidate(
@@ -280,10 +375,14 @@ namespace SIPSorcery.Net.UnitTests
             return candidate;
         }
 
-        private static STUNMessage CreateBindingRequest(RtpIceChannel channel, bool validIntegrity)
+        private static STUNMessage CreateBindingRequest(
+            RtpIceChannel channel, bool validIntegrity, bool includeUsername = true, string username = null)
         {
             var request = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
-            request.AddUsernameAttribute($"{channel.LocalIceUser}:remote");
+            if (includeUsername)
+            {
+                request.AddUsernameAttribute(username ?? $"{channel.LocalIceUser}:remote");
+            }
             var priority = new byte[sizeof(uint)];
             BinaryPrimitives.WriteUInt32BigEndian(priority, 1);
             request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Priority, priority));

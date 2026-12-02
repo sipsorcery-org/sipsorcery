@@ -860,9 +860,20 @@ namespace SIPSorcery.SIP
                     }
                 }
 
+                // The REGISTER exemption lets a caller overrule the scheme by setting a transport
+                // parameter on the Contact (#1491). When the Contact is the wildcard placeholder and
+                // has no transport parameter the caller deferred its population to the transport, so
+                // the transport must stamp the protocol as well - otherwise the registered Contact
+                // carries no transport parameter and defaults to UDP for an agent that is only
+                // listening on TCP/TLS (#1794). An explicit transport parameter is always kept.
+                bool contactDeferredToTransport =
+                    (contactHeader.ContactURI.Host.StartsWith(IPAddress.Any.ToString()) ||
+                    contactHeader.ContactURI.Host.StartsWith(IPAddress.IPv6Any.ToString())) &&
+                    !contactHeader.ContactURI.Parameters.Has("transport");
+
                 if (contactHeader.ContactURI.Scheme == SIPSchemesEnum.sip &&
                     sendFromSIPEndPoint.Protocol != SIPProtocolsEnum.udp &&
-                    header.CSeqMethod != SIPMethodsEnum.REGISTER)
+                    (header.CSeqMethod != SIPMethodsEnum.REGISTER || contactDeferredToTransport))
                 {
                     // REGISTER requests need the option to overrule the scheme if the caller so chooses.
                     copy = copy ?? header.Copy();

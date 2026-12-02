@@ -250,6 +250,16 @@ public class RTPChannel : IDisposable
     }
 
     /// <summary>
+    /// Whether a layer under RTP, such as ICE, has authenticated a remote end point as one of the
+    /// remote peer's addresses. A media stream accepts RTP from such an end point even though it's
+    /// not the one it sends to. A plain RTP channel has no such layer, so it authenticates none and
+    /// leaves the stream's own rules to decide.
+    /// </summary>
+    /// <param name="remoteEndPoint">The end point an RTP packet was received from.</param>
+    /// <returns>True if the end point has been authenticated as the remote peer's.</returns>
+    internal virtual bool IsAuthenticatedRemoteEndPoint(IPEndPoint remoteEndPoint) => false;
+
+    /// <summary>
     /// The send method for the RTP channel.
     /// </summary>
     /// <param name="sendOn">The socket to send on. Can be the RTP or Control socket.</param>

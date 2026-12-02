@@ -1057,7 +1057,7 @@ namespace SIPSorcery.Net
 
                 LogRemoteSDPSsrcAttributes();
 
-                UpdatedSctpDestinationPort();
+                UpdateSctpTransportFromRemoteDescription();
 
                 if (init.type == RTCSdpType.offer)
                 {
@@ -1187,6 +1187,110 @@ namespace SIPSorcery.Net
         public void close()
         {
             Close(NORMAL_CLOSE_REASON);
+        }
+
+        /// <summary>
+        /// The logger for the BUNDLE payload type collision warning. It is the RTPSession logger
+        /// unless a test replaces it for this instance.
+        /// </summary>
+        internal ILogger BundleWarningLogger { get; set; } = logger;
+
+        /// <summary>
+        /// Logs a warning for each RTP payload type that two media sections in the BUNDLE
+        /// group use for different codec configurations. RFC 8843 section 9.1.1 allows a
+        /// payload type to be reused across bundled media sections only when the codec
+        /// configuration is identical (media type, encoding name, clock rate, channel count
+        /// and format parameters). Otherwise the number is ambiguous for payload type
+        /// demuxing. The SDP is still generated (peers that demux by SSRC accept it), but
+        /// without a warning the collision stays invisible until media is misrouted (#1793).
+        /// </summary>
+        private void LogBundlePayloadTypeCollisions(IEnumerable<SDPMediaAnnouncement> bundledAnnouncements)
+        {
+            foreach (var collision in FindBundlePayloadTypeCollisions(bundledAnnouncements))
+            {
+                BundleWarningLogger.LogWarning(
+                    "Payload type {PayloadID} is used for {FormatA} in m={MediaIDA} and for {FormatB} in m={MediaIDB}. Within a BUNDLE group a payload type can only be reused for an identical codec configuration (RFC 8843 section 9.1.1).",
+                    collision.PayloadID, collision.FormatA, collision.MediaIDA, collision.FormatB, collision.MediaIDB);
+            }
+        }
+
+        /// <summary>
+        /// Finds the payload types that are used for different codec configurations by
+        /// different media sections.
+        /// </summary>
+        internal static List<(int PayloadID, string MediaIDA, string FormatA, string MediaIDB, string FormatB)> FindBundlePayloadTypeCollisions(
+            IEnumerable<SDPMediaAnnouncement> bundledAnnouncements)
+        {
+            var collisions = new List<(int PayloadID, string MediaIDA, string FormatA, string MediaIDB, string FormatB)>();
+            var formatsById = new Dictionary<int, (string MediaID, SDPAudioVideoMediaFormat Format)>();
+
+            foreach (var ann in bundledAnnouncements)
+            {
+                foreach (var format in ann.MediaFormats.Values)
+                {
+                    if (!formatsById.TryGetValue(format.ID, out var existing))
+                    {
+                        formatsById.Add(format.ID, (ann.MediaID, format));
+                    }
+                    else if (!IsSameCodecConfiguration(existing.Format, format))
+                    {
+                        collisions.Add((format.ID, existing.MediaID, DescribeFormat(existing.Format), ann.MediaID, DescribeFormat(format)));
+                    }
+                }
+            }
+
+            return collisions;
+        }
+
+        private static bool IsSameCodecConfiguration(SDPAudioVideoMediaFormat a, SDPAudioVideoMediaFormat b)
+        {
+            // SDP codec names are case-insensitive (RFC 4855 / RFC 8866), so a case-only
+            // difference is the same format, not a collision.
+            return a.Kind == b.Kind &&
+                string.Equals(a.Name(), b.Name(), StringComparison.OrdinalIgnoreCase) &&
+                a.ClockRate() == b.ClockRate() &&
+                a.Channels() == b.Channels() &&
+                NormaliseFmtp(a.Fmtp) == NormaliseFmtp(b.Fmtp);
+        }
+
+        /// <summary>
+        /// The meaning of a=fmtp is specific to the format (RFC 8866 section 6.15). The formats
+        /// used with WebRTC write it as a ';' separated list of name=value pairs, where the order
+        /// of the pairs, the white space around them and the case of the names do not change
+        /// the configuration, so those are ignored when comparing.
+        /// </summary>
+        private static string NormaliseFmtp(string fmtp)
+        {
+            if (string.IsNullOrWhiteSpace(fmtp))
+            {
+                return string.Empty;
+            }
+
+            var parameters = fmtp.Split(';')
+                .Select(x => x.Trim())
+                .Where(x => x.Length > 0)
+                .Select(x =>
+                {
+                    int eq = x.IndexOf('=');
+                    return eq < 0 ? x.ToLowerInvariant() : x.Substring(0, eq).Trim().ToLowerInvariant() + "=" + x.Substring(eq + 1).Trim();
+                })
+                .OrderBy(x => x, StringComparer.Ordinal);
+
+            return string.Join(";", parameters);
+        }
+
+        private static string DescribeFormat(SDPAudioVideoMediaFormat format)
+        {
+            var description = $"{format.Kind} {format.Name()}/{format.ClockRate()}";
+            if (format.Channels() > 1)
+            {
+                description += $"/{format.Channels()}";
+            }
+            if (!string.IsNullOrEmpty(format.Fmtp))
+            {
+                description += $" ({format.Fmtp})";
+            }
+            return description;
         }
 
         /// <summary>
@@ -1709,7 +1813,8 @@ namespace SIPSorcery.Net
                     dataChannelAnnouncement.Connection = new SDPConnectionInformation(defaultAddress);
 
                     dataChannelAnnouncement.SctpPort = SCTP_DEFAULT_PORT;
-                    dataChannelAnnouncement.MaxMessageSize = sctp.maxMessageSize;
+                    // The local receive limit, not sctp.maxMessageSize which is capped by the remote peer's limit.
+                    dataChannelAnnouncement.MaxMessageSize = RTCSctpTransport.SCTP_DEFAULT_MAX_MESSAGE_SIZE;
                     dataChannelAnnouncement.MLineIndex = mindex;
                     dataChannelAnnouncement.MediaID = midTag;
                     dataChannelAnnouncement.IceUfrag = _rtpIceChannel.LocalIceUser;
@@ -1732,6 +1837,8 @@ namespace SIPSorcery.Net
                 {
                     offerSdp.Group += $" {ann.MediaID}";
                 }
+
+                LogBundlePayloadTypeCollisions(bundledAnnouncements);
 
                 // Per RFC 8843 the ICE attributes are only read from the m= section matching the
                 // BUNDLE-tag, which is the first identification-tag in the a=group:BUNDLE list.
@@ -1880,9 +1987,16 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Used to add remote ICE candidates to the peer connection's checklist.
         /// </summary>
-        /// <param name="candidateInit">The remote ICE candidate to add.</param>
+        /// <param name="candidateInit">The remote ICE candidate to add. A null or empty candidate is an
+        /// end-of-candidates indication (RFC 9429 Section 4.1.19), not an error.</param>
         public void addIceCandidate(RTCIceCandidateInit candidateInit)
         {
+            if (string.IsNullOrWhiteSpace(candidateInit?.candidate))
+            {
+                logger.LogDebug("Remote ICE end-of-candidates indication received.");
+                return;
+            }
+
             RTCIceCandidate candidate = new RTCIceCandidate(candidateInit);
 
             if (_rtpIceChannel.Component == candidate.component)
@@ -1926,9 +2040,10 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Once the SDP exchange has been made the SCTP transport ports are known. If the destination
-        /// port is not using the default value attempt to update it on teh SCTP transprot.
+        /// port is not using the default value attempt to update it on the SCTP transport. The remote
+        /// peer's maximum message size is also applied.
         /// </summary>
-        private void UpdatedSctpDestinationPort()
+        private void UpdateSctpTransportFromRemoteDescription()
         {
             // If a data channel was requested by the application then create the SCTP association.
             var sctpAnn = RemoteDescription.Media.Where(x => x.Media == SDPMediaTypesEnum.application).FirstOrDefault();
@@ -1937,6 +2052,12 @@ namespace SIPSorcery.Net
             if (destinationPort != SCTP_DEFAULT_PORT)
             {
                 sctp.UpdateDestinationPort(destinationPort);
+            }
+
+            // RFC 8841 Section 6.1: data channel messages must not exceed the size the remote peer accepts.
+            if (sctpAnn != null)
+            {
+                sctp.UpdateRemoteMaxMessageSize(sctpAnn.HasMaxMessageSizeAttribute, sctpAnn.MaxMessageSize);
             }
         }
 
@@ -2069,16 +2190,15 @@ namespace SIPSorcery.Net
                 protocol = protocol
             };
 
-            dc.SendDcepAck();
-
             if (_dataChannels.AddActiveChannel(dc))
             {
+                dc.SendDcepAck();
                 ondatachannel?.Invoke(dc);
             }
             else
             {
-                // TODO: What's the correct behaviour here?? I guess use the newest one and remove the old one?
-                logger.LogWarning("WebRTC duplicate data channel requested for stream ID {StreamID}.", streamID);
+                // RFC 8832 Section 6: an OPEN for a stream that is already in use must not be acknowledged.
+                logger.LogWarning("WebRTC duplicate data channel requested for stream ID {StreamID}, ignoring.", streamID);
             }
         }
 
