@@ -99,7 +99,7 @@ public partial class AvatarStreamer : Node, IAvatarMouth
     // MaleVoiceDir/FemaleVoiceDirs pair does; ELEVENLABS_VOICE_ID (no suffix) is an explicit
     // override that always wins, for anyone who just wants one voice regardless of avatar.
     private static string ElevenLabsVoiceIdMale =>
-        System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID_MALE") ?? "N2lVS1w4EtoT3dr4eOWO"; // Callum.
+        System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID_MALE") ?? "fs2OqxduwXgp9foh2xjK"; // Callum (official replacement for expiring N2lVS1w4EtoT3dr4eOWO; paid Voice Library alternatives e.g. Jett Hi6tnmUNNYzDCgW5eJyH).
     private static string ElevenLabsVoiceIdFemale =>
         System.Environment.GetEnvironmentVariable("ELEVENLABS_VOICE_ID_FEMALE") ?? "21m00Tcm4TlvDq8ikWAM"; // Rachel.
     private static string ElevenLabsModel =>
