@@ -351,10 +351,13 @@ namespace SIPSorcery.Net
                     return frames;
                 }
 
-                if (GetDistance(currentCumulativeTSN, newCumulativeTSN) > _windowSize)
+                // Accepting a FORWARD TSN too far ahead would make the peer's real DATA look old. The bound
+                // is the receive window at one byte per TSN, as in usrsctp, not the DATA TSN window, which
+                // counts full sized chunks. A sender can abandon a longer run of small messages than that,
+                // including DATA chunks this receiver dropped for being beyond the DATA TSN window.
+                if (GetDistance(currentCumulativeTSN, newCumulativeTSN) > _receiveWindow)
                 {
-                    // The same bound as DATA chunks. Accepting it would make the peer's real DATA look old.
-                    logger.LogWarning("SCTP receiver ignoring FORWARD TSN {NewCumulativeTSN} beyond the window size of {WindowSize} from cumulative TSN {CumulativeTSN}.", newCumulativeTSN, _windowSize, currentCumulativeTSN);
+                    logger.LogWarning("SCTP receiver ignoring FORWARD TSN {NewCumulativeTSN} more than the receive window of {ReceiveWindow} TSNs from cumulative TSN {CumulativeTSN}.", newCumulativeTSN, _receiveWindow, currentCumulativeTSN);
                     return frames;
                 }
 

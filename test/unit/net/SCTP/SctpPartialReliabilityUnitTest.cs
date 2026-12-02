@@ -351,15 +351,15 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A FORWARD TSN further ahead than any DATA chunk would be accepted is ignored, so it
-        /// can't make the peer's real DATA chunks look old.
+        /// A FORWARD TSN further ahead than the receive window allows, at one byte per TSN, is
+        /// ignored, so it can't make the peer's real DATA chunks look old.
         /// </summary>
         [Theory]
-        [InlineData(100U, 110U)]
-        [InlineData(101U, 10U)]
+        [InlineData(1000U, 1010U)]
+        [InlineData(1001U, 10U)]
         public void ForwardTsnBeyondTheReceiveWindowIsIgnored(uint distance, uint expectedCumulativeTSN)
         {
-            // The minimum window of 100 TSNs applies.
+            // A 1000 byte window allows a FORWARD TSN up to 1000 TSNs ahead.
             var receiver = new SctpDataReceiver(1000, 100, 10);
             receiver.OnDataChunk(Unordered(10));
 
@@ -378,6 +378,27 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Single(receiver.OnDataChunk(Unordered(11)));
             Assert.Equal(11U, receiver.CumulativeAckTSN);
+        }
+
+        /// <summary>
+        /// DATA chunks more than the TSN window ahead are dropped, so a sender of small partially
+        /// reliable messages can abandon a longer run of TSNs than that window. The FORWARD TSN
+        /// that skips them must be accepted, otherwise every later DATA chunk is beyond the window
+        /// too and nothing more is received on the association.
+        /// </summary>
+        [Fact]
+        public void ForwardTsnSkippingMoreTsnsThanTheDataWindowIsAccepted()
+        {
+            // The default 262144 byte window and 1300 byte MTU accept DATA up to 201 TSNs ahead.
+            var receiver = new SctpDataReceiver(0, 0, 10);
+            receiver.OnDataChunk(Unordered(10));
+            Assert.Empty(receiver.OnDataChunk(Unordered(310)));
+
+            receiver.OnForwardTsnChunk(ForwardTsn(310));
+
+            Assert.Equal(310U, receiver.CumulativeAckTSN);
+            Assert.Single(receiver.OnDataChunk(Unordered(311)));
+            Assert.Equal(311U, receiver.CumulativeAckTSN);
         }
 
         [Fact]
