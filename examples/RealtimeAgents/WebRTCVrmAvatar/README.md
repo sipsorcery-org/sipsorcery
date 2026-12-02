@@ -77,7 +77,11 @@ Instead of the local engines:
 
 - `ELEVENLABS_API_KEY` (plus optionally `ELEVENLABS_STREAMING=true`, `ELEVENLABS_VOICE_ID_MALE` /
   `_FEMALE`, or `ELEVENLABS_VOICE_ID` for one voice whatever the avatar) puts the voice and speech
-  recognition on ElevenLabs.
+  recognition on ElevenLabs. The default voices, Callum - Husky Trickster and Talia - Warm Soft
+  Guide, are Voice Library voices: the API only speaks with them once they're added to the
+  account (**My Voices**). If the account doesn't have one, one of its own voices of the
+  avatar's gender stands in, and the page says so. `ELEVENLABS_BASE_URL` sets another API
+  address.
 - `LLM_ENDPOINT` (with `LLM_MODEL` and, for a hosted gateway, `LLM_API_KEY`) uses an
   OpenAI-compatible chat completions URL such as Ollama's
   `http://localhost:11434/v1/chat/completions`, through `Microsoft.Extensions.AI.OpenAI`.

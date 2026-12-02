@@ -46,6 +46,22 @@ var session = new AgentSession(new AgentSessionOptions
 `TranscriptionModel`, `scribe_v1`; `RealtimeTranscriptionModel`, `scribe_v2_realtime`), an
 `HttpClient` to share, and `BaseUri`.
 
+### Checking the voice
+
+The API only speaks with a voice that's on the account: its own, the default voices, and Voice
+Library voices once they're added to it (**My Voices**). The default, Talia, is a Library voice.
+Any other voice fails with `voice_not_found` on the call's first sentence, so look it up at
+startup instead:
+
+```csharp
+var voice = await ElevenLabsVoices.GetAsync(elevenLabs);          // Null: not on the account.
+var theirs = await ElevenLabsVoices.ListAsync(elevenLabs, "male"); // The account's own voices.
+```
+
+Both need a key with the `voices_read` permission (a 401 without it), and neither uses any
+credits. WebRTCMaxCartoon and WebRTCVrmAvatar use them to swap a voice the account doesn't have
+for one it does.
+
 ## Notes
 
 - A failed request throws (`HttpRequestException`, or `WebSocketException` for the

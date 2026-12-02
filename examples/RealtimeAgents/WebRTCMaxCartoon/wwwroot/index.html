@@ -257,7 +257,7 @@
         const ENGINES = {
             stt: { missing: 'No speech recognition (STT)', loading: 'speech recognition' },
             llm: { missing: 'No model (LLM)', loading: 'the model' },
-            tts: { missing: 'No voice (TTS)', loading: 'the voice' },
+            tts: { missing: 'No voice (TTS)', standIn: 'Stand-in voice (TTS)', loading: 'the voice' },
         };
         let engines = {};
         let enginesTimer;
@@ -293,7 +293,7 @@
                     const item = document.createElement('li');
                     item.className = kind;
                     const title = document.createElement('strong');
-                    title.textContent = engine.missing;
+                    title.textContent = (section.status === 'stand-in' && engine.standIn) || engine.missing;
                     item.append(title, ' ' + engineDetail(section));
                     list.append(item);
                 }

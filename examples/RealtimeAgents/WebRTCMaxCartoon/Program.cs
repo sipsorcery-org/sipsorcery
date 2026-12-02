@@ -28,9 +28,12 @@
 //
 // Configuration (environment variables):
 //   ELEVENLABS_API_KEY   - the voice and speech recognition. Without it the cartoon
-//                          shows, but can't speak or listen.
+//                          shows, but can't speak or listen. The voice is looked up
+//                          at startup: if the account doesn't have it, one of the
+//                          account's own voices stands in.
 //   ELEVENLABS_VOICE_ID / ELEVENLABS_MODEL / ELEVENLABS_STT_MODEL /
-//   ELEVENLABS_STT_REALTIME_MODEL / ELEVENLABS_STREAMING - optional ElevenLabs choices.
+//   ELEVENLABS_STT_REALTIME_MODEL / ELEVENLABS_STREAMING / ELEVENLABS_BASE_URL -
+//                          optional ElevenLabs choices.
 //   OPENAI_API_KEY       - the replies, from OpenAI (LLM_MODEL, default gpt-5-mini).
 //   LLM_ENDPOINT / LLM_MODEL / LLM_API_KEY - another OpenAI-compatible endpoint
 //                          instead (Ollama, LM Studio, a hosted gateway). With
@@ -46,6 +49,8 @@
 //                              cloud engines, leaving it Wav2Lip and the local ones.
 // 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroomCartoon.
 // 02 Dec 2026  Aaron Clauson   The boxy cartoon back, picked on the page.
+// 02 Dec 2026  Aaron Clauson   The voice looked up at startup, with a stand-in from
+//                              the account when it doesn't have it.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -91,7 +96,12 @@ class Program
     private const string GREETING = "M-m-max Headroom here. Welcome to the show!";
 
     // Max's ElevenLabs voice, Callum - Husky Trickster, unless ELEVENLABS_VOICE_ID picks another.
+    // It's a Voice Library voice: an account has to add it (My Voices) to speak with it.
     private const string DEFAULT_ELEVENLABS_VOICE_ID = "fs2OqxduwXgp9foh2xjK";
+    private const string DEFAULT_ELEVENLABS_VOICE_NAME = "Callum - Husky Trickster";
+
+    // How long the startup voice lookup can take before the voice is used unchecked.
+    private static readonly TimeSpan VOICE_LOOKUP_TIMEOUT = TimeSpan.FromSeconds(10);
 
     // The OpenAI model, unless LLM_MODEL picks another; and the one an OpenAI-compatible
     // endpoint (Ollama, say) is asked for.
@@ -207,8 +217,8 @@ class Program
         bool.TryParse(Environment.GetEnvironmentVariable("WAIT_FOR_ICE_GATHERING_TO_SEND_ANSWER"), out _waitForIceGatheringToSendAnswer);
         _stunUrl = Environment.GetEnvironmentVariable("STUN_URL");
 
-        // Cloud engines load at once: there's nothing to page in or warm.
-        _engines = LoadEngines();
+        // Cloud engines load at once: there's nothing to page in or warm, only the voice to look up.
+        _engines = await LoadEnginesAsync();
 
         var builder = WebApplication.CreateBuilder();
         builder.Host.UseSerilog();
@@ -229,7 +239,7 @@ class Program
             if (session == null)
             {
                 return Results.BadRequest(_engines.Synthesizer == null
-                    ? "No voice configured. Set ELEVENLABS_API_KEY, then restart."
+                    ? "No voice. Set ELEVENLABS_API_KEY, and ELEVENLABS_VOICE_ID to a voice on the account, then restart."
                     : "No active call. Connect a viewer in the browser first.");
             }
             _ = SayAsync(session, text);
@@ -461,7 +471,7 @@ class Program
     /// thrown: with no ElevenLabs key the avatar can't speak or listen, and with no model Max
     /// repeats what he hears.
     /// </summary>
-    private static Engines LoadEngines()
+    private static async Task<Engines> LoadEnginesAsync()
     {
         ISpeechSynthesizer synthesizer = null;
         Func<ISpeechRecognizer> createRecognizer = null;
@@ -472,14 +482,19 @@ class Program
         if (elevenLabs != null)
         {
             bool streaming = string.Equals(Environment.GetEnvironmentVariable("ELEVENLABS_STREAMING"), "true", StringComparison.OrdinalIgnoreCase);
-            synthesizer = streaming ? new ElevenLabsStreamingSpeechSynthesizer(elevenLabs) : new ElevenLabsSpeechSynthesizer(elevenLabs);
+            var mode = streaming ? "streaming (WebSocket)" : "batch";
+
+            var (voice, voiceInfo) = await ChooseVoiceAsync(elevenLabs, mode);
+            ttsInfo = voiceInfo;
+            if (voice != null)
+            {
+                synthesizer = streaming ? new ElevenLabsStreamingSpeechSynthesizer(voice) : new ElevenLabsSpeechSynthesizer(voice);
+            }
             createRecognizer = streaming
                 ? () => new ElevenLabsRealtimeSpeechRecognizer(elevenLabs)
                 : () => new ElevenLabsSpeechRecognizer(elevenLabs);
             _logger.LogInformation("The voice and speech recognition are ElevenLabs ({Mode}).", streaming ? "streaming" : "batch");
 
-            var mode = streaming ? "streaming (WebSocket)" : "batch";
-            ttsInfo = new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = elevenLabs.VoiceId, model = elevenLabs.SpeechModel, mode };
             sttInfo = new
             {
                 status = "ready",
@@ -500,6 +515,77 @@ class Program
             : new { status = "stand-in", engine = "Echo: Max repeats what you say", reason = "No model: set OPENAI_API_KEY, or LLM_ENDPOINT for an OpenAI-compatible server." };
 
         return new Engines(synthesizer, createRecognizer, chatClient, sttInfo, llmInfo, ttsInfo);
+    }
+
+    /// <summary>
+    /// The voice to speak with, and what it is for /diagnostics. It's the configured one if the
+    /// ElevenLabs account has it. If not, a call would fail on the greeting ("voice_not_found"),
+    /// so one of the account's own voices stands in, a male one if there is; with none, there's
+    /// no voice. A key that can't look voices up gets the configured voice unchecked.
+    /// </summary>
+    private static async Task<(ElevenLabsOptions Voice, object Info)> ChooseVoiceAsync(ElevenLabsOptions elevenLabs, string mode)
+    {
+        var configured = elevenLabs.VoiceId;
+        using var timeout = new CancellationTokenSource(VOICE_LOOKUP_TIMEOUT);
+
+        ElevenLabsVoice voice;
+        try
+        {
+            voice = await ElevenLabsVoices.GetAsync(elevenLabs, cancellationToken: timeout.Token);
+        }
+        catch (Exception excp) when (excp is System.Net.Http.HttpRequestException or OperationCanceledException)
+        {
+            var why = excp switch
+            {
+                System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized } =>
+                    "the key can't look voices up (that needs its voices_read permission)",
+                OperationCanceledException => "the lookup timed out",
+                _ => excp.Message,
+            };
+            _logger.LogWarning("Couldn't check the ElevenLabs voice {VoiceId}, so it's used unchecked: {Why}.", configured, why);
+            return (elevenLabs, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = configured, check = $"unchecked: {why}", model = elevenLabs.SpeechModel, mode });
+        }
+
+        if (voice != null)
+        {
+            _logger.LogInformation("Max's voice is {Voice}.", voice);
+            return (elevenLabs, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = voice.ToString(), model = elevenLabs.SpeechModel, mode });
+        }
+
+        var which = configured == DEFAULT_ELEVENLABS_VOICE_ID
+            ? $"Max's voice, {DEFAULT_ELEVENLABS_VOICE_NAME} ({configured}),"
+            : $"The voice {configured} (ELEVENLABS_VOICE_ID)";
+        var problem = $"{which} isn't on this ElevenLabs account. Add it to My Voices from the Voice Library, " +
+            "or set ELEVENLABS_VOICE_ID to one of the account's voices.";
+
+        ElevenLabsVoice standIn = null;
+        try
+        {
+            standIn = (await ElevenLabsVoices.ListAsync(elevenLabs, "male", 1, timeout.Token)).FirstOrDefault()
+                ?? (await ElevenLabsVoices.ListAsync(elevenLabs, max: 1, cancellationToken: timeout.Token)).FirstOrDefault();
+        }
+        catch (Exception excp) when (excp is System.Net.Http.HttpRequestException or OperationCanceledException)
+        {
+            _logger.LogWarning("Couldn't list the ElevenLabs account's voices: {Error}", excp.Message);
+        }
+
+        if (standIn == null)
+        {
+            _logger.LogWarning("{Problem} There's no other voice to stand in, so the avatar can't speak or listen.", problem);
+            return (null, AppDiagnostics.Off($"No voice: {problem} There's no other voice on it to stand in, so the avatar can't speak or listen."));
+        }
+
+        _logger.LogWarning("{Problem} Speaking with {StandIn} until then.", problem, standIn);
+        return (ElevenLabsFromEnvironment(standIn.VoiceId), new
+        {
+            status = "stand-in",
+            engine = $"the account's voice {standIn.Name}",
+            reason = problem,
+            where = "cloud",
+            voice = standIn.ToString(),
+            model = elevenLabs.SpeechModel,
+            mode,
+        });
     }
 
     /// <summary>
@@ -544,8 +630,11 @@ class Program
         }
     }
 
-    /// <summary>ElevenLabs from ELEVENLABS_API_KEY and friends; null when there's no key.</summary>
-    private static ElevenLabsOptions ElevenLabsFromEnvironment()
+    /// <summary>
+    /// ElevenLabs from ELEVENLABS_API_KEY and friends, speaking with <paramref name="voiceId"/>
+    /// if it's given; null when there's no key.
+    /// </summary>
+    private static ElevenLabsOptions ElevenLabsFromEnvironment(string voiceId = null)
     {
         var key = Env("ELEVENLABS_API_KEY");
         if (key == null)
@@ -557,10 +646,11 @@ class Program
         return new ElevenLabsOptions
         {
             ApiKey = key,
-            VoiceId = Env("ELEVENLABS_VOICE_ID") ?? DEFAULT_ELEVENLABS_VOICE_ID,
+            VoiceId = voiceId ?? Env("ELEVENLABS_VOICE_ID") ?? DEFAULT_ELEVENLABS_VOICE_ID,
             SpeechModel = Env("ELEVENLABS_MODEL") ?? defaults.SpeechModel,
             TranscriptionModel = Env("ELEVENLABS_STT_MODEL") ?? defaults.TranscriptionModel,
             RealtimeTranscriptionModel = Env("ELEVENLABS_STT_REALTIME_MODEL") ?? defaults.RealtimeTranscriptionModel,
+            BaseUri = Env("ELEVENLABS_BASE_URL") is { } baseUrl ? new Uri(baseUrl) : defaults.BaseUri,
             LoggerFactory = _loggerFactory,
         };
     }
@@ -633,7 +723,12 @@ class Program
             _logger.LogError("--tts-test needs ELEVENLABS_API_KEY.");
             return;
         }
-        using var synthesizer = new ElevenLabsSpeechSynthesizer(elevenLabs);
+        var (voice, _) = await ChooseVoiceAsync(elevenLabs, "batch");
+        if (voice == null)
+        {
+            return;     // It said why.
+        }
+        using var synthesizer = new ElevenLabsSpeechSynthesizer(voice);
 
         var samples = new List<short>();
         int rate = 0;

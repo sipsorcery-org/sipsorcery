@@ -71,9 +71,19 @@ $env:ELEVENLABS_API_KEY   = "<your key>"
 $env:ELEVENLABS_VOICE_ID  = "fs2OqxduwXgp9foh2xjK"   # optional, TTS voice, default "Callum - Husky Trickster"
 $env:ELEVENLABS_MODEL     = "eleven_turbo_v2_5"        # optional, TTS model, low-latency default
 $env:ELEVENLABS_STT_MODEL = "scribe_v1"                # optional, STT model default
+$env:ELEVENLABS_BASE_URL  = "https://api.elevenlabs.io" # optional, another API address (data residency, say)
 ```
 
-Find voice ids in your ElevenLabs dashboard or via `GET https://api.elevenlabs.io/v1/voices`.
+**The voice has to be on the account.** Max's voice, Callum - Husky Trickster, is a Voice
+Library voice, and the API only speaks with voices on the account: its own, the default
+voices, and Library voices once they're added to it (**My Voices**). ElevenLabs says Library
+voices aren't available through the API on the free plan. At startup the demo looks the voice
+up. If the account doesn't have it, one of the account's own voices stands in (a male one if
+there is), and the page and the log say so. To fix it, add Callum to My Voices, or set
+`ELEVENLABS_VOICE_ID` to one of the account's voices (`GET https://api.elevenlabs.io/v2/voices`
+lists them). With no voices on the account at all, Max can't speak. A key without the
+`voices_read` permission can't look voices up, so the voice is used unchecked.
+
 The package requests raw `pcm_16000` audio, so there is no MP3 to decode: it feeds straight
 into the playout and the lip sync.
 

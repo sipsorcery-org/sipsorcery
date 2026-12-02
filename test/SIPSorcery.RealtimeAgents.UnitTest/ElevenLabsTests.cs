@@ -9,6 +9,7 @@
 //
 // History:
 // 30 Nov 2026  Aaron Clauson   Created.
+// 02 Dec 2026  Aaron Clauson   The voice lookup and listing.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -233,6 +234,72 @@ public class ElevenLabsTests
     }
 
     [Fact]
+    public async Task VoiceLookupFindsAVoiceOnTheAccount()
+    {
+        var handler = new FakeHandler(_ => Json(HttpStatusCode.OK,
+            "{\"voice_id\":\"voice-1\",\"name\":\"Callum - Husky Trickster\",\"category\":\"professional\",\"labels\":{\"gender\":\"male\",\"accent\":\"american\"}}"));
+
+        var voice = await ElevenLabsVoices.GetAsync(Options(handler));
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("https://api.test/v1/voices/voice-1", request.Uri);
+        Assert.Equal(KEY, request.ApiKey);
+        Assert.Equal(new ElevenLabsVoice("voice-1", "Callum - Husky Trickster", "professional", "male"), voice);
+        Assert.Equal("Callum - Husky Trickster (voice-1)", voice!.ToString());
+    }
+
+    [Fact]
+    public async Task VoiceLookupIsNullForAVoiceNotOnTheAccount()
+    {
+        var handler = new FakeHandler(_ => Json(HttpStatusCode.NotFound,
+            "{\"detail\":{\"type\":\"not_found\",\"code\":\"voice_not_found\",\"message\":\"A voice with voice_id 'library-voice' was not found.\"}}"));
+
+        Assert.Null(await ElevenLabsVoices.GetAsync(Options(handler), "library-voice"));
+        Assert.Equal("https://api.test/v1/voices/library-voice", Assert.Single(handler.Requests).Uri);
+    }
+
+    [Fact]
+    public async Task VoiceLookupThrowsAnyOtherRefusal()
+    {
+        var handler = new FakeHandler(_ => Json(HttpStatusCode.Unauthorized,
+            "{\"detail\":{\"status\":\"missing_permissions\",\"message\":\"The API key is missing the permission voices_read.\"}}"));
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => ElevenLabsVoices.GetAsync(Options(handler)));
+        Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Contains("voices_read", error.Message);
+    }
+
+    [Fact]
+    public async Task VoiceListingFollowsThePagesUpToTheMax()
+    {
+        var handler = new FakeHandler(request => request.RequestUri!.Query.Contains("next_page_token")
+            ? Json(HttpStatusCode.OK, "{\"voices\":[{\"voice_id\":\"v3\",\"name\":\"Three\"},{\"voice_id\":\"v4\",\"name\":\"Four\"}],\"has_more\":true,\"next_page_token\":\"page-3\"}")
+            : Json(HttpStatusCode.OK, "{\"voices\":[{\"voice_id\":\"v1\",\"name\":\"One\",\"labels\":{\"gender\":\"male\"}},{\"voice_id\":\"v2\"},{\"name\":\"no id\"}],\"has_more\":true,\"next_page_token\":\"page-2\"}"));
+
+        var voices = await ElevenLabsVoices.ListAsync(Options(handler), "male", 4);
+
+        Assert.Equal(new[] { "v1", "v2", "v3", "v4" }, voices.Select(v => v.VoiceId));
+        Assert.Equal(new[] { "One", "v2", "Three", "Four" }, voices.Select(v => v.Name));
+        Assert.Equal("male", voices[0].Gender);
+        Assert.Equal("v2", voices[1].ToString());
+        Assert.Equal(new[]
+        {
+            "https://api.test/v2/voices?page_size=4&gender=male",
+            "https://api.test/v2/voices?page_size=2&gender=male&next_page_token=page-2",
+        }, handler.Requests.Select(r => r.Uri));
+    }
+
+    [Fact]
+    public async Task VoiceListingOfAnAccountWithNoVoicesIsEmpty()
+    {
+        var handler = new FakeHandler(_ => Json(HttpStatusCode.OK, "{\"voices\":[],\"has_more\":false,\"next_page_token\":null}"));
+
+        Assert.Empty(await ElevenLabsVoices.ListAsync(Options(handler)));
+        Assert.Equal("https://api.test/v2/voices?page_size=100", Assert.Single(handler.Requests).Uri);
+    }
+
+    [Fact]
     public void RejectsOptionsWithoutAKey()
     {
         Assert.Throws<ArgumentException>(() => new ElevenLabsSpeechSynthesizer(new ElevenLabsOptions { ApiKey = " " }));
@@ -248,6 +315,9 @@ public class ElevenLabsTests
         BaseUri = baseUri ?? new Uri("https://api.test"),
         HttpClient = handler == null ? null : new HttpClient(handler),
     };
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string json) =>
+        new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
     private static byte[] Bytes(short[] samples)
     {

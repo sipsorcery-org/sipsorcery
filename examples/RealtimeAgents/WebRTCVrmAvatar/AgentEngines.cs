@@ -3,7 +3,8 @@
 // its own speech recogniser and AgentSession (see Program.CreatePeerConnection).
 //
 // - Voice: ElevenLabs when ELEVENLABS_API_KEY is set, otherwise a local sherpa (Piper) voice.
-//   It follows the avatar's gender, and switches mid-call when the avatar is switched.
+//   It follows the avatar's gender, and switches mid-call when the avatar is switched. An
+//   ElevenLabs voice the account doesn't have is swapped for one of the account's own.
 // - Speech recognition: ElevenLabs Scribe, or the sherpa model in SHERPA_STT_DIR (or the first
 //   one under C:\tools\sherpa-stt).
 // - The model: a GGUF in process (LLM_GGUF, or the first one in C:\tools\llm), else an
@@ -14,6 +15,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -35,18 +38,24 @@ public sealed class AgentEngines
     private const string SherpaSttRoot = @"C:\tools\sherpa-stt";
     private const string LlmDir = @"C:\tools\llm";
 
-    // ElevenLabs voices for each gender, unless ELEVENLABS_VOICE_ID picks one for both.
+    // ElevenLabs voices for each gender, unless ELEVENLABS_VOICE_ID picks one for both. They're
+    // Voice Library voices: an account has to add them (My Voices) to speak with them.
     private const string ElevenLabsMaleVoice = "fs2OqxduwXgp9foh2xjK";   // Callum - Husky Trickster.
     private const string ElevenLabsFemaleVoice = "OZ0L6eISlOejga3XjDFt"; // Talia - Warm Soft Guide.
+
+    // How long an ElevenLabs voice lookup can take before the voice is used unchecked.
+    private static readonly TimeSpan VoiceLookupTimeout = TimeSpan.FromSeconds(10);
 
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
     private readonly ElevenLabsOptions? _elevenLabs;
     private readonly bool _streaming;
     private readonly Dictionary<string, ISpeechSynthesizer> _voices = new();
+    private readonly Dictionary<string, object> _elevenLabsVoiceInfo = new();
     private readonly object _voicesLock = new();
     private volatile AvatarVoice? _voice;
     private volatile string? _voiceKey;
+    private volatile string? _noVoiceReason;
     private int _voiceRequest;
 
     private AgentEngines(ILoggerFactory loggerFactory)
@@ -83,17 +92,27 @@ public sealed class AgentEngines
             voice = sherpa.VoiceName,
             sampleRate = $"{sherpa.SampleRateHz} Hz",
         },
-        ({ }, var voiceId) => new
+        ({ }, var voiceId) => ElevenLabsVoiceInfo(voiceId) ?? new
         {
             status = "ready",
             engine = "ElevenLabs",
             where = "cloud",
             voice = voiceId,
             model = _elevenLabs?.SpeechModel,
-            mode = _streaming ? "streaming (WebSocket)" : "batch",
+            mode = ElevenLabsMode,
         },
-        _ => AppDiagnostics.Off("No voice: download one to C:\\tools\\sherpa-tts, or set ELEVENLABS_API_KEY. The avatar can't speak."),
+        _ => AppDiagnostics.Off(_noVoiceReason ?? "No voice: download one to C:\\tools\\sherpa-tts, or set ELEVENLABS_API_KEY. The avatar can't speak."),
     };
+
+    private string ElevenLabsMode => _streaming ? "streaming (WebSocket)" : "batch";
+
+    private object? ElevenLabsVoiceInfo(string? voiceId)
+    {
+        lock (_voicesLock)
+        {
+            return voiceId != null && _elevenLabsVoiceInfo.TryGetValue(voiceId, out var info) ? info : null;
+        }
+    }
 
     /// <summary>Loads and warms the engines, starting with <paramref name="voice"/>.</summary>
     public static async Task<AgentEngines> LoadAsync(VoiceChoice voice, ILoggerFactory loggerFactory)
@@ -121,7 +140,9 @@ public sealed class AgentEngines
 
         if (synthesizer == null)
         {
-            synthesizer = Load($"the voice {key}", () => CreateVoice(key));
+            // An ElevenLabs voice the account doesn't have gets one of the account's own instead.
+            var speakWith = _elevenLabs != null ? await ChooseElevenLabsVoiceAsync(key, choice.Female).ConfigureAwait(false) : key;
+            synthesizer = speakWith == null ? null : Load($"the voice {speakWith}", () => CreateVoice(speakWith));
             if (synthesizer == null)
             {
                 _logger.LogWarning(_voice == null ? "No voice, so the avatar can't speak." : "Keeping the current voice.");
@@ -170,6 +191,92 @@ public sealed class AgentEngines
                 : Env("ELEVENLABS_VOICE_ID_MALE") ?? ElevenLabsMaleVoice);
     }
 
+    /// <summary>
+    /// The ElevenLabs voice to speak with for <paramref name="voiceId"/>, and what it is for
+    /// /diagnostics: the voice itself if the account has it. If not, a call would fail on its
+    /// first line ("voice_not_found"), so one of the account's own voices stands in, of the
+    /// avatar's gender if there is one; with none, null. A key that can't look voices up gets
+    /// the voice unchecked.
+    /// </summary>
+    private async Task<string?> ChooseElevenLabsVoiceAsync(string voiceId, bool female)
+    {
+        var elevenLabs = _elevenLabs!;
+        using var timeout = new CancellationTokenSource(VoiceLookupTimeout);
+
+        ElevenLabsVoice? voice;
+        try
+        {
+            voice = await ElevenLabsVoices.GetAsync(elevenLabs, voiceId, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception excp) when (excp is HttpRequestException or OperationCanceledException)
+        {
+            var why = excp switch
+            {
+                HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } =>
+                    "the key can't look voices up (that needs its voices_read permission)",
+                OperationCanceledException => "the lookup timed out",
+                _ => excp.Message,
+            };
+            _logger.LogWarning("Couldn't check the ElevenLabs voice {VoiceId}, so it's used unchecked: {Why}.", voiceId, why);
+            SetElevenLabsVoiceInfo(voiceId, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = voiceId, check = $"unchecked: {why}", model = elevenLabs.SpeechModel, mode = ElevenLabsMode });
+            return voiceId;
+        }
+
+        if (voice != null)
+        {
+            SetElevenLabsVoiceInfo(voiceId, new { status = "ready", engine = "ElevenLabs", where = "cloud", voice = voice.ToString(), model = elevenLabs.SpeechModel, mode = ElevenLabsMode });
+            return voiceId;
+        }
+
+        var name = voiceId switch
+        {
+            ElevenLabsMaleVoice => $"Callum - Husky Trickster ({voiceId})",
+            ElevenLabsFemaleVoice => $"Talia - Warm Soft Guide ({voiceId})",
+            _ => voiceId,
+        };
+        var problem = $"The voice {name} isn't on this ElevenLabs account. Add it to My Voices from the Voice Library, " +
+            $"or set {(female ? "ELEVENLABS_VOICE_ID_FEMALE" : "ELEVENLABS_VOICE_ID_MALE")} (ELEVENLABS_VOICE_ID for both) to one of the account's voices.";
+
+        ElevenLabsVoice? standIn = null;
+        try
+        {
+            standIn = (await ElevenLabsVoices.ListAsync(elevenLabs, female ? "female" : "male", 1, timeout.Token).ConfigureAwait(false)).FirstOrDefault()
+                ?? (await ElevenLabsVoices.ListAsync(elevenLabs, max: 1, cancellationToken: timeout.Token).ConfigureAwait(false)).FirstOrDefault();
+        }
+        catch (Exception excp) when (excp is HttpRequestException or OperationCanceledException)
+        {
+            _logger.LogWarning("Couldn't list the ElevenLabs account's voices: {Error}", excp.Message);
+        }
+
+        if (standIn == null)
+        {
+            _logger.LogWarning("{Problem} There's no other voice to stand in.", problem);
+            _noVoiceReason = $"No voice: {problem} There's no other voice on it to stand in, so the avatar can't speak.";
+            return null;
+        }
+
+        _logger.LogWarning("{Problem} Speaking with {StandIn} until then.", problem, standIn);
+        SetElevenLabsVoiceInfo(voiceId, new
+        {
+            status = "stand-in",
+            engine = $"the account's voice {standIn.Name}",
+            reason = problem,
+            where = "cloud",
+            voice = standIn.ToString(),
+            model = elevenLabs.SpeechModel,
+            mode = ElevenLabsMode,
+        });
+        return standIn.VoiceId;
+    }
+
+    private void SetElevenLabsVoiceInfo(string voiceId, object info)
+    {
+        lock (_voicesLock)
+        {
+            _elevenLabsVoiceInfo[voiceId] = info;
+        }
+    }
+
     private ISpeechSynthesizer? CreateVoice(string key)
     {
         if (_elevenLabs != null)
@@ -181,6 +288,7 @@ public sealed class AgentEngines
                 SpeechModel = _elevenLabs.SpeechModel,
                 TranscriptionModel = _elevenLabs.TranscriptionModel,
                 RealtimeTranscriptionModel = _elevenLabs.RealtimeTranscriptionModel,
+                BaseUri = _elevenLabs.BaseUri,
                 LoggerFactory = _loggerFactory,
             };
             return _streaming ? new ElevenLabsStreamingSpeechSynthesizer(options) : new ElevenLabsSpeechSynthesizer(options);
@@ -391,6 +499,7 @@ public sealed class AgentEngines
             SpeechModel = Env("ELEVENLABS_MODEL") ?? defaults.SpeechModel,
             TranscriptionModel = Env("ELEVENLABS_STT_MODEL") ?? defaults.TranscriptionModel,
             RealtimeTranscriptionModel = Env("ELEVENLABS_STT_REALTIME_MODEL") ?? defaults.RealtimeTranscriptionModel,
+            BaseUri = Env("ELEVENLABS_BASE_URL") is { } baseUrl ? new Uri(baseUrl) : defaults.BaseUri,
             LoggerFactory = loggerFactory,
         };
     }
