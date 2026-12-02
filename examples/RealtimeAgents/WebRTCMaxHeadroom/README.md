@@ -29,11 +29,9 @@ The session drives the avatar through the library's **`IAvatarRenderer`** (Begin
 PushAudio / EndSpeech / AbortSpeech), so the animation engine is swappable via
 `AVATAR_RENDERER`: the **fully in-process** Wav2Lip head (`wav2lip` — photoreal Wav2Lip via
 onnxruntime + SkiaSharp) or `CartoonAvatarRenderer` (`cartoon` — SkiaSharp; lip-sync is an
-amplitude→viseme heuristic). The Wav2Lip head is the [Wav2LipAvatar](../Wav2LipAvatar)
-example library's `Wav2LipAvatarRenderer`, which the
-[avatar bench](../../../benchmarks/AvatarBench) also uses, in Max's look
-(`MaxWav2LipAvatarRenderer`); the cartoon is Max's own, in this project. Both are built on
-the library's `AvatarRendererBase`, which runs their frame timer and encoding.
+amplitude→viseme heuristic). The Wav2Lip head is `Wav2LipAvatarRenderer`, in Max's look
+(`MaxWav2LipAvatarRenderer`). Both are built on the library's `AvatarRendererBase`, which
+runs their frame timer and encoding.
 
 With `wav2lip` + sherpa-onnx TTS/STT + LLamaSharp, **every dependency runs in-process**:
 deployment is `dotnet publish` plus model files on disk — no Python, no venvs, no servers.
@@ -47,8 +45,9 @@ deployment is `dotnet publish` plus model files on disk — no Python, no venvs,
 | `wwwroot/index.html` | Browser client: connect (captures the mic), a mic mute toggle, the Say box, and a speech log fed by `/events`. |
 | `MaxWav2LipAvatarRenderer.cs` | Max's look on the Wav2Lip head: his persona, matte, face box and eyes (`WAV2LIP_ONNX`, `NEURAL_*`), the animated background, his head jerks and zoom, and the VHS grade. |
 | `CartoonAvatarRenderer.cs` | The SkiaSharp cartoon. `PushAudio` maps each window's loudness onto one of the 0-21 viseme mouth shapes, as the voice plays. |
-| `../Wav2LipAvatar/Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, SkiaSharp compositing and blinks, with hooks for a look of its own. No Python, no sidecar. It buffers the voice and paces the mouth itself. |
-| `../Wav2LipAvatar/MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
+| `Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, SkiaSharp compositing and blinks, with hooks (`DrawBackground`, `FigureTransform`, `ToBgr`) for the look. No Python, no sidecar. It buffers the voice and paces the mouth itself. |
+| `Wav2LipAvatarOptions.cs` | What the head is made from: the model, the photo, the face's box and eyes in it, and the matte. |
+| `MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
 
 The engines are the library's packages: `SIPSorcery.RealtimeAgents.Sherpa` (the Piper voice
 and Parakeet or Whisper recognition), `SIPSorcery.RealtimeAgents.LlamaSharp` (a GGUF model as
@@ -266,3 +265,7 @@ generally require a STUN/TURN configuration appropriate to that network.
 - Everything runs in one process with no cloud dependency. The Linux container uses CPU
   execution for speech, LLM and Wav2Lip; DirectML remains the Windows execution provider.
   Wav2Lip on CPU is functional but may not sustain 25 fps on all hosts.
+- sherpa-onnx bundles its own `onnxruntime.dll`, built against a newer onnxruntime than the
+  last DirectML build on NuGet, and both packages claim the same file. So the project ships
+  the DirectML build as `onnxruntime_directml.dll`, and `Wav2LipAvatarRenderer` binds the
+  onnxruntime managed API to it before its first call (see `WebRTCMaxHeadroom.csproj`).

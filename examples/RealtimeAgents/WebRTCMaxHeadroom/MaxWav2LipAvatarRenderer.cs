@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------
 // Filename: MaxWav2LipAvatarRenderer.cs
 //
-// Description: Max Headroom's Wav2Lip head: the Wav2LipAvatar library's renderer
+// Description: Max Headroom's Wav2Lip head: Wav2LipAvatarRenderer
 // with Max's photo and geometry from the conventional folder (or the environment),
 // and his look over it - the animated room-corner louvres behind him, the zoom and
 // the head jerks, and the VHS grade.
@@ -19,6 +19,7 @@
 // History:
 // 01 Dec 2026  Aaron Clauson   Created, from the Wav2Lip renderer's Max look and
 //                              defaults when it moved to the Wav2LipAvatar library.
+// 02 Dec 2026  Aaron Clauson   The renderer is back in this project.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -30,7 +31,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
-using Wav2LipAvatar;
 
 namespace demo;
 

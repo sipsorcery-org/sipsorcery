@@ -15,8 +15,8 @@
 //   mouth <- ONNX(mel window) while speaking, else the precomputed idle mouth
 //   frame <- ToBgr( FigureTransform(blink(photo+mouth)) over DrawBackground )
 // The three hooks are a subclass's: by default the background is black, the photo is
-// drawn as it is and the colours are left alone. WebRTCMaxHeadroom overrides them for
-// Max's look.
+// drawn as it is and the colours are left alone. MaxWav2LipAvatarRenderer overrides
+// them for Max's look.
 //
 // The mouth advances only as fast as its audio's mel is available (never outruns the
 // model's ~200ms look-ahead); the frame advances every tick so silence never freezes
@@ -33,6 +33,8 @@
 // 01 Dec 2026  Aaron Clauson   Options instead of environment variables, and hooks
 //                              for an app's own look; Max Headroom's went to
 //                              WebRTCMaxHeadroom.
+// 02 Dec 2026  Aaron Clauson   Back in WebRTCMaxHeadroom: the Wav2LipAvatar library
+//                              and its place on the avatar bench are gone.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -51,7 +53,7 @@ using SIPSorcery.RealtimeAgents;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
 
-namespace Wav2LipAvatar;
+namespace demo;
 
 /// <summary>
 /// A photo whose mouth Wav2Lip redraws from the voice. It buffers the voice and paces the

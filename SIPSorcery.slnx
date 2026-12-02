@@ -70,7 +70,6 @@
     <Project Path="examples/OpenAIExamples/SIPSorcery.OpenAI.Realtime/SIPSorcery.OpenAI.Realtime.csproj" />
   </Folder>
   <Folder Name="/examples/RealtimeAgents/">
-    <Project Path="examples/RealtimeAgents/Wav2LipAvatar/Wav2LipAvatar.csproj" />
     <Project Path="examples/RealtimeAgents/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
     <Project Path="examples/RealtimeAgents/WebRTCVrmAvatar/WebRTCVrmAvatar.csproj" />
   </Folder>

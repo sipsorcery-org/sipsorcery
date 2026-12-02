@@ -11,6 +11,7 @@
 // History:
 // 01 Dec 2026  Aaron Clauson   Created, from the environment variables the
 //                              WebRTCMaxHeadroom Wav2Lip head read.
+// 02 Dec 2026  Aaron Clauson   Back in WebRTCMaxHeadroom with the renderer.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -23,7 +24,7 @@ using System.Linq;
 using Microsoft.Extensions.Logging;
 using SkiaSharp;
 
-namespace Wav2LipAvatar;
+namespace demo;
 
 /// <summary>
 /// The model, the photo and the photo's geometry for a <see cref="Wav2LipAvatarRenderer"/>.

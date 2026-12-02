@@ -28,7 +28,7 @@ using System;
 using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
 
-namespace Wav2LipAvatar;
+namespace demo;
 
 public sealed class MelSpectrogram
 {

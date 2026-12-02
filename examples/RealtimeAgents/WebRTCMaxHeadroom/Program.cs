@@ -3,8 +3,9 @@
 //
 // Description: A WebRTC demo of a talking "Max Headroom" avatar, put on the call by
 // the SIPSorcery.RealtimeAgents library: an AgentSession per call, on a
-// PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head (the Wav2LipAvatar
-// example library, with Max's look in MaxWav2LipAvatarRenderer) or a SkiaSharp cartoon.
+// PeerConnectionMediaStream. The avatar is a photoreal Wav2Lip head
+// (Wav2LipAvatarRenderer, with Max's look in MaxWav2LipAvatarRenderer) or a SkiaSharp
+// cartoon.
 //
 // The whole AI stack runs IN-PROCESS by default: speech recognition and the voice
 // via sherpa-onnx, replies via LLamaSharp and the lip sync via onnxruntime. Each
@@ -79,7 +80,6 @@ using SIPSorcery.RealtimeAgents.LlamaSharp;
 using SIPSorcery.RealtimeAgents.Sherpa;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
-using Wav2LipAvatar;
 
 namespace demo;
 

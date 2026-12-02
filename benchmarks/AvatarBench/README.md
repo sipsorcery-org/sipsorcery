@@ -26,7 +26,7 @@ Open http://localhost:8090, pick an avatar and an encoder, and connect. Then:
 |---|---|
 | Frames sent, frame gap | The renderer's real frame rate. A renderer skips a tick when the last frame is still encoding, so a slow encoder shows as a low rate, not as the video falling behind. |
 | Encode avg / p95 / max | Per frame, with the bitrate and frame sizes. |
-| To voice | From asking for a line to its first audio leaving the server. A face that paces itself (Wav2Lip) adds the lead here: the voice waits for it. |
+| To voice | From asking for a line to the session starting to say it. With a face that paces itself (the look-ahead meter), the voice then waits out the lead before its first audio leaves, so the lead shows in the line's Played time, not here. |
 | Audio clock queue | Speech waiting on the stream's 20 ms clock; normally 20 to 60 ms. |
 
 | Browser (`getStats`) | |
@@ -41,7 +41,8 @@ are several times slower in Debug.
 ## The pieces
 
 - **Avatars**: from the `SIPSorcery.RealtimeAgents.Avatars` package, all drawn on the CPU in
-  process and reacting to the voice as it plays:
+  process and reacting to the voice as it plays, which the session feeds them the lead
+  ahead of the sound:
   - the **cartoon face** (`CartoonFaceRenderer`), a flat face that blinks, with a mouth
     shaped by the voice's loudness and brightness;
   - a **glTF** avatar (`GlbAvatarRenderer`): maxheadroom's Seed-san by default,
@@ -53,12 +54,14 @@ are several times slower in Debug.
     straight into I420 at next to no cost, so its frames are never late: any offset it shows
     between the bar and the sound is the video path's own.
 
-  And the **Wav2Lip** head, from the [Wav2LipAvatar](../../examples/RealtimeAgents/Wav2LipAvatar)
-  example library: a photo whose mouth the Wav2Lip model redraws, buffering the audio and
-  pacing itself. It needs the model (`wav2lip_gan.onnx` or `wav2lip.onnx` in
-  `C:\tools\wav2lip\wav2lip-onnx\checkpoints`, or `--wav2lip-model`) and a photo of your own,
-  with the face's box in it; see [Wav2Lip](#wav2lip) below. Until then the page shows it as
-  unavailable.
+  And the bench's own **look-ahead meter** (`LookaheadMeterRenderer`), which paces itself
+  as an audio-to-video model such as Wav2Lip does: the session gives it the voice as fast as
+  it comes and holds the sound back by the lead, and the meter plays the line on its own
+  clock. Its bar opens with the level at its playhead, over a strip of the line scrolling
+  past it, with up to 2 s still to be said already there. It draws as cheaply as the voice
+  meter, so the lead that lines up either one should be the same; a difference is the
+  session's pacing. (The Wav2Lip head itself is in
+  [WebRTCMaxHeadroom](../../examples/RealtimeAgents/WebRTCMaxHeadroom).)
 - **Video**: VP9 from vp9.net, and H264 or VP9 (libvpx) from FFmpeg when its shared
   libraries are installed.
 - **Lines**: `lines.txt` holds the script, one `label: text` per line. On first run the bench
@@ -85,24 +88,4 @@ are several times slower in Debug.
 --ffmpeg-path <dir> Where the FFmpeg shared libraries are, if they aren't found on their own.
 --vrm <file>        The glTF avatar's model, a .vrm, .glb or .gltf (AVATAR_GLB_PATH).
 --vrma <dir>        Its VRM Animation actions (AVATAR_VRMA_DIR).
---wav2lip-model <file>
-                    The Wav2Lip model (WAV2LIP_ONNX).
---persona <file>    The photo Wav2Lip animates (WAV2LIP_PERSONA).
---face-box <box>    Where the face is in it, top,bottom,left,right (WAV2LIP_FACE_BOX).
---eyes <boxes>      Its eyes, to blink, x,y,width,height;... (WAV2LIP_EYES).
 ```
-
-## Wav2Lip
-
-The Wav2Lip head animates a photo you supply; the bench has none of its own. Use one you have
-the rights to (a generated face works), front-facing with the mouth closed. It's stretched to
-640x480, so a 4:3 photo keeps its shape. Then tell the bench where the face is in that
-640x480 frame, from the eyebrows to the chin, as `top,bottom,left,right`; a roughly square box,
-snug to the face, works best. The eyes are optional and make it blink.
-
-```
-dotnet run -c Release -- --persona face.jpg --face-box 120,380,200,440 --eyes "250,190,50,30;340,190,50,30"
-```
-
-A box outside the frame, or one that won't parse, shows on the page as the reason Wav2Lip is
-unavailable.

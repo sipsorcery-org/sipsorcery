@@ -5,7 +5,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>12.0</LangVersion>
     <RootNamespace>demo</RootNamespace>
-    <!-- SkiaSharp 4's SKPath obsoletions, in the cartoon and Max's Wav2Lip background. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- SkiaSharp 4's obsoletions, in the cartoon and the Wav2Lip head. -->
     <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
@@ -17,16 +18,43 @@
     <PackageReference Include="Serilog.AspNetCore" />
     <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
-    <!-- Draws the cartoon and Max's look over the Wav2Lip head. -->
+    <!-- Draws the cartoon and composites the Wav2Lip head. -->
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
+    <!-- onnxruntime runs Wav2Lip: DirectML on any DX12 GPU on Windows, the portable CPU
+         package elsewhere, with the same managed API. 1.24.4 is the last DirectML build on
+         NuGet. Its native onnxruntime.dll ships under its own name below, not as a package
+         asset. MathNet is the FFT in Wav2Lip's mel front-end. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML"
+                      Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+                      ExcludeAssets="native"
+                      GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime"
+                      Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="MathNet.Numerics" />
+  </ItemGroup>
+
+  <!-- Two onnxruntime builds side by side on Windows. sherpa-onnx (the voice and speech
+       recognition, in SIPSorcery.RealtimeAgents.Sherpa) bundles its own CPU onnxruntime.dll,
+       built against a newer ORT API than the DirectML package (sherpa 1.13.5: ORT 1.27.1, API
+       27; DirectML: 1.24.4, API 24). Both claim runtimes/win-*/native/onnxruntime.dll; the SDK
+       would keep the higher file version (sherpa's), and sherpa can't run on the DirectML build
+       anyway ("requested API version [27] is not available"). So sherpa keeps onnxruntime.dll,
+       the DirectML build ships as onnxruntime_directml.dll, and Wav2LipAvatarRenderer binds the
+       ORT managed API to it. The distinct name keeps the two runtimes separate modules in the
+       process. -->
+  <ItemGroup Condition="'$(PkgMicrosoft_ML_OnnxRuntime_DirectML)' != ''">
+    <!-- The package's build props also copy its dlls to the output root for RID-specific builds
+         (dotnet publish -r win-x64), where they collide with sherpa's onnxruntime.dll. -->
+    <None Remove="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\**" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\runtimes\**\onnxruntime.dll"
+          Link="runtimes\%(RecursiveDir)onnxruntime_directml.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The Wav2Lip head, with the RealtimeAgents library under it. It brings onnxruntime, and
-         the DirectML onnxruntime_directml.dll that keeps out of sherpa's way (see
-         Wav2LipAvatar.csproj). -->
-    <ProjectReference Include="..\Wav2LipAvatar\Wav2LipAvatar.csproj" />
     <!-- The engines: sherpa-onnx for the voice and speech recognition, LLamaSharp for the
          replies, both in process; ElevenLabs for both speech engines in the cloud. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
