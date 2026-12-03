@@ -58,9 +58,7 @@ ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
     SHERPA_STT_PROVIDER=cpu \
     LLM_GGUF=/models/llm/Llama-3.2-3B-Instruct-Q4_K_M.gguf \
     LLM_GPU_LAYERS=0 \
-    WAV2LIP_ONNX=/models/wav2lip/wav2lip-onnx/checkpoints/wav2lip_gan.onnx \
-    NEURAL_PERSONA=/models/wav2lip/persona.jpg \
-    NEURAL_MATTE=/models/wav2lip/persona_alpha.png
+    WAV2LIP_DIR=/models/wav2lip
 
 WORKDIR /app
 EXPOSE 8080

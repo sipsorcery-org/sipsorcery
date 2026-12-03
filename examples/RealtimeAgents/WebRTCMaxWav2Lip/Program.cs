@@ -32,6 +32,8 @@
 //   SHERPA_MODEL_DIR / SHERPA_STT_DIR / SHERPA_STT_PROVIDER - sherpa voice and speech
 //                          recognition model folders, and the recogniser's provider.
 //   LLM_GGUF / LLM_GPU_LAYERS - in-process LLM model path + GPU offload layers.
+//   WAV2LIP_DIR          - the folder with the avatar model, persona and matte
+//                          (default C:\tools\wav2lip).
 //   WAV2LIP_ONNX / NEURAL_PERSONA / NEURAL_MATTE / NEURAL_FACE_BOX / NEURAL_EYES -
 //                          avatar model, persona image, matte and persona geometry.
 //   VISEME_LEAD_MS       - ms to lead the mouth ahead of the audio (default 0).
@@ -48,6 +50,7 @@
 //                              ElevenLabs and LLM_ENDPOINT went to
 //                              WebRTCMaxHeadroomCartoon.
 // 02 Dec 2026  Aaron Clauson   Renamed from WebRTCMaxHeadroom.
+// 03 Dec 2026  Aaron Clauson   WAV2LIP_DIR; a missing model or photo is named.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -211,8 +214,11 @@ class Program
         // The face is the Wav2Lip head, so its model and Max's photo must be on disk.
         if (!MaxWav2LipAvatarRenderer.FilesPresent())
         {
-            _logger.LogError("Wav2Lip's model or Max's photo isn't on disk (WAV2LIP_ONNX, NEURAL_PERSONA; see the README's " +
-                "model downloads). The WebRTCMaxCartoon example is Max as a cartoon, with nothing to download.");
+            var missing = new[] { MaxWav2LipAvatarRenderer.ModelPath(), MaxWav2LipAvatarRenderer.PersonaPath() }
+                .Where(path => !File.Exists(path));
+            _logger.LogError("Wav2Lip's model or the persona photo isn't on disk: {Missing} (set WAV2LIP_DIR, or " +
+                "WAV2LIP_ONNX and NEURAL_PERSONA; see the README's model downloads). The WebRTCMaxCartoon example " +
+                "is Max as a cartoon, with nothing to download.", string.Join(", ", missing));
             return 1;
         }
 

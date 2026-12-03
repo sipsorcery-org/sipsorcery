@@ -7,9 +7,10 @@
 // the head jerks, and the VHS grade.
 //
 // Configuration (env):
-//   WAV2LIP_ONNX     path to wav2lip_gan.onnx        (default C:\tools\wav2lip\wav2lip-onnx\checkpoints\wav2lip_gan.onnx)
-//   NEURAL_PERSONA   front-facing face image          (default C:\tools\wav2lip\persona.jpg)
-//   NEURAL_MATTE     grayscale figure matte PNG       (default C:\tools\wav2lip\persona_alpha.png)
+//   WAV2LIP_DIR      the folder the files below are in (default C:\tools\wav2lip)
+//   WAV2LIP_ONNX     path to wav2lip_gan.onnx        (default <WAV2LIP_DIR>\wav2lip-onnx\checkpoints\wav2lip_gan.onnx)
+//   NEURAL_PERSONA   front-facing face image          (default <WAV2LIP_DIR>\persona.jpg, .png or .webp)
+//   NEURAL_MATTE     grayscale figure matte PNG       (default <WAV2LIP_DIR>\persona_alpha.png)
 //   NEURAL_FACE_BOX  y1,y2,x1,x2 face box at 640x480  (default = the bundled Max persona's)
 //   NEURAL_EYES      x,y,w,h[;x,y,w,h] blink eyes     (default = the Max persona's lit eye)
 //
@@ -21,6 +22,8 @@
 //                              defaults when it moved to the Wav2LipAvatar library.
 // 02 Dec 2026  Aaron Clauson   The renderer is back in this project.
 // 02 Dec 2026  Aaron Clauson   The only avatar here: the cartoon left.
+// 03 Dec 2026  Aaron Clauson   WAV2LIP_DIR, so a container looks for the persona as
+//                              the app does; the model path's separators are portable.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -38,7 +41,8 @@ namespace demo;
 /// <summary>The Wav2Lip head with Max's photo and look.</summary>
 internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
 {
-    private const string WAV2LIP_DIR = @"C:\tools\wav2lip";
+    /// <summary>Where the model, persona and matte are, unless WAV2LIP_DIR says.</summary>
+    private const string DEFAULT_WAV2LIP_DIR = @"C:\tools\wav2lip";
 
     private const float ZOOM = 1.25f;              // figure fills the frame (per reference).
     private const int ZOOM_TOP = 70;               // top crop offset in zoomed px.
@@ -75,7 +79,7 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
         {
             ModelPath = ModelPath(),
             PersonaPath = PersonaPath(),
-            MattePath = Environment.GetEnvironmentVariable("NEURAL_MATTE") ?? Path.Combine(WAV2LIP_DIR, "persona_alpha.png"),
+            MattePath = Env("NEURAL_MATTE") ?? Path.Combine(Wav2LipDir(), "persona_alpha.png"),
             FaceBox = Wav2LipAvatarOptions.ParseFaceBox(Environment.GetEnvironmentVariable("NEURAL_FACE_BOX")) ?? DefaultFaceBox,
             Eyes = eyes.Count > 0 ? eyes : new[] { DefaultEye },
             LoggerFactory = loggerFactory,
@@ -89,30 +93,35 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
     /// <summary>Loads and warms the model at app start; see <see cref="Wav2LipAvatarRenderer.PreloadAsync(string)"/>.</summary>
     public static Task PreloadAsync() => PreloadAsync(ModelPath());
 
-    /// <summary>Conventional model location, overridable with WAV2LIP_ONNX.</summary>
-    private static string ModelPath() =>
-        Environment.GetEnvironmentVariable("WAV2LIP_ONNX")
-            ?? Path.Combine(WAV2LIP_DIR, @"wav2lip-onnx\checkpoints\wav2lip_gan.onnx");
+    /// <summary>The model: WAV2LIP_ONNX, else its place in the Wav2Lip folder.</summary>
+    internal static string ModelPath() =>
+        Env("WAV2LIP_ONNX") ?? Path.Combine(Wav2LipDir(), "wav2lip-onnx", "checkpoints", "wav2lip_gan.onnx");
 
-    /// <summary>Conventional persona location (first of persona.jpg/png/webp - the decoder
-    /// sniffs content, so the extension is cosmetic), overridable with NEURAL_PERSONA.</summary>
-    private static string PersonaPath()
+    /// <summary>The persona: NEURAL_PERSONA, else the first of persona.jpg/png/webp in the
+    /// Wav2Lip folder (the decoder sniffs content, so the extension is cosmetic).</summary>
+    internal static string PersonaPath()
     {
-        var env = Environment.GetEnvironmentVariable("NEURAL_PERSONA");
-        if (!string.IsNullOrWhiteSpace(env))
+        if (Env("NEURAL_PERSONA") is { } env)
         {
             return env;
         }
         foreach (var name in new[] { "persona.jpg", "persona.png", "persona.webp" })
         {
-            var candidate = Path.Combine(WAV2LIP_DIR, name);
+            var candidate = Path.Combine(Wav2LipDir(), name);
             if (File.Exists(candidate))
             {
                 return candidate;
             }
         }
-        return Path.Combine(WAV2LIP_DIR, "persona.jpg");
+        return Path.Combine(Wav2LipDir(), "persona.jpg");
     }
+
+    /// <summary>The folder the model, persona and matte are in: WAV2LIP_DIR, else C:\tools\wav2lip.</summary>
+    private static string Wav2LipDir() => Env("WAV2LIP_DIR") ?? DEFAULT_WAV2LIP_DIR;
+
+    /// <summary>An environment variable, or null if it's unset or blank.</summary>
+    private static string Env(string name) =>
+        Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
 
     // --- The look ---------------------------------------------------------------------------
 

@@ -50,6 +50,7 @@ deployment is `dotnet publish` plus model files on disk — no Python, no venvs,
 | `Wav2LipAvatarRenderer.cs` | The photoreal talking head, fully **in-process**: Wav2Lip via onnxruntime (DirectML/CPU), the validated `MelSpectrogram` front-end, SkiaSharp compositing and blinks, with hooks (`DrawBackground`, `FigureTransform`, `ToBgr`) for the look. No Python, no sidecar. It buffers the voice and paces the mouth itself. |
 | `Wav2LipAvatarOptions.cs` | What the head is made from: the model, the photo, the face's box and eyes in it, and the matte. |
 | `MelSpectrogram.cs` | C# port of Wav2Lip's librosa mel front-end, validated against the Python output to ~1e-6 with `--mel-test`. |
+| `download-models.ps1` | Downloads the voice, the speech recognition and the LLM into the conventional folders, skipping what's there, and says what else is still needed. |
 
 The engines are the library's packages: `SIPSorcery.RealtimeAgents.Sherpa` (the Piper voice
 and Parakeet or Whisper recognition) and `SIPSorcery.RealtimeAgents.LlamaSharp` (a GGUF model
@@ -66,7 +67,16 @@ looks in a conventional folder and activates automatically when its files are pr
 so after the one-time downloads below **no environment variables are needed** — just
 `dotnet run`.
 
-One-time model downloads (~4.2 GB total):
+One-time model downloads (~4.2 GB total). The script does steps 1, 1b and 2 below and
+skips what's already there; it then checks for step 3's files and says where to get any
+that are missing:
+
+```powershell
+.\download-models.ps1               # into C:\tools
+.\download-models.ps1 -Root D:\models -WhatIf   # another root; -WhatIf shows what it would do
+```
+
+Or by hand:
 
 ```powershell
 # 1. TTS voice (sherpa-onnx runs Piper voices natively; pick any vits-piper-* voice).
@@ -123,8 +133,9 @@ sherpa voice, to `tts_test.wav`), `-- --stt-test "hi"` (a sherpa TTS→STT round
 | TTS | `C:\tools\sherpa-tts\vits-piper-en_US-ryan-high` | `SHERPA_MODEL_DIR` |
 | STT | first model folder under `C:\tools\sherpa-stt` | `SHERPA_STT_DIR` (+ `SHERPA_STT_PROVIDER`) |
 | LLM | first `*.gguf` in `C:\tools\llm` | `LLM_GGUF` (+ `LLM_GPU_LAYERS`) |
-| Avatar model | `C:\tools\wav2lip\wav2lip-onnx\checkpoints\wav2lip_gan.onnx` | `WAV2LIP_ONNX` |
-| Persona / matte | `C:\tools\wav2lip\persona.{jpg,png,webp}` / `persona_alpha.png` | `NEURAL_PERSONA` / `NEURAL_MATTE` |
+| Avatar folder | `C:\tools\wav2lip` (the model, persona and matte below) | `WAV2LIP_DIR` |
+| Avatar model | `<avatar folder>\wav2lip-onnx\checkpoints\wav2lip_gan.onnx` | `WAV2LIP_ONNX` |
+| Persona / matte | `<avatar folder>\persona.{jpg,png,webp}` / `persona_alpha.png` | `NEURAL_PERSONA` / `NEURAL_MATTE` |
 | Face box / eyes | baked defaults for the bundled persona | `NEURAL_FACE_BOX` / `NEURAL_EYES` |
 
 Wav2Lip's model and persona are required: without them the app logs where it looked and
@@ -163,7 +174,10 @@ docker build `
 ```
 
 The supplied Compose file maps the conventional `C:\tools` model tree into the
-container and configures all of the Linux model paths. From this directory:
+container and configures all of the Linux model paths. The avatar folder is
+`WAV2LIP_DIR=/models/wav2lip`, so the persona there can be a `.jpg`, `.png` or `.webp`, as
+when the app runs directly. To fill another model root, run `.\download-models.ps1 -Root`
+with it and set `MAX_MODELS_ROOT` to match. From this directory:
 
 ```powershell
 Copy-Item .env.example .env       # optional; edit MAX_MODELS_ROOT for another location
