@@ -20,10 +20,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.H264\SIPSorcery.H264.csproj" />
-    <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
   </ItemGroup>
 

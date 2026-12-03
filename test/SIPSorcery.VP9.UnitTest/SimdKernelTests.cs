@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------
 // Filename: SimdKernelTests.cs
 //
-// Description: Checks every SIMD kernel in src/SIPSorcery.VP9/simd against the
+// Description: Checks every SIMD kernel in src/Codecs/SIPSorcery.VP9/simd against the
 // C kernel it stands in for, on seeded random, extreme and realistic inputs:
 // the results and every byte of the output buffers must be the same, and guard
 // bytes either side of each buffer catch writes outside it. A SIMD kernel that

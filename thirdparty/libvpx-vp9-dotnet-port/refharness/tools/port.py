@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """port.py - which pruned libvpx files make up which SIPSorcery.VP9 .cs file.
 
-  port.py gen <pruned_dir> <registry.json> <src/SIPSorcery.VP9> <group> [--force]
-  port.py usings <src/SIPSorcery.VP9>      (print the global using static lines)
+  port.py gen <pruned_dir> <registry.json> <src/Codecs/SIPSorcery.VP9> <group> [--force]
+  port.py usings <src/Codecs/SIPSorcery.VP9>      (print the global using static lines)
   port.py arrays <inline_arrays.cs>         (write the generic inline array types)
   port.py sources                           (print the libvpx files prune.py prunes)
 
-Each entry: (output path under src/SIPSorcery.VP9, class name, inputs). A
+Each entry: (output path under src/Codecs/SIPSorcery.VP9, class name, inputs). A
 header and the .c of the same name go into one file and class (header first,
 so static field initialisers run in C order). Generated files are written only
 if they do not exist yet (they are hand-fixed after generation) unless --force.

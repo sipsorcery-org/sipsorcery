@@ -106,7 +106,7 @@ with SSE2 and for Arm64. So far they cover:
 
 On one desktop thread (`EncoderThreads = 1`) it encodes about 290 frames a second at 640x480, 90 at
 1280x720 and 40 at 1920x1080 (the CLI's `video-bench` in a source build, see
-the [benchmarks README](../SIPSorcery.Cli/benchmarks/README.md), with frame
+the [benchmarks README](../../SIPSorcery.Cli/benchmarks/README.md), with frame
 skipping off so that every frame is encoded). It decodes about 280 a
 second at 1280x720 (`H264Benchmarks`). So at 30 frames a second it keeps up in
 real time at 1280x720 with room to spare, and at 1920x1080 with some. On four

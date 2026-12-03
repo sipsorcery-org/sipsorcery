@@ -91,8 +91,8 @@ Options:
 
 The six packages this script targets are:
   src/SIPSorcery
-  src/SIPSorcery.VP8
-  src/SIPSorcery.VP9
+  src/Codecs/SIPSorcery.VP8
+  src/Codecs/SIPSorcery.VP9
   src/SIPSorceryMedia.Abstractions
   src/SIPSorceryMedia.FFmpeg
   src/SIPSorceryMedia.Windows
@@ -162,8 +162,8 @@ if (-not (Test-Path (Join-Path $RepoRoot 'SIPSorcery.slnx')) -and
 
 $Projects = @(
     'src/SIPSorcery/SIPSorcery.csproj'
-    'src/SIPSorcery.VP8/SIPSorcery.VP8.csproj'
-    'src/SIPSorcery.VP9/SIPSorcery.VP9.csproj'
+    'src/Codecs/SIPSorcery.VP8/SIPSorcery.VP8.csproj'
+    'src/Codecs/SIPSorcery.VP9/SIPSorcery.VP9.csproj'
     'src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj'
     'src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj'
     'src/SIPSorceryMedia.Windows/SIPSorceryMedia.Windows.csproj'

@@ -23,7 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\SIPSorcery.H264\SIPSorcery.H264.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
   </ItemGroup>
 
   <ItemGroup>

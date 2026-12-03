@@ -21,7 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
   </ItemGroup>
 
   <ItemGroup>

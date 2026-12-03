@@ -22,7 +22,7 @@
     <!-- The face: a VRM, GLB or glTF model drawn on the CPU, and VP9 encoded in managed
          code. Nothing native for the picture. -->
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
-    <ProjectReference Include="..\..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <!-- The talking: SIPSorcery.RealtimeAgents (an AgentSession per call) and its engine
          packages, the same ones the Max demos use: sherpa-onnx for the voice and speech
          recognition, LLamaSharp for the replies, ElevenLabs for both speech engines in the cloud. -->

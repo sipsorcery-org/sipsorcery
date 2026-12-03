@@ -1,5 +1,5 @@
 // DEBUG-TRACE: the C# side of refharness/src/vp9trace.c. regen.py --trace copies this into
-// src/SIPSorcery.VP9/vpx_ports and adds the hooks (patches.dbg_hooks); never committed there.
+// src/Codecs/SIPSorcery.VP9/vpx_ports and adds the hooks (patches.dbg_hooks); never committed there.
 namespace SIPSorcery.VP9;
 
 internal static class dbg
