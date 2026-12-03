@@ -24,6 +24,8 @@ The rest of its documentation:
 - [DESIGN.md](DESIGN.md): how each part behaves and why (the window, the controls, several
   calls, transfer, video, call quality, SIP accounts…), and what was learned building it.
 - [TESTING.md](TESTING.md): what's been checked, test by test, and what hasn't yet.
+- [PLUGINS.md](PLUGINS.md): the plan for plugins, each its own process, and the first one, an
+  AI receptionist (proposed, not built).
 
 ## Files
 

@@ -418,8 +418,12 @@ MigrationBackup/
 
 src/SIPSorcery.Diagnostics/benchmarks/results
 
-examples/WebRTCExamples/WebRTCMaxHeadroom/*.bin
-examples/WebRTCExamples/WebRTCMaxHeadroom/*.wav
+examples/RealtimeAgents/WebRTCMaxWav2Lip/*.bin
+examples/RealtimeAgents/WebRTCMaxWav2Lip/*.wav
+examples/RealtimeAgents/WebRTCMaxCartoon/*.wav
+examples/RealtimeAgents/WebRTCMaxCartoon/maxheadroom_viseme*.png
+# The avatar bench speaks its canned lines into here on first run.
+benchmarks/AvatarBench/lines/
 
 # Local, developer specific settings overrides, never commit these
 appsettings.local.json

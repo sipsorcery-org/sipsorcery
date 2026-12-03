@@ -18,6 +18,7 @@
     <Project Path="test/SIPSorcery.H264.TestVectors/SIPSorcery.H264.TestVectors.csproj" />
     <Project Path="test/SIPSorcery.H264.UnitTest/SIPSorcery.H264.UnitTest.csproj" />
     <Project Path="test/SIPSorcery.OpenAI.Realtime.UnitTest/SIPSorcery.OpenAI.Realtime.UnitTests.csproj" />
+    <Project Path="test/SIPSorcery.RealtimeAgents.UnitTest/SIPSorcery.RealtimeAgents.UnitTest.csproj" />
     <Project Path="test/SIPSorcery.VP8.TestVectors/SIPSorcery.VP8.TestVectors.csproj" />
     <Project Path="test/SIPSorcery.VP8.UnitTest/SIPSorcery.VP8.UnitTest.csproj" />
     <Project Path="test/SIPSorcery.VP9.TestVectors/SIPSorcery.VP9.TestVectors.csproj" />
@@ -28,6 +29,7 @@
     <Project Path="test/VideoCaptureTest/VideoCaptureTest.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/AvatarBench/AvatarBench.csproj" />
     <Project Path="benchmarks/TranscodeLoop/TranscodeLoop.csproj" />
   </Folder>
   <Folder Name="/benchmarks/SIPSorcery/">
@@ -66,6 +68,11 @@
     <Project Path="examples/OpenAIExamples/GetStartedWebRTCAndSIP/GetStartedWebRTCAndSIP.csproj" />
     <Project Path="examples/OpenAIExamples/LocalFunctions/LocalFunctions.csproj" />
     <Project Path="examples/OpenAIExamples/SIPSorcery.OpenAI.Realtime/SIPSorcery.OpenAI.Realtime.csproj" />
+  </Folder>
+  <Folder Name="/examples/RealtimeAgents/">
+    <Project Path="examples/RealtimeAgents/WebRTCMaxCartoon/WebRTCMaxCartoon.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCMaxWav2Lip/WebRTCMaxWav2Lip.csproj" />
+    <Project Path="examples/RealtimeAgents/WebRTCVrmAvatar/WebRTCVrmAvatar.csproj" />
   </Folder>
   <Folder Name="/examples/SIPExamples/">
     <Project Path="examples/SIPExamples/AsteriskIce/AsteriskIce.csproj" />
@@ -114,7 +121,6 @@
     <Project Path="examples/Softphonev2/desktop/Softphonev2.Desktop.csproj" />
   </Folder>
   <Folder Name="/examples/WebRTCExamples/">
-    <Project Path="examples/WebRTCExamples/AvatarPipeline/AvatarPipeline.csproj" />
     <Project Path="examples/WebRTCExamples/CloudflareSfu/CloudflareSfu.csproj" />
     <Project Path="examples/WebRTCExamples/CloudflareTurn/CloudflareTurn.csproj" />
     <Project Path="examples/WebRTCExamples/FfmpegToWebRTC/FfmpegToWebRTC.csproj" />
@@ -132,7 +138,6 @@
     <Project Path="examples/WebRTCExamples/WebRTCGetStarted/WebRTCGetStarted.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCGetStartedCodecs/WebRTCGetStartedCodecs.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCGetStartedDataChannel/WebRTCGetStartedDataChannel.csproj" />
-    <Project Path="examples/WebRTCExamples/WebRTCMaxHeadroom/WebRTCMaxHeadroom.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCMp4Source/WebRTCMp4Source.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCNoSignalling/WebRTCNoSignalling.csproj" />
     <Project Path="examples/WebRTCExamples/WebRTCNostrSignalling/WebRTCNostrSignalling.csproj" />
@@ -168,6 +173,13 @@
     <Project Path="src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj" />
     <Project Path="src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj" />
     <Project Path="src/SIPSorceryMedia.Windows/SIPSorceryMedia.Windows.csproj" />
+  </Folder>
+  <Folder Name="/src/RealtimeAgents/">
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents/SIPSorcery.RealtimeAgents.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.Avatars/SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.ElevenLabs/SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.LlamaSharp/SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
+    <Project Path="src/RealtimeAgents/SIPSorcery.RealtimeAgents.Sherpa/SIPSorcery.RealtimeAgents.Sherpa.csproj" />
   </Folder>
   <Properties Name="TestCaseManagementSettings" Scope="PostLoad">
     <Property Name="CategoryFile" Value="SIPSorcery-Core.vsmdi" />

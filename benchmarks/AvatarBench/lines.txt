@@ -1,0 +1,16 @@
+# The avatar bench's canned lines, one per line as "label: text". Each gives a face
+# something to get right. The bench speaks them with the local voice into lines/ the
+# first time (or with --make-lines); recordings of your own go in lines/ as a .wav with
+# a .txt of the same name holding what's said.
+Greeting: Hi, I'm the avatar bench. Watch my lips, and see whether they keep up with my voice.
+Sync taps: Pa. Ba. Ma. Pa. Ba. Ma.
+Bilabials: Bob bought a big blue map, and put the paper back in the box.
+Labiodentals: Five furry ferrets found very fine velvet.
+Rounded vowels: Who knew the blue moon would loom so soon?
+Open vowels: Ah, father parked the car far from the large barn.
+Sibilants: She sells sea shells, and sixty six sizzling sausages.
+Fast: Quick, quick, this is the quickest way to check how fast a face can follow fast speech.
+Pauses: Well. Let me think. Hmm. Yes. That should work.
+Numbers: Your reference number is four, one, five, nine, two, six, five, three.
+Question: Would you like me to put you through to someone who can help with that?
+Long: Thanks for calling. I can take a message, book a time for a call back, or put you through to the person you're after. If it's about an order, have the order number ready, it's on the confirmation email. If it's urgent, just say so, and I'll find whoever is on call. Otherwise, tell me a little about what you need, and I'll do my best to get you to the right place first time.

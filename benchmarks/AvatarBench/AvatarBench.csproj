@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>AvatarBench</RootNamespace>
+  </PropertyGroup>
+
+  <!-- The version is the examples' (examples/Directory.Packages.props), which doesn't reach
+       benchmarks/, so it's pinned here to match. -->
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <!-- Speaks the canned lines (and typed ones) with a local voice. -->
+    <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
+    <!-- vp9.net and ffmpeg. -->
+    <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="lines\**" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;</NoWarn>
+    <!-- LLamaSharp needs Microsoft.Extensions.Logging.Abstractions 10.x on every target, so the
+         8.x pin that keeps the other packages' .NET 8 and 9 consumers on 8.x can't hold here. -->
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <!-- LLamaSharp runs GGUF models in process with llama.cpp. The CPU backend is included so it
+       works as is; add a GPU backend package (CUDA, Vulkan) beside it to offload layers. -->
+  <ItemGroup>
+    <PackageReference Include="LLamaSharp" />
+    <PackageReference Include="LLamaSharp.Backend.Cpu" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Authors>Aaron Clauson</Authors>
+    <Copyright>Copyright © 2026 Aaron Clauson</Copyright>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <Title>SIPSorcery.RealtimeAgents.LlamaSharp</Title>
+    <Summary>A local language model for SIPSorcery.RealtimeAgents, with LLamaSharp (llama.cpp).</Summary>
+    <Description>A Microsoft.Extensions.AI chat client that runs a GGUF model in process with LLamaSharp (llama.cpp), set up for a SIPSorcery.RealtimeAgents agent: the model's own chat template, one reply at a time, a warm-up and a spoken-length reply.
+    </Description>
+    <Company>SIP Sorcery PTY LTD</Company>
+    <Product>SIPSorcery.RealtimeAgents.LlamaSharp</Product>
+    <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryBranch>master</RepositoryBranch>
+    <PackageTags>WebRTC SIPSorcery Real-time Agent LLM LLamaSharp llama.cpp GGUF</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Version>0.1.0-beta</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+  </ItemGroup>
+
+</Project>

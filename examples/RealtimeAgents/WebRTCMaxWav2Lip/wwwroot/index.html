@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<head>
+    <meta charset="UTF-8">
+    <title>Max Headroom WebRTC Avatar</title>
+    <style>
+        body { box-sizing: border-box; min-height: calc(100vh - 2em); display: flex; flex-direction: column; font-family: sans-serif; background: #0a0a2a; color: #20c0e0; max-width: 700px; margin: 1em auto; }
+        video { width: 640px; height: 480px; background: #000; display: block; }
+        input[type=text] { width: 480px; padding: 6px; }
+        button { padding: 6px 12px; }
+        .row { margin: 8px 0; }
+        label { display: inline-block; width: 70px; }
+        .rights-notice { margin-top: auto; padding: 18px 4px 2px; color: #71808e; border-top: 1px solid #1a3150; font-size: 0.72em; line-height: 1.35; text-align: center; }
+        .rights-notice strong { color: #8b99a5; font-weight: normal; }
+        .rights-notice a { color: #6b9cab; }
+        .activity-panel { position: fixed; z-index: 10; top: 1em; bottom: 1em; left: 0; width: min(330px, calc(100vw - 54px)); color: #d8e8ee; background: #101735; border: 1px solid #246980; border-left: 0; box-shadow: 5px 0 18px rgba(0, 0, 0, 0.45); transform: translateX(-100%); transition: transform 180ms ease; }
+        .activity-panel.open { transform: translateX(0); }
+        .activity-toggle { position: absolute; top: -1px; right: -45px; width: 45px; min-height: 142px; padding: 10px 8px; color: #0a0a2a; background: #20c0e0; border: 0; border-radius: 0 5px 5px 0; font-weight: bold; writing-mode: vertical-rl; cursor: pointer; }
+        .activity-toggle:hover { background: #5bd9f0; }
+        .activity-content { box-sizing: border-box; height: 100%; padding: 15px; overflow-y: auto; }
+        .activity-content h2 { margin: 0 0 4px; color: #5bd9f0; font-size: 1.2em; }
+        .activity-status { margin-bottom: 16px; color: #91a9b2; font-size: 0.8em; }
+        .activity-status.connected { color: #65d78a; }
+        .activity-feed { min-height: 54px; padding: 8px; background: #080d24; border: 1px solid #26345a; }
+        .activity-entry { margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid #26345a; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .activity-entry:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+        .activity-prefix { display: inline-block; min-width: 34px; margin-right: 5px; font-size: 0.75em; font-weight: bold; letter-spacing: 0.04em; }
+        .activity-entry.caller .activity-prefix { color: #5bd9f0; }
+        .activity-entry.agent .activity-prefix { color: #e0a020; }
+        .activity-empty { color: #6f8290; font-style: italic; }
+        select { padding: 6px; }
+        button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+        .engine-alert { box-sizing: border-box; width: 640px; margin: 0 0 10px; padding: 8px 12px; color: #ffe0dc; background: #2c1024; border: 2px solid #ef6f61; }
+        .engine-alert.warn { color: #fbe9c2; background: #2a2210; border-color: #e0a020; }
+        .engine-alert.loading { color: #d8e8ee; background: #101735; border-color: #246980; }
+        .engine-alert ul { margin: 0; padding: 0; list-style: none; }
+        .engine-alert li { margin: 3px 0; }
+        .engine-alert li.bad strong { color: #ef6f61; }
+        .engine-alert li.warn strong { color: #e0a020; }
+        .engine-alert li.loading strong { color: #5bd9f0; }
+        .diagnostics { width: 640px; margin: 12px 0 0; color: #d8e8ee; background: #101735; border: 1px solid #246980; }
+        .diagnostics summary { padding: 7px 10px; color: #5bd9f0; font-weight: bold; cursor: pointer; }
+        .diagnostics-bar { display: flex; gap: 10px; align-items: center; padding: 0 10px 8px; color: #91a9b2; font-size: 0.8em; }
+        .diagnostics-bar button { padding: 3px 10px; }
+        .diagnostics-body { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 14px; padding: 0 10px 10px; }
+        .diagnostics table { border-collapse: collapse; width: 100%; font-size: 0.8em; }
+        .diagnostics caption { padding: 4px 0; color: #5bd9f0; font-weight: bold; text-align: left; }
+        .diagnostics th, .diagnostics td { padding: 2px 6px 2px 0; border-bottom: 1px solid #26345a; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+        .diagnostics th { width: 38%; color: #91a9b2; font-weight: normal; }
+        .diagnostics td.good { color: #65d78a; }
+        .diagnostics td.warn { color: #e0a020; }
+        .diagnostics td.bad { color: #ef6f61; }
+        .diagnostics td.off { color: #6f8290; }
+    </style>
+</head>
+<body>
+    <aside class="activity-panel open" id="activityPanel" aria-label="Speech activity">
+        <button class="activity-toggle" id="activityToggle" type="button" aria-expanded="true" aria-controls="activityContent" onclick="toggleActivityPanel();">
+            <span id="activityToggleIcon" aria-hidden="true">&#9664;</span> Speech log
+        </button>
+        <div class="activity-content" id="activityContent">
+            <h2>Speech activity</h2>
+            <div class="activity-status" id="activityStatus">Connecting to event stream&hellip;</div>
+            <div class="activity-feed" id="activityFeed" aria-live="polite">
+                <div class="activity-empty">Waiting for speech activity.</div>
+            </div>
+        </div>
+    </aside>
+
+    <h2>Max Headroom WebRTC Avatar</h2>
+
+    <div class="engine-alert" id="engineAlert" role="status" hidden></div>
+
+    <video controls autoplay playsinline id="videoCtl"></video>
+
+    <div class="row">
+        <input type="text" id="serverurl" />
+        <button onclick="start();">Connect</button>
+        <button onclick="closePeer();">Close</button>
+    </div>
+
+    <div class="row">
+        <label>Mic:</label>
+        <button id="micBtn" onclick="toggleMic();" disabled>Mute mic</button>
+        <span id="micStatus">not connected &ndash; talk to Max once connected</span>
+    </div>
+
+    <div class="row">
+        <label>Say:</label>
+        <input type="text" id="sayText" placeholder="Type text for Max to say verbatim..." />
+        <button id="sayBtn" onclick="post('/say', 'sayText');">Speak</button>
+    </div>
+
+    <details class="diagnostics" id="diagnostics">
+        <summary>Diagnostics</summary>
+        <div class="diagnostics-bar">
+            <button type="button" id="diagRefresh">Refresh</button>
+            <span id="diagUpdated">What the app is running with: the avatar, video, speech recognition, model and voice.</span>
+        </div>
+        <div class="diagnostics-body" id="diagBody"></div>
+    </details>
+
+    <footer class="rights-notice" role="note">
+        <strong>Unofficial, non-commercial homage.</strong>
+        This technical demo is an homage to Max Headroom and is intended solely for
+        non-commercial, educational and software-demonstration purposes. It is not affiliated
+        with, endorsed by or authorized by
+        <a href="https://www.all3mediainternational.com/" target="_blank" rel="noopener noreferrer">All3Media International</a>.
+        No copyright or trademark permission has been sought or granted. Max Headroom and related
+        rights remain the property of All3Media International and any other applicable rights holders.
+    </footer>
+
+    <script type="text/javascript">
+        const STUN_URL = "stun:stun.cloudflare.com";
+        const BASE_URL = window.location.origin;
+        var pc;
+        var micStream;
+        var activityStream;
+
+        async function start() {
+            await loadEngines();
+            connectActivityStream(document.querySelector('#serverurl').value);
+            pc = new RTCPeerConnection({ iceServers: [{ urls: STUN_URL }] });
+            pc.ontrack = evt => document.querySelector('#videoCtl').srcObject = evt.streams[0];
+            pc.oniceconnectionstatechange = () => console.log("ice: " + pc.iceConnectionState);
+            pc.onconnectionstatechange = () => console.log("conn: " + pc.connectionState);
+
+            // Capture the microphone and send it on a send/recv audio track so you can TALK to Max
+            // (the server runs speech-to-text on it). Echo cancellation keeps the avatar's own voice
+            // out of the mic, so it stays full duplex - you can talk over him. If the mic is denied or
+            // unavailable, fall back to receive-only audio: Max can still be made to Say things. With
+            // no speech recognition, or no voice, nothing on the server listens, so don't ask.
+            if (!canListen()) {
+                pc.addTransceiver("audio", { direction: "recvonly" });
+            } else {
+                try {
+                    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+                    pc.addTrack(micStream.getAudioTracks()[0], micStream);
+                    setMicStatus(true);
+                } catch (err) {
+                    console.warn("Microphone unavailable:", err);
+                    pc.addTransceiver("audio", { direction: "recvonly" });
+                    document.querySelector('#micStatus').textContent = "mic unavailable (" + err.name + ") – Max can't hear you";
+                }
+            }
+            pc.addTransceiver("video", { direction: "recvonly" });
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+
+            const response = await fetch(document.querySelector('#serverurl').value + "/offer", {
+                method: "POST",
+                headers: { "Content-Type": "application/sdp" },
+                body: pc.localDescription.sdp
+            });
+
+            if (!response.ok) { console.error("Offer failed:", response.status); return; }
+
+            const sdpAnswer = await response.text();
+            await pc.setRemoteDescription({ type: "answer", sdp: sdpAnswer });
+        }
+
+        async function post(path, inputId) {
+            const text = document.querySelector('#' + inputId).value;
+            if (!text) return;
+            const resp = await fetch(document.querySelector('#serverurl').value + path, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain" },
+                body: text
+            });
+            if (resp.ok) { console.log(await resp.text()); }
+            else { console.error(path + " failed:", resp.status); }
+        }
+
+        function toggleMic() {
+            const track = micStream && micStream.getAudioTracks()[0];
+            if (!track) return;
+            track.enabled = !track.enabled;
+            setMicStatus(track.enabled);
+        }
+
+        function setMicStatus(on) {
+            const btn = document.querySelector('#micBtn');
+            btn.disabled = !(micStream && micStream.getAudioTracks().length);
+            btn.textContent = on ? "Mute mic" : "Unmute mic";
+            document.querySelector('#micStatus').textContent = on ? "listening – talk to Max" : "muted";
+        }
+
+        function toggleActivityPanel() {
+            const panel = document.querySelector('#activityPanel');
+            const isOpen = panel.classList.toggle('open');
+            document.querySelector('#activityToggle').setAttribute('aria-expanded', isOpen.toString());
+            document.querySelector('#activityToggleIcon').innerHTML = isOpen ? '&#9664;' : '&#9654;';
+        }
+
+        function connectActivityStream(baseUrl) {
+            activityStream?.close();
+            const status = document.querySelector('#activityStatus');
+            status.textContent = 'Connecting to event stream…';
+            status.classList.remove('connected');
+
+            activityStream = new EventSource(baseUrl.replace(/\/$/, '') + '/events');
+            activityStream.onopen = () => {
+                status.textContent = 'Live';
+                status.classList.add('connected');
+            };
+            activityStream.onerror = () => {
+                status.textContent = 'Reconnecting…';
+                status.classList.remove('connected');
+            };
+            activityStream.onmessage = event => {
+                const message = JSON.parse(event.data);
+                if (message.type === 'caller' || message.type === 'agent') {
+                    appendActivity(message.type, message.text, message.interrupted);
+                }
+            };
+        }
+
+        function appendActivity(type, text, interrupted) {
+            if (!text) return;
+            const feed = document.querySelector('#activityFeed');
+            feed.querySelector('.activity-empty')?.remove();
+            const entry = document.createElement('div');
+            entry.className = 'activity-entry ' + type;
+
+            const prefix = document.createElement('span');
+            prefix.className = 'activity-prefix';
+            prefix.textContent = type === 'caller' ? 'You:' : 'Max:';
+            entry.append(prefix, document.createTextNode(interrupted ? text + ' …' : text));
+            feed.prepend(entry);
+
+            while (feed.children.length > 50) {
+                feed.lastElementChild.remove();
+            }
+        }
+
+        async function closePeer() {
+            micStream?.getTracks().forEach(t => t.stop());
+            micStream = null;
+            await pc?.close();
+            document.querySelector('#micBtn').disabled = true;
+            document.querySelector('#micStatus').textContent = "not connected";
+            applyEngineControls();
+        }
+
+        // Missing engines: a notice above the video, and the controls that need them turned off.
+        // From GET /diagnostics, checked when the page opens and on Connect, then every couple of
+        // seconds while one is still loading. The Diagnostics panel has the rest.
+        const ENGINES = {
+            stt: { missing: 'No speech recognition (STT)', loading: 'speech recognition' },
+            llm: { missing: 'No model (LLM)', loading: 'the model' },
+            tts: { missing: 'No voice (TTS)', standIn: 'Stand-in voice (TTS)', loading: 'the voice' },
+        };
+        let engines = {};
+        let enginesTimer;
+
+        // A missing engine turns its controls off; one that's loading, or unknown, doesn't. With no
+        // voice there's no agent on the call, so nothing listens either.
+        function canSpeak() { return engines.tts !== 'off'; }
+        function canListen() { return canSpeak() && engines.stt !== 'off'; }
+
+        function engineDetail(section) {
+            let text = (section.reason || '').replace(/^No [^:]+:\s*/, '');
+            text = text.charAt(0).toUpperCase() + text.slice(1);
+            if (section.status === 'stand-in' && section.engine) {
+                text += ' Until then: ' + section.engine.replace(/^Echo:\s*/, '') + '.';
+            }
+            return text;
+        }
+
+        function showEngines(data) {
+            clearTimeout(enginesTimer);
+            engines = {};
+            const list = document.createElement('ul');
+            const loading = [];
+            let worst = '';
+            for (const [key, engine] of Object.entries(ENGINES)) {
+                const section = data[key] || {};
+                engines[key] = section.status;
+                if (section.status === 'loading') {
+                    loading.push(engine.loading);
+                } else if (section.status === 'off' || section.status === 'stand-in') {
+                    const kind = section.status === 'off' ? 'bad' : 'warn';
+                    if (worst !== 'bad') worst = kind;
+                    const item = document.createElement('li');
+                    item.className = kind;
+                    const title = document.createElement('strong');
+                    title.textContent = (section.status === 'stand-in' && engine.standIn) || engine.missing;
+                    item.append(title, ' ' + engineDetail(section));
+                    list.append(item);
+                }
+            }
+            if (loading.length) {
+                const item = document.createElement('li');
+                item.className = 'loading';
+                const title = document.createElement('strong');
+                title.textContent = 'Loading';
+                item.append(title, ' ' + loading.join(', ') + '…');
+                list.append(item);
+                enginesTimer = setTimeout(loadEngines, 2000);
+            }
+            const alert = document.getElementById('engineAlert');
+            alert.className = 'engine-alert ' + (worst || 'loading');
+            alert.replaceChildren(list);
+            alert.hidden = list.children.length === 0;
+            applyEngineControls();
+        }
+
+        function applyEngineControls() {
+            const speak = canSpeak();
+            for (const id of ['sayText', 'sayBtn']) {
+                const control = document.getElementById(id);
+                control.disabled = !speak;
+                control.title = speak ? '' : "No voice (TTS): Max can't speak.";
+            }
+            if (!canListen()) {
+                document.querySelector('#micBtn').disabled = true;
+                document.querySelector('#micStatus').textContent = 'not listening: ' + (speak ? 'no speech recognition (STT)' : 'no voice (TTS)');
+            }
+        }
+
+        async function loadEngines() {
+            clearTimeout(enginesTimer);
+            try {
+                const response = await fetch(document.querySelector('#serverurl').value.replace(/\/$/, '') + '/diagnostics', { cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                showEngines(await response.json());
+            } catch (err) {
+                console.warn("Couldn't check the engines:", err);
+            }
+        }
+
+
+        // The Diagnostics panel: GET /diagnostics, refreshed every few seconds while it's open.
+        const DIAG_LABELS = {
+            avatar: 'Avatar', video: 'Video', stt: 'Speech recognition (STT)', llm: 'Model (LLM)', tts: 'Voice (TTS)',
+            call: 'Call', runtime: 'Runtime', dotnet: '.NET', os: 'OS', sipsorcery: 'SIPSorcery', realtimeAgents: 'RealtimeAgents',
+            stun: 'STUN', waitForIceGathering: 'Wait for ICE gathering', gpuLayers: 'GPU layers', lipSync: 'Lip sync',
+        };
+        const DIAG_STATUS = { ready: 'good', connected: 'good', loading: 'warn', 'stand-in': 'warn', new: 'warn', connecting: 'warn', off: 'bad', failed: 'bad', disconnected: 'bad' };
+        let diagTimer;
+
+        function diagLabel(key) {
+            if (DIAG_LABELS[key]) return DIAG_LABELS[key];
+            const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+            return words.charAt(0).toUpperCase() + words.slice(1);
+        }
+
+        function renderDiagnostics(data) {
+            const body = document.getElementById('diagBody');
+            body.replaceChildren();
+            for (const [section, fields] of Object.entries(data)) {
+                if (!fields || typeof fields !== 'object') continue;
+                const table = document.createElement('table');
+                table.createCaption().textContent = diagLabel(section);
+                for (const [name, value] of Object.entries(fields)) {
+                    const th = document.createElement('th');
+                    th.scope = 'row';
+                    th.textContent = diagLabel(name);
+                    const td = document.createElement('td');
+                    td.textContent = value === null || value === '' ? '–' : typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value);
+                    if (name === 'status') td.className = DIAG_STATUS[value] || 'off';
+                    table.insertRow().append(th, td);
+                }
+                body.append(table);
+            }
+        }
+
+        async function loadDiagnostics() {
+            const updated = document.getElementById('diagUpdated');
+            try {
+                const response = await fetch(document.querySelector('#serverurl').value.replace(/\/$/, '') + '/diagnostics', { cache: 'no-store' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const data = await response.json();
+                renderDiagnostics(data);
+                showEngines(data);
+                updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
+            } catch (err) {
+                updated.textContent = "Couldn't get the diagnostics: " + err.message;
+            }
+        }
+
+        document.getElementById('diagnostics').addEventListener('toggle', event => {
+            clearInterval(diagTimer);
+            if (event.target.open) {
+                loadDiagnostics();
+                diagTimer = setInterval(loadDiagnostics, 3000);
+            }
+        });
+        document.getElementById('diagRefresh').onclick = loadDiagnostics;
+
+
+        document.querySelector('#serverurl').value = BASE_URL;
+        connectActivityStream(BASE_URL);
+        loadEngines();
+    </script>
+</body>

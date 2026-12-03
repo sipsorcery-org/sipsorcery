@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;</NoWarn>
+  </PropertyGroup>
+
+  <!-- sherpa-onnx runs the speech models in process, offline. Its package carries the native
+       libraries for every platform, with its own onnxruntime and espeak-ng. -->
+  <ItemGroup>
+    <PackageReference Include="org.k2fsa.sherpa.onnx" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Authors>Aaron Clauson</Authors>
+    <Copyright>Copyright © 2026 Aaron Clauson</Copyright>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <Title>SIPSorcery.RealtimeAgents.Sherpa</Title>
+    <Summary>Local speech recognition and text-to-speech for SIPSorcery.RealtimeAgents, with sherpa-onnx.</Summary>
+    <Description>Speech engines for a SIPSorcery.RealtimeAgents agent that run in process, offline, with sherpa-onnx: speech recognition with NeMo transducers (such as Parakeet) or Whisper, and text-to-speech with Piper VITS voices.
+    </Description>
+    <Company>SIP Sorcery PTY LTD</Company>
+    <Product>SIPSorcery.RealtimeAgents.Sherpa</Product>
+    <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryBranch>master</RepositoryBranch>
+    <PackageTags>WebRTC SIPSorcery Real-time Agent Voice STT TTS sherpa-onnx Whisper Parakeet Piper</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Version>0.1.0-beta</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+  </ItemGroup>
+
+</Project>

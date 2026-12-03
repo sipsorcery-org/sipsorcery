@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VRM Avatar over WebRTC</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: #1b1e26;
+      --text: #e8eaf0;
+      --muted: #8b91a1;
+      --accent: #7dd3fc;
+      --border: #2c313d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 640px; margin: 0 auto; }
+    h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+    .lede { color: var(--muted); margin: 0 0 16px; }
+    video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #000;
+      border-radius: 8px;
+    }
+    .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+    .row label { color: var(--muted); min-width: 56px; }
+    select, input, button {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+    }
+    select, input { flex: 1; min-width: 0; }
+    button { cursor: pointer; }
+    button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+    button.primary { background: #1e3a4c; border-color: #2f5d78; }
+    #status { color: var(--accent); min-height: 1.5em; margin-top: 12px; }
+    .engine-alert { margin: 0 0 12px; padding: 8px 12px; background: #2a1518; border: 2px solid #fca5a5; border-radius: 8px; }
+    .engine-alert.warn { background: #2a2414; border-color: #fcd34d; }
+    .engine-alert.loading { background: var(--panel); border-color: var(--border); }
+    .engine-alert ul { margin: 0; padding: 0; list-style: none; }
+    .engine-alert li { margin: 3px 0; }
+    .engine-alert li.bad strong { color: #fca5a5; }
+    .engine-alert li.warn strong { color: #fcd34d; }
+    .engine-alert li.loading strong { color: var(--accent); }
+    input:disabled { opacity: 0.5; cursor: default; }
+    .diagnostics { margin-top: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+    .diagnostics summary { padding: 8px 12px; cursor: pointer; font-weight: 600; }
+    .diagnostics-bar { display: flex; gap: 10px; align-items: center; padding: 0 12px 8px; color: var(--muted); font-size: 13px; }
+    .diagnostics-bar button { padding: 3px 10px; }
+    .diagnostics-body { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 16px; padding: 0 12px 12px; }
+    .diagnostics table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    .diagnostics caption { padding: 4px 0; color: var(--accent); font-weight: 600; text-align: left; }
+    .diagnostics th, .diagnostics td { padding: 2px 6px 2px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .diagnostics th { width: 38%; color: var(--muted); font-weight: 400; }
+    .diagnostics td.good { color: #86efac; }
+    .diagnostics td.warn { color: #fcd34d; }
+    .diagnostics td.bad { color: #fca5a5; }
+    .diagnostics td.off { color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>VRM avatar over WebRTC</h1>
+  <p class="lede">Drawn on the CPU by SIPSorcery.RealtimeAgents.Avatars. Connect, then talk to it: the browser microphone goes to its speech recognition.</p>
+
+  <div class="engine-alert" id="engineAlert" role="status" hidden></div>
+
+  <video id="video" autoplay playsinline></video>
+
+  <div class="row">
+    <button id="connect" class="primary">Connect</button>
+    <button id="close" disabled>Close</button>
+  </div>
+  <div class="row">
+    <label for="avatar">Avatar</label>
+    <select id="avatar"></select>
+    <button id="switch">Switch</button>
+  </div>
+  <div class="row">
+    <label for="action">Action</label>
+    <select id="action"></select>
+    <button id="play">Play</button>
+  </div>
+  <div class="row">
+    <label for="say">Say</label>
+    <input id="say" placeholder="A line for the avatar to say verbatim" />
+    <button id="sayButton">Say</button>
+  </div>
+  <div id="status"></div>
+
+  <details class="diagnostics" id="diagnostics">
+    <summary>Diagnostics</summary>
+    <div class="diagnostics-bar">
+      <button type="button" id="diagRefresh">Refresh</button>
+      <span id="diagUpdated">What the app is running with: the avatar, video, speech recognition, model and voice.</span>
+    </div>
+    <div class="diagnostics-body" id="diagBody"></div>
+  </details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let pc = null;
+
+function setStatus(text) { $('status').textContent = text; }
+
+async function connect() {
+  $('connect').disabled = true;
+  await loadEngines();
+  pc = new RTCPeerConnection();
+  pc.ontrack = e => { $('video').srcObject = e.streams[0]; };
+  pc.onconnectionstatechange = () => {
+    setStatus('Connection ' + pc.connectionState + '.');
+    if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) {
+      closeCall();
+    }
+  };
+
+  // The audio before the video, as the server adds them. The microphone goes out so the
+  // avatar can listen; without one, the call only receives. With no speech recognition, or
+  // no voice, nothing on the server listens, so don't ask.
+  if (!canListen()) {
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+  } else {
+    setStatus('Asking for the microphone...');
+    try {
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mic.getAudioTracks().forEach(track => pc.addTrack(track, mic));
+    } catch (err) {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    }
+  }
+  pc.addTransceiver('video', { direction: 'recvonly' });
+
+  // Sent without waiting for ICE gathering: the server finds the browser's address from
+  // its connectivity checks.
+  await pc.setLocalDescription(await pc.createOffer());
+  setStatus('Calling... the first call waits for the speech and AI models to load.');
+  const response = await fetch('/offer', { method: 'POST', body: JSON.stringify(pc.localDescription) });
+  if (!response.ok) {
+    setStatus('The call failed: ' + await response.text());
+    closeCall();
+    return;
+  }
+  await pc.setRemoteDescription(await response.json());
+  $('close').disabled = false;
+}
+
+function closeCall() {
+  if (pc) {
+    pc.getSenders().forEach(sender => sender.track && sender.track.stop());
+    pc.close();
+    pc = null;
+  }
+  $('video').srcObject = null;
+  $('connect').disabled = false;
+  $('close').disabled = true;
+}
+
+async function loadAvatars() {
+  const data = await (await fetch('/avatars')).json();
+  const select = $('avatar');
+  select.innerHTML = '';
+  data.avatars.forEach(avatar => {
+    const option = document.createElement('option');
+    option.value = avatar.name;
+    option.textContent = avatar.gender ? avatar.name + ' (' + avatar.gender + ')' : avatar.name;
+    select.appendChild(option);
+  });
+  if (data.current) { select.value = data.current; }
+  const none = data.avatars.length === 0;
+  select.disabled = none;
+  $('switch').disabled = none;
+  if (none) { setStatus('No avatar models found; the voice meter stands in. See the README.'); }
+}
+
+async function loadActions() {
+  const data = await (await fetch('/actions')).json();
+  const select = $('action');
+  select.innerHTML = '';
+  data.actions.forEach(name => {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  const none = data.actions.length === 0;
+  select.disabled = none;
+  $('play').disabled = none;
+}
+
+async function post(path, body, done) {
+  const response = await fetch(path, { method: 'POST', body: body });
+  setStatus(response.ok ? done : await response.text());
+  return response.ok;
+}
+
+$('connect').onclick = () => connect().catch(err => { setStatus(err.message); closeCall(); });
+$('close').onclick = closeCall;
+$('switch').onclick = async () => {
+  const name = $('avatar').value;
+  setStatus('Switching to ' + name + '...');
+  if (await post('/avatar', name, 'Showing ' + name + '.')) { await loadActions(); }
+};
+$('play').onclick = () => post('/action', $('action').value, 'Playing ' + $('action').value + '.');
+$('sayButton').onclick = () => { const text = $('say').value.trim(); if (text) { post('/say', text, ''); } };
+$('say').onkeydown = e => { if (e.key === 'Enter') { $('sayButton').click(); } };
+
+// Missing engines: a notice above the video, and the controls that need them turned off.
+// From GET /diagnostics, checked when the page opens and on Connect, then every couple of
+// seconds while one is still loading. The Diagnostics panel has the rest.
+const ENGINES = {
+  stt: { missing: 'No speech recognition (STT)', loading: 'speech recognition' },
+  llm: { missing: 'No model (LLM)', loading: 'the model' },
+  tts: { missing: 'No voice (TTS)', standIn: 'Stand-in voice (TTS)', loading: 'the voice' },
+};
+let engines = {};
+let enginesTimer;
+
+// A missing engine turns its controls off; one that's loading, or unknown, doesn't. With no
+// voice there's no agent on the call, so nothing listens either.
+function canSpeak() { return engines.tts !== 'off'; }
+function canListen() { return canSpeak() && engines.stt !== 'off'; }
+
+function engineDetail(section) {
+  let text = (section.reason || '').replace(/^No [^:]+:\s*/, '');
+  text = text.charAt(0).toUpperCase() + text.slice(1);
+  if (section.status === 'stand-in' && section.engine) {
+    text += ' Until then: ' + section.engine.replace(/^Echo:\s*/, '') + '.';
+  }
+  return text;
+}
+
+function showEngines(data) {
+  clearTimeout(enginesTimer);
+  engines = {};
+  const list = document.createElement('ul');
+  const loading = [];
+  let worst = '';
+  for (const [key, engine] of Object.entries(ENGINES)) {
+    const section = data[key] || {};
+    engines[key] = section.status;
+    if (section.status === 'loading') {
+      loading.push(engine.loading);
+    } else if (section.status === 'off' || section.status === 'stand-in') {
+      const kind = section.status === 'off' ? 'bad' : 'warn';
+      if (worst !== 'bad') worst = kind;
+      const item = document.createElement('li');
+      item.className = kind;
+      const title = document.createElement('strong');
+      title.textContent = (section.status === 'stand-in' && engine.standIn) || engine.missing;
+      item.append(title, ' ' + engineDetail(section));
+      list.append(item);
+    }
+  }
+  if (loading.length) {
+    const item = document.createElement('li');
+    item.className = 'loading';
+    const title = document.createElement('strong');
+    title.textContent = 'Loading';
+    item.append(title, ' ' + loading.join(', ') + '…');
+    list.append(item);
+    enginesTimer = setTimeout(loadEngines, 2000);
+  }
+  const alert = document.getElementById('engineAlert');
+  alert.className = 'engine-alert ' + (worst || 'loading');
+  alert.replaceChildren(list);
+  alert.hidden = list.children.length === 0;
+  applyEngineControls();
+}
+
+function applyEngineControls() {
+  const speak = canSpeak();
+  for (const id of ['say', 'sayButton']) {
+    const control = document.getElementById(id);
+    control.disabled = !speak;
+    control.title = speak ? '' : "No voice (TTS): the avatar can't speak.";
+  }
+}
+
+async function loadEngines() {
+  clearTimeout(enginesTimer);
+  try {
+    const response = await fetch('/diagnostics', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    showEngines(await response.json());
+  } catch (err) {
+    console.warn("Couldn't check the engines:", err);
+  }
+}
+
+
+// The Diagnostics panel: GET /diagnostics, refreshed every few seconds while it's open.
+const DIAG_LABELS = {
+  avatar: 'Avatar', video: 'Video', stt: 'Speech recognition (STT)', llm: 'Model (LLM)', tts: 'Voice (TTS)',
+  call: 'Call', runtime: 'Runtime', dotnet: '.NET', os: 'OS', sipsorcery: 'SIPSorcery', realtimeAgents: 'RealtimeAgents',
+  stun: 'STUN', waitForIceGathering: 'Wait for ICE gathering', gpuLayers: 'GPU layers', lipSync: 'Lip sync',
+};
+const DIAG_STATUS = { ready: 'good', connected: 'good', loading: 'warn', 'stand-in': 'warn', new: 'warn', connecting: 'warn', off: 'bad', failed: 'bad', disconnected: 'bad' };
+let diagTimer;
+
+function diagLabel(key) {
+  if (DIAG_LABELS[key]) return DIAG_LABELS[key];
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function renderDiagnostics(data) {
+  const body = document.getElementById('diagBody');
+  body.replaceChildren();
+  for (const [section, fields] of Object.entries(data)) {
+    if (!fields || typeof fields !== 'object') continue;
+    const table = document.createElement('table');
+    table.createCaption().textContent = diagLabel(section);
+    for (const [name, value] of Object.entries(fields)) {
+      const th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = diagLabel(name);
+      const td = document.createElement('td');
+      td.textContent = value === null || value === '' ? '–' : typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value);
+      if (name === 'status') td.className = DIAG_STATUS[value] || 'off';
+      table.insertRow().append(th, td);
+    }
+    body.append(table);
+  }
+}
+
+async function loadDiagnostics() {
+  const updated = document.getElementById('diagUpdated');
+  try {
+    const response = await fetch('/diagnostics', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    renderDiagnostics(data);
+    showEngines(data);
+    updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
+  } catch (err) {
+    updated.textContent = "Couldn't get the diagnostics: " + err.message;
+  }
+}
+
+document.getElementById('diagnostics').addEventListener('toggle', event => {
+  clearInterval(diagTimer);
+  if (event.target.open) {
+    loadDiagnostics();
+    diagTimer = setInterval(loadDiagnostics, 3000);
+  }
+});
+document.getElementById('diagRefresh').onclick = loadDiagnostics;
+
+
+loadAvatars().then(loadActions).catch(err => setStatus(err.message));
+loadEngines();
+</script>
+</body>
+</html>
