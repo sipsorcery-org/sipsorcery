@@ -40,15 +40,15 @@ jobs:
         run: dotnet pack src/SIPSorceryMedia.Windows/SIPSorceryMedia.Windows.csproj -c Release --no-build -o ./artifacts
 
       - name: Pack SIPSorcery.VP8
-        run: dotnet pack src/SIPSorcery.VP8/SIPSorcery.VP8.csproj -c Release --no-build -o ./artifacts
+        run: dotnet pack src/Codecs/SIPSorcery.VP8/SIPSorcery.VP8.csproj -c Release --no-build -o ./artifacts
 
       - name: Pack SIPSorcery.VP9
-        run: dotnet pack src/SIPSorcery.VP9/SIPSorcery.VP9.csproj -c Release --no-build -o ./artifacts
+        run: dotnet pack src/Codecs/SIPSorcery.VP9/SIPSorcery.VP9.csproj -c Release --no-build -o ./artifacts
 
       # SIPSorcery.AV1 is not published until its decoder is done. It is still built
       # (the CLI tool bundles the AV1 encoder), just not packed or pushed.
       #- name: Pack SIPSorcery.AV1
-      #  run: dotnet pack src/SIPSorcery.AV1/SIPSorcery.AV1.csproj -c Release --no-build -o ./artifacts
+      #  run: dotnet pack src/Codecs/SIPSorcery.AV1/SIPSorcery.AV1.csproj -c Release --no-build -o ./artifacts
         
       - name: Pack SIPSorcery.Cli
         run: dotnet pack src/SIPSorcery.Cli/SIPSorcery.Cli.csproj -c Release --no-build -o ./artifacts

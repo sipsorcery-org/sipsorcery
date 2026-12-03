@@ -29,7 +29,7 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
     <Company>SIP Sorcery PTY LTD</Company>
     <Product>SIPSorcery.VP9</Product>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/SIPSorcery.VP9</PackageProjectUrl>
+    <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/Codecs/SIPSorcery.VP9</PackageProjectUrl>
     <PackageIcon>icon.png</PackageIcon>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -46,13 +46,13 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
   <ItemGroup>
     <None Include="icon.png" Pack="true" PackagePath="" />
     <None Include="README.md" Pack="true" PackagePath="" />
-    <None Include="..\..\LICENSE.md" Pack="true" PackagePath="" />
+    <None Include="..\..\..\LICENSE.md" Pack="true" PackagePath="" />
     <None Include="LIBVPX_LICENSE" Pack="true" PackagePath="" />
     <None Include="LIBVPX_PATENTS" Pack="true" PackagePath="" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj" />
+    <ProjectReference Include="..\..\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -44,7 +44,7 @@ encodes.
 
 SIPSorcery.H264 is for educational purposes only. H.264 is covered by patents,
 and anyone wishing to use it in a live application should check their patent
-exposure first. See [its README](../../../src/SIPSorcery.H264/README.md).
+exposure first. See [its README](../../../src/Codecs/SIPSorcery.H264/README.md).
 
 ## Browsers
 

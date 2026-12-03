@@ -2,7 +2,7 @@
 
 Tooling and records for porting the VP9 codec of
 [libvpx](https://chromium.googlesource.com/webm/libvpx) to managed C# in
-[`src/SIPSorcery.VP9`](../../src/SIPSorcery.VP9).
+[`src/Codecs/SIPSorcery.VP9`](../../src/Codecs/SIPSorcery.VP9).
 
 - **Pinned upstream:** `d1186e5b1` (v1.14.0), BSD-3-Clause with Google's
   patent grant. The tools expect a checkout at `C:\dev\libvpx` (beside the
@@ -90,7 +90,7 @@ whole port regenerates. Python 3.
 | `c2cs.py` | The translator. `scan` builds a registry of the pruned C's types, structs, macros, constants and functions; translation turns each C file into C# using it (types, inline arrays for C arrays, function pointers, macro expansion, static tables, ...). |
 | `patches.py` | The fixes that are particular to one place in libvpx, applied before (`<group>_pre`) and after (`<group>_post`) the generic passes. |
 | `cmacros.py` | Rewrites `CHECK_MEM_ERROR` and `setjmp`/`longjmp` error handling into C# (`try`/`catch` of `VpxInternalError`). |
-| `simd.py` | Points the pruned tree's rtcd headers at the SIMD kernels: each `NAME_simd` in `src/SIPSorcery.VP9/simd/*.cs` becomes the `#define` for rtcd entry `NAME`, as upstream's `rtcd.pl` would for a CPU with the instructions. Run it before the scan. |
+| `simd.py` | Points the pruned tree's rtcd headers at the SIMD kernels: each `NAME_simd` in `src/Codecs/SIPSorcery.VP9/simd/*.cs` becomes the `#define` for rtcd entry `NAME`, as upstream's `rtcd.pl` would for a CPU with the instructions. Run it before the scan. |
 | `fixerr.py` | Builds the project and fixes the compile errors that come from C's implicit conversions (integer promotion, `int` ↔ `bool`, pointer arithmetic) by inserting the casts C does implicitly, repeating until the build is clean. An unassigned local (CS0165) gets `= default`, or `Unsafe.SkipInit` for a struct, which `default` would zero on every call. |
 | `regen.py` | All of the above for one group. |
 | `mktrace.py` | Writes the instrumented decoder sources for `vp9trace`. |
@@ -101,9 +101,9 @@ Regenerating the port (Git Bash, paths relative to this folder):
 python refharness/tools/prune.py C:/dev/libvpx <pruned> $(python refharness/tools/port.py sources)
 cp refharness/config/rt/vpx_config.h refharness/config/rt/*_rtcd.h <pruned>
 python refharness/tools/fixes.py <pruned> <pruned>
-python refharness/tools/simd.py <pruned> ../../src/SIPSorcery.VP9
+python refharness/tools/simd.py <pruned> ../../src/Codecs/SIPSorcery.VP9
 python -I refharness/tools/c2cs.py scan <pruned> <reg.json>
-python refharness/tools/regen.py <pruned> <reg.json> ../../src/SIPSorcery.VP9 all
+python refharness/tools/regen.py <pruned> <reg.json> ../../src/Codecs/SIPSorcery.VP9 all
 ```
 
 `all` regenerates every generated file, decoder and encoder, and
@@ -118,7 +118,7 @@ tool bug to fix in the tools, not in the C#.
 
 ## SIMD and threads
 
-**SIMD.** `src/SIPSorcery.VP9/simd/` holds the kernels the profiles showed
+**SIMD.** `src/Codecs/SIPSorcery.VP9/simd/` holds the kernels the profiles showed
 mattered: the convolutions, SAD (plain, skip, average and x4d), variance, MSE
 and sub-pixel variance, the averages, hadamards, SATD and projections, the
 quantisers, block error, subtraction, the loop filters, the 4x4 and 8x8

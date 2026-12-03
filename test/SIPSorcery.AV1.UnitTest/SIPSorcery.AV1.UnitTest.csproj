@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
     <!-- VideoTestPatternSource, to test the encoder in a real video source. -->
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
   </ItemGroup>

@@ -7,7 +7,7 @@ the C# can be read line by line against the pruned C (the C after
 ## Files, classes, names
 
 - One `.cs` per C file, in the same directory shape: `vp9/common/vp9_scan.c` ->
-  `src/SIPSorcery.VP9/common/vp9_scan.cs`, `vpx_dsp/inv_txfm.c` ->
+  `src/Codecs/SIPSorcery.VP9/common/vp9_scan.cs`, `vpx_dsp/inv_txfm.c` ->
   `vpx_dsp/inv_txfm.cs`, `vp9/vp9_dx_iface.c` -> `vp9_dx_iface.cs`.
 - Everything is in `namespace SIPSorcery.VP9;` (file-scoped).
 - Each file's functions are in `internal static unsafe partial class <file base

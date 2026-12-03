@@ -3,7 +3,7 @@
     "path": "SIPSorcery.slnx",
     "projects": [
       "src\\SIPSorceryMedia.Abstractions\\SIPSorceryMedia.Abstractions.csproj",
-      "src\\SIPSorcery.VP9\\SIPSorcery.VP9.csproj",
+      "src\\Codecs\\SIPSorcery.VP9\\SIPSorcery.VP9.csproj",
       "test\\SIPSorcery.VP9.UnitTest\\SIPSorcery.VP9.UnitTest.csproj",
       "test\\SIPSorcery.VP9.TestVectors\\SIPSorcery.VP9.TestVectors.csproj",
       "benchmarks\\SIPSorcery.VP9\\VP9Benchmarks\\VP9Benchmarks.csproj"

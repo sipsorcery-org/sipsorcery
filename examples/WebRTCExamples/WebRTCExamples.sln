@@ -49,7 +49,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery", "..\..\src\SIP
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCNostrSignalling", "WebRTCNostrSignalling\WebRTCNostrSignalling.csproj", "{9D8EAD34-2A1B-4BA9-8C87-A633287DE8A7}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.VP8", "..\..\src\SIPSorcery.VP8\SIPSorcery.VP8.csproj", "{BFF12CF1-FDE2-4652-A91C-076A802858CE}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.VP8", "..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj", "{BFF12CF1-FDE2-4652-A91C-076A802858CE}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorceryMedia.Abstractions", "..\..\src\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj", "{01098303-2C3F-4275-A7B4-A87E432826E4}"
 EndProject
@@ -63,9 +63,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCGetStartedCodecs", "W
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WebRTCClientCodecs", "WebRTCClientCodecs\WebRTCClientCodecs.csproj", "{6E3C1B52-7D4A-4F0E-9B8D-2A61C5F0D3E7}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.H264", "..\..\src\SIPSorcery.H264\SIPSorcery.H264.csproj", "{2C17A7F8-DC12-4712-AC84-9E2F24DC62E3}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.H264", "..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj", "{2C17A7F8-DC12-4712-AC84-9E2F24DC62E3}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.AV1", "..\..\src\SIPSorcery.AV1\SIPSorcery.AV1.csproj", "{0A353093-AEDF-448B-B957-7318AD261D51}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorcery.AV1", "..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj", "{0A353093-AEDF-448B-B957-7318AD261D51}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SIPSorceryMedia.FFmpeg", "..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj", "{8D16DD8A-3115-4534-8194-D0171B96DB6C}"
 EndProject

@@ -70,10 +70,10 @@
          stage and whep decode. -->
     <ProjectReference Include="..\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
     <!-- VP8 encoder for the test pattern video published via LibraryVideoPublisher (webrtc verbs). -->
-    <ProjectReference Include="..\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
     <!-- Managed AV1 encoder (av1rt, no native deps) for the route "video-encoder av1.net" test
          pattern and the webrtc video-bench av1.net stage. -->
-    <ProjectReference Include="..\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
     <!-- WebRTC client for the OpenAI Realtime API, used by the "bridge web openai" agent endpoint.
          No longer published as its own NuGet package; the source lives with the OpenAI examples
          and is bundled into the CLI tool package. -->
@@ -88,7 +88,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IncludeH264Net)' == 'true'">
-    <ProjectReference Include="..\SIPSorcery.H264\SIPSorcery.H264.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
   </ItemGroup>
 
   <Target Name="RefuseToPackH264Net" BeforeTargets="GenerateNuspec" Condition="'$(IncludeH264Net)' == 'true'">
@@ -103,7 +103,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IncludeVp9Net)' == 'true'">
-    <ProjectReference Include="..\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
   </ItemGroup>
 
   <Target Name="RefuseToPackVp9Net" BeforeTargets="GenerateNuspec" Condition="'$(IncludeVp9Net)' == 'true'">

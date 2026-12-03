@@ -141,7 +141,7 @@ columns side by side and filters on its threads.
 camera-like frames (a textured background panning at a sub-pixel rate, a
 block crossing it and sensor noise) at about 3 Mbit/s, decoded from a stream
 the encoder wrote on the same threads (up to 4)
-([`benchmarks/SIPSorcery.VP9`](../../benchmarks/SIPSorcery.VP9)). The best of
+([`benchmarks/SIPSorcery.VP9`](../../../benchmarks/SIPSorcery.VP9)). The best of
 several runs; on this machine, a desktop in use, runs of the same set-up
 varied by up to a third.
 
@@ -167,7 +167,7 @@ much more processor time. The decoder gets up to 4 threads, as many as a
 stream has tile columns. The first few frames are slow (up to a few hundred ms
 each) while the JIT compiles the encoder.
 
-Live, in [`TranscodeLoop`](../../benchmarks/TranscodeLoop) with a browser's
+Live, in [`TranscodeLoop`](../../../benchmarks/TranscodeLoop) with a browser's
 1080p30 VP9 test card in and out, `VP9Codec` decoded a frame in 13 to 14 ms
 (to BGR) and encoded one in 18 to 20 ms (p95 under 23 ms) on 4 threads,
 measured before row based multithreading and the newer kernels, so it keeps

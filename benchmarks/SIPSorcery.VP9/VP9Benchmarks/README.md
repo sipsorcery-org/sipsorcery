@@ -1,6 +1,6 @@
 # VP9Benchmarks
 
-Speed benchmark for [SIPSorcery.VP9](../../../src/SIPSorcery.VP9), the C# port
+Speed benchmark for [SIPSorcery.VP9](../../../src/Codecs/SIPSorcery.VP9), the C# port
 of libvpx's VP9 codec. It encodes or decodes flat out for a while after a
 couple of seconds' warm-up, and reports the frame rate and what was allocated
 once warmed up.

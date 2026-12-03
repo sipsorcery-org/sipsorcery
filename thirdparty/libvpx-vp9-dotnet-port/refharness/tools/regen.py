@@ -16,9 +16,24 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import patches  # noqa: E402
 
+
+def repo_root(start):
+    """The checkout that holds test/SIPSorcery.VP9.TestVectors: the nearest folder above start
+    that has it (start is src/Codecs/SIPSorcery.VP9 in a checkout), else the one these tools are in."""
+    d = start
+    while True:
+        if os.path.isdir(os.path.join(d, 'test', 'SIPSorcery.VP9.TestVectors')):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return os.path.abspath(os.path.join(TOOLS, '..', '..', '..', '..'))
+        d = parent
+
+
 pruned, reg, root, group = sys.argv[1:5]
 trace = '--trace' in sys.argv
 root = os.path.abspath(root)
+trace_tests = os.path.join(repo_root(root), 'test', 'SIPSorcery.VP9.TestVectors', 'TraceTests.cs')
 keep = os.path.join(os.path.dirname(root), '.regen-keep')
 os.makedirs(keep, exist_ok=True)
 for f in patches.HAND_OWNED:
@@ -44,11 +59,9 @@ if trace:
     # Never committed; a plain regeneration leaves them out again.
     cs = os.path.join(os.path.dirname(TOOLS), 'trace', 'cs')
     shutil.copy(os.path.join(cs, 'dbg.cs'), os.path.join(root, 'vpx_ports', 'dbg.cs'))
-    shutil.copy(os.path.join(cs, 'TraceTests.cs'),
-                os.path.join(os.path.dirname(os.path.dirname(root)), 'test', 'SIPSorcery.VP9.TestVectors', 'TraceTests.cs'))
+    shutil.copy(os.path.join(cs, 'TraceTests.cs'), trace_tests)
     patches.dbg_hooks()
 else:
-    for f in (os.path.join(root, 'vpx_ports', 'dbg.cs'),
-              os.path.join(os.path.dirname(os.path.dirname(root)), 'test', 'SIPSorcery.VP9.TestVectors', 'TraceTests.cs')):
+    for f in (os.path.join(root, 'vpx_ports', 'dbg.cs'), trace_tests):
         if os.path.exists(f):
             os.remove(f)

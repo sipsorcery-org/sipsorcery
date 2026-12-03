@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """cmacros.py - rewrites the C statement macros c2cs.py keeps by name into
-plain C# (run from src/SIPSorcery.VP9 after a regeneration):
+plain C# (run from src/Codecs/SIPSorcery.VP9 after a regeneration):
 
   CHECK_MEM_ERROR(err, lval, expr);
       -> Debug.Assert((err)->setjmp != 0); lval = expr;

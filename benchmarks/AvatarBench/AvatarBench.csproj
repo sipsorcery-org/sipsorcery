@@ -21,7 +21,7 @@
     <!-- Speaks the canned lines (and typed ones) with a local voice. -->
     <ProjectReference Include="..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
     <!-- vp9.net and ffmpeg. -->
-    <ProjectReference Include="..\..\src\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <ProjectReference Include="..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
   </ItemGroup>
 

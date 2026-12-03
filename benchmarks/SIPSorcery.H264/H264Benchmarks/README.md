@@ -1,6 +1,6 @@
 # H264Benchmarks
 
-Benchmarks for [SIPSorcery.H264](../../../src/SIPSorcery.H264), the C# port of
+Benchmarks for [SIPSorcery.H264](../../../src/Codecs/SIPSorcery.H264), the C# port of
 OpenH264.
 
 The frames are generated, not read from a file, so nothing needs downloading.

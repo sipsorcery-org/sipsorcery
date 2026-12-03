@@ -1,7 +1,7 @@
 # OpenH264 → C# port (SIPSorcery.H264)
 
 Tooling and records for porting [Cisco OpenH264](https://github.com/cisco/openh264)
-to managed C# in [`src/SIPSorcery.H264`](../../src/SIPSorcery.H264).
+to managed C# in [`src/Codecs/SIPSorcery.H264`](../../src/Codecs/SIPSorcery.H264).
 
 - **Pinned upstream:** `78783f19` (2026-11-20), `v2.7.0-1`, BSD-2-Clause.
 - **Scope:** Constrained Baseline (`profile-level-id=42e01f`, the profile WebRTC
@@ -10,7 +10,7 @@ to managed C# in [`src/SIPSorcery.H264`](../../src/SIPSorcery.H264).
 - **Use:** for educational purposes only, and not packaged or published.
   H.264 is covered by patents, and anyone wishing to use the port in a live
   application should check their patent exposure first. See
-  [`src/SIPSorcery.H264/README.md`](../../src/SIPSorcery.H264/README.md).
+  [`src/Codecs/SIPSorcery.H264/README.md`](../../src/Codecs/SIPSorcery.H264/README.md).
 
 ## Reference harness (`refharness/`)
 

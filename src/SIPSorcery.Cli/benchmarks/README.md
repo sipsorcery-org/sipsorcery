@@ -49,7 +49,7 @@ The encode and decode tables (`video-bench`):
     (libvpx-vp9) as the FFmpeg decoder.
 
 `h264.net`, the managed OpenH264 port, is for educational use only (H.264 is covered by patents; see
-its [README](../../SIPSorcery.H264/README.md)) and is never packaged, so the published tool leaves it
+its [README](../../Codecs/SIPSorcery.H264/README.md)) and is never packaged, so the published tool leaves it
 out. The script builds the CLI from source with `-p:IncludeH264Net=true` to measure it, and
 `-SkipH264Net` leaves it out.
 

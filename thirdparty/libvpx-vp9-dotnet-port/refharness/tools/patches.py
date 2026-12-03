@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """patches.py - the hand fixes applied on top of c2cs.py output, kept as a script
-so a regeneration reproduces the C# exactly (run from src/SIPSorcery.VP9).
+so a regeneration reproduces the C# exactly (run from src/Codecs/SIPSorcery.VP9).
 
 The decoder pipeline (tools/regen.sh runs it):
   port.py gen ... dec --force    (except the HAND_OWNED files below)
