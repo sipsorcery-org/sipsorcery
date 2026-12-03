@@ -603,12 +603,44 @@ def addr_fixed():
             write(f, s2)
 
 
+def warnings():
+    """Compiler warnings the C idioms leave in the C# (the build is warning free).
+    None changes what the code does."""
+    # ERROR(msg) is do { ...; return VPX_CODEC_INVALID_PARAM; } while (0), so the
+    # default case's break after it is unreachable (CS0162).
+    resub('vp9_cx_iface.cs',
+          r'(Only YV12, I420, I422, I444, I440, NV12 images are supported\."\);'
+          r'\s*return VPX_CODEC_INVALID_PARAM;\s*\} while \(0 != 0\);)\n\s*break;\n',
+          r'\1\n', count=1)
+    # #define MODEL_MODE 1 as a const makes the `else if (MODEL_MODE == 0)` branch
+    # unreachable (CS0162). static readonly keeps libvpx's code; the JIT still folds it.
+    sub('vpx_dsp/skin_detection.cs', '    private const int MODEL_MODE = 1;\n',
+        '    // static readonly, not const: a const makes the MODEL_MODE == 0 branch unreachable (CS0162).\n'
+        '    private static readonly int MODEL_MODE = 1;\n')
+    # iadst4_c's inputs are tran_low_t (short): OR-ing them sign-extends each to int
+    # (CS0675). The OR is zero only when all four are, with or without the extension.
+    sub('vpx_dsp/inv_txfm.cs', '  if ((x0 | x1 | x2 | x3) == 0) {\n    memset(output, 0, 4 * sizeof(tran_low_t));',
+        '  if (((int)x0 | (int)x1 | (int)x2 | (int)x3) == 0) {\n    memset(output, 0, 4 * sizeof(tran_low_t));')
+    # full_pixel_diamond tells whether it chose the skip-row SAD by comparing function
+    # pointers, sad_fn_ptr.sdf != fn_ptr->sdf (CS8909: the same method can have two
+    # addresses). A flag set where it switches to fn_ptr->sdsf says the same.
+    f = 'encoder/vp9_mcomp.cs'
+    sub(f, '  sad_fn_ptr.sdf = fn_ptr->sdf;\n  sad_fn_ptr.sdx4df = fn_ptr->sdx4df;\n',
+        '  sad_fn_ptr.sdf = fn_ptr->sdf;\n  sad_fn_ptr.sdx4df = fn_ptr->sdx4df;\n'
+        '  bool skip_row_sad = false;   // C: sad_fn_ptr.sdf != fn_ptr->sdf\n')
+    sub(f, '      sad_fn_ptr.sdf = fn_ptr->sdsf;\n      sad_fn_ptr.sdx4df = fn_ptr->sdsx4df;\n',
+        '      sad_fn_ptr.sdf = fn_ptr->sdsf;\n      sad_fn_ptr.sdx4df = fn_ptr->sdsx4df;\n'
+        '      skip_row_sad = true;\n')
+    sub(f, '  if (sad_fn_ptr.sdf != fn_ptr->sdf) {\n', '  if (skip_row_sad) {\n')
+
+
 def dec_post():
     addr_fixed()
 
 
 def all_post():
     addr_fixed()
+    warnings()
 
 
 def dbg_hooks():

@@ -36,7 +36,8 @@ internal static unsafe partial class skin_detection_dsp
 
     // ---- skin_detection.c ----
 
-    private const int MODEL_MODE = 1;
+    // static readonly, not const: a const makes the MODEL_MODE == 0 branch unreachable (CS0162).
+    private static readonly int MODEL_MODE = 1;
 
     // Fixed-point skin color model parameters.
     private static readonly A2<int>* skin_mean = Tab.Make<A2<int>, int>(

@@ -238,7 +238,6 @@ internal static unsafe partial class vp9_cx_iface
     default:
       do {                                   ctx->@base.err_detail = 
           cstr("Invalid image format. Only YV12, I420, I422, I444, I440, NV12 images are supported.");          return VPX_CODEC_INVALID_PARAM;    } while (0 != 0);
-      break;
   }
 
   if (img->d_w != ctx->cfg.g_w || img->d_h != ctx->cfg.g_h)
