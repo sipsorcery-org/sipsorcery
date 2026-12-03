@@ -141,7 +141,7 @@ internal static unsafe partial class inv_txfm
   tran_low_t x2 = input[2];
   tran_low_t x3 = input[3];
 
-  if ((x0 | x1 | x2 | x3) == 0) {
+  if (((int)x0 | (int)x1 | (int)x2 | (int)x3) == 0) {
     memset(output, 0, 4 * sizeof(tran_low_t));
     return;
   }

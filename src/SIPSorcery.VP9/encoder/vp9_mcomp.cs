@@ -1748,6 +1748,7 @@ internal static unsafe partial class vp9_mcomp
 
   sad_fn_ptr.sdf = fn_ptr->sdf;
   sad_fn_ptr.sdx4df = fn_ptr->sdx4df;
+  bool skip_row_sad = false;   // C: sad_fn_ptr.sdf != fn_ptr->sdf
   if ((use_downsampled_sad != 0) && num_4x4_blocks_high_lookup[bsize] >= 2) {
     // If the absolute difference between the pred-to-src SAD of even rows and
     // the pred-to-src SAD of odd rows is small, skip every other row in sad
@@ -1757,6 +1758,7 @@ internal static unsafe partial class vp9_mcomp
     if (odd_to_even_diff_sad * mult_thresh < (int)start_mv_sad_even_rows) {
       sad_fn_ptr.sdf = fn_ptr->sdsf;
       sad_fn_ptr.sdx4df = fn_ptr->sdsx4df;
+      skip_row_sad = true;
     }
   }
 
@@ -1807,7 +1809,7 @@ internal static unsafe partial class vp9_mcomp
     }
   }
 
-  if (sad_fn_ptr.sdf != fn_ptr->sdf) {
+  if (skip_row_sad) {
     // If we are skipping rows when we perform the motion search, we need to
     // check the quality of skipping. If it's bad, then we run search with
     // skip row features off.
