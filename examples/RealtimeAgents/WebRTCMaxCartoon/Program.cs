@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: Program.cs
 //
 // Description: A WebRTC demo of a talking cartoon "Max Headroom", put on the call
@@ -96,10 +96,10 @@ class Program
 
     private const string GREETING = "M-m-max Headroom here. Welcome to the show!";
 
-    // Max's ElevenLabs voice, Callum - Husky Trickster, unless ELEVENLABS_VOICE_ID picks another.
+    // Max's ElevenLabs voice, Eldrin - Crisp British Baritone, unless ELEVENLABS_VOICE_ID picks another.
     // It's a Voice Library voice: an account has to add it (My Voices) to speak with it.
-    private const string DEFAULT_ELEVENLABS_VOICE_ID = "fs2OqxduwXgp9foh2xjK";
-    private const string DEFAULT_ELEVENLABS_VOICE_NAME = "Callum - Husky Trickster";
+    private const string DEFAULT_ELEVENLABS_VOICE_ID = "6WwXjDDEMyNmFG95zycZ";
+    private const string DEFAULT_ELEVENLABS_VOICE_NAME = "Eldrin - Crisp British Baritone";
 
     // How long the startup voice checks can take, a stand-in search included, before the voice
     // is used unchecked.

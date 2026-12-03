@@ -1,4 +1,4 @@
-// The speech and AI engines the avatar talks with, from the SIPSorcery.RealtimeAgents engine
+﻿// The speech and AI engines the avatar talks with, from the SIPSorcery.RealtimeAgents engine
 // packages. They're loaded once, in the background, and shared by every call; each call gets
 // its own speech recogniser and AgentSession (see Program.CreatePeerConnection).
 //
@@ -41,7 +41,7 @@ public sealed class AgentEngines
 
     // ElevenLabs voices for each gender, unless ELEVENLABS_VOICE_ID picks one for both. They're
     // Voice Library voices: an account has to add them (My Voices) to speak with them.
-    private const string ElevenLabsMaleVoice = "fs2OqxduwXgp9foh2xjK";   // Callum - Husky Trickster.
+    private const string ElevenLabsMaleVoice = "6WwXjDDEMyNmFG95zycZ";   // Eldrin - Crisp British Baritone.
     private const string ElevenLabsFemaleVoice = "OZ0L6eISlOejga3XjDFt"; // Talia - Warm Soft Guide.
 
     // How long the ElevenLabs voice checks can take, a stand-in search included, before the
@@ -248,7 +248,7 @@ public sealed class AgentEngines
 
         var name = voiceId switch
         {
-            ElevenLabsMaleVoice => $"Callum - Husky Trickster ({voiceId})",
+            ElevenLabsMaleVoice => $"Eldrin - Crisp British Baritone ({voiceId})",
             ElevenLabsFemaleVoice => $"Talia - Warm Soft Guide ({voiceId})",
             _ => voiceId,
         };

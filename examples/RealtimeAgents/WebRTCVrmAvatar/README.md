@@ -77,7 +77,7 @@ Instead of the local engines:
 
 - `ELEVENLABS_API_KEY` (plus optionally `ELEVENLABS_STREAMING=true`, `ELEVENLABS_VOICE_ID_MALE` /
   `_FEMALE`, or `ELEVENLABS_VOICE_ID` for one voice whatever the avatar) puts the voice and speech
-  recognition on ElevenLabs. The default voices, Callum - Husky Trickster and Talia - Warm Soft
+  recognition on ElevenLabs. The default voices, Eldrin - Crisp British Baritone and Talia - Warm Soft
   Guide, are Voice Library voices: the API only speaks with them once they're added to the
   account (**My Voices**), and some only on a paid plan. Each voice is checked by saying
   "Hi." (a few characters of credit). If ElevenLabs won't speak with it, one of the account's

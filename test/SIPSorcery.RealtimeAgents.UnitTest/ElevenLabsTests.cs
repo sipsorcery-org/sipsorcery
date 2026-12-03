@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: ElevenLabsTests.cs
 //
 // Description: Tests for the ElevenLabs engines, against a fake HTTP handler
@@ -237,7 +237,7 @@ public class ElevenLabsTests
     public async Task VoiceLookupFindsAVoiceOnTheAccount()
     {
         var handler = new FakeHandler(_ => Json(HttpStatusCode.OK,
-            "{\"voice_id\":\"voice-1\",\"name\":\"Callum - Husky Trickster\",\"category\":\"professional\",\"labels\":{\"gender\":\"male\",\"accent\":\"american\"}}"));
+            "{\"voice_id\":\"voice-1\",\"name\":\"Eldrin - Crisp British Baritone\",\"category\":\"professional\",\"labels\":{\"gender\":\"male\",\"accent\":\"american\"}}"));
 
         var voice = await ElevenLabsVoices.GetAsync(Options(handler));
 
@@ -245,8 +245,8 @@ public class ElevenLabsTests
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal("https://api.test/v1/voices/voice-1", request.Uri);
         Assert.Equal(KEY, request.ApiKey);
-        Assert.Equal(new ElevenLabsVoice("voice-1", "Callum - Husky Trickster", "professional", "male"), voice);
-        Assert.Equal("Callum - Husky Trickster (voice-1)", voice!.ToString());
+        Assert.Equal(new ElevenLabsVoice("voice-1", "Eldrin - Crisp British Baritone", "professional", "male"), voice);
+        Assert.Equal("Eldrin - Crisp British Baritone (voice-1)", voice!.ToString());
     }
 
     // The lookup answers a voice that isn't on the account with a 400, as a live account did, and

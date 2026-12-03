@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: ElevenLabsVoices.cs
 //
 // Description: The voices an ElevenLabs account can speak with. The API only
@@ -35,12 +35,12 @@ namespace SIPSorcery.RealtimeAgents.ElevenLabs;
 
 /// <summary>A voice on an ElevenLabs account.</summary>
 /// <param name="VoiceId">The id to speak with.</param>
-/// <param name="Name">Its name, e.g. "Callum - Husky Trickster"; the id if it has none.</param>
+/// <param name="Name">Its name, e.g. "Eldrin - Crisp British Baritone"; the id if it has none.</param>
 /// <param name="Category">premade, cloned, generated or professional; null if not given.</param>
 /// <param name="Gender">Its gender label; null if it has none.</param>
 public sealed record ElevenLabsVoice(string VoiceId, string Name, string? Category, string? Gender)
 {
-    /// <summary>The name and the id, e.g. "Callum - Husky Trickster (fs2OqxduwXgp9foh2xjK)".</summary>
+    /// <summary>The name and the id, e.g. "Eldrin - Crisp British Baritone (6WwXjDDEMyNmFG95zycZ)".</summary>
     public override string ToString() => Name == VoiceId ? VoiceId : $"{Name} ({VoiceId})";
 }
 
