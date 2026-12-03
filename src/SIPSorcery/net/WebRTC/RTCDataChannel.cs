@@ -5,10 +5,14 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// Cam Newnham (camnewnham@gmail.com)
+// George Hazboun (georgehazboun925@gmail.com)
 //
 // History:
 // 13 Jul 2020	Aaron Clauson	Created.
 // 22 Mar 2021  Aaron Clauson   Refactored for new SCTP implementation.
+// 29 Mar 2022  Cam Newnham     Implemented RTCDataChannelInit
+// 30 Nov 2026  George Hazboun  DCEP reliability parameter and ordered sends until ACK.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -52,9 +56,25 @@ namespace SIPSorcery.Net
 
         public bool ordered { get; set; }
 
-        public ushort? maxPacketLifeTime { get; set; }
+        public ushort? maxPacketLifeTime
+        {
+            get => _maxPacketLifeTime;
+            set
+            {
+                _maxPacketLifeTime = value;
+                _partialReliability = CreatePartialReliability();
+            }
+        }
 
-        public ushort? maxRetransmits { get; set; }
+        public ushort? maxRetransmits
+        {
+            get => _maxRetransmits;
+            set
+            {
+                _maxRetransmits = value;
+                _partialReliability = CreatePartialReliability();
+            }
+        }
 
         public string protocol { get; set; }
 
@@ -77,6 +97,21 @@ namespace SIPSorcery.Net
 
         private RTCSctpTransport _transport;
 
+        private ushort? _maxPacketLifeTime;
+        private ushort? _maxRetransmits;
+
+        /// <summary>
+        /// Rebuilt whenever <see cref="maxRetransmits"/> or <see cref="maxPacketLifeTime"/> is set,
+        /// so sends don't allocate a policy per message.
+        /// </summary>
+        private SctpPartialReliability _partialReliability = SctpPartialReliability.Reliable;
+
+        /// <summary>
+        /// Set once the DCEP ACK, or any other message, has been received on the channel. Until
+        /// then user messages MUST be sent ordered (RFC8832 6).
+        /// </summary>
+        private volatile bool _hasReceivedFromPeer;
+
         public event Action onopen;
         //public event Action onbufferedamountlow;
         public event Action<string> onerror;
@@ -92,7 +127,6 @@ namespace SIPSorcery.Net
                 ordered = true;
                 return;
             }
-            // TODO: Utilize ordered, maxPacketLifeTime, maxRetransmits, and protocol;
             ordered = init.ordered ?? true;
             maxPacketLifeTime = init.maxPacketLifeTime;
             maxRetransmits = init.maxRetransmits;
@@ -104,6 +138,7 @@ namespace SIPSorcery.Net
         internal void GotAck()
         {
             logger.LogDebug("Data channel for label {label} now open.", label);
+            _hasReceivedFromPeer = true;
             IsOpened = true;
             readyState = RTCDataChannelState.open;
             onopen?.Invoke();
@@ -146,15 +181,12 @@ namespace SIPSorcery.Net
                 {
                     if (string.IsNullOrEmpty(message))
                     {
-                        _transport.RTCSctpAssociation.SendData(id.GetValueOrDefault(),
-                            (uint)DataChannelPayloadProtocols.WebRTC_String_Empty,
-                            new byte[] { 0x00 });
+                        SendUserMessage(DataChannelPayloadProtocols.WebRTC_String_Empty, new byte[] { 0x00 }, 0, 1);
                     }
                     else
                     {
-                        _transport.RTCSctpAssociation.SendData(id.GetValueOrDefault(),
-                            (uint)DataChannelPayloadProtocols.WebRTC_String,
-                            Encoding.UTF8.GetBytes(message));
+                        var buffer = Encoding.UTF8.GetBytes(message);
+                        SendUserMessage(DataChannelPayloadProtocols.WebRTC_String, buffer, 0, buffer.Length);
                     }
                 }
             }
@@ -184,15 +216,11 @@ namespace SIPSorcery.Net
                 {
                     if (effectiveCount == 0)
                     {
-                        _transport.RTCSctpAssociation.SendData(id.GetValueOrDefault(),
-                            (uint)DataChannelPayloadProtocols.WebRTC_Binary_Empty,
-                            new byte[] { 0x00 });
+                        SendUserMessage(DataChannelPayloadProtocols.WebRTC_Binary_Empty, new byte[] { 0x00 }, 0, 1);
                     }
                     else
                     {
-                        _transport.RTCSctpAssociation.SendData(id.GetValueOrDefault(),
-                            (uint)DataChannelPayloadProtocols.WebRTC_Binary,
-                            data, offset, effectiveCount);
+                        SendUserMessage(DataChannelPayloadProtocols.WebRTC_Binary, data, offset, effectiveCount);
                     }
                 }
             }
@@ -204,24 +232,13 @@ namespace SIPSorcery.Net
         /// </summary>
         internal void SendDcepOpen()
         {
-            byte type = (byte)DataChannelTypes.DATA_CHANNEL_RELIABLE;
-            if (!ordered)
-            {
-                type += (byte)DataChannelTypes.DATA_CHANNEL_RELIABLE_UNORDERED;
-            }
-            if (maxPacketLifeTime > 0)
-            {
-                type += (byte)DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_TIMED;
-            }
-            else if(maxRetransmits > 0)
-            {
-                type += (byte)DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT;
-            }
+            (var channelType, var reliability) = GetDcepChannelType();
 
             var dcepOpen = new DataChannelOpenMessage()
             {
                 MessageType = (byte)DataChannelMessageTypes.OPEN,
-                ChannelType = (byte)type,
+                ChannelType = (byte)channelType,
+                Reliability = reliability,
                 Label = label,
                 Protocol = protocol,
             };
@@ -255,6 +272,8 @@ namespace SIPSorcery.Net
         {
             //logger.LogTrace($"WebRTC data channel GotData stream ID {streamID}, stream seqnum {streamSeqNum}, ppid {ppID}, label {label}.");
 
+            _hasReceivedFromPeer = true;
+
             // If the ppID is not recognised default to binary.
             DataChannelPayloadProtocols payloadType = DataChannelPayloadProtocols.WebRTC_Binary;
 
@@ -264,6 +283,102 @@ namespace SIPSorcery.Net
             }
 
             onmessage?.Invoke(this, (DataChannelPayloadProtocols)ppID, data);
+        }
+
+        /// <summary>
+        /// Records that the channel was opened by the peer, so its DCEP OPEN has already been
+        /// received and messages can be sent with the channel's ordering (RFC8832 6).
+        /// </summary>
+        internal void GotDcepOpen()
+        {
+            _hasReceivedFromPeer = true;
+        }
+
+        /// <summary>
+        /// Sends a user message with the channel's reliability. All messages are sent ordered until
+        /// the peer has been heard from on the channel (RFC8832 6).
+        /// </summary>
+        private void SendUserMessage(DataChannelPayloadProtocols ppid, byte[] data, int offset, int count)
+        {
+            bool unordered = !ordered && _hasReceivedFromPeer;
+
+            _transport.RTCSctpAssociation.SendData(id.GetValueOrDefault(),
+                (uint)ppid,
+                data,
+                offset,
+                count,
+                unordered,
+                _partialReliability);
+        }
+
+        /// <summary>
+        /// Maps the W3C reliability attributes to an SCTP partial reliability policy.
+        /// </summary>
+        private SctpPartialReliability CreatePartialReliability()
+        {
+            if (maxRetransmits.HasValue)
+            {
+                return new SctpPartialReliability.LimitedRetransmissions(maxRetransmits.Value);
+            }
+            else if (maxPacketLifeTime.HasValue)
+            {
+                return new SctpPartialReliability.Timed(maxPacketLifeTime.Value);
+            }
+            else
+            {
+                return SctpPartialReliability.Reliable;
+            }
+        }
+
+        /// <summary>
+        /// Gets the DCEP OPEN channel type and reliability parameter for this channel (RFC8832 5.1).
+        /// </summary>
+        private (DataChannelTypes channelType, uint reliability) GetDcepChannelType()
+        {
+            switch (_partialReliability)
+            {
+                case SctpPartialReliability.LimitedRetransmissions limited:
+                    return (ordered ? DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT : DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT_UNORDERED,
+                        limited.MaxRetransmissions);
+                case SctpPartialReliability.Timed timed:
+                    return (ordered ? DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_TIMED : DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_TIMED_UNORDERED,
+                        timed.LifetimeMilliseconds);
+                case SctpPartialReliability.FullyReliable _:
+                    // The reliability parameter MUST be 0 for reliable channels.
+                    return (ordered ? DataChannelTypes.DATA_CHANNEL_RELIABLE : DataChannelTypes.DATA_CHANNEL_RELIABLE_UNORDERED, 0);
+                default:
+                    throw new InvalidOperationException("Unhandled SCTP partial reliability policy.");
+            }
+        }
+
+        /// <summary>
+        /// Gets the channel settings described by a DCEP OPEN message received from the peer.
+        /// </summary>
+        /// <param name="streamID">The stream the OPEN was received on.</param>
+        /// <param name="channelType">The OPEN channel type.</param>
+        /// <param name="reliability">The OPEN reliability parameter.</param>
+        internal static RTCDataChannelInit GetInitFromDcepOpen(ushort streamID, DataChannelTypes channelType, uint reliability)
+        {
+            // The W3C attributes are 16 bit, user agents may clamp larger values.
+            ushort clamped = (ushort)Math.Min(reliability, ushort.MaxValue);
+
+            switch (channelType)
+            {
+                case DataChannelTypes.DATA_CHANNEL_RELIABLE:
+                    return new RTCDataChannelInit { id = streamID, ordered = true };
+                case DataChannelTypes.DATA_CHANNEL_RELIABLE_UNORDERED:
+                    return new RTCDataChannelInit { id = streamID, ordered = false };
+                case DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT:
+                    return new RTCDataChannelInit { id = streamID, ordered = true, maxRetransmits = clamped };
+                case DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT_UNORDERED:
+                    return new RTCDataChannelInit { id = streamID, ordered = false, maxRetransmits = clamped };
+                case DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_TIMED:
+                    return new RTCDataChannelInit { id = streamID, ordered = true, maxPacketLifeTime = clamped };
+                case DataChannelTypes.DATA_CHANNEL_PARTIAL_RELIABLE_TIMED_UNORDERED:
+                    return new RTCDataChannelInit { id = streamID, ordered = false, maxPacketLifeTime = clamped };
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(channelType), channelType, "Unknown DCEP channel type.");
+            }
         }
     }
 }

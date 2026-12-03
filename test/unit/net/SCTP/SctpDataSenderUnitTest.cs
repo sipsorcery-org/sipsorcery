@@ -197,5 +197,90 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(SctpDataSender.CONGESTION_WINDOW_FACTOR + mtu, sender._congestionWindow);
         }
+
+        /// <summary>
+        /// A lost tail on a reliable stream gets no gap reports, so only the retransmission timer
+        /// recovers it. One expiry marks every outstanding chunk for retransmission (RFC4960 6.3.3 E3)
+        /// and the chunks that don't fit in the first burst are resent as SACKs arrive, so the RTO
+        /// is backed off once rather than once per burst.
+        /// </summary>
+        [Fact]
+        public async Task LostReliableTailIsRetransmittedAfterOneTimeout()
+        {
+            const ushort mtu = 1400;
+            const uint arwnd = 131072;
+            const int rtoMilliseconds = 500;
+            const int deliveredCount = 4;
+            const int tailCount = 12;
+            uint initialTSN = Crypto.GetRandomUInt(true);
+            uint Tsn(int offset) => unchecked(initialTSN + (uint)offset);
+            bool IsInTail(uint tsn) => unchecked(tsn - initialTSN) >= deliveredCount;
+
+            var receiver = new SctpDataReceiver(arwnd, mtu, initialTSN);
+            var sender = new SctpDataSender("dummy", null, mtu, initialTSN, arwnd);
+            // A short burst period gets the whole tail sent well inside one RTO.
+            sender._burstPeriodMilliseconds = 1;
+            sender._rtoInitialMilliseconds = rtoMilliseconds;
+            sender._rtoMinimumMilliseconds = rtoMilliseconds;
+
+            var sent = new ConcurrentQueue<(uint tsn, int sendCount)>();
+
+            // The first transmission of each chunk in the tail is lost. Everything else arrives
+            // and is acknowledged straight away.
+            sender._sendDataChunk = chunk =>
+            {
+                sent.Enqueue((chunk.TSN, chunk.SendCount));
+
+                if (!IsInTail(chunk.TSN) || chunk.SendCount > 1)
+                {
+                    receiver.OnDataChunk(chunk);
+                    sender.GotSack(receiver.GetSackChunk());
+                }
+            };
+
+            sender.StartSending();
+
+            // Acknowledged first transmissions give the sender a round trip time, which the back off needs.
+            for (int i = 0; i < deliveredCount; i++)
+            {
+                sender.SendData(0, 0, new byte[] { (byte)i });
+            }
+            await WaitUntilAsync(() => receiver.CumulativeAckTSN == Tsn(deliveredCount - 1), TimeSpan.FromSeconds(5));
+            double rtoBeforeLoss = sender._rto;
+
+            for (int i = deliveredCount; i < deliveredCount + tailCount; i++)
+            {
+                sender.SendData(0, 0, new byte[] { (byte)i });
+            }
+            await WaitUntilAsync(() => receiver.CumulativeAckTSN == Tsn(deliveredCount + tailCount - 1), TimeSpan.FromSeconds(10));
+            sender.Close();
+
+            // Retransmissions give no round trip samples, so one expiry leaves the RTO doubled once.
+            Assert.Equal(2 * rtoBeforeLoss, sender._rto);
+
+            // Each lost chunk was retransmitted exactly once.
+            var tailSendCounts = sent
+                .Where(x => IsInTail(x.tsn))
+                .GroupBy(x => x.tsn)
+                .Select(g => g.Max(x => x.sendCount))
+                .ToList();
+            Assert.Equal(tailCount, tailSendCounts.Count);
+            Assert.All(tailSendCounts, count => Assert.Equal(2, count));
+        }
+
+        private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow + timeout;
+
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    Assert.Fail($"Condition not met within {timeout.TotalSeconds} seconds.");
+                }
+
+                await Task.Delay(10);
+            }
+        }
     }
 }

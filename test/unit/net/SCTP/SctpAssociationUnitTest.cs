@@ -5,9 +5,11 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// George Hazboun (georgehazboun925@gmail.com)
 // 
 // History:
 // 31 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
+// 30 Nov 2026  George Hazboun  Lossy mock transport for the PR-SCTP tests.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -192,10 +194,22 @@ namespace SIPSorcery.Net.UnitTests
         /// <returns>A task that will complete once the two associations are connected.</returns>
         internal static (SctpAssociation a, SctpAssociation b) GetConnectedAssociations(ILogger logger, ushort mtu)
         {
+            var (a, b, _, _) = GetConnectedAssociationsWithTransports(logger, mtu);
+            return (a, b);
+        }
+
+        /// <summary>
+        /// As <see cref="GetConnectedAssociations"/> but also returns the transports so a test can
+        /// observe or drop packets. A side set not to advertise FORWARD TSN support has the parameter
+        /// stripped from the INIT or INIT ACK it sends.
+        /// </summary>
+        internal static (SctpAssociation a, SctpAssociation b, MockB2BSctpTransport aTransport, MockB2BSctpTransport bTransport)
+            GetConnectedAssociationsWithTransports(ILogger logger, ushort mtu, bool aAdvertisesForwardTsn = true, bool bAdvertisesForwardTsn = true)
+        {
             BlockingCollection<byte[]> _aOut = new BlockingCollection<byte[]>();
             BlockingCollection<byte[]> _bOut = new BlockingCollection<byte[]>();
 
-            var aTransport = new MockB2BSctpTransport(_aOut, _bOut);
+            var aTransport = new MockB2BSctpTransport(_aOut, _bOut) { AdvertiseForwardTsn = aAdvertisesForwardTsn };
             var aAssoc = new SctpAssociation(aTransport, null, 5000, 5000, mtu, 0);
             aTransport.OnSctpPacket += aAssoc.OnPacketReceived;
             var aAssocTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -210,7 +224,7 @@ namespace SIPSorcery.Net.UnitTests
             };
             _ = Task.Run(aTransport.Listen);
 
-            var bTransport = new MockB2BSctpTransport(_bOut, _aOut);
+            var bTransport = new MockB2BSctpTransport(_bOut, _aOut) { AdvertiseForwardTsn = bAdvertisesForwardTsn };
             var bAssoc = new SctpAssociation(bTransport, null, 5000, 5000, mtu, 0);
             bTransport.OnSctpPacket += bAssoc.OnPacketReceived;
             bTransport.OnCookieEcho += bAssoc.GotCookie;
@@ -233,7 +247,7 @@ namespace SIPSorcery.Net.UnitTests
             if (aAssoc.State == SctpAssociationState.Established &&
                 bAssoc.State == SctpAssociationState.Established)
             {
-                return (aAssoc, bAssoc);
+                return (aAssoc, bAssoc, aTransport, bTransport);
             }
             else
             {
@@ -256,6 +270,22 @@ namespace SIPSorcery.Net.UnitTests
 
         public event Action<SctpPacket> OnSctpPacket;
         public event Action<SctpTransportCookie> OnCookieEcho;
+
+        /// <summary>
+        /// Outgoing packets this returns true for are recorded but not delivered.
+        /// </summary>
+        public Func<SctpPacket, bool> DropOutgoing { get; set; } = _ => false;
+
+        /// <summary>
+        /// If false the Forward-TSN-Supported parameter is removed from outgoing INIT and INIT ACK
+        /// chunks, as if this end did not support PR-SCTP.
+        /// </summary>
+        public bool AdvertiseForwardTsn { get; set; } = true;
+
+        /// <summary>
+        /// Every packet this transport was asked to send, including dropped ones.
+        /// </summary>
+        public ConcurrentQueue<SctpPacket> SentPackets { get; } = new ConcurrentQueue<SctpPacket>();
 
         public MockB2BSctpTransport(BlockingCollection<byte[]> output, BlockingCollection<byte[]> input)
         {
@@ -301,7 +331,24 @@ namespace SIPSorcery.Net.UnitTests
 
         public override void Send(string associationID, byte[] buffer, int offset, int length)
         {
-            _output.Add(buffer.AsSpan(offset, length).ToArray());
+            var copy = buffer.AsSpan(offset, length).ToArray();
+            var pkt = SctpPacket.Parse(copy, 0, copy.Length);
+
+            if (!AdvertiseForwardTsn && pkt.Chunks.Any(x => x is SctpInitChunk))
+            {
+                foreach (var initChunk in pkt.Chunks.OfType<SctpInitChunk>())
+                {
+                    initChunk.ForwardTSNSupported = false;
+                }
+                copy = pkt.GetBytes();
+            }
+
+            SentPackets.Enqueue(pkt);
+
+            if (!DropOutgoing(pkt))
+            {
+                _output.Add(copy);
+            }
         }
 
         public void Close()

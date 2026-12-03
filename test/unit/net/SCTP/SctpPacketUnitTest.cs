@@ -265,7 +265,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(7, sctpPkt.Header.DestinationPort);
             Assert.Equal(0U, sctpPkt.Header.VerificationTag);
             // Note the checksum can differ if there are any unrecognised parameters.
-            Assert.Equal(0xBE4AE6F5U, sctpPkt.Header.Checksum);
+            Assert.Equal(0x52B9CB3DU, sctpPkt.Header.Checksum);
             Assert.Single(sctpPkt.Chunks);
             Assert.Contains(sctpPkt.Chunks, (chunk) => { return chunk.KnownType == SctpChunkType.INIT; });
 
@@ -276,6 +276,11 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(10, initChunk.NumberOutboundStreams);
             Assert.Equal(2048, initChunk.NumberInboundStreams);
             Assert.Equal(1826049498U, initChunk.InitialTSN);
+
+            // usrsctp advertises PR-SCTP, which must survive the round trip as a recognised parameter.
+            Assert.True(initChunk.ForwardTSNSupported);
+            Assert.DoesNotContain(initChunk.UnrecognizedPeerParameters,
+                p => p.ParameterType == (ushort)SctpInitChunkParameterType.ForwardTSNSupported);
         }
 
         /// <summary>

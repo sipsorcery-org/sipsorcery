@@ -7,13 +7,16 @@
 // 16 Mar 2020	Aaron Clauson	Created.
 // 14 Dec 2020  Aaron Clauson   Moved from unit to integration tests (while not 
 //              really integration tests the duration is long'ish for a unit test).
+// 30 Nov 2026  George Hazboun  Data channel reliability tests.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
@@ -948,6 +951,80 @@ a=rtpmap:126 telephone-event/8000";
 
             bob.close();
             alice.close();
+        }
+
+        /// <summary>
+        /// Tests that the reliability a data channel is created with reaches the remote peer in the
+        /// DCEP OPEN (RFC8832 5.1) and that messages flow both ways on the channel.
+        /// </summary>
+        [Theory]
+        [InlineData(true, null, null)]
+        [InlineData(false, null, null)]
+        [InlineData(false, (ushort)0, null)]
+        [InlineData(true, (ushort)3, null)]
+        [InlineData(false, null, (ushort)150)]
+        public async Task CheckDataChannelReliabilityReachesPeer(bool ordered, ushort? maxRetransmits, ushort? maxPacketLifeTime)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var bobChannel = new TaskCompletionSource<RTCDataChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceOpened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bobGotMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceGotMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var alice = new RTCPeerConnection();
+            var init = new RTCDataChannelInit { ordered = ordered, maxRetransmits = maxRetransmits, maxPacketLifeTime = maxPacketLifeTime };
+            var dc = await alice.createDataChannel("dc1", init);
+            dc.onopen += () => aliceOpened.TrySetResult(true);
+            dc.onmessage += (chan, type, data) => aliceGotMessage.TrySetResult(Encoding.UTF8.GetString(data));
+
+            var bob = new RTCPeerConnection();
+            bob.ondatachannel += (chan) =>
+            {
+                chan.onmessage += (c, type, data) => bobGotMessage.TrySetResult(Encoding.UTF8.GetString(data));
+                bobChannel.TrySetResult(chan);
+            };
+
+            var aliceOffer = alice.createOffer();
+            await alice.setLocalDescription(aliceOffer);
+            Assert.Equal(SetDescriptionResultEnum.OK, bob.setRemoteDescription(aliceOffer));
+            var bobAnswer = bob.createAnswer();
+            await bob.setLocalDescription(bobAnswer);
+            Assert.Equal(SetDescriptionResultEnum.OK, alice.setRemoteDescription(bobAnswer));
+
+            await Task.WhenAny(Task.WhenAll(aliceOpened.Task, bobChannel.Task), Task.Delay(5000));
+            Assert.True(aliceOpened.Task.IsCompleted, "Alice's data channel did not open.");
+            Assert.True(bobChannel.Task.IsCompleted, "Bob did not get the data channel.");
+
+            var bobData = await bobChannel.Task;
+            Assert.Equal(ordered, bobData.ordered);
+            Assert.Equal(maxRetransmits, bobData.maxRetransmits);
+            Assert.Equal(maxPacketLifeTime, bobData.maxPacketLifeTime);
+
+            dc.send("to bob");
+            bobData.send("to alice");
+
+            await Task.WhenAny(Task.WhenAll(bobGotMessage.Task, aliceGotMessage.Task), Task.Delay(5000));
+            Assert.Equal("to bob", bobGotMessage.Task.IsCompleted ? await bobGotMessage.Task : null);
+            Assert.Equal("to alice", aliceGotMessage.Task.IsCompleted ? await aliceGotMessage.Task : null);
+
+            bob.close();
+            alice.close();
+        }
+
+        /// <summary>
+        /// The W3C API rejects a data channel with both reliability limits set.
+        /// </summary>
+        [Fact]
+        public async Task CreateDataChannelRejectsBothReliabilityLimits()
+        {
+            var pc = new RTCPeerConnection();
+
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                pc.createDataChannel("dc", new RTCDataChannelInit { maxRetransmits = 1, maxPacketLifeTime = 100 }));
+
+            pc.close();
         }
 
         /// <summary>
