@@ -214,7 +214,7 @@ class Program
         // The face is the Wav2Lip head, so its model and Max's photo must be on disk.
         if (!MaxWav2LipAvatarRenderer.FilesPresent())
         {
-            var missing = new[] { MaxWav2LipAvatarRenderer.ModelPath(), MaxWav2LipAvatarRenderer.PersonaPath() }
+            var missing = new[] { MaxWav2LipAvatarRenderer.ModelPath() }
                 .Where(path => !File.Exists(path));
             _logger.LogError("Wav2Lip's model or the persona photo isn't on disk: {Missing} (set WAV2LIP_DIR, or " +
                 "WAV2LIP_ONNX and NEURAL_PERSONA; see the README's model downloads). The WebRTCMaxCartoon example " +

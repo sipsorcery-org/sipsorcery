@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <LangVersion>12.0</LangVersion>
     <RootNamespace>demo</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -23,12 +23,8 @@
          package elsewhere, with the same managed API. 1.24.4 is the last DirectML build on
          NuGet. Its native onnxruntime.dll ships under its own name below, not as a package
          asset. MathNet is the FFT in Wav2Lip's mel front-end. -->
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML"
-                      Condition="$([MSBuild]::IsOSPlatform('Windows'))"
-                      ExcludeAssets="native"
-                      GeneratePathProperty="true" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime"
-                      Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Condition="$([MSBuild]::IsOSPlatform('Windows'))" ExcludeAssets="native" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
     <PackageReference Include="MathNet.Numerics" />
   </ItemGroup>
 
@@ -45,11 +41,7 @@
     <!-- The package's build props also copy its dlls to the output root for RID-specific builds
          (dotnet publish -r win-x64), where they collide with sherpa's onnxruntime.dll. -->
     <None Remove="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\**" />
-    <None Include="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\runtimes\**\onnxruntime.dll"
-          Link="runtimes\%(RecursiveDir)onnxruntime_directml.dll"
-          CopyToOutputDirectory="PreserveNewest"
-          CopyToPublishDirectory="PreserveNewest"
-          Visible="false" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime_DirectML)\runtimes\**\onnxruntime.dll" Link="runtimes\%(RecursiveDir)onnxruntime_directml.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -59,6 +51,15 @@
     <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.LlamaSharp\SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Persona\persona.webp">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="Persona\persona_alpha.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

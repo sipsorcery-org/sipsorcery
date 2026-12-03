@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: MaxWav2LipAvatarRenderer.cs
 //
 // Description: Max Headroom's Wav2Lip head: Wav2LipAvatarRenderer
@@ -44,6 +44,10 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
     /// <summary>Where the model, persona and matte are, unless WAV2LIP_DIR says.</summary>
     private const string DEFAULT_WAV2LIP_DIR = @"C:\tools\wav2lip";
 
+    private const string PERSONA_PATH = "Persona/persona.webp";
+
+    private const string PERSONA_ALPHA_PATH = "Persona/persona_alpha.png";
+
     private const float ZOOM = 1.25f;              // figure fills the frame (per reference).
     private const int ZOOM_TOP = 70;               // top crop offset in zoomed px.
     private const int BG_EVERY = 3;                // re-render the slow background every Nth tick.
@@ -78,8 +82,8 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
         return new Wav2LipAvatarOptions
         {
             ModelPath = ModelPath(),
-            PersonaPath = PersonaPath(),
-            MattePath = Env("NEURAL_MATTE") ?? Path.Combine(Wav2LipDir(), "persona_alpha.png"),
+            PersonaPath = PERSONA_PATH,
+            MattePath = PERSONA_ALPHA_PATH,
             FaceBox = Wav2LipAvatarOptions.ParseFaceBox(Environment.GetEnvironmentVariable("NEURAL_FACE_BOX")) ?? DefaultFaceBox,
             Eyes = eyes.Count > 0 ? eyes : new[] { DefaultEye },
             LoggerFactory = loggerFactory,
@@ -88,7 +92,7 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
 
     /// <summary>True when the model and persona files are on disk; the app won't start
     /// without them.</summary>
-    public static bool FilesPresent() => File.Exists(ModelPath()) && File.Exists(PersonaPath());
+    public static bool FilesPresent() => File.Exists(ModelPath());
 
     /// <summary>Loads and warms the model at app start; see <see cref="Wav2LipAvatarRenderer.PreloadAsync(string)"/>.</summary>
     public static Task PreloadAsync() => PreloadAsync(ModelPath());
@@ -96,25 +100,6 @@ internal sealed class MaxWav2LipAvatarRenderer : Wav2LipAvatarRenderer
     /// <summary>The model: WAV2LIP_ONNX, else its place in the Wav2Lip folder.</summary>
     internal static string ModelPath() =>
         Env("WAV2LIP_ONNX") ?? Path.Combine(Wav2LipDir(), "wav2lip-onnx", "checkpoints", "wav2lip_gan.onnx");
-
-    /// <summary>The persona: NEURAL_PERSONA, else the first of persona.jpg/png/webp in the
-    /// Wav2Lip folder (the decoder sniffs content, so the extension is cosmetic).</summary>
-    internal static string PersonaPath()
-    {
-        if (Env("NEURAL_PERSONA") is { } env)
-        {
-            return env;
-        }
-        foreach (var name in new[] { "persona.jpg", "persona.png", "persona.webp" })
-        {
-            var candidate = Path.Combine(Wav2LipDir(), name);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-        return Path.Combine(Wav2LipDir(), "persona.jpg");
-    }
 
     /// <summary>The folder the model, persona and matte are in: WAV2LIP_DIR, else C:\tools\wav2lip.</summary>
     private static string Wav2LipDir() => Env("WAV2LIP_DIR") ?? DEFAULT_WAV2LIP_DIR;

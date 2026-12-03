@@ -1,6 +1,0 @@
-# .NET output.
-bin/
-obj/
-
-# Avatar models are user-provided and often licensed; keep them out of the repo.
-/Models/
