@@ -153,6 +153,13 @@ namespace SIPSorcery.Net
             (uint)(_unconfirmedChunks.Sum(x => x.Value.UserData.Length));
 
         /// <summary>
+        /// The outstanding bytes less those of chunks marked for retransmission, which are not
+        /// in the network until they are resent. This is what the congestion window limits.
+        /// </summary>
+        private uint FlightBytes =>
+            (uint)(_unconfirmedChunks.Where(x => !x.Value.MarkedForRetransmit).Sum(x => x.Value.UserData.Length));
+
+        /// <summary>
         /// The TSN that the remote peer has acknowledged.
         /// </summary>
         private uint _cumulativeAckTSN;
@@ -656,7 +663,7 @@ namespace SIPSorcery.Net
                 // calling once per loop.
                 DateTime now = DateTime.UtcNow;
 
-                int burstSize = (_inRetransmitMode || _inFastRecoveryMode || _congestionWindow < outstandingBytes || _receiverWindow == 0) ? 1 : MAX_BURST;
+                int burstSize = (_inRetransmitMode || _inFastRecoveryMode || _congestionWindow < FlightBytes || _receiverWindow == 0) ? 1 : MAX_BURST;
                 int chunksSent = 0;
 
                 //logger.LogTrace($"SCTP sender burst size {burstSize}, in retransmit mode {_inRetransmitMode}, cwnd {_congestionWindow}, arwnd {_receiverWindow}.");
@@ -677,6 +684,7 @@ namespace SIPSorcery.Net
                             }
                             else if (missingChunk != null)
                             {
+                                missingChunk.MarkedForRetransmit = false;
                                 missingChunk.LastSentAt = now;
                                 missingChunk.SendCount += 1;
 
@@ -694,48 +702,75 @@ namespace SIPSorcery.Net
                     }
                 }
 
-                // Check if there are any unconfirmed transactions that are due for a retransmit.
+                // The retransmission timer has expired if a chunk in flight has gone unacknowledged for
+                // longer than the RTO. Chunks marked for retransmission by an earlier expiry are not in
+                // flight, so the ones still waiting to be resent can't count as a further expiry.
+                bool retransmissionTimerExpired = false;
+
                 if (_unconfirmedChunks.Count > 0)
                 {
                     double rto = CurrentRetransmissionTimeout;
 
-                    var expired = _unconfirmedChunks.Values
-                        .Where(x => now.Subtract(x.LastSentAt).TotalMilliseconds > rto)
-                        .ToList();
+                    retransmissionTimerExpired = _unconfirmedChunks
+                        .Any(x => !x.Value.MarkedForRetransmit && now.Subtract(x.Value.LastSentAt).TotalMilliseconds > rto);
 
-                    if (expired.Count > 0)
+                    if (retransmissionTimerExpired)
                     {
-                        // The timer reaction applies whether chunks are retransmitted or abandoned (RFC7496 3.1),
-                        // and once per expiry rather than per batch of chunks.
+                        // The timer reaction applies whether chunks are retransmitted or abandoned (RFC7496 3.1).
                         OnRetransmissionTimeout();
 
-                        if (_peerSupportsForwardTsn)
+                        // An expiry makes every outstanding chunk due for retransmission (RFC4960 6.3.3 E3), so
+                        // all are checked for abandonment and the rest are marked to be resent.
+                        foreach (var chunk in _unconfirmedChunks.Values.ToList())
                         {
-                            // An expiry makes every outstanding chunk due for retransmission (RFC4960 6.3.3 E3), so
-                            // all are checked for abandonment and the burst limit covers only real retransmissions.
-                            foreach (var chunk in _unconfirmedChunks.Values.ToList())
+                            if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
                             {
-                                if (_unconfirmedChunks.ContainsKey(chunk.TSN) && MustAbandon(chunk, now))
-                                {
-                                    AbandonMessage(chunk.OutboundMessage);
-                                }
+                                // Acknowledged, or abandoned with an earlier fragment of its message.
+                                continue;
+                            }
+
+                            if (MustAbandon(chunk, now))
+                            {
+                                AbandonMessage(chunk.OutboundMessage);
+                            }
+                            else
+                            {
+                                chunk.MarkedForRetransmit = true;
                             }
                         }
                     }
 
-                    foreach (var chunk in expired)
+                    // Resend the marked chunks, earliest first. Straight after an expiry cwnd is one MTU
+                    // (RFC4960 7.2.3), and the chunks that don't fit go as SACKs open the window.
+                    uint cumAckTSN = EffectiveCumulativeAckTSN;
+                    var marked = _unconfirmedChunks
+                        .Where(x => x.Value.MarkedForRetransmit)
+                        .Select(x => x.Value)
+                        .OrderBy(x => unchecked(x.TSN - cumAckTSN))
+                        .ToList();
+
+                    uint flightBytes = marked.Count > 0 ? FlightBytes : 0;
+
+                    foreach (var chunk in marked)
                     {
-                        if (chunksSent >= burstSize)
+                        if (chunksSent >= burstSize || flightBytes >= _congestionWindow)
                         {
                             break;
                         }
 
-                        if (_unconfirmedChunks.ContainsKey(chunk.TSN) == false)
+                        if (!_unconfirmedChunks.ContainsKey(chunk.TSN))
                         {
                             // Acknowledged or abandoned since the snapshot.
                             continue;
                         }
 
+                        if (MustAbandon(chunk, now))
+                        {
+                            AbandonMessage(chunk.OutboundMessage);
+                            continue;
+                        }
+
+                        chunk.MarkedForRetransmit = false;
                         chunk.LastSentAt = DateTime.UtcNow;
                         chunk.SendCount += 1;
 
@@ -743,10 +778,13 @@ namespace SIPSorcery.Net
 
                         _sendDataChunk(chunk);
                         chunksSent++;
+                        flightBytes += (uint)chunk.UserData.Length;
                     }
                 }
                 // rfc4960 6.1: At any given time, the sender MUST NOT transmit new data to a given transport address
                 // if it has cwnd or more bytes of data outstanding to that transport address.
+                // Chunks still marked for retransmission mean either the burst or cwnd is used up, so they
+                // always go before new data (RFC4960 6.1 C).
 
                 // Send any new data chunks that have not yet been sent.
                 if (chunksSent < burstSize && _sendQueue.Count > 0 && _congestionWindow > outstandingBytes)
@@ -773,8 +811,13 @@ namespace SIPSorcery.Net
                 {
                     if (IsForwardTsnTimerExpired(now))
                     {
-                        // RFC3758 3.5 C5: the FORWARD TSN is covered by the retransmission timer.
-                        OnRetransmissionTimeout();
+                        // RFC3758 3.5 C5: the FORWARD TSN is covered by the retransmission timer, so if
+                        // a DATA chunk expired in this pass it is the same expiry.
+                        if (!retransmissionTimerExpired)
+                        {
+                            OnRetransmissionTimeout();
+                        }
+
                         SendForwardTsnIfRequired(ForwardTsnTrigger.RetransmissionTimeout, now);
                     }
                     else if (_abandonedSinceForwardTsnCheck)
@@ -840,7 +883,10 @@ namespace SIPSorcery.Net
         private uint EffectiveCumulativeAckTSN => _gotFirstSACK ? _cumulativeAckTSN : unchecked(_initialTSN - 1);
 
         /// <summary>
-        /// Applies the retransmission timer expiry rules, once per run of expiries.
+        /// Applies the retransmission timer expiry rules. Called once per expiry: an expiry marks every
+        /// outstanding chunk for retransmission and marked chunks can't expire, so the chunks left over
+        /// after the first retransmission don't back the timer off again. A retransmission that goes
+        /// unacknowledged for the backed off RTO is a new expiry.
         /// </summary>
         private void OnRetransmissionTimeout()
         {
@@ -848,18 +894,18 @@ namespace SIPSorcery.Net
             {
                 logger.LogTrace("SCTP sender entering retransmit mode.");
                 _inRetransmitMode = true;
+            }
 
-                // When the T3-rtx timer expires on an address, SCTP should perform slow start.
-                // RFC4960 7.2.3
-                _slowStartThreshold = (uint)Math.Max(_congestionWindow / 2, 4 * _defaultMTU);
-                _congestionWindow = _defaultMTU;
+            // When the T3-rtx timer expires on an address, SCTP should perform slow start.
+            // RFC4960 7.2.3
+            _slowStartThreshold = (uint)Math.Max(_congestionWindow / 2, 4 * _defaultMTU);
+            _congestionWindow = _defaultMTU;
 
-                // For the destination address for which the timer expires, set RTO <- RTO * 2("back off the timer")
-                // RFC4960 6.3.3 E2
-                if (_hasRoundTripTime)
-                {
-                    _rto = Math.Min(_rtoMaximumMilliseconds, _rto * 2);
-                }
+            // For the destination address for which the timer expires, set RTO <- RTO * 2("back off the timer")
+            // RFC4960 6.3.3 E2
+            if (_hasRoundTripTime)
+            {
+                _rto = Math.Min(_rtoMaximumMilliseconds, _rto * 2);
             }
         }
 
