@@ -9,7 +9,7 @@
 //   mirror camera tracks Camera.main (so the Game view is untouched)
 //        v  renders to a fixed-size RenderTexture
 //        v  ReadPixels each frame period -> RGBA32 -> flipped BGR24
-//        v  background encode thread -> FFmpegVideoEncoder (VP8)
+//        v  background encode thread -> VP9Codec (SIPSorcery.VP9, managed: no native libraries)
 //        v  RTCPeerConnection.SendVideo
 //
 //   game audio: the AudioListener's final mix (OnAudioFilterRead, GameAudioTap)
@@ -32,6 +32,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -40,25 +41,33 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
-using SIPSorceryMedia.FFmpeg;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Debug = UnityEngine.Debug;
 using ILogger = Microsoft.Extensions.Logging.ILogger;
-using Camera = UnityEngine.Camera;   // disambiguate from SIPSorceryMedia.FFmpeg.Camera.
 
 public class WebRTCVideoSource : MonoBehaviour
 {
-    public const int WIDTH = 960;
-    public const int HEIGHT = 540;
+    // The stream's size. Unity's Mono runs SIPSorcery.VP9's netstandard2.1 build, which has no
+    // SIMD: 640x360 encodes in about 15ms on 4 threads, well inside 25fps's 40ms, and 960x540 in
+    // about 27ms on 8. Both need the editor's Release code optimisation (README.md).
+    public const int WIDTH = 640;
+    public const int HEIGHT = 360;
     public const int FPS = 25;
     public const int HTTP_PORT = 8081;
 
+    // VP9 target bitrate, libvpx's realtime speed (5 to 9, higher is faster and a little lower in
+    // quality) and the encoder's threads.
+    private const int VIDEO_BITRATE_KBPS = 1000;
+    private const int VP9_SPEED = 9;
+    private static readonly int VP9_THREADS = Math.Min(4, Environment.ProcessorCount);
+
     private const int VIDEO_CLOCK = 90000;                       // RTP video sampling rate.
-    private const uint FRAME_RTP_DURATION = VIDEO_CLOCK / FPS;   // 3600 - constant, clean.
     private static readonly List<VideoFormat> VideoFormats = new()
     {
-        new VideoFormat(VideoCodecsEnum.VP8, 96, VIDEO_CLOCK)
+        new VideoFormat(VideoCodecsEnum.VP9, VP9Codec.VP9_SUGGESTED_FORMAT_ID, VIDEO_CLOCK)
     };
 
     // Opus only: every WebRTC browser must support it (RFC 7874). Adding PCMU as a fallback
@@ -79,11 +88,11 @@ public class WebRTCVideoSource : MonoBehaviour
     private bool _warnedNoCamera;
 
     // Encode pipeline (background thread - encoding must not stall the Unity main thread).
-    private FFmpegVideoEncoder _encoder;
-    private VideoCodecsEnum _negotiatedCodec = VideoCodecsEnum.VP8;
+    private VP9Codec _encoder;
+    private VideoCodecsEnum _negotiatedCodec = VideoCodecsEnum.VP9;
     private RTCPeerConnection _pcForEncode;                 // captured for SendVideo off-thread.
-    private readonly BlockingCollection<byte[]> _encodeQueue =
-        new(new ConcurrentQueue<byte[]>(), boundedCapacity: 2);
+    private readonly BlockingCollection<(byte[] bgr, long captured)> _encodeQueue =
+        new(new ConcurrentQueue<(byte[] bgr, long captured)>(), boundedCapacity: 2);
     private Thread _encodeThread;
 
     // Audio pipeline: 20ms PCM frames from the game's AudioListener, encoded off the audio thread.
@@ -133,16 +142,11 @@ public class WebRTCVideoSource : MonoBehaviour
 
             _readbackTexture = new Texture2D(WIDTH, HEIGHT, TextureFormat.RGBA32, mipChain: false);
 
-            // FFmpeg native libraries: use FFMPEG_LIBS_PATH, else the folder of ffmpeg.exe on
-            // PATH (the winget "shared" build ships avcodec-*.dll etc. beside the exe).
-            var ffmpegLibs = ResolveFFmpegLibPath();
-            FFmpegInit.Initialise(FfmpegLogLevelEnum.AV_LOG_WARNING, ffmpegLibs, logger);
-            Debug.Log($"FFmpeg initialised from '{ffmpegLibs ?? "(system PATH)"}'.");
-
-            _encoder = new FFmpegVideoEncoder();
+            // Pure C# VP9 (SIPSorcery.VP9): nothing native to install or find.
+            _encoder = new VP9Codec(VIDEO_BITRATE_KBPS, VP9_SPEED, threads: VP9_THREADS);
 
             _cts = new CancellationTokenSource();
-            _encodeThread = new Thread(EncodeLoop) { IsBackground = true, Name = "vp8-encode" };
+            _encodeThread = new Thread(EncodeLoop) { IsBackground = true, Name = "vp9-encode" };
             _encodeThread.Start();
 
             AttachAudioTap();
@@ -153,6 +157,16 @@ public class WebRTCVideoSource : MonoBehaviour
             StartCoroutine(CaptureLoop());
 
             logger.LogInformation($"WebRTC audio/video source running. Browse to http://localhost:{HTTP_PORT} and click Connect.");
+
+#if UNITY_EDITOR
+            // In Debug code optimisation (the editor's default) the debugger keeps Mono's JIT from
+            // optimising, and the managed encoder runs about 4x slower: too slow for 25fps.
+            if (UnityEditor.Compilation.CompilationPipeline.codeOptimization == UnityEditor.Compilation.CodeOptimization.Debug)
+            {
+                Debug.LogWarning("The editor is in Debug code optimisation, so VP9 encodes about 4x slower and the video " +
+                    "runs below 25fps. Switch to Release with the bug icon at the right of the status bar.");
+            }
+#endif
         }
         catch (Exception excp)
         {
@@ -245,7 +259,7 @@ public class WebRTCVideoSource : MonoBehaviour
             RenderTexture.active = prevActive;
 
             var bgr = ToBgrFlipped(_readbackTexture.GetRawTextureData<Color32>());
-            if (!_encodeQueue.TryAdd(bgr))
+            if (!_encodeQueue.TryAdd((bgr, Stopwatch.GetTimestamp())))
             {
                 // Encoder still busy with the previous frame - drop this one.
             }
@@ -273,17 +287,50 @@ public class WebRTCVideoSource : MonoBehaviour
 
     private void EncodeLoop()
     {
+        // Encoder throughput, logged every 5s, to show whether it keeps up with FPS.
+        var report = Stopwatch.StartNew();
+        var encodeTime = new Stopwatch();
+        int frames = 0;
+        long bytes = 0;
+        long firstSent = 0, lastRtp = 0;
         try
         {
-            foreach (var bgr in _encodeQueue.GetConsumingEnumerable(_cts.Token))
+            foreach (var (bgr, captured) in _encodeQueue.GetConsumingEnumerable(_cts.Token))
             {
+                if (frames == 0)
+                {
+                    report.Restart();   // frames only come while a browser is connected
+                }
+                encodeTime.Start();
                 var encoded = _encoder.EncodeVideo(WIDTH, HEIGHT, bgr, VideoPixelFormatsEnum.Bgr, _negotiatedCodec);
+                encodeTime.Stop();
+                frames++;
+                bytes += encoded?.Length ?? 0;
+
                 var pc = _pcForEncode;
                 if (encoded != null && pc != null && pc.connectionState == RTCPeerConnectionState.connected)
                 {
-                    // Constant, correct RTP duration (90000/25 = 3600) sent straight to the
-                    // peer connection - no lossy ms->RTP conversion in the path.
-                    pc.SendVideo(FRAME_RTP_DURATION, encoded);
+                    // The RTP duration is the time since the last frame sent was captured, in
+                    // 90kHz units: 3600 at a steady 25fps, more after a frame the capture loop
+                    // dropped because the encoder was busy, so the browser plays in real time.
+                    if (firstSent == 0)
+                    {
+                        firstSent = captured - Stopwatch.Frequency / FPS;
+                    }
+                    long rtp = (captured - firstSent) * VIDEO_CLOCK / Stopwatch.Frequency;
+                    pc.SendVideo((uint)(rtp - lastRtp), encoded);
+                    lastRtp = rtp;
+                }
+
+                if (report.Elapsed.TotalSeconds >= 5)
+                {
+                    double secs = report.Elapsed.TotalSeconds;
+                    logger.LogInformation($"VP9: {frames / secs:0.0} fps encoded at {encodeTime.Elapsed.TotalMilliseconds / frames:0.0} ms a frame, " +
+                        $"{bytes * 8 / secs / 1000:0} kbps.");
+                    report.Restart();
+                    encodeTime.Reset();
+                    frames = 0;
+                    bytes = 0;
                 }
             }
         }
@@ -394,29 +441,6 @@ public class WebRTCVideoSource : MonoBehaviour
             }
         }
         return output;
-    }
-
-    /// <summary>FFMPEG_LIBS_PATH override, else the directory of ffmpeg.exe found on PATH.</summary>
-    private static string ResolveFFmpegLibPath()
-    {
-        var overridePath = Environment.GetEnvironmentVariable("FFMPEG_LIBS_PATH");
-        if (!string.IsNullOrEmpty(overridePath) && Directory.Exists(overridePath))
-        {
-            return overridePath;
-        }
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in path.Split(Path.PathSeparator))
-        {
-            try
-            {
-                if (!string.IsNullOrWhiteSpace(dir) && File.Exists(Path.Combine(dir, "ffmpeg.exe")))
-                {
-                    return dir;
-                }
-            }
-            catch { /* malformed PATH entry */ }
-        }
-        return null;   // fall back to the OS default DLL search (PATH).
     }
 
     // --- WebRTC + signaling ----------------------------------------------------------------
@@ -551,7 +575,7 @@ public class WebRTCVideoSource : MonoBehaviour
 <html><head><title>Unity Audio/Video Source</title></head>
 <body style='background:#111;color:#eee;font-family:sans-serif'>
 <h2>Unity game camera and audio over SIPSorcery WebRTC</h2>
-<video id='v' autoplay playsinline controls style='width:960px;height:540px;background:#000'></video><br/>
+<video id='v' autoplay playsinline controls style='width:960px;max-width:100%;background:#000'></video><br/>
 <button onclick='connect()'>Connect</button> <span id='stats'></span>
 <script>
 async function connect() {

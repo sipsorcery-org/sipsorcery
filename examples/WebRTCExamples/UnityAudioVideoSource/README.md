@@ -2,8 +2,9 @@
 
 Streams a Unity game's camera view and audio to a browser over WebRTC using SIPSorcery.
 The game is the robot from Unity's **Get Started With Unity** template. Video is
-VP8-encoded with `SIPSorceryMedia.FFmpeg` (FFmpeg.AutoGen over native FFmpeg 8
-libraries). Audio is Opus-encoded with SIPSorcery's managed `AudioEncoder` (Concentus).
+VP9-encoded with `SIPSorcery.VP9`, a pure C# port of libvpx. Audio is Opus-encoded with
+SIPSorcery's managed `AudioEncoder` (Concentus). Everything is managed code, so there is
+nothing native to install.
 
 This folder is an **overlay**, not a whole Unity project. The template's models,
 textures and tutorial videos come to about 250 MB, so they stay out of the repo. You
@@ -15,16 +16,6 @@ Tested with Unity **6000.6.12f1** and template `com.unity.template.get-started` 
 
 - Unity 6 and Unity Hub.
 - The .NET SDK, to build the SIPSorcery libraries.
-- **FFmpeg 8 (shared build)** on the system `PATH`. On Windows:
-
-  ```powershell
-  winget install Gyan.FFmpeg.Shared
-  ```
-
-  `SIPSorceryMedia.FFmpeg` pins FFmpeg.AutoGen 8.1, so the FFmpeg **major version must
-  be 8** (the shared build ships `avcodec-62.dll` etc. beside `ffmpeg.exe`). The app
-  finds the DLLs from the folder of `ffmpeg.exe` on `PATH`. To use another folder, set
-  the `FFMPEG_LIBS_PATH` environment variable.
 
 ## Run
 
@@ -36,11 +27,11 @@ Tested with Unity **6000.6.12f1** and template `com.unity.template.get-started` 
    ./setup.ps1 -ProjectPath "C:\Users\me\My project"
    ```
 
-   This builds the SIPSorcery libraries for netstandard2.1 into
+   This builds SIPSorcery and SIPSorcery.VP9 for netstandard2.1 into
    `Assets/Plugins/SIPSorcery` and copies this folder's `Assets` into the project.
-   Run it again after changing the library source. An older copy of this example kept
-   the DLLs directly in `Assets/Plugins`; the script removes those, because Unity
-   refuses duplicate assemblies.
+   Run it again after changing the library source. It also removes plugins earlier
+   copies of this example used: the FFmpeg ones, and DLLs kept directly in
+   `Assets/Plugins`, which Unity would refuse as duplicate assemblies.
 3. Open the project. The first time, `SIPSorcerySceneSetup` places the PlayerRobot and
    the background music in `GetStarted_Scene` and saves the scene. The template ships
    that scene without the robot, and the robot carries the camera and the
@@ -58,20 +49,45 @@ The code is in [WebRTCVideoSource.cs](Assets/Scripts/WebRTCVideoSource.cs).
 - **Startup:** a `RuntimeInitializeOnLoadMethod` creates the component when the scene
   starts, so no scene wiring is needed.
 - **Mirror camera:** a second camera copies the main camera's pose (the Cinemachine-driven
-  camera on the robot). It renders to a fixed 960x540 `RenderTexture`, so the Game view
+  camera on the robot). It renders to a fixed 640x360 `RenderTexture`, so the Game view
   is untouched.
   - It renders on demand with `RenderPipeline.SubmitRenderRequest`, not as an enabled
     camera and not on `WaitForEndOfFrame`. That keeps the stream going when the editor
     is unfocused or the Game view is hidden.
 - **Video encoding:** the texture is read back at 25fps and converted to top-down BGR24.
-  A background thread VP8-encodes each frame and sends it with
-  `RTCPeerConnection.SendVideo`, using a constant RTP duration (90000/25 = 3600).
+  A background thread VP9-encodes each frame with `VP9Codec` (libvpx's realtime encoder at
+  speed 9, on up to 4 threads) and sends it with `RTCPeerConnection.SendVideo`. Each
+  frame's RTP timestamp comes from the time it was captured, so a slow encode doesn't
+  make the video run slow. Every 5 seconds the console shows the encoded frame rate, the
+  time per frame and the bitrate.
 - **Audio:** a `GameAudioTap` component goes beside the scene's `AudioListener`. Unity
   passes the final game mix through its `OnAudioFilterRead`. The tap downmixes it to mono
   16-bit PCM in 20ms frames. A background thread Opus-encodes the frames and sends them
   with `RTCPeerConnection.SendAudio`.
 - **Signaling:** a small in-process `HttpListener` serves the browser page and answers
   `POST /offer`.
+
+## Speed
+
+Unity runs SIPSorcery.VP9's netstandard2.1 build on its Mono runtime. That build has no
+SIMD, so it is slower than on .NET 8 and later. Steady-state encode times on an i9-10900
+(speed 9, about 1 Mbit/s):
+
+| Size | Threads | Release code optimisation | Debug code optimisation |
+|---|---|---|---|
+| 640x360 | 2 | 21 ms | 85 ms |
+| 640x360 | 4 | 15 ms (the example: 25fps) | 57 ms (17fps) |
+| 960x540 | 4 | 35 ms | 160 ms |
+| 960x540 | 8 | 27 ms | 111 ms |
+
+- **Switch the editor to Release.** The editor starts in Debug code optimisation by
+  default. There the attached debugger stops Mono's JIT from optimising, and the encoder
+  runs about 4x slower. The example then streams at about 17fps and logs a warning. The
+  bug icon at the right of the editor's status bar switches to Release. (Only the
+  editor has been tested, not player builds.)
+- **Changing the size:** set `WIDTH` and `HEIGHT` at the top of `WebRTCVideoSource.cs`, and
+  `VP9_THREADS` for more threads. Keep the time a frame, shown in the console every
+  5 seconds, under 40ms for 25fps.
 
 ## Files
 
