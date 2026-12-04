@@ -100,7 +100,11 @@ internal static unsafe class crt
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double log(double x) => Math.Log(x);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#if NETSTANDARD2_1
+    public static double log2(double x) => Math.Log(x) / Math.Log(2.0);   // no Math.Log2 there; unused by the port
+#else
     public static double log2(double x) => Math.Log2(x);
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double log10(double x) => Math.Log10(x);
     /// <summary>MathF calls the CRT's float logf, as the C build does.</summary>
@@ -134,6 +138,16 @@ internal static unsafe class crt
     public const int CONFIG_INTERNAL_STATS = 0;
 
     public static void* malloc(nuint size) => NativeMemory.Alloc(size);
+
+    /// <summary>
+    /// C's &amp;x where x is an element of an inline array (or a member of one), as fixerr.py
+    /// writes it. On .NET 8 and later &amp;s->a[i] is allowed as it is, but the netstandard2.1
+    /// build's arrays (netstandard/inline_arrays.cs) are structs with an indexer, whose
+    /// result C# won't take the address of. The port's structs live in unmanaged memory or
+    /// on the stack, so the address is as stable as C's.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T* addr<T>(ref T x) where T : unmanaged => (T*)Unsafe.AsPointer(ref x);
 
     public static void free(void* p) => NativeMemory.Free(p);
 

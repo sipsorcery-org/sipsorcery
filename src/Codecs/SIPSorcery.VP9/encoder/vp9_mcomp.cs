@@ -793,8 +793,8 @@ internal static unsafe partial class vp9_mcomp
     private static void calc_int_cost_list(MACROBLOCK* x, MV* ref_mv, int sadpb, vp9_variance_fn_ptr_t* fn_ptr, MV* best_mv, int* cost_list)
     {
   /* static vp9_pattern_search_sad_neighbors hoisted to calc_int_cost_list_neighbors */
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &x->e_mbd.plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref x->e_mbd.plane[0].pre[0]);
   MV fcenter_mv = new MV { row = (short)(ref_mv->row>>3), col = (short)(ref_mv->col>>3) };
   int br = best_mv->row;
   int bc = best_mv->col;
@@ -841,8 +841,8 @@ internal static unsafe partial class vp9_mcomp
   MACROBLOCKD* xd = &x->e_mbd;
   /* static vp9_pattern_search_sad_search_param_to_steps hoisted to vp9_pattern_search_search_param_to_steps */
   int i; int s; int t;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   int br; int bc;
   int bestsad = INT_MAX;
   int thissad;
@@ -996,8 +996,8 @@ internal static unsafe partial class vp9_mcomp
   MACROBLOCKD* xd = &x->e_mbd;
   /* static vp9_pattern_search_sad_search_param_to_steps hoisted to vp9_pattern_search_sad_search_param_to_steps */
   int i; int s; int t;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   int br; int bc;
   int bestsad = INT_MAX;
   int thissad;
@@ -1247,8 +1247,8 @@ internal static unsafe partial class vp9_mcomp
     internal static int vp9_get_mvpred_var(MACROBLOCK* x, MV* best_mv, MV* center_mv, vp9_variance_fn_ptr_t* vfp, int use_mvcost)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   MV mv = new MV { row = (short)(best_mv->row*8), col = (short)(best_mv->col*8) };
   uint32_t unused;
   return (int)(vfp->vf(what->buf, what->stride, get_buf_from_mv(in_what, best_mv),
@@ -1261,8 +1261,8 @@ internal static unsafe partial class vp9_mcomp
     internal static int vp9_get_mvpred_av_var(MACROBLOCK* x, MV* best_mv, MV* center_mv, uint8_t* second_pred, vp9_variance_fn_ptr_t* vfp, int use_mvcost)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   MV mv = new MV { row = (short)(best_mv->row*8), col = (short)(best_mv->col*8) };
   uint unused;
 
@@ -1335,8 +1335,8 @@ internal static unsafe partial class vp9_mcomp
   uint* sads = stackalloc uint[4];
   uint8_t** addrs = stackalloc uint8_t*[4];
   MACROBLOCKD* xd = &x->e_mbd;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   MV fcenter_mv = new MV { row = center_mv->row, col = center_mv->col };
   uint best_sad = INT_MAX;
   int r; int c; int i;
@@ -1443,8 +1443,8 @@ internal static unsafe partial class vp9_mcomp
   // 1 = (MAX_FIRST_STEP/2) pel,
   // 2 = (MAX_FIRST_STEP/4) pel...
   //  const search_site *ss = &cfg->ss[search_param * cfg->searches_per_step];
-  MV* ss_mv = &cfg->ss_mv[search_param * cfg->searches_per_step];
-  intptr_t* ss_os = &cfg->ss_os[search_param * cfg->searches_per_step];
+  MV* ss_mv = addr(ref cfg->ss_mv[search_param * cfg->searches_per_step]);
+  intptr_t* ss_os = addr(ref cfg->ss_os[search_param * cfg->searches_per_step]);
   int tot_steps = cfg->total_steps - search_param;
 
   MV fcenter_mv = new MV { row = (short)(center_mv->row>>3), col = (short)(center_mv->col>>3) };
@@ -1613,7 +1613,7 @@ internal static unsafe partial class vp9_mcomp
   int src_stride = x->plane[0].src.stride;
   int ref_stride = xd->plane[0].pre[0].stride;
   uint8_t* ref_buf; uint8_t* src_buf;
-  MV* tmp_mv = &xd->mi[0]->mv[0].as_mv;
+  MV* tmp_mv = addr(ref xd->mi[0]->mv[0].as_mv);
   uint best_sad; uint tmp_sad; uint* this_sad = stackalloc uint[4];
   MV this_mv;
   int norm_factor = 3 + (bw >> 5);
@@ -1813,7 +1813,7 @@ internal static unsafe partial class vp9_mcomp
     // If we are skipping rows when we perform the motion search, we need to
     // check the quality of skipping. If it's bad, then we run search with
     // skip row features off.
-    uint8_t* best_address = get_buf_from_mv(&xd->plane[0].pre[0], dst_mv);
+    uint8_t* best_address = get_buf_from_mv(addr(ref xd->plane[0].pre[0]), dst_mv);
     int sad = (int)(fn_ptr->sdf(src_buf, src_buf_stride, best_address, pred_buf_stride));
     int skip_sad = (int)(fn_ptr->sdsf(src_buf, src_buf_stride, best_address, pred_buf_stride));
     // We will keep the result of skipping rows if it's good enough.
@@ -1894,8 +1894,8 @@ internal static unsafe partial class vp9_mcomp
   uint8_t** positions = stackalloc uint8_t*[4];
   MACROBLOCKD* xd = &x->e_mbd;
   MV* vp9_pattern_search_sad_neighbors = stackalloc MV[4]; vp9_pattern_search_sad_neighbors[0].row = -1; vp9_pattern_search_sad_neighbors[0].col = 0; vp9_pattern_search_sad_neighbors[1].row = 0; vp9_pattern_search_sad_neighbors[1].col = -1; vp9_pattern_search_sad_neighbors[2].row = 0; vp9_pattern_search_sad_neighbors[2].col = 1; vp9_pattern_search_sad_neighbors[3].row = 1; vp9_pattern_search_sad_neighbors[3].col = 0;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   MV fcenter_mv = new MV { row = (short)(center_mv->row>>3), col = (short)(center_mv->col>>3) };
   uint8_t* best_address = get_buf_from_mv(in_what, ref_mv);
   uint best_sad = (uint)(sad_fn_ptr->sdf(what->buf, what->stride, best_address, in_what->stride) +
@@ -1962,8 +1962,8 @@ internal static unsafe partial class vp9_mcomp
     {
   MV* vp9_pattern_search_sad_neighbors = stackalloc MV[8]; vp9_pattern_search_sad_neighbors[0].row = -1; vp9_pattern_search_sad_neighbors[0].col = 0; vp9_pattern_search_sad_neighbors[1].row = 0; vp9_pattern_search_sad_neighbors[1].col = -1; vp9_pattern_search_sad_neighbors[2].row = 0; vp9_pattern_search_sad_neighbors[2].col = 1; vp9_pattern_search_sad_neighbors[3].row = 1; vp9_pattern_search_sad_neighbors[3].col = 0; vp9_pattern_search_sad_neighbors[4].row = -1; vp9_pattern_search_sad_neighbors[4].col = -1; vp9_pattern_search_sad_neighbors[5].row = 1; vp9_pattern_search_sad_neighbors[5].col = -1; vp9_pattern_search_sad_neighbors[6].row = -1; vp9_pattern_search_sad_neighbors[6].col = 1; vp9_pattern_search_sad_neighbors[7].row = 1; vp9_pattern_search_sad_neighbors[7].col = 1;
   MACROBLOCKD* xd = &x->e_mbd;
-  buf_2d* what = &x->plane[0].src;
-  buf_2d* in_what = &xd->plane[0].pre[0];
+  buf_2d* what = addr(ref x->plane[0].src);
+  buf_2d* in_what = addr(ref xd->plane[0].pre[0]);
   MV fcenter_mv = new MV { row = (short)(center_mv->row>>3), col = (short)(center_mv->col>>3) };
   uint best_sad = INT_MAX;
   int i; int j;
@@ -2007,7 +2007,7 @@ internal static unsafe partial class vp9_mcomp
     {
   SPEED_FEATURES* sf = &cpi->sf;
   SEARCH_METHODS method = (SEARCH_METHODS)search_method;
-  vp9_variance_fn_ptr_t* fn_ptr = &cpi->fn_ptr[bsize];
+  vp9_variance_fn_ptr_t* fn_ptr = addr(ref cpi->fn_ptr[bsize]);
   int var = 0;
   int run_exhaustive_search = 0;
 

@@ -315,7 +315,11 @@ public sealed unsafe class VP9Codec : IVideoEncoder
             }
             else
             {
+#if NETSTANDARD2_1
+                pts = (long)((Stopwatch.GetTimestamp() - _created) * (TimeSpan.TicksPerSecond / (double)Stopwatch.Frequency)) * 9 / 1000;
+#else
                 pts = Stopwatch.GetElapsedTime(_created).Ticks * 9 / 1000;   // 90 kHz
+#endif
                 if (pts <= _lastPts)
                 {
                     pts = _lastPts + 1;

@@ -86,19 +86,19 @@ whole port regenerates. Python 3.
 | `gen_config.py` | Writes `config/rt` and `config/full`. |
 | `fixes.py` | The port's deliberate changes to libvpx, made in the C: writes the fixed copies the reference build compiles (`refharness/fixes/`), and applies the same edits to the pruned tree before translation. |
 | `prune.py` | Resolves the configuration's `#if`s (its `KNOWN` table), leaving only the code the port translates. Conditions on unknown macros are kept. |
-| `port.py` | Which libvpx files make which `.cs` file and class, in groups (`api`, `dspdec`, `scale`, `common`, `decoder`, `dspenc`, `encoder`, and `dec`, `enc` and `all` made of them). `port.py sources` lists every file to prune; `port.py arrays` writes `vpx_ports/inline_arrays.cs`. |
+| `port.py` | Which libvpx files make which `.cs` file and class, in groups (`api`, `dspdec`, `scale`, `common`, `decoder`, `dspenc`, `encoder`, and `dec`, `enc` and `all` made of them). `port.py sources` lists every file to prune; `port.py arrays` writes `vpx_ports/inline_arrays.cs`, and `port.py arrays-netstandard` the netstandard2.1 build's `netstandard/inline_arrays.cs` (the same arrays as nested structs, without `[InlineArray]`). |
 | `c2cs.py` | The translator. `scan` builds a registry of the pruned C's types, structs, macros, constants and functions; translation turns each C file into C# using it (types, inline arrays for C arrays, function pointers, macro expansion, static tables, ...). |
-| `patches.py` | The fixes that are particular to one place in libvpx, applied before (`<group>_pre`) and after (`<group>_post`) the generic passes. |
+| `patches.py` | The fixes that are particular to one place in libvpx, applied before (`<group>_pre`) and after (`<group>_post`) the generic passes. `discarded_reads` (after) drops reads through a pointer whose value is thrown away (`(void)p->f`, `0 * p->f`): Roslyn compiles each to a load of the whole struct, which Mono copies onto the stack (937 KB for `VP9_COMP`). `StackFrameTests` checks the IL for any that come back. |
 | `cmacros.py` | Rewrites `CHECK_MEM_ERROR` and `setjmp`/`longjmp` error handling into C# (`try`/`catch` of `VpxInternalError`). |
-| `simd.py` | Points the pruned tree's rtcd headers at the SIMD kernels: each `NAME_simd` in `src/Codecs/SIPSorcery.VP9/simd/*.cs` becomes the `#define` for rtcd entry `NAME`, as upstream's `rtcd.pl` would for a CPU with the instructions. Run it before the scan. |
-| `fixerr.py` | Builds the project and fixes the compile errors that come from C's implicit conversions (integer promotion, `int` ↔ `bool`, pointer arithmetic) by inserting the casts C does implicitly, repeating until the build is clean. An unassigned local (CS0165) gets `= default`, or `Unsafe.SkipInit` for a struct, which `default` would zero on every call. |
+| `simd.py` | Points the pruned tree's rtcd headers at the SIMD kernels: each `NAME_simd` in `src/Codecs/SIPSorcery.VP9/simd/*.cs` becomes the `#define` for rtcd entry `NAME`, as upstream's `rtcd.pl` would for a CPU with the instructions. Run it before the scan. `simd.py fallback` writes the netstandard2.1 build's `netstandard/simd_c.cs`, each `NAME_simd` calling `NAME_c`. |
+| `fixerr.py` | Builds the project and fixes the compile errors that come from C's implicit conversions (integer promotion, `int` ↔ `bool`, pointer arithmetic) by inserting the casts C does implicitly, repeating until the build is clean. An unassigned local (CS0165) gets `= default`, or `Unsafe.SkipInit` for a struct, which `default` would zero on every call. Then it builds netstandard2.1, where an inline array's element is an indexer's `ref` rather than a variable: `&a[i]` (CS0212) becomes `addr(ref a[i])`, and a fixed buffer in one (CS1666) is reached through `addr(ref a[i])->buf`. |
 | `regen.py` | All of the above for one group. |
 | `mktrace.py` | Writes the instrumented decoder sources for `vp9trace`. |
 
 Regenerating the port (Git Bash, paths relative to this folder):
 
 ```
-python refharness/tools/prune.py C:/dev/libvpx <pruned> $(python refharness/tools/port.py sources)
+python refharness/tools/prune.py C:/dev/libvpx <pruned> $(python refharness/tools/port.py sources | tr -d '\r')
 cp refharness/config/rt/vpx_config.h refharness/config/rt/*_rtcd.h <pruned>
 python refharness/tools/fixes.py <pruned> <pruned>
 python refharness/tools/simd.py <pruned> ../../src/Codecs/SIPSorcery.VP9
@@ -110,8 +110,8 @@ python refharness/tools/regen.py <pruned> <reg.json> ../../src/Codecs/SIPSorcery
 `TypeAliases.cs` (`dec` was used to bring the decoder up before the encoder
 existed; with the encoder in the tree, regenerate `all`). The hand-written files, `VP9Codec.cs`,
 `VP9NetVideoEndPoint.cs`, `GlobalUsings.cs`, `vpx_ports/*` (the C runtime,
-`vpx_ports/mem.h` in C# and the worker threads), `simd/*` and `vpx_mem`, are
-left alone, as are
+`vpx_ports/mem.h` in C# and the worker threads), `simd/*`, `vpx_mem` and
+`netstandard/polyfills.cs` (the APIs netstandard2.1 lacks), are left alone, as are
 `vp9_dx_iface.cs` and `vpx/vpx_codec.cs` (`patches.HAND_OWNED`). The result
 builds without errors and passes the tests; a change that breaks that is a
 tool bug to fix in the tools, not in the C#.

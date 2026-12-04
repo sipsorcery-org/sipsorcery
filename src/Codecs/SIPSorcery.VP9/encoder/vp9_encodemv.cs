@@ -77,7 +77,7 @@ internal static unsafe partial class vp9_encodemv
 
   // Fractional bits
   vp9_write_token(w, vp9_mv_fp_tree,
-                  mv_class == MV_CLASS_0 ? (vpx_prob*)&mvcomp->class0_fp[d] : mvcomp->fp,
+                  mv_class == MV_CLASS_0 ? (vpx_prob*)addr(ref mvcomp->class0_fp[d]) : mvcomp->fp,
                   &mv_fp_encodings[fr]);
 
   // High precision bit
@@ -104,7 +104,7 @@ internal static unsafe partial class vp9_encodemv
   }
 
   for (i = 0; i < CLASS0_SIZE; ++i)
-    vp9_cost_tokens((int*)&class0_fp_cost[i], (byte*)&(mvcomp->class0_fp[i]), vp9_mv_fp_tree);
+    vp9_cost_tokens((int*)&class0_fp_cost[i], (byte*)addr(ref mvcomp->class0_fp[i]), vp9_mv_fp_tree);
   vp9_cost_tokens(fp_cost, mvcomp->fp, vp9_mv_fp_tree);
 
   // Always build the hp costs to avoid an uninitialized warning from gcc
@@ -193,8 +193,8 @@ internal static unsafe partial class vp9_encodemv
   write_mv_update(vp9_mv_joint_tree, mvc->joints, counts->joints, MV_JOINTS, w);
 
   for (i = 0; i < 2; ++i) {
-    nmv_component* comp = &mvc->comps[i];
-    nmv_component_counts* comp_counts = &counts->comps[i];
+    nmv_component* comp = addr(ref mvc->comps[i]);
+    nmv_component_counts* comp_counts = addr(ref counts->comps[i]);
 
     update_mv(w, comp_counts->sign, &comp->sign, MV_UPDATE_PROB);
     write_mv_update(vp9_mv_class_tree, comp->classes, comp_counts->classes,
@@ -202,23 +202,23 @@ internal static unsafe partial class vp9_encodemv
     write_mv_update(vp9_mv_class0_tree, comp->class0, comp_counts->class0,
                     CLASS0_SIZE, w);
     for (j = 0; j < MV_OFFSET_BITS; ++j)
-      update_mv(w, (uint*)&(comp_counts->bits[j]), &comp->bits[j], MV_UPDATE_PROB);
+      update_mv(w, (uint*)addr(ref comp_counts->bits[j]), &comp->bits[j], MV_UPDATE_PROB);
   }
 
   for (i = 0; i < 2; ++i) {
     for (j = 0; j < CLASS0_SIZE; ++j)
-      write_mv_update(vp9_mv_fp_tree, (byte*)&(mvc->comps[i].class0_fp[j]),
-                      (uint*)&(counts->comps[i].class0_fp[j]), MV_FP_SIZE, w);
+      write_mv_update(vp9_mv_fp_tree, (byte*)addr(ref mvc->comps[i].class0_fp[j]),
+                      (uint*)addr(ref counts->comps[i].class0_fp[j]), MV_FP_SIZE, w);
 
-    write_mv_update(vp9_mv_fp_tree, mvc->comps[i].fp, counts->comps[i].fp,
+    write_mv_update(vp9_mv_fp_tree, addr(ref mvc->comps[i])->fp, addr(ref counts->comps[i])->fp,
                     MV_FP_SIZE, w);
   }
 
   if (usehp != 0) {
     for (i = 0; i < 2; ++i) {
-      update_mv(w, counts->comps[i].class0_hp, &mvc->comps[i].class0_hp,
+      update_mv(w, addr(ref counts->comps[i])->class0_hp, addr(ref mvc->comps[i].class0_hp),
                 MV_UPDATE_PROB);
-      update_mv(w, counts->comps[i].hp, &mvc->comps[i].hp, MV_UPDATE_PROB);
+      update_mv(w, addr(ref counts->comps[i])->hp, addr(ref mvc->comps[i].hp), MV_UPDATE_PROB);
     }
   }
 }
@@ -231,10 +231,10 @@ internal static unsafe partial class vp9_encodemv
 
   vp9_write_token(w, vp9_mv_joint_tree, mvctx->joints, &mv_joint_encodings[j]);
   if ((mv_joint_vertical(j)) != 0)
-    encode_mv_component(w, diff.row, &mvctx->comps[0], usehp);
+    encode_mv_component(w, diff.row, addr(ref mvctx->comps[0]), usehp);
 
   if ((mv_joint_horizontal(j)) != 0)
-    encode_mv_component(w, diff.col, &mvctx->comps[1], usehp);
+    encode_mv_component(w, diff.col, addr(ref mvctx->comps[1]), usehp);
 
   // If auto_mv_step_size is enabled then keep track of the largest
   // motion vector component used.
@@ -247,8 +247,8 @@ internal static unsafe partial class vp9_encodemv
     internal static void vp9_build_nmv_cost_table(int* mvjoint, int** mvcost, nmv_context* ctx, int usehp)
     {
   vp9_cost_tokens(mvjoint, ctx->joints, vp9_mv_joint_tree);
-  build_nmv_component_cost_table(mvcost[0], &ctx->comps[0], usehp);
-  build_nmv_component_cost_table(mvcost[1], &ctx->comps[1], usehp);
+  build_nmv_component_cost_table(mvcost[0], addr(ref ctx->comps[0]), usehp);
+  build_nmv_component_cost_table(mvcost[1], addr(ref ctx->comps[1]), usehp);
 }
 
     private static void inc_mvs(MODE_INFO* mi, MB_MODE_INFO_EXT* mbmi_ext, int_mv* mvs, nmv_context_counts* counts)
@@ -256,7 +256,7 @@ internal static unsafe partial class vp9_encodemv
   int i;
 
   for (i = 0; i < 1 + has_second_ref(mi); ++i) {
-    MV* @ref = &mbmi_ext->ref_mvs[mi->ref_frame[i]][0].as_mv;
+    MV* @ref = addr(ref mbmi_ext->ref_mvs[mi->ref_frame[i]][0].as_mv);
     MV diff = new MV { row = (short)(mvs[i].as_mv.row-@ref->row), col = (short)(mvs[i].as_mv.col-@ref->col) };
     vp9_inc_mv(&diff, counts);
   }
@@ -277,7 +277,7 @@ internal static unsafe partial class vp9_encodemv
       for (idx = 0; idx < 2; idx += num_4x4_w) {
         int i = idy * 2 + idx;
         if (mi->bmi[i].as_mode == NEWMV)
-          inc_mvs(mi, mbmi_ext, (int_mv*)&(mi->bmi[i].as_mv), &td->counts->mv);
+          inc_mvs(mi, mbmi_ext, (int_mv*)addr(ref mi->bmi[i].as_mv), &td->counts->mv);
       }
     }
   } else {

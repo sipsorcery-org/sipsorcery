@@ -634,6 +634,29 @@ def warnings():
     sub(f, '  if (sad_fn_ptr.sdf != fn_ptr->sdf) {\n', '  if (skip_row_sad) {\n')
 
 
+def discarded_reads():
+    """Reads through a pointer whose value is thrown away: C's (void)p->f, a constant 0 times
+    p->f (LAYER_IDS_TO_IDX(0, ...), RDCOST(..., 0, ...)) and a local nothing reads. Roslyn
+    keeps such a read for its null check, as a load of the whole struct then pop. CoreCLR's
+    JIT makes that a null check, but Mono (Unity) copies the struct onto the stack: VP9_COMP
+    is 937 KB, so one in calc_active_worst_quality_one_pass_cbr overflowed a 1 MB thread stack
+    on the first inter frame. The reads do nothing in C, so they go. The unit tests check the
+    IL for any that come back (StackFrameTests)."""
+    removed = 0
+    for f in all_cs():
+        if f.startswith('netstandard'):
+            continue
+        s = read(f)
+        s2, n1 = re.subn(r'^[ \t]*_ = (?:\w+->[\w.>-]+|\*\w+);[ \t]*\n', '', s, flags=re.M)
+        s2, n2 = re.subn(r'(\(0\)|\(\(int64_t\)\( 0\)\)) \* \(\s*\w+->[\w.]+\)', r'\1', s2)
+        if s2 != s:
+            write(f, s2)
+            removed += n1 + n2
+    if removed != 13:
+        raise SystemExit('discarded_reads: expected 13 reads, removed %d' % removed)
+    sub('common/vp9_thread_common.cs', '  int num_tile_cols = 1 << cm->log2_tile_cols;\n', '')
+
+
 def dec_post():
     addr_fixed()
 
@@ -641,6 +664,7 @@ def dec_post():
 def all_post():
     addr_fixed()
     warnings()
+    discarded_reads()
 
 
 def dbg_hooks():

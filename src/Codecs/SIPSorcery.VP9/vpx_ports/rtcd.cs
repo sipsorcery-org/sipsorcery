@@ -54,8 +54,14 @@ internal static unsafe class rtcd
     /// the JIT folds every kernel's test of it away. Each SIMD kernel gives exactly what its C
     /// kernel gives, so the streams don't depend on it.
     /// </summary>
+#if NETSTANDARD2_1
+    // netstandard2.1 has no System.Runtime.Intrinsics: that build has no SIMD kernels
+    // (netstandard/simd_c.cs calls the C ones).
+    internal static readonly bool vpx_simd = false;
+#else
     internal static readonly bool vpx_simd = System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated &&
         !(AppContext.TryGetSwitch(DISABLE_SIMD_SWITCH, out bool disabled) && disabled);
+#endif
 
     internal static void vpx_dsp_rtcd() { }
 

@@ -176,22 +176,22 @@ internal static unsafe partial class vp9_rd
 
   for (i = 0; i < INTRA_MODES; ++i) {
     for (j = 0; j < INTRA_MODES; ++j) {
-      vp9_cost_tokens((int*)&(cpi->y_mode_costs[i][j]), (byte*)&vp9_kf_y_mode_prob[i][j],
+      vp9_cost_tokens((int*)addr(ref cpi->y_mode_costs[i][j]), (byte*)addr(ref vp9_kf_y_mode_prob[i][j]),
                       vp9_intra_mode_tree);
     }
   }
 
-  vp9_cost_tokens(cpi->mbmode_cost, (byte*)&(fc->y_mode_prob[1]), vp9_intra_mode_tree);
+  vp9_cost_tokens(cpi->mbmode_cost, (byte*)addr(ref fc->y_mode_prob[1]), vp9_intra_mode_tree);
   for (i = 0; i < INTRA_MODES; ++i) {
-    vp9_cost_tokens((int*)&(cpi->intra_uv_mode_cost[KEY_FRAME][i]),
+    vp9_cost_tokens((int*)addr(ref cpi->intra_uv_mode_cost[KEY_FRAME][i]),
                     (byte*)&vp9_kf_uv_mode_prob[i], vp9_intra_mode_tree);
-    vp9_cost_tokens((int*)&(cpi->intra_uv_mode_cost[INTER_FRAME][i]),
-                    (byte*)&(fc->uv_mode_prob[i]), vp9_intra_mode_tree);
+    vp9_cost_tokens((int*)addr(ref cpi->intra_uv_mode_cost[INTER_FRAME][i]),
+                    (byte*)addr(ref fc->uv_mode_prob[i]), vp9_intra_mode_tree);
   }
 
   for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) {
-    vp9_cost_tokens((int*)&(cpi->switchable_interp_costs[i]),
-                    (byte*)&(fc->switchable_interp_prob[i]), vp9_switchable_interp_tree);
+    vp9_cost_tokens((int*)addr(ref cpi->switchable_interp_costs[i]),
+                    (byte*)addr(ref fc->switchable_interp_prob[i]), vp9_switchable_interp_tree);
   }
 
   for (i = TX_8X8; i < TX_SIZES; ++i) {
@@ -224,9 +224,9 @@ internal static unsafe partial class vp9_rd
         for (k = 0; k < COEF_BANDS; ++k)
           for (l = 0; l < ((k) == 0 ? 3 : COEFF_CONTEXTS); ++l) {
             
-            vp9_model_to_full_probs((byte*)&p[t][i][j][k][l], probs);
-            vp9_cost_tokens((int *)&c[t][i][j][k][0][l], probs, vp9_coef_tree);
-            vp9_cost_tokens_skip((int *)&c[t][i][j][k][1][l], probs,
+            vp9_model_to_full_probs((byte*)addr(ref p[t][i][j][k][l]), probs);
+            vp9_cost_tokens((int *)addr(ref c[t][i][j][k][0][l]), probs, vp9_coef_tree);
+            vp9_cost_tokens_skip((int *)addr(ref c[t][i][j][k][1][l]), probs,
                                  vp9_coef_tree);
             Debug.Assert(c[t][i][j][k][0][l][EOB_TOKEN] ==
                    c[t][i][j][k][1][l][EOB_TOKEN]);
@@ -432,7 +432,7 @@ internal static unsafe partial class vp9_rd
   VP9_COMMON* cm = &cpi->common;
   int i;
   for (i = 0; i < INTER_MODE_CONTEXTS; ++i) {
-    vp9_cost_tokens((int *)&(cpi->inter_mode_cost[i]), (byte*)&(cm->fc->inter_mode_probs[i]),
+    vp9_cost_tokens((int *)addr(ref cpi->inter_mode_cost[i]), (byte*)addr(ref cm->fc->inter_mode_probs[i]),
                     vp9_inter_mode_tree);
   }
 }
@@ -473,7 +473,7 @@ internal static unsafe partial class vp9_rd
     if (cpi->sf.partition_search_type != VAR_BASED_PARTITION ||
         cm->frame_type == KEY_FRAME) {
       for (i = 0; i < PARTITION_CONTEXTS; ++i)
-        vp9_cost_tokens((int*)&(cpi->partition_cost[i]), get_partition_probs(xd, i),
+        vp9_cost_tokens((int*)addr(ref cpi->partition_cost[i]), get_partition_probs(xd, i),
                         vp9_partition_tree);
     }
 
@@ -700,7 +700,7 @@ internal static unsafe partial class vp9_rd
   int ref_idx = get_ref_frame_buf_idx(cpi, ref_frame);
   Debug.Assert(ref_frame >= LAST_FRAME && ref_frame <= ALTREF_FRAME);
   return (scaled_idx != ref_idx && scaled_idx != INVALID_IDX)
-             ? &cm->buffer_pool->frame_bufs[scaled_idx].buf
+             ? addr(ref cm->buffer_pool->frame_bufs[scaled_idx].buf)
              : null;
 }
 
@@ -785,7 +785,7 @@ internal static unsafe partial class vp9_rd
       BLOCK_SIZE max_size = (byte)(VPXMIN(bsize + 2, BLOCK_64X64));
       BLOCK_SIZE bs;
       for (bs = min_size; bs <= max_size; ++bs) {
-        int* fact = &factor_buf[bs][mode];
+        int* fact = addr(ref factor_buf[bs][mode]);
         if (mode == best_mode_index) {
           *fact -= (*fact >> 4);
         } else {

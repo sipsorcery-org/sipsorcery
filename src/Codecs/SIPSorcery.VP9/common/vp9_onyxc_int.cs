@@ -93,7 +93,7 @@ internal static unsafe partial class vp9_onyxc_int
     {
   if (index < 0 || index >= FRAME_BUFFERS) return null;
   if (cm->error.error_code != VPX_CODEC_OK) return null;
-  return &cm->buffer_pool->frame_bufs[index].buf;
+  return addr(ref cm->buffer_pool->frame_bufs[index].buf);
 }
 
     internal static YV12_BUFFER_CONFIG* get_ref_frame(VP9_COMMON* cm, int index)
@@ -101,12 +101,12 @@ internal static unsafe partial class vp9_onyxc_int
   if (index < 0 || index >= REF_FRAMES) return null;
   if (cm->ref_frame_map[index] < 0) return null;
   Debug.Assert(cm->ref_frame_map[index] < FRAME_BUFFERS);
-  return &cm->buffer_pool->frame_bufs[cm->ref_frame_map[index]].buf;
+  return addr(ref cm->buffer_pool->frame_bufs[cm->ref_frame_map[index]].buf);
 }
 
     internal static YV12_BUFFER_CONFIG* get_frame_new_buffer(VP9_COMMON* cm)
     {
-  return &cm->buffer_pool->frame_bufs[cm->new_fb_idx].buf;
+  return addr(ref cm->buffer_pool->frame_bufs[cm->new_fb_idx].buf);
 }
 
     internal static int get_free_fb(VP9_COMMON* cm)
@@ -168,9 +168,9 @@ internal static unsafe partial class vp9_onyxc_int
         i * sizeof(ENTROPY_CONTEXT) * 2 * mi_cols_aligned_to_sb(cm->mi_cols);
 
     if (get_plane_type(i) == PLANE_TYPE_Y) {
-      memcpy((void*)&(xd->plane[i].seg_dequant), (void*)&(cm->y_dequant), (16 * sizeof(int16_t)));
+      memcpy((void*)addr(ref xd->plane[i].seg_dequant), (void*)&(cm->y_dequant), (16 * sizeof(int16_t)));
     } else {
-      memcpy((void*)&(xd->plane[i].seg_dequant), (void*)&(cm->uv_dequant), (16 * sizeof(int16_t)));
+      memcpy((void*)addr(ref xd->plane[i].seg_dequant), (void*)&(cm->uv_dequant), (16 * sizeof(int16_t)));
     }
     xd->fc = cm->fc;
   }
@@ -193,9 +193,9 @@ internal static unsafe partial class vp9_onyxc_int
   int left_idx = (mi_row * 2) & 15;
   int i;
   for (i = 0; i < MAX_MB_PLANE; ++i) {
-    macroblockd_plane* pd = &xd->plane[i];
+    macroblockd_plane* pd = addr(ref xd->plane[i]);
     pd->above_context = &xd->above_context[i][above_idx >> pd->subsampling_x];
-    pd->left_context = &xd->left_context[i][left_idx >> pd->subsampling_y];
+    pd->left_context = addr(ref xd->left_context[i][left_idx >> pd->subsampling_y]);
   }
 }
 

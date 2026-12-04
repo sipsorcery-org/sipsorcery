@@ -36,10 +36,12 @@ global using int32_t = System.Int32;
 global using uint32_t = System.UInt32;
 global using int64_t = System.Int64;
 global using uint64_t = System.UInt64;
-global using size_t = System.UIntPtr;
-global using ptrdiff_t = System.IntPtr;
-global using intptr_t = System.IntPtr;
-global using uintptr_t = System.UIntPtr;
+// nuint and nint, not UIntPtr and IntPtr: the same types, but only .NET 7 and later give
+// IntPtr and UIntPtr nint's arithmetic and constants, and the netstandard2.1 build needs them.
+global using size_t = nuint;
+global using ptrdiff_t = nint;
+global using intptr_t = nint;
+global using uintptr_t = nuint;
 
 // vpx_dsp/vpx_dsp_common.h (CONFIG_VP9_HIGHBITDEPTH=0)
 global using tran_high_t = System.Int32;
@@ -49,7 +51,7 @@ global using tran_coef_t = System.Int16;
 global using vpx_prob = System.Byte;
 global using vpx_tree_index = System.SByte;
 // vpx_dsp/bitreader.h
-global using BD_VALUE = System.UIntPtr;
+global using BD_VALUE = nuint;
 
 // vpx/vpx_codec.h, vpx_image.h, vpx_encoder.h enums (C enums are int)
 global using vpx_codec_err_t = System.Int32;

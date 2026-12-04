@@ -43,7 +43,7 @@ internal static unsafe partial class vp9_multi_thread
   void* next = null;
   JobNode* job_info = null;
 
-  row_mt_info = (RowMTInfo *)(&multi_thread_ctxt->row_mt_info[tile_id]);
+  row_mt_info = (RowMTInfo *)(addr(ref multi_thread_ctxt->row_mt_info[tile_id]));
   job_queue_hdl = (JobQueueHandle *)&row_mt_info->job_queue_hdl;
 
 // lock the mutex for queue access
@@ -194,7 +194,7 @@ internal static unsafe partial class vp9_multi_thread
   JobQueueHandle* job_queue_hndl;
   int num_jobs_remaining;
 
-  row_mt_info = &multi_thread_ctxt->row_mt_info[cur_tile_id];
+  row_mt_info = addr(ref multi_thread_ctxt->row_mt_info[cur_tile_id]);
   job_queue_hndl = &row_mt_info->job_queue_hdl;
 
   num_jobs_remaining =
@@ -230,7 +230,7 @@ internal static unsafe partial class vp9_multi_thread
 
   // Job queue preparation
   for (tile_col = 0; tile_col < tile_cols; tile_col++) {
-    RowMTInfo* tile_ctxt = &multi_thread_ctxt->row_mt_info[tile_col];
+    RowMTInfo* tile_ctxt = addr(ref multi_thread_ctxt->row_mt_info[tile_col]);
     JobQueue* job_queue_curr; JobQueue* job_queue_temp;
     int tile_row = 0;
 

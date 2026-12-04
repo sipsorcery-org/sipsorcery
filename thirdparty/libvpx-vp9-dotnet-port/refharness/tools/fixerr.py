@@ -18,8 +18,14 @@ uninitialised. Each fix reproduces the C semantics exactly:
   CS0031/CS0221 constant range -> unchecked((T)(expr))
   CS0030 (T)bool               -> (T)((expr) ? 1 : 0)
 
+and, from the netstandard2.1 build, whose inline arrays are structs with an indexer:
+
+  CS0212 &a[i] (an inline array element, or a member of one) -> addr(ref a[i])
+  CS1666 a[i].buf (a fixed size buffer in an element)        -> addr(ref a[i])->buf
+
 Usage: fixerr.py <csproj> [max_iterations] [file filter substring]
-Builds net8.0 only with end locations, applies the fixes, repeats.
+Builds net8.0 with end locations, applies the fixes, repeats; then the same for
+netstandard2.1's CS0212 and CS1666, if the project targets it.
 """
 import collections
 import os
@@ -34,8 +40,8 @@ NUMERIC = {'sbyte', 'byte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong', '
 UNSIGNED = {'byte', 'ushort', 'uint', 'ulong', 'nuint'}
 
 
-def build(csproj):
-    p = subprocess.run(['dotnet', 'build', csproj, '-f', 'net8.0', '-p:ErrorEndLocation=true',
+def build(csproj, tfm='net8.0'):
+    p = subprocess.run(['dotnet', 'build', csproj, '-f', tfm, '-p:ErrorEndLocation=true',
                         '-nologo', '-v:q', '-clp:NoSummary;ErrorsOnly'],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
     errs = []
@@ -259,8 +265,45 @@ def fix_binary(text, op, lt, rt, code):
     return None
 
 
+def strip_parens(e):
+    e = e.strip()
+    while balanced_parens(e):
+        e = e[1:-1].strip()
+    return e
+
+
+def address_of(text):
+    """CS0212, from the netstandard2.1 build: &E where E is an element of an inline array, or a
+    member of one. There the arrays are structs with an indexer (netstandard/inline_arrays.cs),
+    whose result C# won't take the address of. crt.addr(ref E) is the same pointer on every build."""
+    e = text.strip()
+    if not e.startswith('&') or e.startswith('&&'):
+        return None
+    return 'addr(ref %s)' % strip_parens(e[1:])
+
+
+def fixed_buffer_member(text):
+    """CS1666, from the netstandard2.1 build: E.buf, buf a fixed size buffer in an inline array
+    element E, which C# won't read through the indexer's result: addr(ref E)->buf."""
+    e = text.strip()
+    d = 0
+    for i in range(len(e) - 1, -1, -1):
+        ch = e[i]
+        if ch in ')]':
+            d += 1
+        elif ch in '([':
+            d -= 1
+        elif ch == '.' and d == 0:
+            return 'addr(ref %s)->%s' % (strip_parens(e[:i]), e[i + 1:])
+    return None
+
+
 def fix_one(e, text):
     code, msg = e['code'], e['msg']
+    if code == 'CS0212':
+        return address_of(text)
+    if code == 'CS1666':
+        return fixed_buffer_member(text)
     m = re.match(r"Cannot implicitly convert type '(.+?)' to '(.+?)'", msg)
     if code in ('CS0266', 'CS0029') and m:
         x, y = short_type(m.group(1)), short_type(m.group(2))
@@ -480,16 +523,47 @@ def cleanup(path):
             open(f, 'w', encoding='utf-8', newline='\n').write(s2)
 
 
+# The netstandard2.1 build (the one Unity's Mono loads) has no inline arrays, so it reports
+# these at the places the net8.0 build accepts; fixing them leaves both building.
+NETSTANDARD_CODES = ('CS0212', 'CS1666')
+
+
+def targets(csproj):
+    m = re.search(r'<TargetFrameworks?>([^<]*)<', open(csproj, encoding='utf-8').read())
+    return m.group(1).split(';') if m else []
+
+
 def main():
     csproj = sys.argv[1]
     max_iter = int(sys.argv[2]) if len(sys.argv) > 2 else 30
     filt = sys.argv[3] if len(sys.argv) > 3 else None
-    for it in range(max_iter):
-        errs, out = build(csproj)
+    fix_loop(csproj, 'net8.0', max_iter, filt)
+    if 'netstandard2.1' in targets(csproj):
+        fix_loop(csproj, 'netstandard2.1', max_iter, filt, NETSTANDARD_CODES)
+    cleanup(os.path.dirname(os.path.abspath(csproj)))
+    remaining = 0
+    for tfm in ['net8.0'] + (['netstandard2.1'] if 'netstandard2.1' in targets(csproj) else []):
+        errs, out = build(csproj, tfm)
         if filt:
             errs = [e for e in errs if filt in e['file']]
+        for e in errs[:400]:
+            print('%s(%d,%d): %s %s' % (e['file'], e['l1'], e['c1'], e['code'], e['msg']))
+        print('remaining (%s): %d' % (tfm, len(errs)))
+        remaining += len(errs)
+    print('remaining: %d' % remaining)
+
+
+def fix_loop(csproj, tfm, max_iter, filt, codes=None):
+    """Builds tfm and applies fixes until it builds or nothing more can be fixed. codes, if
+    given, limits the fixes to those error codes."""
+    for it in range(max_iter):
+        errs, out = build(csproj, tfm)
+        if filt:
+            errs = [e for e in errs if filt in e['file']]
+        if codes:
+            errs = [e for e in errs if e['code'] in codes]
         counts = collections.Counter(e['code'] for e in errs)
-        print('iter %d: %d errors %s' % (it, len(errs), dict(counts.most_common(12))), flush=True)
+        print('%s iter %d: %d errors %s' % (tfm, it, len(errs), dict(counts.most_common(12))), flush=True)
         if not errs:
             break
         byfile = collections.defaultdict(list)
@@ -536,13 +610,6 @@ def main():
         print('  applied %d fixes' % applied, flush=True)
         if applied == 0:
             break
-    cleanup(os.path.dirname(os.path.abspath(csproj)))
-    errs, out = build(csproj)
-    if filt:
-        errs = [e for e in errs if filt in e['file']]
-    for e in errs[:400]:
-        print('%s(%d,%d): %s %s' % (e['file'], e['l1'], e['c1'], e['code'], e['msg']))
-    print('remaining: %d' % len(errs))
 
 
 if __name__ == '__main__':

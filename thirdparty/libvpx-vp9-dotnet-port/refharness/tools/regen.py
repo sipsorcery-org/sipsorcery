@@ -2,6 +2,7 @@
 """regen.py - regenerates the translated C# of one port.py group end to end:
 
   port.py gen (all files of the group except patches.HAND_OWNED)
+  port.py arrays-netstandard, simd.py fallback (netstandard/, the netstandard2.1 build's)
   patches.py <group>_pre, cmacros.py, fixerr.py, patches.py <group>_post
   [--trace: trace/cs/dbg.cs and TraceTests.cs copied in, then patches.py dbg_hooks]
 
@@ -43,6 +44,12 @@ subprocess.run([sys.executable, os.path.join(TOOLS, 'port.py'), 'gen', pruned, r
 for f in patches.HAND_OWNED:
     shutil.copy(os.path.join(keep, f.replace('/', '_')), os.path.join(root, f))
 shutil.rmtree(keep)
+# The netstandard2.1 build's stand-ins: the inline arrays without [InlineArray], and each SIMD
+# kernel's name calling its C kernel.
+subprocess.run([sys.executable, os.path.join(TOOLS, 'port.py'), 'arrays-netstandard',
+                os.path.join(root, 'netstandard', 'inline_arrays.cs')], check=True)
+subprocess.run([sys.executable, os.path.join(TOOLS, 'simd.py'), 'fallback', root,
+                os.path.join(root, 'netstandard', 'simd_c.cs')], check=True, stdout=subprocess.DEVNULL)
 if group == 'all':
     # the C typedef names (with the encoder in, none are left out)
     subprocess.run([sys.executable, '-I', os.path.join(TOOLS, 'c2cs.py'), 'aliases', reg,

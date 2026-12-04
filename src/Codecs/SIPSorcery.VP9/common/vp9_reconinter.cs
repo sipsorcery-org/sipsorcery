@@ -134,7 +134,7 @@ internal static unsafe partial class vp9_reconinter
     {
   uint8_t** buf_array = stackalloc uint8_t*[3];
   int* stride_array = stackalloc int[3];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   MODE_INFO* mi = xd->mi[0];
   int is_compound = has_second_ref(mi);
   InterpKernel* kernel = vp9_filter_kernels[mi->interp_filter];
@@ -142,7 +142,7 @@ internal static unsafe partial class vp9_reconinter
 
   for (@ref = 0; @ref < 1 + is_compound; ++@ref) {
     scale_factors* sf = &xd->block_refs[@ref]->sf;
-    buf_2d* pre_buf = &pd->pre[@ref];
+    buf_2d* pre_buf = addr(ref pd->pre[@ref]);
     buf_2d* dst_buf = &pd->dst;
     uint8_t* dst = dst_buf->buf + (int64_t)dst_buf->stride * y + x;
     MV mv = mi->sb_type < BLOCK_8X8
@@ -200,7 +200,7 @@ internal static unsafe partial class vp9_reconinter
   int mi_x = mi_col * MI_SIZE;
   int mi_y = mi_row * MI_SIZE;
   for (plane = plane_from; plane <= plane_to; ++plane) {
-    BLOCK_SIZE plane_bsize = get_plane_block_size(bsize, &xd->plane[plane]);
+    BLOCK_SIZE plane_bsize = get_plane_block_size(bsize, addr(ref xd->plane[plane]));
     int num_4x4_w = num_4x4_blocks_wide_lookup[plane_bsize];
     int num_4x4_h = num_4x4_blocks_high_lookup[plane_bsize];
     int bw = 4 * num_4x4_w;
@@ -261,8 +261,8 @@ internal static unsafe partial class vp9_reconinter
     uint8_t** buffers = stackalloc uint8_t*[3] { src->y_buffer, src->u_buffer, src->v_buffer };
     int* strides = stackalloc int[3] { src->y_stride, src->uv_stride, src->uv_stride };
     for (i = 0; i < MAX_MB_PLANE; ++i) {
-      macroblockd_plane* pd = &xd->plane[i];
-      setup_pred_plane(&pd->pre[idx], buffers[i], strides[i], mi_row, mi_col,
+      macroblockd_plane* pd = addr(ref xd->plane[i]);
+      setup_pred_plane(addr(ref pd->pre[idx]), buffers[i], strides[i], mi_row, mi_col,
                        sf, pd->subsampling_x, pd->subsampling_y);
     }
   }

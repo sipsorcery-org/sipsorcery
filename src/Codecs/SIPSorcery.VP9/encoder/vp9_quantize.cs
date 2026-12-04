@@ -140,7 +140,7 @@ internal static unsafe partial class vp9_quantize
       // y
       quant = i == 0 ? vp9_dc_quant(q, cm->y_dc_delta_q, cm->bit_depth)
                      : vp9_ac_quant(q, 0, cm->bit_depth);
-      invert_quant(&quants->y_quant[q][i], &quants->y_quant_shift[q][i], quant);
+      invert_quant(addr(ref quants->y_quant[q][i]), addr(ref quants->y_quant_shift[q][i]), quant);
       quants->y_quant_fp[q][i] = (short)((1 << 16) / quant);
       quants->y_round_fp[q][i] = (short)((qrounding_factor_fp * quant) >> 7);
       quants->y_zbin[q][i] = (short)(ROUND_POWER_OF_TWO(qzbin_factor * quant, 7));
@@ -150,7 +150,7 @@ internal static unsafe partial class vp9_quantize
       // uv
       quant = i == 0 ? vp9_dc_quant(q, cm->uv_dc_delta_q, cm->bit_depth)
                      : vp9_ac_quant(q, cm->uv_ac_delta_q, cm->bit_depth);
-      invert_quant(&quants->uv_quant[q][i], &quants->uv_quant_shift[q][i],
+      invert_quant(addr(ref quants->uv_quant[q][i]), addr(ref quants->uv_quant_shift[q][i]),
                    quant);
       quants->uv_quant_fp[q][i] = (short)((1 << 16) / quant);
       quants->uv_round_fp[q][i] = (short)((qrounding_factor_fp * quant) >> 7);
@@ -190,25 +190,25 @@ internal static unsafe partial class vp9_quantize
   int i;
 
   // Y
-  x->plane[0].quant = (short*)&(quants->y_quant[qindex]);
-  x->plane[0].quant_fp = (short*)&(quants->y_quant_fp[qindex]);
-  x->plane[0].round_fp = (short*)&(quants->y_round_fp[qindex]);
-  x->plane[0].quant_shift = (short*)&(quants->y_quant_shift[qindex]);
-  x->plane[0].zbin = (short*)&(quants->y_zbin[qindex]);
-  x->plane[0].round = (short*)&(quants->y_round[qindex]);
-  xd->plane[0].dequant = (short*)&(cpi->y_dequant[qindex]);
+  x->plane[0].quant = (short*)addr(ref quants->y_quant[qindex]);
+  x->plane[0].quant_fp = (short*)addr(ref quants->y_quant_fp[qindex]);
+  x->plane[0].round_fp = (short*)addr(ref quants->y_round_fp[qindex]);
+  x->plane[0].quant_shift = (short*)addr(ref quants->y_quant_shift[qindex]);
+  x->plane[0].zbin = (short*)addr(ref quants->y_zbin[qindex]);
+  x->plane[0].round = (short*)addr(ref quants->y_round[qindex]);
+  xd->plane[0].dequant = (short*)addr(ref cpi->y_dequant[qindex]);
   x->plane[0].quant_thred[0] = x->plane[0].zbin[0] * x->plane[0].zbin[0];
   x->plane[0].quant_thred[1] = x->plane[0].zbin[1] * x->plane[0].zbin[1];
 
   // UV
   for (i = 1; i < 3; i++) {
-    x->plane[i].quant = (short*)&(quants->uv_quant[qindex]);
-    x->plane[i].quant_fp = (short*)&(quants->uv_quant_fp[qindex]);
-    x->plane[i].round_fp = (short*)&(quants->uv_round_fp[qindex]);
-    x->plane[i].quant_shift = (short*)&(quants->uv_quant_shift[qindex]);
-    x->plane[i].zbin = (short*)&(quants->uv_zbin[qindex]);
-    x->plane[i].round = (short*)&(quants->uv_round[qindex]);
-    xd->plane[i].dequant = (short*)&(cpi->uv_dequant[qindex]);
+    x->plane[i].quant = (short*)addr(ref quants->uv_quant[qindex]);
+    x->plane[i].quant_fp = (short*)addr(ref quants->uv_quant_fp[qindex]);
+    x->plane[i].round_fp = (short*)addr(ref quants->uv_round_fp[qindex]);
+    x->plane[i].quant_shift = (short*)addr(ref quants->uv_quant_shift[qindex]);
+    x->plane[i].zbin = (short*)addr(ref quants->uv_zbin[qindex]);
+    x->plane[i].round = (short*)addr(ref quants->uv_round[qindex]);
+    xd->plane[i].dequant = (short*)addr(ref cpi->uv_dequant[qindex]);
     x->plane[i].quant_thred[0] = x->plane[i].zbin[0] * x->plane[i].zbin[0];
     x->plane[i].quant_thred[1] = x->plane[i].zbin[1] * x->plane[i].zbin[1];
   }

@@ -104,13 +104,13 @@ internal static unsafe partial class vp9_alloccommon
   for (i = 0; i < FRAME_BUFFERS; ++i) {
     if (((pool->frame_bufs[i].released) == 0) &&
         pool->frame_bufs[i].raw_frame_buffer.data != null) {
-      pool->release_fb_cb(pool->cb_priv, &pool->frame_bufs[i].raw_frame_buffer);
+      pool->release_fb_cb(pool->cb_priv, addr(ref pool->frame_bufs[i].raw_frame_buffer));
       pool->frame_bufs[i].ref_count = 0;
       pool->frame_bufs[i].released = 1;
     }
     vpx_free(pool->frame_bufs[i].mvs);
     pool->frame_bufs[i].mvs = null;
-    vpx_free_frame_buffer(&pool->frame_bufs[i].buf);
+    vpx_free_frame_buffer(addr(ref pool->frame_bufs[i].buf));
   }
 }
 

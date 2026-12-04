@@ -230,7 +230,7 @@ internal static unsafe partial class vp9_encoder
 
     internal static RefCntBuffer* get_ref_cnt_buffer(VP9_COMMON* cm, int fb_idx)
     {
-  return fb_idx != INVALID_IDX ? &cm->buffer_pool->frame_bufs[fb_idx] : null;
+  return fb_idx != INVALID_IDX ? addr(ref cm->buffer_pool->frame_bufs[fb_idx]) : null;
 }
 
     internal static void get_ref_frame_bufs(VP9_COMP* cpi, RefCntBuffer** ref_frame_bufs)
@@ -248,7 +248,7 @@ internal static unsafe partial class vp9_encoder
     {
   VP9_COMMON* cm = &cpi->common;
   int buf_idx = get_ref_frame_buf_idx(cpi, ref_frame);
-  return buf_idx != INVALID_IDX ? &cm->buffer_pool->frame_bufs[buf_idx].buf
+  return buf_idx != INVALID_IDX ? addr(ref cm->buffer_pool->frame_bufs[buf_idx].buf)
                                 : null;
 }
 
@@ -306,9 +306,9 @@ internal static unsafe partial class vp9_encoder
     internal static void set_ref_ptrs(VP9_COMMON* cm, MACROBLOCKD* xd, MV_REFERENCE_FRAME ref0, MV_REFERENCE_FRAME ref1)
     {
   xd->block_refs[0] =
-      &cm->frame_refs[ref0 >= LAST_FRAME ? ref0 - LAST_FRAME : 0];
+      addr(ref cm->frame_refs[ref0 >= LAST_FRAME ? ref0 - LAST_FRAME : 0]);
   xd->block_refs[1] =
-      &cm->frame_refs[ref1 >= LAST_FRAME ? ref1 - LAST_FRAME : 0];
+      addr(ref cm->frame_refs[ref1 >= LAST_FRAME ? ref1 - LAST_FRAME : 0]);
 }
 
     internal static int get_chessboard_index(int frame_index)
@@ -360,7 +360,7 @@ internal static unsafe partial class vp9_encoder
 
     internal static void alloc_frame_mvs(VP9_COMMON* cm, int buffer_idx)
     {
-  RefCntBuffer* new_fb_ptr = &cm->buffer_pool->frame_bufs[buffer_idx];
+  RefCntBuffer* new_fb_ptr = addr(ref cm->buffer_pool->frame_bufs[buffer_idx]);
   if (new_fb_ptr->mvs == null || new_fb_ptr->mi_rows < cm->mi_rows ||
       new_fb_ptr->mi_cols < cm->mi_cols) {
     vpx_free(new_fb_ptr->mvs);
@@ -1220,7 +1220,7 @@ internal static unsafe partial class vp9_encoder
   vp9_free_pc_tree(&cpi->td);
 
   for (i = 0; i < cpi->svc.number_spatial_layers; ++i) {
-    LAYER_CONTEXT* lc = &cpi->svc.layer_context[i];
+    LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[i]);
     vpx_free(lc->rc_twopass_stats_in.buf);
     lc->rc_twopass_stats_in.buf = null;
     lc->rc_twopass_stats_in.sz = 0;
@@ -1232,9 +1232,9 @@ internal static unsafe partial class vp9_encoder
   }
 
   for (i = 0; i < MAX_LAG_BUFFERS; ++i) {
-    vpx_free_frame_buffer(&cpi->svc.scaled_frames[i]);
+    vpx_free_frame_buffer(addr(ref cpi->svc.scaled_frames[i]));
   }
-  memset(&cpi->svc.scaled_frames[0], 0,
+  memset(addr(ref cpi->svc.scaled_frames[0]), 0,
          MAX_LAG_BUFFERS * sizeof(YV12_BUFFER_CONFIG));
 
   vpx_free_frame_buffer(&cpi->svc.scaled_temp);
@@ -1260,13 +1260,13 @@ internal static unsafe partial class vp9_encoder
     memcpy(cc->nmvjointcost,  cpi->td.mb.nmvjointcost, (4 * sizeof(int)));      
   } while (0 != 0);
 
-  memcpy((void*)&(cc->nmvcosts[0]), cpi->nmvcosts[0],
+  memcpy((void*)addr(ref cc->nmvcosts[0]), cpi->nmvcosts[0],
          MV_VALS * sizeof(int));
-  memcpy((void*)&(cc->nmvcosts[1]), cpi->nmvcosts[1],
+  memcpy((void*)addr(ref cc->nmvcosts[1]), cpi->nmvcosts[1],
          MV_VALS * sizeof(int));
-  memcpy((void*)&(cc->nmvcosts_hp[0]), cpi->nmvcosts_hp[0],
+  memcpy((void*)addr(ref cc->nmvcosts_hp[0]), cpi->nmvcosts_hp[0],
          MV_VALS * sizeof(int));
-  memcpy((void*)&(cc->nmvcosts_hp[1]), cpi->nmvcosts_hp[1],
+  memcpy((void*)addr(ref cc->nmvcosts_hp[1]), cpi->nmvcosts_hp[1],
          MV_VALS * sizeof(int));
 
   do {                                   
@@ -1301,11 +1301,11 @@ internal static unsafe partial class vp9_encoder
     memcpy(cpi->td.mb.nmvjointcost,  cc->nmvjointcost, (4 * sizeof(int)));      
   } while (0 != 0);
 
-  memcpy(cpi->nmvcosts[0], (void*)&(cc->nmvcosts[0]), MV_VALS * sizeof(int));
-  memcpy(cpi->nmvcosts[1], (void*)&(cc->nmvcosts[1]), MV_VALS * sizeof(int));
-  memcpy(cpi->nmvcosts_hp[0], (void*)&(cc->nmvcosts_hp[0]),
+  memcpy(cpi->nmvcosts[0], (void*)addr(ref cc->nmvcosts[0]), MV_VALS * sizeof(int));
+  memcpy(cpi->nmvcosts[1], (void*)addr(ref cc->nmvcosts[1]), MV_VALS * sizeof(int));
+  memcpy(cpi->nmvcosts_hp[0], (void*)addr(ref cc->nmvcosts_hp[0]),
          MV_VALS * sizeof(int));
-  memcpy(cpi->nmvcosts_hp[1], (void*)&(cc->nmvcosts_hp[1]),
+  memcpy(cpi->nmvcosts_hp[1], (void*)addr(ref cc->nmvcosts_hp[1]),
          MV_VALS * sizeof(int));
 
   do {                                   
@@ -1756,7 +1756,7 @@ internal static unsafe partial class vp9_encoder
       if (cpi->oxcf.aq_mode == CYCLIC_REFRESH_AQ) {
         for (int sl = 0; sl < cpi->svc.number_spatial_layers; ++sl) {
           int layer = ((sl) * ( cpi->svc.number_temporal_layers) + ( 0));
-          LAYER_CONTEXT* lc = &cpi->svc.layer_context[layer];
+          LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[layer]);
           lc->sb_index = 0;
           lc->actual_num_seg1_blocks = 0;
           lc->actual_num_seg2_blocks = 0;
@@ -2464,8 +2464,8 @@ internal static unsafe partial class vp9_encoder
       Debug.Assert(arf_idx < REF_FRAMES);
 
       ref_cnt_fb((RefCntBuffer*)&(pool->frame_bufs), &cm->ref_frame_map[arf_idx], cm->new_fb_idx);
-      memcpy((void*)&(cpi->interp_filter_selected[ALTREF_FRAME]),
-             (void*)&(cpi->interp_filter_selected[0]),
+      memcpy((void*)addr(ref cpi->interp_filter_selected[ALTREF_FRAME]),
+             (void*)addr(ref cpi->interp_filter_selected[0]),
              (4 * sizeof(int)));
 
       cpi->alt_fb_idx = arf_idx;
@@ -2475,12 +2475,12 @@ internal static unsafe partial class vp9_encoder
       ref_cnt_fb((RefCntBuffer*)&(pool->frame_bufs), &cm->ref_frame_map[cpi->gld_fb_idx],
                  cm->new_fb_idx);
       if ((cpi->rc.is_src_frame_alt_ref) == 0)
-        memcpy((void*)&(cpi->interp_filter_selected[GOLDEN_FRAME]),
-               (void*)&(cpi->interp_filter_selected[0]),
+        memcpy((void*)addr(ref cpi->interp_filter_selected[GOLDEN_FRAME]),
+               (void*)addr(ref cpi->interp_filter_selected[0]),
                (4 * sizeof(int)));
       else
-        memcpy((void*)&(cpi->interp_filter_selected[GOLDEN_FRAME]),
-               (void*)&(cpi->interp_filter_selected[ALTREF_FRAME]),
+        memcpy((void*)addr(ref cpi->interp_filter_selected[GOLDEN_FRAME]),
+               (void*)addr(ref cpi->interp_filter_selected[ALTREF_FRAME]),
                (4 * sizeof(int)));
     }
   }
@@ -2489,8 +2489,8 @@ internal static unsafe partial class vp9_encoder
     ref_cnt_fb((RefCntBuffer*)&(pool->frame_bufs), &cm->ref_frame_map[cpi->lst_fb_idx],
                cm->new_fb_idx);
     if ((cpi->rc.is_src_frame_alt_ref) == 0)
-      memcpy((void*)&(cpi->interp_filter_selected[LAST_FRAME]),
-             (void*)&(cpi->interp_filter_selected[0]),
+      memcpy((void*)addr(ref cpi->interp_filter_selected[LAST_FRAME]),
+             (void*)addr(ref cpi->interp_filter_selected[0]),
              (4 * sizeof(int)));
   }
 
@@ -2592,7 +2592,7 @@ internal static unsafe partial class vp9_encoder
           force_scaling = 1;
         }
         if (new_fb == INVALID_IDX) return;
-        new_fb_ptr = &pool->frame_bufs[new_fb];
+        new_fb_ptr = addr(ref pool->frame_bufs[new_fb]);
         if ((force_scaling != 0) || new_fb_ptr->buf.y_crop_width != cm->width ||
             new_fb_ptr->buf.y_crop_height != cm->height) {
           if ((vpx_realloc_frame_buffer(&new_fb_ptr->buf, cm->width, cm->height,
@@ -2612,13 +2612,13 @@ internal static unsafe partial class vp9_encoder
           // Check for release of scaled reference.
           buf_idx = cpi->scaled_ref_idx[ref_frame - 1];
           if (buf_idx != INVALID_IDX) {
-            buf = &pool->frame_bufs[buf_idx];
+            buf = addr(ref pool->frame_bufs[buf_idx]);
             --buf->ref_count;
             cpi->scaled_ref_idx[ref_frame - 1] = INVALID_IDX;
           }
         }
         buf_idx = get_ref_frame_buf_idx(cpi, ref_frame);
-        buf = &pool->frame_bufs[buf_idx];
+        buf = addr(ref pool->frame_bufs[buf_idx]);
         buf->buf.y_crop_width = @ref->y_crop_width;
         buf->buf.y_crop_height = @ref->y_crop_height;
         cpi->scaled_ref_idx[ref_frame - 1] = buf_idx;
@@ -2645,7 +2645,7 @@ internal static unsafe partial class vp9_encoder
     for (i = LAST_FRAME; i <= ALTREF_FRAME; ++i) {
       int idx = cpi->scaled_ref_idx[i - 1];
       if (idx != INVALID_IDX) {
-        RefCntBuffer* buf = &cm->buffer_pool->frame_bufs[idx];
+        RefCntBuffer* buf = addr(ref cm->buffer_pool->frame_bufs[idx]);
         YV12_BUFFER_CONFIG* @ref = get_ref_frame_buffer(cpi, (sbyte)i);
         if ((refresh[i - 1] != 0) || (buf->buf.y_crop_width == @ref->y_crop_width &&
                                buf->buf.y_crop_height == @ref->y_crop_height)) {
@@ -2658,7 +2658,7 @@ internal static unsafe partial class vp9_encoder
     for (i = 0; i < REFS_PER_FRAME; ++i) {
       int idx = cpi->scaled_ref_idx[i];
       if (idx != INVALID_IDX) {
-        RefCntBuffer* buf = &cm->buffer_pool->frame_bufs[idx];
+        RefCntBuffer* buf = addr(ref cm->buffer_pool->frame_bufs[idx]);
         --buf->ref_count;
         cpi->scaled_ref_idx[i] = INVALID_IDX;
       }
@@ -2685,7 +2685,7 @@ internal static unsafe partial class vp9_encoder
     for (j = 0; j < REF_TYPES; ++j)
       for (k = 0; k < COEF_BANDS; ++k)
         for (l = 0; l < ((k) == 0 ? 3 : COEFF_CONTEXTS); ++l)
-          full_to_model_count((uint*)&model_count[i][j][k][l], (uint*)&full_count[i][j][k][l]);
+          full_to_model_count((uint*)addr(ref model_count[i][j][k][l]), (uint*)addr(ref full_count[i][j][k][l]));
 }
 
     private static void set_mv_search_params(VP9_COMP* cpi)
@@ -2804,13 +2804,13 @@ internal static unsafe partial class vp9_encoder
 
   int has_valid_ref_frame = 0;
   for (ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME; ++ref_frame) {
-    RefBuffer* ref_buf = &cm->frame_refs[ref_frame - 1];
+    RefBuffer* ref_buf = addr(ref cm->frame_refs[ref_frame - 1]);
     int buf_idx = get_ref_frame_buf_idx(cpi, ref_frame);
 
     ref_buf->idx = buf_idx;
 
     if (buf_idx != INVALID_IDX) {
-      YV12_BUFFER_CONFIG* buf = &cm->buffer_pool->frame_bufs[buf_idx].buf;
+      YV12_BUFFER_CONFIG* buf = addr(ref cm->buffer_pool->frame_bufs[buf_idx].buf);
       ref_buf->buf = buf;
       vp9_setup_scale_factors_for_frame(&ref_buf->sf, buf->y_crop_width,
                                         buf->y_crop_height, cm->width,
@@ -3619,8 +3619,8 @@ internal static unsafe partial class vp9_encoder
 
   if ((cm->show_existing_frame) == 0) {
     for (t = TX_4X4; t <= TX_32X32; ++t) {
-      full_to_model_counts((A2<A6<A6<A4<uint>>>>*)&(cpi->td.counts->coef[t]),
-                           (A2<A6<A6<A12<uint>>>>*)&(cpi->td.rd_counts.coef_counts[t]));
+      full_to_model_counts((A2<A6<A6<A4<uint>>>>*)addr(ref cpi->td.counts->coef[t]),
+                           (A2<A6<A6<A12<uint>>>>*)addr(ref cpi->td.rd_counts.coef_counts[t]));
     }
 
     if (((cm->error_resilient_mode) == 0) && ((cm->frame_parallel_decoding_mode) == 0)) {
@@ -4278,7 +4278,7 @@ internal static unsafe partial class vp9_encoder
   cm->new_fb_idx = get_free_fb(cm);
 
   if (cm->new_fb_idx == INVALID_IDX) return -1;
-  cm->cur_frame = &pool->frame_bufs[cm->new_fb_idx];
+  cm->cur_frame = addr(ref pool->frame_bufs[cm->new_fb_idx]);
   // If the frame buffer for current frame is the same as previous frame, MV in
   // the base layer shouldn't be used as it'll cause data race.
   if (cpi->svc.spatial_layer_id > 0 && cm->cur_frame == cm->prev_frame) {

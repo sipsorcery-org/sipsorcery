@@ -52,7 +52,7 @@ internal static unsafe partial class vp9_scan
     return &vp9_default_scan_orders[tx_size];
   } else {
     PREDICTION_MODE mode = get_y_mode(mi, block_idx);
-    return &vp9_scan_orders[tx_size][intra_mode_to_tx_type_lookup[mode]];
+    return addr(ref vp9_scan_orders[tx_size][intra_mode_to_tx_type_lookup[mode]]);
   }
 }
 

@@ -275,7 +275,7 @@ internal static unsafe partial class vp9_speed_features
         YV12_BUFFER_CONFIG* yv12 = get_ref_frame_buffer(cpi, ref_frame);
         if (yv12 != null &&
             ((cpi->ref_frame_flags & ref_frame_to_flag(ref_frame)) != 0)) {
-          scale_factors* scale_fac = &cm->frame_refs[ref_frame - 1].sf;
+          scale_factors* scale_fac = addr(ref cm->frame_refs[ref_frame - 1].sf);
           if ((vp9_is_scaled(scale_fac)) != 0) sf->reference_masking = 0;
         }
       }

@@ -343,7 +343,7 @@ internal static unsafe partial class vp9_ratectrl
   int64_t ts_delta = svc->time_stamp_superframe - svc->time_stamp_prev[svc->spatial_layer_id];
   for (i = svc->temporal_layer_id; i < svc->number_temporal_layers; ++i) {
     int layer = ((svc->spatial_layer_id) * ( svc->number_temporal_layers) + ( i));
-    LAYER_CONTEXT* lc = &svc->layer_context[layer];
+    LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
     RATE_CONTROL* lrc = &lc->rc;
     if ((use_timestamp != 0) && ((cpi->svc.use_set_ref_frame_config) != 0) &&
         svc->number_temporal_layers == 1 && ts_delta > 0 &&
@@ -375,7 +375,7 @@ internal static unsafe partial class vp9_ratectrl
   int current_temporal_layer = svc->temporal_layer_id;
   for (i = current_temporal_layer + 1; i < svc->number_temporal_layers; ++i) {
     int layer = ((svc->spatial_layer_id) * ( svc->number_temporal_layers) + ( i));
-    LAYER_CONTEXT* lc = &svc->layer_context[layer];
+    LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
     RATE_CONTROL* lrc = &lc->rc;
     lrc->bits_off_target -= encoded_frame_size;
     // Clip buffer level to maximum buffer size for the layer.
@@ -537,7 +537,7 @@ internal static unsafe partial class vp9_ratectrl
     for (i = svc->spatial_layer_id; i < svc->number_spatial_layers; ++i) {
       int layer = ((i) * (
                                          svc->number_temporal_layers) + ( svc->temporal_layer_id));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       // Exclude check for layer whose bitrate is 0.
       if (lc->target_bandwidth > 0) {
@@ -566,7 +566,7 @@ internal static unsafe partial class vp9_ratectrl
     for (i = svc->spatial_layer_id; i < svc->number_spatial_layers; ++i) {
       int layer = ((i) * (
                                          svc->number_temporal_layers) + ( svc->temporal_layer_id));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       // Exclude check for layer whose bitrate is 0.
       if (lc->target_bandwidth > 0) {
@@ -671,7 +671,7 @@ internal static unsafe partial class vp9_ratectrl
       for (sl = 0; sl < svc->number_spatial_layers; ++sl) {
         for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
           int layer = ((sl) * ( svc->number_temporal_layers) + ( tl));
-          LAYER_CONTEXT* lc = &svc->layer_context[layer];
+          LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
           RATE_CONTROL* lrc = &lc->rc;
           lrc->force_max_q = 1;
           lrc->avg_frame_qindex[INTER_FRAME] = cpi->rc.worst_quality;
@@ -1049,9 +1049,8 @@ internal static unsafe partial class vp9_ratectrl
   // For SVC if the current base spatial layer was key frame, use the QP from
   // that base layer for ambient_qp.
   if (((cpi->use_svc) != 0) && cpi->svc.spatial_layer_id > 0) {
-    int layer = ((0) * (
-                                 cpi->svc.number_temporal_layers) + ( cpi->svc.temporal_layer_id));
-    LAYER_CONTEXT* lc = &cpi->svc.layer_context[layer];
+    int layer = ((0) + ( cpi->svc.temporal_layer_id));
+    LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[layer]);
     if ((lc->is_key_frame) != 0) {
       RATE_CONTROL* lrc = &lc->rc;
       ambient_qp = VPXMIN(ambient_qp, lrc->last_q[KEY_FRAME]);
@@ -1099,7 +1098,6 @@ internal static unsafe partial class vp9_ratectrl
   int q;
   int* rtc_minq;
   do {                                     
-    _ = cm->bit_depth;                       
      rtc_minq =  rtc_minq_8;                       
   } while (0 != 0);
 
@@ -1238,7 +1236,6 @@ internal static unsafe partial class vp9_ratectrl
   int q;
   int* inter_minq;
   do {                                     
-    _ = cm->bit_depth;                       
      inter_minq =  inter_minq_8;                       
   } while (0 != 0);
 
@@ -1549,7 +1546,6 @@ internal static unsafe partial class vp9_ratectrl
       (((cpi->refresh_golden_frame) != 0) || ((cpi->refresh_alt_ref_frame) != 0))) ? 1 : 0);
 
   do {                                     
-    _ = cm->bit_depth;                       
      inter_minq =  inter_minq_8;                       
   } while (0 != 0);
 
@@ -1577,13 +1573,11 @@ internal static unsafe partial class vp9_ratectrl
 
     if (rc->arf_increase_active_best_quality == 1) {
       do {                                     
-    _ = cm->bit_depth;                       
      arfgf_high_motion_minq =  arfgf_high_motion_minq_8;                       
   } while (0 != 0);
       arf_active_best_quality_hl = arfgf_high_motion_minq[q];
     } else if (rc->arf_increase_active_best_quality == -1) {
       do {                                     
-    _ = cm->bit_depth;                       
      arfgf_low_motion_minq =  arfgf_low_motion_minq_8;                       
   } while (0 != 0);
       arf_active_best_quality_hl = arfgf_low_motion_minq[q];
@@ -1918,7 +1912,7 @@ internal static unsafe partial class vp9_ratectrl
     for (i = 0; i < svc->number_spatial_layers - 1; ++i) {
       int layer = ((i) * (
                                          svc->number_temporal_layers) + ( svc->temporal_layer_id));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       lrc->avg_frame_low_motion = rc->avg_frame_low_motion;
     }
@@ -1952,7 +1946,7 @@ internal static unsafe partial class vp9_ratectrl
       for (i = 0; i < svc->number_temporal_layers; ++i) {
         int layer = ((svc->spatial_layer_id) * (
                                            svc->number_temporal_layers) + ( i));
-        LAYER_CONTEXT* lc = &svc->layer_context[layer];
+        LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
         RATE_CONTROL* lrc = &lc->rc;
         lrc->last_q[KEY_FRAME] = rc->last_q[KEY_FRAME];
         lrc->avg_frame_qindex[KEY_FRAME] = rc->avg_frame_qindex[KEY_FRAME];
@@ -2046,7 +2040,7 @@ internal static unsafe partial class vp9_ratectrl
     for (i = 1; i < svc->number_temporal_layers; ++i) {
       int layer = ((svc->spatial_layer_id) * (
                                          svc->number_temporal_layers) + ( i));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       lrc->frames_since_golden = rc->frames_since_golden;
     }
@@ -2260,7 +2254,7 @@ internal static unsafe partial class vp9_ratectrl
     // layer average frame size (i.e., non-cumulative per-frame-bw).
     int layer = ((svc->spatial_layer_id) * (
                                  svc->number_temporal_layers) + ( svc->temporal_layer_id));
-    LAYER_CONTEXT* lc = &svc->layer_context[layer];
+    LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
     target = lc->avg_frame_size;
     min_frame_target = VPXMAX(lc->avg_frame_size >> 4, FRAME_OVERHEAD_BITS);
   }
@@ -2296,7 +2290,7 @@ internal static unsafe partial class vp9_ratectrl
       // Use the layer framerate for temporal layers CBR mode.
       int layer = ((svc->spatial_layer_id) * (
                            svc->number_temporal_layers) + ( svc->temporal_layer_id));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       framerate = lc->framerate;
     }
     kf_boost = VPXMAX(kf_boost, (int)round(2 * framerate - 16));
@@ -2407,7 +2401,7 @@ internal static unsafe partial class vp9_ratectrl
   } else {
     cm->frame_type = INTER_FRAME;
     if ((is_one_pass_svc(cpi)) != 0) {
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       // Add condition current_video_frame > 0 for the case where first frame
       // is intra only followed by overlay/copy frame. In this case we don't
       // want to reset is_key_frame to 0 on overlay/copy frame.
@@ -2553,9 +2547,9 @@ internal static unsafe partial class vp9_ratectrl
       int tl; int width; int height;
       // Apply the same scale to all temporal layers.
       for (tl = 0; tl < svc->number_temporal_layers; tl++) {
-        lc = &svc->layer_context[svc->spatial_layer_id *
+        lc = addr(ref svc->layer_context[svc->spatial_layer_id *
                                      svc->number_temporal_layers +
-                                 tl];
+                                 tl]);
         lc->scaling_factor_num_resize =
             cpi->resize_scale_num * lc->scaling_factor_num;
         lc->scaling_factor_den_resize =
@@ -2567,9 +2561,9 @@ internal static unsafe partial class vp9_ratectrl
             rc->rate_correction_factors[INTER_FRAME];
       }
       // Set the size for this current temporal layer.
-      lc = &svc->layer_context[svc->spatial_layer_id *
+      lc = addr(ref svc->layer_context[svc->spatial_layer_id *
                                    svc->number_temporal_layers +
-                               svc->temporal_layer_id];
+                               svc->temporal_layer_id]);
       get_layer_resolution(cpi->oxcf.width, cpi->oxcf.height,
                            lc->scaling_factor_num_resize,
                            lc->scaling_factor_den_resize, &width, &height);
@@ -3279,7 +3273,7 @@ internal static unsafe partial class vp9_ratectrl
       for (sl = 0; sl < svc->number_spatial_layers; ++sl)
         for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
           int layer = ((sl) * ( svc->number_temporal_layers) + ( tl));
-          LAYER_CONTEXT* lc = &svc->layer_context[layer];
+          LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
           RATE_CONTROL* lrc = &lc->rc;
           lrc->avg_source_sad[0] = rc->avg_source_sad[0];
         }
@@ -3417,7 +3411,7 @@ internal static unsafe partial class vp9_ratectrl
       for (sl = 0; sl < num_spatial_layers; ++sl) {
         for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
           int layer = ((sl) * ( svc->number_temporal_layers) + ( tl));
-          LAYER_CONTEXT* lc = &svc->layer_context[layer];
+          LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
           RATE_CONTROL* lrc = &lc->rc;
           lrc->avg_frame_qindex[INTER_FRAME] = *q;
           lrc->buffer_level = lrc->optimal_buffer_level;

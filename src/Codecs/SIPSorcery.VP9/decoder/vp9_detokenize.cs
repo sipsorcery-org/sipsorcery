@@ -89,7 +89,7 @@ internal static unsafe partial class vp9_detokenize
   FRAME_CONTEXT* fc = xd->fc;
   int @ref = is_inter_block(xd->mi[0]);
   int band; int c = 0;
-  A6<A3<vpx_prob>>* coef_probs = (A6<A3<byte>>*)&(fc->coef_probs[tx_size][type][@ref]);
+  A6<A3<vpx_prob>>* coef_probs = (A6<A3<byte>>*)addr(ref fc->coef_probs[tx_size][type][@ref]);
   vpx_prob* prob;
   A6<A4<uint>>* coef_counts = default;
   A6<uint>* eob_branch_count = default;
@@ -107,14 +107,14 @@ internal static unsafe partial class vp9_detokenize
   int count = r->count;
 
   if (counts != null) {
-    coef_counts = (A6<A4<uint>>*)&(counts->coef[tx_size][type][@ref]);
-    eob_branch_count = (A6<uint>*)&(counts->eob_branch[tx_size][type][@ref]);
+    coef_counts = (A6<A4<uint>>*)addr(ref counts->coef[tx_size][type][@ref]);
+    eob_branch_count = (A6<uint>*)addr(ref counts->eob_branch[tx_size][type][@ref]);
   }
 
   while (c < max_eob) {
     int val = -1;
     band = *band_translate++;
-    prob = (byte*)&coef_probs[band][ctx];
+    prob = (byte*)addr(ref coef_probs[band][ctx]);
     if (counts != null) ++eob_branch_count[band][ctx];
     if ((read_bool(r, prob[EOB_CONTEXT_NODE], &value, &count, &range)) == 0) {
       do {                                           
@@ -138,7 +138,7 @@ internal static unsafe partial class vp9_detokenize
       }
       ctx = get_coef_context(nb, token_cache, c);
       band = *band_translate++;
-      prob = (byte*)&coef_probs[band][ctx];
+      prob = (byte*)addr(ref coef_probs[band][ctx]);
     }
 
     if ((read_bool(r, prob[ONE_CONTEXT_NODE], &value, &count, &range)) != 0) {
@@ -224,8 +224,8 @@ internal static unsafe partial class vp9_detokenize
     {
   vpx_reader* r = &twd->bit_reader;
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
-  int16_t* dequant = (short*)&(pd->seg_dequant[seg_id]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
+  int16_t* dequant = (short*)addr(ref pd->seg_dequant[seg_id]);
   int eob;
   ENTROPY_CONTEXT* a = pd->above_context + x;
   ENTROPY_CONTEXT* l = pd->left_context + y;

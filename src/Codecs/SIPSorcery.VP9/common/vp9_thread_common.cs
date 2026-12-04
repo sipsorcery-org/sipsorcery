@@ -127,7 +127,6 @@ internal static unsafe partial class vp9_thread_common
   VPxWorkerInterface* winterface = vpx_get_worker_interface();
   // Number of superblock rows and cols
   int sb_rows = mi_cols_aligned_to_sb(cm->mi_rows) >> MI_BLOCK_SIZE_LOG2;
-  int num_tile_cols = 1 << cm->log2_tile_cols;
   // Limit the number of workers to prevent changes in frame dimensions from
   // causing incorrect sync calculations when sb_rows < threads/tile_cols.
   // Further restrict them by the number of tile columns should the user
@@ -400,8 +399,8 @@ internal static unsafe partial class vp9_thread_common
   for (i = 0; i < MV_JOINTS; i++) accum->mv.joints[i] += counts->mv.joints[i];
 
   for (k = 0; k < 2; k++) {
-    nmv_component_counts* comps = &accum->mv.comps[k];
-    nmv_component_counts* comps_t = &counts->mv.comps[k];
+    nmv_component_counts* comps = addr(ref accum->mv.comps[k]);
+    nmv_component_counts* comps_t = addr(ref counts->mv.comps[k]);
 
     for (i = 0; i < 2; i++) {
       comps->sign[i] += comps_t->sign[i];

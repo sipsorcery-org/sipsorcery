@@ -120,7 +120,7 @@ internal static unsafe partial class vp9_reconintra
   int bs = 4 << tx_size;
   int frame_width; int frame_height;
   int x0; int y0;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
 
   // 127 127 127 .. 127 127 127 127 127 127
   // 129  A   B  ..  Y   Z

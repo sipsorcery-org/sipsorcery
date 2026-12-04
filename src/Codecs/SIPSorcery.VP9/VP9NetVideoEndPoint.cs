@@ -117,7 +117,11 @@ public sealed class VP9NetVideoEndPoint : IVideoSink, IDisposable
 
         if (_codec.KeyFrameRequired)
         {
+#if NETSTANDARD2_1
+            long now = Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency;
+#else
             long now = Environment.TickCount64;
+#endif
             if (now - _lastKeyFrameRequest >= KEY_FRAME_REQUEST_INTERVAL_MS)
             {
                 _lastKeyFrameRequest = now;

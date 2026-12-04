@@ -141,7 +141,7 @@ internal static unsafe partial class vp9_blockd
     {
   int i;
   for (i = 0; i < MAX_MB_PLANE; i++) {
-    macroblockd_plane* pd = &xd->plane[i];
+    macroblockd_plane* pd = addr(ref xd->plane[i]);
     BLOCK_SIZE plane_bsize = get_plane_block_size(bsize, pd);
     memset(pd->above_context, 0,
            sizeof(ENTROPY_CONTEXT) * num_4x4_blocks_wide_lookup[plane_bsize]);
@@ -154,7 +154,7 @@ internal static unsafe partial class vp9_blockd
     {
   PREDICTION_MODE above = vp9_above_block_mode(mi, above_mi, block);
   PREDICTION_MODE left = vp9_left_block_mode(mi, left_mi, block);
-  return (byte*)&vp9_kf_y_mode_prob[above][left];
+  return (byte*)addr(ref vp9_kf_y_mode_prob[above][left]);
 }
 
     // ---- vp9_blockd.c ----
@@ -185,7 +185,7 @@ internal static unsafe partial class vp9_blockd
 
     internal static void vp9_foreach_transformed_block_in_plane(MACROBLOCKD* xd, BLOCK_SIZE bsize, int plane, foreach_transformed_block_visitor visit, void* arg)
     {
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   MODE_INFO* mi = xd->mi[0];
   // block and transform sizes, in number of 4x4 blocks log 2 ("*_b")
   // 4x4=0, 8x8=2, 16x16=4, 32x32=6, 64x64=8

@@ -256,39 +256,39 @@ internal static unsafe partial class vp9_entropymode
 
   for (i = 0; i < INTRA_INTER_CONTEXTS; i++)
     fc->intra_inter_prob[i] = mode_mv_merge_probs(pre_fc->intra_inter_prob[i],
-                                                  (uint*)&(counts->intra_inter[i]));
+                                                  (uint*)addr(ref counts->intra_inter[i]));
   for (i = 0; i < COMP_INTER_CONTEXTS; i++)
     fc->comp_inter_prob[i] =
-        mode_mv_merge_probs(pre_fc->comp_inter_prob[i], (uint*)&(counts->comp_inter[i]));
+        mode_mv_merge_probs(pre_fc->comp_inter_prob[i], (uint*)addr(ref counts->comp_inter[i]));
   for (i = 0; i < REF_CONTEXTS; i++)
     fc->comp_ref_prob[i] =
-        mode_mv_merge_probs(pre_fc->comp_ref_prob[i], (uint*)&(counts->comp_ref[i]));
+        mode_mv_merge_probs(pre_fc->comp_ref_prob[i], (uint*)addr(ref counts->comp_ref[i]));
   for (i = 0; i < REF_CONTEXTS; i++)
     for (j = 0; j < 2; j++)
       fc->single_ref_prob[i][j] = mode_mv_merge_probs(
-          pre_fc->single_ref_prob[i][j], (uint*)&(counts->single_ref[i][j]));
+          pre_fc->single_ref_prob[i][j], (uint*)addr(ref counts->single_ref[i][j]));
 
   for (i = 0; i < INTER_MODE_CONTEXTS; i++)
-    vpx_tree_merge_probs(vp9_inter_mode_tree, (byte*)&(pre_fc->inter_mode_probs[i]),
-                         (uint*)&(counts->inter_mode[i]), (byte*)&(fc->inter_mode_probs[i]));
+    vpx_tree_merge_probs(vp9_inter_mode_tree, (byte*)addr(ref pre_fc->inter_mode_probs[i]),
+                         (uint*)addr(ref counts->inter_mode[i]), (byte*)addr(ref fc->inter_mode_probs[i]));
 
   for (i = 0; i < BLOCK_SIZE_GROUPS; i++)
-    vpx_tree_merge_probs(vp9_intra_mode_tree, (byte*)&(pre_fc->y_mode_prob[i]),
-                         (uint*)&(counts->y_mode[i]), (byte*)&(fc->y_mode_prob[i]));
+    vpx_tree_merge_probs(vp9_intra_mode_tree, (byte*)addr(ref pre_fc->y_mode_prob[i]),
+                         (uint*)addr(ref counts->y_mode[i]), (byte*)addr(ref fc->y_mode_prob[i]));
 
   for (i = 0; i < INTRA_MODES; ++i)
-    vpx_tree_merge_probs(vp9_intra_mode_tree, (byte*)&(pre_fc->uv_mode_prob[i]),
-                         (uint*)&(counts->uv_mode[i]), (byte*)&(fc->uv_mode_prob[i]));
+    vpx_tree_merge_probs(vp9_intra_mode_tree, (byte*)addr(ref pre_fc->uv_mode_prob[i]),
+                         (uint*)addr(ref counts->uv_mode[i]), (byte*)addr(ref fc->uv_mode_prob[i]));
 
   for (i = 0; i < PARTITION_CONTEXTS; i++)
-    vpx_tree_merge_probs(vp9_partition_tree, (byte*)&(pre_fc->partition_prob[i]),
-                         (uint*)&(counts->partition[i]), (byte*)&(fc->partition_prob[i]));
+    vpx_tree_merge_probs(vp9_partition_tree, (byte*)addr(ref pre_fc->partition_prob[i]),
+                         (uint*)addr(ref counts->partition[i]), (byte*)addr(ref fc->partition_prob[i]));
 
   if (cm->interp_filter == SWITCHABLE) {
     for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; i++)
       vpx_tree_merge_probs(
-          vp9_switchable_interp_tree, (byte*)&(pre_fc->switchable_interp_prob[i]),
-          (uint*)&(counts->switchable_interp[i]), (byte*)&(fc->switchable_interp_prob[i]));
+          vp9_switchable_interp_tree, (byte*)addr(ref pre_fc->switchable_interp_prob[i]),
+          (uint*)addr(ref counts->switchable_interp[i]), (byte*)addr(ref fc->switchable_interp_prob[i]));
   }
 
   if (cm->tx_mode == TX_MODE_SELECT) {
@@ -297,17 +297,17 @@ internal static unsafe partial class vp9_entropymode
     
 
     for (i = 0; i < TX_SIZE_CONTEXTS; ++i) {
-      tx_counts_to_branch_counts_8x8((uint*)&(counts->tx.p8x8[i]), branch_ct_8x8p);
+      tx_counts_to_branch_counts_8x8((uint*)addr(ref counts->tx.p8x8[i]), branch_ct_8x8p);
       for (j = 0; j < TX_SIZES - 3; ++j)
         fc->tx_probs.p8x8[i][j] =
             mode_mv_merge_probs(pre_fc->tx_probs.p8x8[i][j], (uint*)&branch_ct_8x8p[j]);
 
-      tx_counts_to_branch_counts_16x16((uint*)&(counts->tx.p16x16[i]), branch_ct_16x16p);
+      tx_counts_to_branch_counts_16x16((uint*)addr(ref counts->tx.p16x16[i]), branch_ct_16x16p);
       for (j = 0; j < TX_SIZES - 2; ++j)
         fc->tx_probs.p16x16[i][j] = mode_mv_merge_probs(
             pre_fc->tx_probs.p16x16[i][j], (uint*)&branch_ct_16x16p[j]);
 
-      tx_counts_to_branch_counts_32x32((uint*)&(counts->tx.p32x32[i]), branch_ct_32x32p);
+      tx_counts_to_branch_counts_32x32((uint*)addr(ref counts->tx.p32x32[i]), branch_ct_32x32p);
       for (j = 0; j < TX_SIZES - 1; ++j)
         fc->tx_probs.p32x32[i][j] = mode_mv_merge_probs(
             pre_fc->tx_probs.p32x32[i][j], (uint*)&branch_ct_32x32p[j]);
@@ -316,7 +316,7 @@ internal static unsafe partial class vp9_entropymode
 
   for (i = 0; i < SKIP_CONTEXTS; ++i)
     fc->skip_probs[i] =
-        mode_mv_merge_probs(pre_fc->skip_probs[i], (uint*)&(counts->skip[i]));
+        mode_mv_merge_probs(pre_fc->skip_probs[i], (uint*)addr(ref counts->skip[i]));
 }
 
     private static void set_default_lf_deltas(loopfilter* lf)
