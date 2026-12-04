@@ -85,6 +85,27 @@ public class BridgeFactoryTests
             () => BridgeFactory.CreateParticipant("agent", new BridgeOptions(AzureKey: "k", AzureRegion: "r", Avatar: "bogus"), LogFactory, Log),
             "Unknown avatar");
 
+    [Fact]
+    public void Agent_endpoint_rejects_a_non_http_llm()
+        => AssertEdgeError(
+            () => BridgeFactory.CreateParticipant("agent", new BridgeOptions(AzureKey: "k", AzureRegion: "r", Llm: "ftp://llm/v1"), LogFactory, Log),
+            "not an http(s) URL");
+
+    [Fact]
+    public async System.Threading.Tasks.Task Openai_endpoint_is_an_agent_session()
+    {
+        var participant = BridgeFactory.CreateParticipant("openai", new BridgeOptions(LlmApiKey: "sk-test", Voice: "Alloy"), LogFactory, Log);
+        try
+        {
+            Assert.IsType<AgentParticipant>(participant);
+            Assert.Equal("openai (alloy)", participant.Describe());
+        }
+        finally
+        {
+            await participant.DisposeAsync();
+        }
+    }
+
     private static void AssertEdgeError(Action act, string expectedFragment)
     {
         var ex = Assert.Throws<EdgeException>(act);

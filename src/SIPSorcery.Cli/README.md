@@ -529,8 +529,8 @@ Two-way endpoints:
 |----------|------|
 | `web`   | A browser as a **microphone + speaker** over one send/recv Opus peer connection (self-hosts the page on `--port`, default 8080, and **opens it automatically** — suppress with `--no-open`, also never opened with `--json`). When the other side is an agent, the live **conversation transcript is logged to the browser console** (`[you] …` / `[ai] …`) over a data channel. |
 | `term`  | The **terminal** as microphone + speaker: the microphone is captured by an **ffmpeg** process (DirectShow on Windows, the first audio device unless `--mic` names one; avfoundation on macOS; PulseAudio on Linux) and what the other side sends back (an agent's voice and, with `--avatar`, its face) is written to **stdout as Matroska**, for a player to show: `route --from term --to openai --avatar \| mpv --vo=tct -`. The agent's bursty speech is paced into a continuous audio track (silence in the gaps) so the player keeps sound and picture in sync. There is **no echo cancellation**, so use headphones or the agent hears itself. With `dotnet run`, add `--no-launch-profile` so nothing but the Matroska stream reaches stdout. |
-| `agent` | A locally-assembled **voice agent**: **Azure speech-to-text → LLM → Azure text-to-speech**, with a Max Headroom persona by default. You speak, it listens, thinks and replies. |
-| `openai` | A voice agent backed by the **OpenAI Realtime API** — OpenAI does the listening, thinking and speaking in one hop. Opus passes straight through both ways (repacketise, not transcode). Needs an OpenAI key (`--api-key` or `OPENAI_API_KEY`); `--voice` picks a Realtime voice (marin, alloy, verse, …), `--persona` sets the system prompt. |
+| `agent` | A locally-assembled **voice agent**: **Azure speech-to-text → LLM → Azure text-to-speech**, with a Max Headroom persona by default. You speak, it listens, thinks and replies. It is **half duplex**: it stops listening while it speaks (and for a moment after), so its own voice leaking back isn't taken for yours, and it can't be interrupted. |
+| `openai` | A voice agent backed by the **OpenAI Realtime API** — OpenAI does the listening, thinking and speaking in one hop. Full duplex: talk over it and it stops. Needs an OpenAI key (`--api-key` or `OPENAI_API_KEY`); `--voice` picks a Realtime voice (marin, alloy, verse, …), `--persona` sets the system prompt. |
 | `sip:<uri>` | A **SIP call** as a full-duplex peer — place a call to `sip:user@host` (or a bare `user@host`) and bridge the caller to the other side, so a **phone can talk to a voice agent**. The G.711 call is transcoded to/from 48 kHz Opus at the boundary (audio is cheap to transcode in managed code), so it drops in against `web`, `agent` or `openai`. `--username`/`--password` authenticate if challenged. With `--avatar` the call becomes a **video call** (a send-only H264 m-line carrying the agent's face); a phone that can't do video just declines it and the call stays audio-only. |
 
 ```bash
@@ -540,12 +540,13 @@ export LLM_ENDPOINT=http://localhost:11434/v1/chat/completions  LLM_MODEL=llama3
 sipsorcery route --from web --to agent
 ```
 
-Open the page, grant the microphone, and **talk to Max** — full duplex (the browser's echo canceller
-keeps the agent out of its own mic, so you can interrupt). `--voice`, `--persona`, `--greeting`, `--llm`
-/`--llm-model`/`--api-key` tune it; without an `--llm` the agent just repeats what it heard.
+Open the page, grant the microphone, and **talk to Max**. He waits for you to finish, answers, and
+listens again (half duplex: he can't be interrupted). `--voice`, `--persona`, `--greeting` (said word for
+word), `--llm`/`--llm-model`/`--api-key` tune it; without an `--llm` the agent just repeats what it heard.
+If the LLM fails mid-call the agent ends the route rather than falling back to repeating.
 
 Or talk to an **OpenAI Realtime** agent instead — same browser, no Azure or local LLM, OpenAI does the
-whole listen→think→speak in one hop:
+whole listen→think→speak in one hop, and you can interrupt it:
 
 ```bash
 export OPENAI_API_KEY=sk-…
@@ -553,18 +554,24 @@ sipsorcery route --from web --to openai                                 # talk t
 sipsorcery route --from web --to openai --voice verse --persona "You are a terse pirate."
 ```
 
+Both agents run on the [SIPSorcery.RealtimeAgents](../RealtimeAgents) `AgentSession`, which paces the
+agent's speech, keeps the transcript and drives the avatar's mouth.
+
 Add **`--avatar`** to put a lip-synced **video face** on the voice — the browser then shows his face
-alongside the audio, on either agent. There are two faces:
+alongside the audio, on either agent. Every face's mouth follows the agent's actual voice:
 
 | `--avatar` | Face |
 |------------|------|
-| *(no name)* or `wav2lip` | The default: the **photoreal Max Headroom head** from the [maxheadroom](https://github.com/sipsorcery/maxheadroom) repo. The **Wav2Lip** model animates the mouth from the agent's actual voice, run in-process with onnxruntime on the GPU via **DirectML** (~30fps; CPU fallback). Windows only, and it needs the model and persona files, which are not bundled (Wav2Lip is licensed for non-commercial use): `WAV2LIP_ONNX` (else `C:\tools\wav2lip\wav2lip-onnx\checkpoints\wav2lip_gan.onnx` or `wav2lip.onnx`), `NEURAL_PERSONA` (else `C:\tools\wav2lip\persona.jpg/.png/.webp`) and `NEURAL_MATTE` (else `C:\tools\wav2lip\persona_alpha.png`). If it cannot run, a plain `--avatar` falls back to `max` with a warning; `--avatar wav2lip` reports why instead. |
-| `max` | The **SkiaSharp cartoon** Max Headroom, drawn in-process with no extra files. The Azure `agent` drives its mouth from the TTS viseme timeline (phoneme-accurate); the `openai` voice has no visemes, so its mouth follows the speech envelope. |
+| *(no name)* or `wav2lip` | The default: the **photoreal Max Headroom head** from the [maxheadroom](https://github.com/sipsorcery/maxheadroom) repo. The **Wav2Lip** model animates the mouth from the agent's voice, run in-process with onnxruntime on the GPU via **DirectML** (~25fps; CPU fallback). Windows only, and it needs the model and persona files, which are not bundled (Wav2Lip is licensed for non-commercial use). They are looked for in `WAV2LIP_DIR` (default `C:\tools\wav2lip`): the model at `wav2lip-onnx\checkpoints\wav2lip_gan.onnx` or `wav2lip.onnx` (else `WAV2LIP_ONNX`), the persona at `persona.jpg/.png/.webp` (else `NEURAL_PERSONA`) and its matte at `persona_alpha.png` (else `NEURAL_MATTE`). If it cannot run, a plain `--avatar` falls back to `max` with a warning; `--avatar wav2lip` reports why instead. |
+| `max` | The **SkiaSharp cartoon** Max Headroom, drawn in-process with no extra files. Its mouth shape follows the loudness of the speech. |
+| `cartoon` | A plain flat **cartoon face**, also drawn in-process. |
+| `meter` | A **voice meter**: bars that move with the speech. Handy for checking the video path. |
+| *a `.vrm`, `.glb` or `.gltf` path* | A **3D model**, rendered in-process; a VRM or a glTF with mouth morph targets moves its lips. |
 
 ```bash
 sipsorcery route --from web --to openai --avatar                       # the photoreal Wav2Lip head
-sipsorcery route --from web --to agent  --avatar max                   # the cartoon, lip-synced from Azure TTS visemes
-sipsorcery route --from web --to openai --avatar max                   # the cartoon, mouth following the speech envelope
+sipsorcery route --from web --to agent  --avatar max                   # the Max Headroom cartoon
+sipsorcery route --from web --to openai --avatar ./alice.vrm           # a VRM model
 ```
 
 Either agent also answers the **phone**: a `sip:<uri>` peer places a SIP call and bridges the caller to
@@ -586,12 +593,11 @@ agent's lip-synced face is sent down it, so a **video softphone** (Linphone, Zoi
 while you talk to it — the same `--avatar` that paints the face in the browser, no extra flag:
 
 ```bash
-sipsorcery route --from sip:alice@example.com --to agent  --avatar    # Azure agent, viseme lip-sync, on the phone
-sipsorcery route --from sip:alice@example.com --to openai --avatar    # OpenAI agent, envelope lip-sync, on the phone
+sipsorcery route --from sip:alice@example.com --to agent  --avatar        # Azure agent, on the phone
+sipsorcery route --from sip:alice@example.com --to openai --avatar max    # OpenAI agent as the cartoon, on the phone
 ```
 
-An audio-only phone simply rejects the video m-line and the call carries on as audio. Pluggable/external
-avatars are planned.
+An audio-only phone simply rejects the video m-line and the call carries on as audio.
 
 ## Exit codes
 
@@ -616,6 +622,6 @@ ffmpeg-backed audio-scope transform wired in. Two-way routes (`--duplex`, automa
 case, with `web`, `term`, a local Azure voice `agent`, an `openai` Realtime agent and a `sip:` phone peer (transcoded G.711 ↔ Opus)
 as the endpoints, the agents each with an optional lip-synced `--avatar`. Streaming verbs default to
 `-d 0` (run until ctrl-c); pass a positive `--duration` for a fixed window. Fan-in, richer transforms,
-the remaining transport edges, pluggable/external avatars, and the authoring layers above the graph
+the remaining transport edges, external avatars, and the authoring layers above the graph
 (declarative routing, scripted policies, an external control API) are planned. Feedback and issues
 welcome on the [SIPSorcery repo](https://github.com/sipsorcery-org/sipsorcery).

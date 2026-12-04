@@ -26,6 +26,7 @@
     <PackageVersion Include="Microsoft.Bcl.HashCode"                        Version="6.0.0" />
     <PackageVersion Include="Microsoft.CognitiveServices.Speech"            Version="1.51.1" />
     <PackageVersion Include="Microsoft.Extensions.AI.Abstractions"          Version="10.4.1" />
+    <PackageVersion Include="Microsoft.Extensions.AI.OpenAI"                Version="10.4.1" />
     <PackageVersion Include="Microsoft.ML.OnnxRuntime.DirectML"             Version="1.24.4" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub"                   Version="10.0.400" />
     <PackageVersion Include="NAudio"                                        Version="3.0.0" />

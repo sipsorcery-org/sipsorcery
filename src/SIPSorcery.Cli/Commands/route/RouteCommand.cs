@@ -278,25 +278,28 @@ public sealed class RouteCommand : CommandBase
         {
             Description = "Give an agent a lip-synced video face: a video track to a web or term peer, or a video call to a sip: " +
                           "peer. Optionally name it: wav2lip (the default, the photoreal Max Headroom head; Windows, needs its model " +
-                          "and persona via WAV2LIP_ONNX/NEURAL_PERSONA or C:\\tools\\wav2lip, else falls back to max) or max (the " +
-                          "SkiaSharp cartoon).",
+                          "and persona via WAV2LIP_DIR/WAV2LIP_ONNX/NEURAL_PERSONA or C:\\tools\\wav2lip, else falls back to max), " +
+                          "max (the Max Headroom cartoon), cartoon (a flat cartoon face), meter (a voice meter), or the path of a " +
+                          ".vrm, .glb or .gltf model.",
             Arity = ArgumentArity.ZeroOrOne
         };
 
         var voiceOption = new Option<string?>("--voice")
         {
-            Description = "Voice for an agent. agent: an Azure neural TTS voice (default en-US-GuyNeural; must be " +
-                          "neural for visemes). openai: an OpenAI Realtime voice e.g. marin, alloy, verse (default marin)."
+            Description = "Voice for an agent. agent: an Azure neural TTS voice (default en-US-GuyNeural). " +
+                          "openai: an OpenAI Realtime voice e.g. marin, alloy, verse (default marin)."
         };
 
         var personaOption = new Option<string?>("--persona", "--system")
         {
-            Description = "System prompt giving an agent its character (default: the Max Headroom persona)."
+            Description = "System prompt giving an agent its character (default: the Max Headroom persona for agent, " +
+                          "OpenAI's own for openai)."
         };
 
         var greetingOption = new Option<string?>("--greeting")
         {
-            Description = "What an agent says when the far side connects (default: a Max Headroom greeting)."
+            Description = "What an agent says, word for word, when the far side connects (default: a Max Headroom " +
+                          "greeting for agent, a short hello for openai)."
         };
 
         var llmOption = new Option<string?>("--llm")

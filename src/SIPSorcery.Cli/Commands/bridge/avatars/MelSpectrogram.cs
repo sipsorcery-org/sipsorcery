@@ -1,9 +1,6 @@
 //-----------------------------------------------------------------------------
 // Filename: MelSpectrogram.cs
 //
-// Ported from the maxheadroom repo (src/Max/MelSpectrogram.cs) for the CLI's
-// Wav2Lip avatar; only the namespace differs.
-//
 // Description: A C# port of Wav2Lip's librosa mel-spectrogram front-end (the audio.py
 // melspectrogram() pipeline), so the lip-sync model can run fully in-process with no
 // Python sidecar. The output must match librosa numerically - Wav2Lip is sensitive to
@@ -22,10 +19,14 @@
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+// 04 Dec 2026  Aaron Clauson   Copied into the CLI from examples/RealtimeAgents/WebRTCMaxWav2Lip
+//                              for the agent --avatar.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
+
+#nullable disable
 
 using System;
 using System.Numerics;
