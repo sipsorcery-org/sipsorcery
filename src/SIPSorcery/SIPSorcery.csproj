@@ -115,9 +115,11 @@
     <!-- Diff the packed assemblies against the last published package so that accidental
          binary-breaking changes (e.g. replacing Foo() with Foo(string x = null)) fail the
          build instead of shipping. Runs on 'dotnet pack'. Deliberate, already-shipped
-         breaks are listed in CompatibilitySuppressions.xml with a reason. -->
+         breaks are listed in CompatibilitySuppressions.xml with a reason. Restore downloads the
+         baseline package from nuget.org, so it must be a version that's already published: move
+         it up once a release is out, not in the commit that bumps <Version>. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>10.0.21</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>10.0.20-pre</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <PropertyGroup Label="SourceLink">

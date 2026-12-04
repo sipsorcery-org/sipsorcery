@@ -53,8 +53,7 @@ its [README](../../Codecs/SIPSorcery.H264/README.md)) and is never packaged, so 
 out. The script builds the CLI from source with `-p:IncludeH264Net=true` to measure it, and
 `-SkipH264Net` leaves it out.
 
-`vp9.net`, the managed libvpx VP9 port, isn't packaged yet either. The script builds the CLI with
-`-p:IncludeVp9Net=true` to measure it, and `-SkipVp9Net` leaves it out.
+`vp9.net`, the managed libvpx VP9 port, is in the published tool. `-SkipVp9Net` leaves its columns out.
 
 The WebRTC pipeline table (`loopback`, ffmpeg encoder and decoder, H264 by default):
 
@@ -97,7 +96,7 @@ Useful parameters (all optional):
 | `-FfmpegPath` | (PATH) | FFmpeg shared-library directory. |
 | `-OutputDir` | `./results` | Where `results.json` and `RESULTS.md` are written. |
 | `-SkipH264Net` | off | Leaves out the `h264.net` columns and builds the CLI without SIPSorcery.H264, as it is published. |
-| `-SkipVp9Net` | off | Leaves out the `vp9.net` columns and builds the CLI without SIPSorcery.VP9. |
+| `-SkipVp9Net` | off | Leaves out the `vp9.net` columns. |
 | `-Codecs` | (all) | Only these codecs' encode and decode columns (`vp8`, `vp9`, `h264`, `h265`, `av1`), to re-measure some of them. |
 
 The CLI is published to a temp directory once at the start, then invoked per run, so build/JIT noise
@@ -109,14 +108,16 @@ To measure one cell by hand, run the same command the script does, for example:
 dotnet run -c Release --project src/SIPSorcery.Cli -- webrtc video-bench --preset 1080p --decoder ffmpeg --codec av1 --json
 ```
 
-The `h264.net` and `vp9.net` cells need their source build flags:
+The `h264.net` cells need the source build flag:
 
 ```powershell
 dotnet run -c Release --property:IncludeH264Net=true --project src/SIPSorcery.Cli -- webrtc video-bench --preset 1080p --encoder h264.net --json
 ```
 
+The `vp9.net` cells need no flag:
+
 ```powershell
-dotnet run -c Release --property:IncludeVp9Net=true --project src/SIPSorcery.Cli -- webrtc video-bench --preset 1080p --encoder vp9.net --codec vp9 --json
+dotnet run -c Release --project src/SIPSorcery.Cli -- webrtc video-bench --preset 1080p --encoder vp9.net --codec vp9 --json
 ```
 
 ## Output
