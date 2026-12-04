@@ -21,8 +21,8 @@ using System.Threading.Tasks;
 namespace SIPSorcery.SIP
 {
     // SIP Channel delegates.
-    public delegate Task SIPMessageSentAsyncDelegate(SIPChannel sipChannel, SIPEndPoint remoteEndPoint, byte[] buffer);
-    public delegate Task SIPMessageReceivedAsyncDelegate(SIPChannel sipChannel, SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, byte[] buffer);
+    public delegate Task SIPMessageSentAsyncDelegate(ISIPChannel sipChannel, SIPEndPoint remoteEndPoint, byte[] buffer);
+    public delegate Task SIPMessageReceivedAsyncDelegate(ISIPChannel sipChannel, SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, byte[] buffer);
 
     // SIP Transport delegates.
     public delegate Task SIPTransportRequestAsyncDelegate(SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, SIPRequest sipRequest);
