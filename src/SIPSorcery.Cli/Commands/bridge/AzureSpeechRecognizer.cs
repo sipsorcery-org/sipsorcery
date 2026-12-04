@@ -1,31 +1,37 @@
 //-----------------------------------------------------------------------------
 // Filename: AzureSpeechRecognizer.cs
 //
-// Description: Continuous speech-to-text with the Azure Speech SDK for the voice
-// agent - the listening counterpart to AzureTts. Decoded 16kHz 16-bit mono PCM
-// (the bridge's Opus audio decoded at 16kHz) is pushed in via Write; each final
-// recognised utterance is raised on OnRecognized for the agent to route through
-// the LLM and speak.
+// Description: Continuous speech-to-text with the Azure Speech SDK, as the
+// RealtimeAgents ISpeechRecognizer for the "agent" endpoint's cascade. The caller's
+// audio is resampled to 16 kHz and pushed in; each final recognised utterance is
+// raised on OnUtterance, and the interim hypotheses on OnPartialUtterance.
 //
-// Same approach proven in the WebRTCMaxHeadroom example, at 16kHz here because the
-// bridge audio is Opus (decoded wideband) rather than the example's 8kHz G.711.
+// It doesn't raise OnSpeechStarted: the agent listens half-duplex (see
+// AgentParticipant), so there is nothing for an early barge-in to cut off, and the
+// session still interrupts on a finished utterance.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 26 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
+// 04 Dec 2026  Aaron Clauson   An ISpeechRecognizer for the agent's AgentSession.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CognitiveServices.Speech;
 using Microsoft.CognitiveServices.Speech.Audio;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.RealtimeAgents;
 
 namespace SIPSorcery.Cli.Commands.Bridge;
 
-public sealed class AzureSpeechRecognizer : IDisposable
+public sealed class AzureSpeechRecognizer : ISpeechRecognizer
 {
     public const int SampleRate = 16000;
 
@@ -33,12 +39,25 @@ public sealed class AzureSpeechRecognizer : IDisposable
     private readonly PushAudioInputStream _pushStream;
     private readonly AudioConfig _audioConfig;
     private readonly SpeechRecognizer _recognizer;
+    private readonly object _writeLock = new();
+    private StreamingResampler? _resampler;
 
     private bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
-    /// <summary>Raised with the final text of each recognised utterance (never empty/partial).</summary>
-    public event Action<string>? OnRecognized;
+    /// <inheritdoc/>
+    /// <remarks>Never raised; see the file header.</remarks>
+    public event Action? OnSpeechStarted
+    {
+        add { }
+        remove { }
+    }
+
+    /// <inheritdoc/>
+    public event Action<string>? OnPartialUtterance;
+
+    /// <inheritdoc/>
+    public event Action<string>? OnUtterance;
 
     public AzureSpeechRecognizer(string subscriptionKey, string region, ILogger logger)
     {
@@ -54,7 +73,7 @@ public sealed class AzureSpeechRecognizer : IDisposable
             if (e.Result.Reason == ResultReason.RecognizedSpeech && !string.IsNullOrWhiteSpace(e.Result.Text))
             {
                 _logger.LogInformation("Recognised: \"{Text}\"", e.Result.Text);
-                OnRecognized?.Invoke(e.Result.Text);
+                OnUtterance?.Invoke(e.Result.Text);
             }
         };
 
@@ -65,6 +84,7 @@ public sealed class AzureSpeechRecognizer : IDisposable
             if (!string.IsNullOrWhiteSpace(e.Result.Text))
             {
                 _logger.LogDebug("Recognising: \"{Text}\"", e.Result.Text);
+                OnPartialUtterance?.Invoke(e.Result.Text);
             }
         };
 
@@ -72,28 +92,47 @@ public sealed class AzureSpeechRecognizer : IDisposable
             _logger.LogWarning("Speech recognition canceled: {Reason}. {ErrorDetails}", e.Reason, e.ErrorDetails);
     }
 
-    public async Task StartAsync()
+    /// <inheritdoc/>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         if (_started)
         {
             return;
         }
         _started = true;
-        await _recognizer.StartContinuousRecognitionAsync().ConfigureAwait(false);
+        await _recognizer.StartContinuousRecognitionAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         _logger.LogDebug("Speech recognition started ({Rate}Hz mono).", SampleRate);
     }
 
-    /// <summary>Pushes a block of decoded 16kHz 16-bit mono PCM into the recogniser.</summary>
-    public void Write(short[] pcm)
+    /// <inheritdoc/>
+    public void WriteAudio(ReadOnlySpan<short> pcm16, int sampleRateHz)
     {
-        if (_disposed || pcm == null || pcm.Length == 0)
+        if (_disposed || pcm16.IsEmpty)
         {
             return;
         }
 
-        var bytes = new byte[pcm.Length * sizeof(short)];
-        Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
-        _pushStream.Write(bytes);
+        lock (_writeLock)
+        {
+            ReadOnlySpan<short> pcm = pcm16;
+            if (sampleRateHz != SampleRate)
+            {
+                if (_resampler == null || _resampler.InputRateHz != sampleRateHz)
+                {
+                    _resampler = new StreamingResampler(sampleRateHz, SampleRate);
+                }
+                pcm = _resampler.Process(pcm16);
+            }
+
+            if (pcm.IsEmpty)
+            {
+                return;
+            }
+
+            var bytes = new byte[pcm.Length * sizeof(short)];
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(pcm).CopyTo(bytes);
+            _pushStream.Write(bytes);
+        }
     }
 
     public void Dispose()
@@ -116,7 +155,10 @@ public sealed class AzureSpeechRecognizer : IDisposable
             _logger.LogDebug("Speech recognizer stop error: {Error}", excp.Message);
         }
 
-        try { _pushStream.Close(); } catch { /* best effort */ }
+        lock (_writeLock)
+        {
+            try { _pushStream.Close(); } catch { /* best effort */ }
+        }
         _recognizer.Dispose();
         _audioConfig.Dispose();
         _pushStream.Dispose();

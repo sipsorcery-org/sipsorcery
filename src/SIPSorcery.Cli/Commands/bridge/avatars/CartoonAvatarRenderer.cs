@@ -1,56 +1,54 @@
-﻿//-----------------------------------------------------------------------------
-// Filename: MaxHeadroomVideoSource.cs
+//-----------------------------------------------------------------------------
+// Filename: CartoonAvatarRenderer.cs
 //
-// Description: A SIPSorcery IVideoSource that renders a stylised "Max Headroom"
-// style talking head with SkiaSharp. The mouth shape is driven by the
-// CurrentViseme property (an Azure Speech viseme id, 0-21) which the
-// AzureTtsSpeaker updates in sync with the synthesised audio. A few retro
-// glitch / scanline effects are layered on top to get the 80s CGI look.
+// Description: The WebRTCMaxHeadroom cartoon: a talking head drawn with
+// SkiaSharp, on the RealtimeAgents library's AvatarRendererBase. The mouth
+// shape is an Azure Speech viseme id (0-21), picked from the loudness of the
+// audio the session pushes as it's spoken. The base runs the frame timer and
+// the encoding; this draws each frame and converts it to BGR.
 //
-// The source owns an IVideoEncoder (passed to the constructor). Each rendered
-// frame is encoded in the render loop and emitted on OnVideoSourceEncodedSample,
-// which Program.cs wires straight to RTCPeerConnection.SendVideo - the same
-// pattern the in-box VideoTestPatternSource uses. The unencoded BGR frame is
-// still published on OnVideoSourceRawSample for any raw subscribers (e.g. a
-// local preview). When no encoder is supplied the source renders raw frames
-// only, which is all the --snapshot preview path needs.
+// With no encoder the renderer only raises raw BGR frames, which is all the
+// --snapshot preview needs.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
-// Ported verbatim from the WebRTCMaxHeadroom example to back the CLI "bridge ...
-// agent --avatar" face; nullable is disabled so the example code compiles unchanged
-// in the (nullable-enabled) CLI project.
+// History:
+// 30 Nov 2026  Aaron Clauson   Moved from WebRTCMaxHeadroom (was
+//                              MaxHeadroomVideoSource) onto AvatarRendererBase.
+// 04 Dec 2026  Aaron Clauson   Copied into the CLI from examples/RealtimeAgents/WebRTCMaxCartoon
+//                              for the agent --avatar.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 #nullable disable
+#pragma warning disable CS0618 // SkiaSharp 4's obsoletions, as the example builds with.
 
 using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.RealtimeAgents;
 using SIPSorceryMedia.Abstractions;
 using SkiaSharp;
 
 namespace SIPSorcery.Cli.Commands.Bridge
 {
-    public class MaxHeadroomVideoSource : IVideoSource, IDisposable
+    public class CartoonAvatarRenderer : AvatarRendererBase
     {
         public const int WIDTH = 640;
         public const int HEIGHT = 480;
-
-        private const int VIDEO_SAMPLING_RATE = 90000;
         private const int DEFAULT_FRAMES_PER_SECOND = 25;
-        private const int H264_SUGGESTED_FORMAT_ID = 100;
 
-        public static readonly List<VideoFormat> SupportedFormats = new List<VideoFormat>
-        {
-            new VideoFormat(VideoCodecsEnum.H264, H264_SUGGESTED_FORMAT_ID, VIDEO_SAMPLING_RATE, "packetization-mode=1")
-        };
+        // Lip-sync heuristic (the "how do I turn audio into a face" logic that a neural renderer
+        // would do with a model). A window's RMS is normalised by a fixed reference to a 0..1
+        // loudness, then mapped onto a handful of the 0-21 viseme mouth shapes below. This lives
+        // here - not in the speaker - because it is specific to how THIS renderer animates.
+        private const int EnvelopeRmsRef = 4000;
+        private static readonly int[] LowVisemes = { 19, 6, 14 };   // ~0.2 open
+        private static readonly int[] MidVisemes = { 4, 1 };        // ~0.4 open
+        private static readonly int[] HighVisemes = { 2, 11, 9 };   // ~0.6-0.8 open
+        private int _visemeRotation;
 
         // Azure viseme id (0-21) -> mouth shape parameters: openness, horizontal
         // spread and lip rounding (each 0..1). Same mapping used in the design
@@ -81,30 +79,25 @@ namespace SIPSorcery.Cli.Commands.Bridge
             (0.00f, 0.86f, 0.15f), // 21 p b m
         };
 
-        private static readonly ILogger logger = SIPSorcery.LogFactory.CreateLogger<MaxHeadroomVideoSource>();
-
-        private readonly MediaFormatManager<VideoFormat> _formatManager = new(SupportedFormats);
         private readonly SKBitmap _bitmap = new(WIDTH, HEIGHT, SKColorType.Bgra8888, SKAlphaType.Premul);
         private readonly byte[] _bgrBuffer = new byte[WIDTH * HEIGHT * 3];
         private readonly Random _rng = new();
-
-        private Timer _renderTimer;
-        // Serialises a render against teardown: the timer fires on a thread-pool thread and could otherwise
-        // run RenderFrame after CloseVideo/Dispose has freed the SKBitmap and encoder, reading freed native
-        // memory (an AccessViolationException on hangup). Held for the whole render and the whole dispose.
-        private readonly object _renderLock = new();
-        private int _frameSpacingMs = 1000 / DEFAULT_FRAMES_PER_SECOND;
         private int _frameCount;
-        private bool _isStarted;
-        private bool _isPaused;
-        private bool _isClosed;
-        private bool _faulted;
+
+        /// <param name="encoder">
+        /// The encoder for the video, which the renderer owns; its formats are the ones
+        /// offered. Null for raw BGR frames only (the snapshot preview).
+        /// </param>
+        /// <param name="loggerFactory">Logging; none if null.</param>
+        public CartoonAvatarRenderer(IVideoEncoder encoder = null, ILoggerFactory loggerFactory = null)
+            : base(encoder, VideoPixelFormatsEnum.Bgr,
+                new AvatarRendererOptions { Width = WIDTH, Height = HEIGHT, FrameRate = DEFAULT_FRAMES_PER_SECOND, LoggerFactory = loggerFactory })
+        {
+        }
 
         // Animation state, written by the speaker thread, read by the render thread.
         private volatile int _currentViseme;
         private volatile bool _isSpeaking;
-        private volatile bool _audioDrivenMouth;
-        private int _audioLevelBits;   // float 0..1 stored as bits for lock-free cross-thread reads.
 
         /// <summary>The current Azure viseme id (0-21) to render the mouth for.</summary>
         public int CurrentViseme { get => _currentViseme; set => _currentViseme = value; }
@@ -112,146 +105,67 @@ namespace SIPSorcery.Cli.Commands.Bridge
         /// <summary>When true a little extra "live" jitter/glitch is added.</summary>
         public bool IsSpeaking { get => _isSpeaking; set => _isSpeaking = value; }
 
+        // --- The mouth: driven by the session's audio ----------------------------------------
+        // PacesAudioInternally stays false: the amplitude heuristic reacts at once, so the
+        // session pushes the audio in time with playback.
+
+        /// <summary>Enter the talking state (adds glitch liveliness while an utterance plays).</summary>
+        public override void BeginSpeech() => _isSpeaking = true;
+
         /// <summary>
-        /// When true the mouth is driven by <see cref="AudioLevel"/> (an audio envelope) instead of
-        /// <see cref="CurrentViseme"/>. Used by sources that have no viseme timeline, e.g. the OpenAI
-        /// Realtime voice, where lip-sync has to be derived from the speech amplitude.
+        /// Drive the mouth from a window of the audio that is currently sounding: take its RMS,
+        /// normalise to a 0..1 loudness and pick a viseme. A neural renderer would instead enqueue
+        /// this PCM to its model; here the "model" is the amplitude->viseme mapping.
         /// </summary>
-        public bool AudioDrivenMouth { get => _audioDrivenMouth; set => _audioDrivenMouth = value; }
-
-        /// <summary>Mouth openness 0..1 when <see cref="AudioDrivenMouth"/> is set (the smoothed speech
-        /// envelope). Written by the audio thread, read by the render thread.</summary>
-        public float AudioLevel
+        public override void PushAudio(ReadOnlySpan<short> pcm16, int sampleRateHz)
         {
-            get => BitConverter.Int32BitsToSingle(Volatile.Read(ref _audioLevelBits));
-            set => Volatile.Write(ref _audioLevelBits, BitConverter.SingleToInt32Bits(value < 0f ? 0f : value > 1f ? 1f : value));
-        }
-
-        public event RawVideoSampleDelegate OnVideoSourceRawSample;
-        public event EncodedSampleDelegate OnVideoSourceEncodedSample;
-        public event SourceErrorDelegate OnVideoSourceError;
-
-#pragma warning disable CS0067
-        public event RawVideoSampleFasterDelegate OnVideoSourceRawSampleFaster;
-#pragma warning restore CS0067
-
-        private readonly IVideoEncoder _videoEncoder;
-
-        /// <param name="encoder">
-        /// Encoder used to turn each rendered frame into an encoded sample fired on
-        /// <see cref="OnVideoSourceEncodedSample"/>. If null the source only produces
-        /// raw BGR frames (e.g. for the snapshot preview).
-        /// </param>
-        public MaxHeadroomVideoSource(IVideoEncoder encoder = null)
-        {
-            _videoEncoder = encoder;
-            _renderTimer = new Timer(RenderFrame, null, Timeout.Infinite, Timeout.Infinite);
-        }
-
-        public List<VideoFormat> GetVideoSourceFormats() => _formatManager.GetSourceFormats();
-        public void SetVideoSourceFormat(VideoFormat videoFormat) => _formatManager.SetSelectedFormat(videoFormat);
-        public void RestrictFormats(Func<VideoFormat, bool> filter) => _formatManager.RestrictFormats(filter);
-        public void ForceKeyFrame() => _videoEncoder?.ForceKeyFrame();
-        public bool HasEncodedVideoSubscribers() => OnVideoSourceEncodedSample != null;
-        public bool IsVideoSourcePaused() => _isPaused;
-
-        public void ExternalVideoSourceRawSample(uint durationMilliseconds, int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat) =>
-            throw new NotImplementedException("The Max Headroom source generates its own frames.");
-        public void ExternalVideoSourceRawSampleFaster(uint durationMilliseconds, RawImage rawImage) =>
-            throw new NotImplementedException("The Max Headroom source generates its own frames.");
-
-        public Task StartVideo()
-        {
-            if (!_isStarted)
+            if (pcm16.Length == 0)
             {
-                _isStarted = true;
-                _renderTimer.Change(0, _frameSpacingMs);
+                return;
             }
-            return Task.CompletedTask;
-        }
 
-        public Task PauseVideo()
-        {
-            _isPaused = true;
-            _renderTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            return Task.CompletedTask;
-        }
-
-        public Task ResumeVideo()
-        {
-            _isPaused = false;
-            _renderTimer.Change(0, _frameSpacingMs);
-            return Task.CompletedTask;
-        }
-
-        public Task CloseVideo()
-        {
-            // Under _renderLock so an in-flight RenderFrame finishes before we mark closed; once _isClosed
-            // is set under the lock no later render proceeds.
-            lock (_renderLock)
+            double sumSq = 0;
+            for (int i = 0; i < pcm16.Length; i++)
             {
-                if (!_isClosed)
-                {
-                    _isClosed = true;
-                    _renderTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-                }
+                double s = pcm16[i];
+                sumSq += s * s;
             }
-            return Task.CompletedTask;
+            float level = (float)Math.Min(1.0, Math.Sqrt(sumSq / pcm16.Length) / EnvelopeRmsRef);
+            _currentViseme = VisemeForLevel(level);
         }
 
-        private void RenderFrame(object state)
+        /// <summary>Leave the talking state and close the mouth.</summary>
+        public override void EndSpeech()
         {
-            // The whole render holds _renderLock so teardown (which takes the same lock) cannot free the
-            // bitmap/encoder mid-frame. Re-check _isClosed INSIDE the lock: a Dispose that ran between the
-            // timer firing and us taking the lock will have set it, so we bail before touching freed memory.
-            lock (_renderLock)
+            _currentViseme = 0;
+            _isSpeaking = false;
+        }
+
+        /// <summary>Maps a normalised loudness level (0..1) to a viseme id, rotating within each band for liveliness.</summary>
+        private int VisemeForLevel(float level)
+        {
+            if (level < 0.15f)
             {
-                bool hasRawSubscribers = OnVideoSourceRawSample != null;
-                bool hasEncodedSubscribers = _videoEncoder != null && OnVideoSourceEncodedSample != null && !_formatManager.SelectedFormat.IsEmpty();
-
-                if (_isClosed || _isPaused || _faulted || (!hasRawSubscribers && !hasEncodedSubscribers))
-                {
-                    return;
-                }
-
-                try
-                {
-                    _frameCount++;
-
-                    using (var canvas = new SKCanvas(_bitmap))
-                    {
-                        DrawScene(canvas, _frameCount);
-                        //ApplyGlitch(canvas, _frameCount);
-                    }
-
-                    BgraToBgr(_bitmap.GetPixelSpan(), _bgrBuffer);
-
-                    OnVideoSourceRawSample?.Invoke((uint)_frameSpacingMs, WIDTH, HEIGHT, _bgrBuffer, VideoPixelFormatsEnum.Bgr);
-
-                    if (hasEncodedSubscribers)
-                    {
-                        var encodedBuffer = _videoEncoder.EncodeVideo(WIDTH, HEIGHT, _bgrBuffer, VideoPixelFormatsEnum.Bgr, _formatManager.SelectedFormat.Codec);
-
-                        if (encodedBuffer != null)
-                        {
-                            uint fps = _frameSpacingMs > 0 ? 1000u / (uint)_frameSpacingMs : DEFAULT_FRAMES_PER_SECOND;
-                            uint durationRtpTS = VIDEO_SAMPLING_RATE / fps;
-                            OnVideoSourceEncodedSample?.Invoke(durationRtpTS, encodedBuffer);
-                        }
-                    }
-                }
-                catch (Exception excp)
-                {
-                    // A render/encode failure here (e.g. the negotiated codec is missing from the
-                    // FFmpeg build) is not transient - it recurs on every frame. Stop the render loop
-                    // and surface the error once via OnVideoSourceError rather than logging it ~25x a
-                    // second.
-                    _faulted = true;
-                    _renderTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-                    logger.LogError(excp, "Fatal error in MaxHeadroomVideoSource render loop; stopping video.");
-                    OnVideoSourceError?.Invoke(excp.Message);
-                }
+                return 0; // closed / silence
             }
+
+            int[] band = level < 0.40f ? LowVisemes : level < 0.70f ? MidVisemes : HighVisemes;
+            return band[_visemeRotation++ % band.Length];
+        }
+
+        /// <summary>Draws the next frame on the base's timer thread, as BGR.</summary>
+        protected override byte[] DrawFrame(TimeSpan sinceLastFrame)
+        {
+            _frameCount++;
+
+            using (var canvas = new SKCanvas(_bitmap))
+            {
+                DrawScene(canvas, _frameCount);
+                //ApplyGlitch(canvas, _frameCount);
+            }
+
+            BgraToBgr(_bitmap.GetPixelSpan(), _bgrBuffer);
+            return _bgrBuffer;
         }
 
         /// <summary>
@@ -364,52 +278,48 @@ namespace SIPSorcery.Cli.Commands.Bridge
                     new SKPoint(cx - 220, top), new SKPoint(cx + 220, HEIGHT),
                     new[] { new SKColor(0x10, 0x12, 0x1C), new SKColor(0x28, 0x2C, 0x3A), new SKColor(0x10, 0x12, 0x1C) },
                     new[] { 0f, 0.5f, 1f }, SKShaderTileMode.Clamp);
-                using var builder = new SKPathBuilder();
-                builder.MoveTo(cx - 70, top);
-                builder.CubicTo(cx - 150, top + 10, cx - 230, top + 70, cx - 250, HEIGHT);
-                builder.LineTo(cx + 250, HEIGHT);
-                builder.CubicTo(cx + 230, top + 70, cx + 150, top + 10, cx + 70, top);
-                builder.Close();
-                using var path = builder.Detach();
+                using var path = new SKPath();
+                path.MoveTo(cx - 70, top);
+                path.CubicTo(cx - 150, top + 10, cx - 230, top + 70, cx - 250, HEIGHT);
+                path.LineTo(cx + 250, HEIGHT);
+                path.CubicTo(cx + 230, top + 70, cx + 150, top + 10, cx + 70, top);
+                path.Close();
                 canvas.DrawPath(path, jacket);
             }
 
             // Shirt wedge.
             using (var shirt = new SKPaint { Color = new SKColor(0xC8, 0xD6, 0xE8), IsAntialias = true })
-            using (var builder = new SKPathBuilder())
+            using (var path = new SKPath())
             {
-                builder.MoveTo(cx - 46, top - 6);
-                builder.LineTo(cx + 46, top - 6);
-                builder.LineTo(cx + 30, HEIGHT);
-                builder.LineTo(cx - 30, HEIGHT);
-                builder.Close();
-                using var path = builder.Detach();
+                path.MoveTo(cx - 46, top - 6);
+                path.LineTo(cx + 46, top - 6);
+                path.LineTo(cx + 30, HEIGHT);
+                path.LineTo(cx - 30, HEIGHT);
+                path.Close();
                 canvas.DrawPath(path, shirt);
             }
 
             // Shiny lapels.
             using (var lapel = new SKPaint { Color = new SKColor(0x3A, 0x40, 0x52), IsAntialias = true })
             {
-                using var builder = new SKPathBuilder();
-                builder.MoveTo(cx - 60, top); builder.LineTo(cx - 6, top + 18); builder.LineTo(cx - 64, top + 120); builder.Close();
-                using var l = builder.Detach();
+                using var l = new SKPath();
+                l.MoveTo(cx - 60, top); l.LineTo(cx - 6, top + 18); l.LineTo(cx - 64, top + 120); l.Close();
                 canvas.DrawPath(l, lapel);
-                builder.MoveTo(cx + 60, top); builder.LineTo(cx + 6, top + 18); builder.LineTo(cx + 64, top + 120); builder.Close();
-                using var r = builder.Detach();
+                using var r = new SKPath();
+                r.MoveTo(cx + 60, top); r.LineTo(cx + 6, top + 18); r.LineTo(cx + 64, top + 120); r.Close();
                 canvas.DrawPath(r, lapel);
             }
 
             // Collar knot + tie blade.
             using (var tie = new SKPaint { Color = new SKColor(0x1C, 0x3A, 0x86), IsAntialias = true })
             {
-                using var builder = new SKPathBuilder();
-                builder.MoveTo(cx - 14, top + 4); builder.LineTo(cx + 14, top + 4);
-                builder.LineTo(cx + 18, top + 30); builder.LineTo(cx - 18, top + 30); builder.Close();
-                using var knot = builder.Detach();
+                using var knot = new SKPath();
+                knot.MoveTo(cx - 14, top + 4); knot.LineTo(cx + 14, top + 4);
+                knot.LineTo(cx + 18, top + 30); knot.LineTo(cx - 18, top + 30); knot.Close();
                 canvas.DrawPath(knot, tie);
-                builder.MoveTo(cx - 16, top + 30); builder.LineTo(cx + 16, top + 30);
-                builder.LineTo(cx + 22, HEIGHT); builder.LineTo(cx - 22, HEIGHT); builder.Close();
-                using var blade = builder.Detach();
+                using var blade = new SKPath();
+                blade.MoveTo(cx - 16, top + 30); blade.LineTo(cx + 16, top + 30);
+                blade.LineTo(cx + 22, HEIGHT); blade.LineTo(cx - 22, HEIGHT); blade.Close();
                 canvas.DrawPath(blade, tie);
             }
         }
@@ -430,16 +340,15 @@ namespace SIPSorcery.Cli.Commands.Bridge
         // soft unlit-side shadow for the hard plastic-CGI look.
         private static void DrawFace(SKCanvas canvas, float cx, float cy)
         {
-            using var builder = new SKPathBuilder();
+            using var path = new SKPath();
             float t = cy - 175;   // top of forehead
-            builder.MoveTo(cx - 118, t + 30);
-            builder.CubicTo(cx - 126, t - 6, cx + 126, t - 6, cx + 118, t + 30);    // forehead
-            builder.CubicTo(cx + 150, cy - 40, cx + 140, cy + 10, cx + 110, cy + 70); // right temple/cheek
-            builder.CubicTo(cx + 92, cy + 130, cx + 40, cy + 168, cx, cy + 170);      // right jaw -> chin
-            builder.CubicTo(cx - 40, cy + 168, cx - 92, cy + 130, cx - 110, cy + 70); // left jaw
-            builder.CubicTo(cx - 140, cy + 10, cx - 150, cy - 40, cx - 118, t + 30);  // left temple
-            builder.Close();
-            using var path = builder.Detach();
+            path.MoveTo(cx - 118, t + 30);
+            path.CubicTo(cx - 126, t - 6, cx + 126, t - 6, cx + 118, t + 30);    // forehead
+            path.CubicTo(cx + 150, cy - 40, cx + 140, cy + 10, cx + 110, cy + 70); // right temple/cheek
+            path.CubicTo(cx + 92, cy + 130, cx + 40, cy + 168, cx, cy + 170);      // right jaw -> chin
+            path.CubicTo(cx - 40, cy + 168, cx - 92, cy + 130, cx - 110, cy + 70); // left jaw
+            path.CubicTo(cx - 140, cy + 10, cx - 150, cy - 40, cx - 118, t + 30);  // left temple
+            path.Close();
 
             using (var skin = new SKPaint { IsAntialias = true })
             {
@@ -464,14 +373,13 @@ namespace SIPSorcery.Cli.Commands.Bridge
         private static void DrawHair(SKCanvas canvas, float cx, float cy)
         {
             float t = cy - 175;
-            using var builder = new SKPathBuilder();
-            builder.MoveTo(cx - 122, t + 40);
-            builder.CubicTo(cx - 130, t - 60, cx + 130, t - 60, cx + 122, t + 40);  // dome
-            builder.CubicTo(cx + 96, t + 6, cx + 60, t + 14, cx + 30, t + 22);      // hairline
-            builder.CubicTo(cx + 12, t + 34, cx - 12, t + 34, cx - 30, t + 22);
-            builder.CubicTo(cx - 60, t + 14, cx - 96, t + 6, cx - 122, t + 40);
-            builder.Close();
-            using var path = builder.Detach();
+            using var path = new SKPath();
+            path.MoveTo(cx - 122, t + 40);
+            path.CubicTo(cx - 130, t - 60, cx + 130, t - 60, cx + 122, t + 40);  // dome
+            path.CubicTo(cx + 96, t + 6, cx + 60, t + 14, cx + 30, t + 22);      // hairline
+            path.CubicTo(cx + 12, t + 34, cx - 12, t + 34, cx - 30, t + 22);
+            path.CubicTo(cx - 60, t + 14, cx - 96, t + 6, cx - 122, t + 40);
+            path.Close();
 
             using (var hair = new SKPaint { IsAntialias = true })
             {
@@ -489,9 +397,9 @@ namespace SIPSorcery.Cli.Commands.Bridge
                 for (int i = -5; i <= 5; i++)
                 {
                     float x = cx + i * 20;
-                    builder.MoveTo(x, t - 40);
-                    builder.CubicTo(x + 6, t - 10, x + 6, t + 20, x + 2, t + 50);
-                    using var s = builder.Detach();
+                    using var s = new SKPath();
+                    s.MoveTo(x, t - 40);
+                    s.CubicTo(x + 6, t - 10, x + 6, t + 20, x + 2, t + 50);
                     canvas.DrawPath(s, strand);
                 }
             }
@@ -500,9 +408,9 @@ namespace SIPSorcery.Cli.Commands.Bridge
                 for (int i = -4; i <= 4; i++)
                 {
                     float x = cx + i * 20 + 10;
-                    builder.MoveTo(x, t - 40);
-                    builder.CubicTo(x + 6, t - 10, x + 6, t + 20, x + 2, t + 50);
-                    using var s = builder.Detach();
+                    using var s = new SKPath();
+                    s.MoveTo(x, t - 40);
+                    s.CubicTo(x + 6, t - 10, x + 6, t + 20, x + 2, t + 50);
                     canvas.DrawPath(s, dark);
                 }
             }
@@ -551,13 +459,12 @@ namespace SIPSorcery.Cli.Commands.Bridge
         private static void DrawNose(SKCanvas canvas, float cx, float cy)
         {
             using (var sh = new SKPaint { Color = new SKColor(0x7A, 0x44, 0x18, 0x55), IsAntialias = true })
-            using (var builder = new SKPathBuilder())
+            using (var p = new SKPath())
             {
-                builder.MoveTo(cx - 6, cy - 60);
-                builder.LineTo(cx + 14, cy + 18);
-                builder.CubicTo(cx + 16, cy + 34, cx - 16, cy + 34, cx - 16, cy + 20);
-                builder.Close();
-                using var p = builder.Detach();
+                p.MoveTo(cx - 6, cy - 60);
+                p.LineTo(cx + 14, cy + 18);
+                p.CubicTo(cx + 16, cy + 34, cx - 16, cy + 34, cx - 16, cy + 20);
+                p.Close();
                 canvas.DrawPath(p, sh);
             }
             using (var hl = new SKPaint { Color = new SKColor(0xFF, 0xDC, 0xA0, 0x90), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 4, StrokeCap = SKStrokeCap.Round })
@@ -582,25 +489,12 @@ namespace SIPSorcery.Cli.Commands.Bridge
 
         private void DrawMouth(SKCanvas canvas, float cx, float cy, int visemeId)
         {
-            float open, spread, round;
-            if (_audioDrivenMouth)
+            if (visemeId < 0 || visemeId >= _visemeShapes.Length)
             {
-                // No viseme timeline (e.g. the OpenAI Realtime voice): open the mouth in proportion to
-                // the speech envelope. A neutral spread/round reads as generic talking; a small floor
-                // keeps the lips from snapping fully shut between syllables.
-                float level = AudioLevel;
-                open = 0.08f + 0.80f * level;
-                spread = 0.82f - 0.10f * level;   // narrows a touch as it opens, like a real jaw
-                round = 0.18f;
+                visemeId = 0;
             }
-            else
-            {
-                if (visemeId < 0 || visemeId >= _visemeShapes.Length)
-                {
-                    visemeId = 0;
-                }
-                (open, spread, round) = _visemeShapes[visemeId];
-            }
+
+            var (open, spread, round) = _visemeShapes[visemeId];
 
             float hw = 70f * spread * (1f - 0.45f * round);
             float hh = Math.Max(2f, 46f * open);
@@ -615,10 +509,9 @@ namespace SIPSorcery.Cli.Commands.Bridge
             if (open > 0.18f)
             {
                 canvas.Save();
-                using (var builder = new SKPathBuilder())
+                using (var clip = new SKPath())
                 {
-                    builder.AddOval(new SKRect(cx - hw, cy - hh, cx + hw, cy + hh));
-                    using var clip = builder.Detach();
+                    clip.AddOval(new SKRect(cx - hw, cy - hh, cx + hw, cy + hh));
                     canvas.ClipPath(clip, SKClipOperation.Intersect, true);
                 }
                 using (var teeth = new SKPaint { Color = new SKColor(0xF1, 0xEF, 0xE8), IsAntialias = true })
@@ -670,23 +563,14 @@ namespace SIPSorcery.Cli.Commands.Bridge
                         _rng.Next(2) == 0 ? new SKColor(0xFF, 0x00, 0x60, 0x60) : new SKColor(0x00, 0xE0, 0xFF, 0x60),
                         SKBlendMode.Screen)
                 };
-                canvas.DrawImage(snapshot, src, dst, SKSamplingOptions.Default, tint);
+                canvas.DrawImage(snapshot, src, dst, tint);
             }
         }
 
-        public void Dispose()
+        /// <summary>Frees the bitmap; the base calls this once the last frame has finished.</summary>
+        protected override void Dispose(bool disposing)
         {
-            // Stop the timer first so no new callback queues, then free native resources under _renderLock
-            // so a render already in progress completes before the bitmap/encoder are disposed.
-            _renderTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            lock (_renderLock)
-            {
-                _isClosed = true;
-                _renderTimer?.Dispose();
-                _renderTimer = null;
-                _bitmap?.Dispose();
-                _videoEncoder?.Dispose();
-            }
+            _bitmap.Dispose();
         }
     }
 }

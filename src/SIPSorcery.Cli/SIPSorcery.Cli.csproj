@@ -38,6 +38,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SIPSorcery.Cli.UnitTest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
     <PackageReference Include="System.CommandLine" />
     <!-- Used by the livekit: route edges (publish into / subscribe to a room) to mint access tokens and
@@ -45,19 +49,23 @@
     <PackageReference Include="Livekit.Server.Sdk.Dotnet" />
     <!-- The OpenAI.Realtime library returns Either<Error, T>; this is the underlying type. -->
     <PackageReference Include="LanguageExt.Core" />
-    <!-- Speech-to-text and text-to-speech for the "bridge ... agent" voice agent. Same package the
-         WebRTCMaxHeadroom example uses; a heavy native dependency, a candidate to move behind an
-         optional agent plugin later so the core tool stays lean. -->
+    <!-- Speech-to-text and text-to-speech for the "agent" voice agent: the AzureSpeechRecognizer and
+         AzureSpeechSynthesizer engines its AgentSession runs. A heavy native dependency, a candidate to
+         move behind an optional agent plugin later so the core tool stays lean. -->
     <PackageReference Include="Microsoft.CognitiveServices.Speech" />
-    <!-- FFT for the Hilbert (analytic signal) audio scope, the route scope-mode hilbert video. -->
+    <!-- The "agent" voice agent's model: any OpenAI-compatible chat endpoint as an IChatClient. -->
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+    <!-- FFT for the Hilbert (analytic signal) audio scope, the route scope-mode hilbert video, and for
+         the Wav2Lip avatar's mel spectrogram. -->
     <PackageReference Include="MathNet.Numerics" />
-    <!-- Runs the Wav2Lip model for the default photoreal agent avatar (Wav2LipAvatarRenderer). The
+    <!-- Runs the Wav2Lip model for the default photoreal agent avatar (MaxWav2LipAvatarRenderer). The
          DirectML build: ~30fps on any DX12 GPU (CPU fallback on Windows without one) against ~16fps
          for the CPU-only build. It ships Windows natives only, so on Linux/macOS the agent avatar
          falls back to the SkiaSharp max face. -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" />
-    <!-- Renders the bridge agent avatar (the Max Headroom face, MaxHeadroomVideoSource). Another
-         heavy/native dependency, reinforcing the future optional-avatar-plugin direction. -->
+    <!-- Draws the max avatar (the Max Headroom cartoon, CartoonAvatarRenderer) and composites the
+         Wav2Lip head. Another heavy/native dependency, reinforcing the future optional-avatar-plugin
+         direction. -->
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
   </ItemGroup>
@@ -78,6 +86,11 @@
          No longer published as its own NuGet package; the source lives with the OpenAI examples
          and is bundled into the CLI tool package. -->
     <ProjectReference Include="..\..\examples\OpenAIExamples\SIPSorcery.OpenAI.Realtime\SIPSorcery.OpenAI.Realtime.csproj" />
+    <!-- The voice agents ("agent", "openai") run on an AgentSession: the playout clock, barge-in, the
+         transcript and the avatar's mouth. The Avatars package adds the pure managed faces (cartoon,
+         meter, glTF/VRM models). Bundled into the tool package like the OpenAI client. -->
+    <ProjectReference Include="..\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
   </ItemGroup>
 
   <!-- The managed H.264 port (SIPSorcery.H264, h264.net) is for educational use only and is never

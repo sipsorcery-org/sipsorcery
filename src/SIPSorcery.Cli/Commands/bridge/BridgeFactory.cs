@@ -11,16 +11,21 @@
 //
 // History:
 // 26 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
+// 04 Dec 2026  Aaron Clauson   The agents run on a RealtimeAgents AgentSession.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.ClientModel;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using OpenAI;
 using SIPSorcery.Cli.Commands.Route;
 using SIPSorcery.Cli.Common;
 using SIPSorcery.OpenAI.Realtime.Models;
+using SIPSorcery.RealtimeAgents;
 using SIPSorcery.SIP;
 
 namespace SIPSorcery.Cli.Commands.Bridge;
@@ -45,6 +50,21 @@ public sealed record BridgeOptions(
 
 public static class BridgeFactory
 {
+    /// <summary>The agent's character unless --persona gives another.</summary>
+    public const string MAX_HEADROOM_PERSONA =
+        "You are Max Headroom, the stuttering, wisecracking 1980s computer-generated TV host. " +
+        "Reply in one or two short, punchy, slightly sarcastic sentences. Keep it light and witty. " +
+        "Plain text only, no stage directions or emojis.";
+
+    /// <summary>What the Azure agent says when the far side connects, unless --greeting says otherwise.</summary>
+    public const string AGENT_GREETING = "M-m-max Headroom here. Welcome to the show!";
+
+    /// <summary>What the OpenAI agent says when the far side connects, unless --greeting says otherwise.</summary>
+    public const string OPENAI_GREETING = "Hello! How can I help?";
+
+    /// <summary>The model asked of an --llm endpoint unless --llm-model/LLM_MODEL names another.</summary>
+    private const string DEFAULT_LLM_MODEL = "llama3.2";
+
     public static IBridgeParticipant CreateParticipant(string spec, BridgeOptions options, ILoggerFactory loggerFactory, ILogger logger)
     {
         string trimmed = spec.Trim();
@@ -76,7 +96,7 @@ public static class BridgeFactory
                 return new WebParticipant(options.Port, options.OpenBrowser, options.Avatar != null, logger);
 
             case "agent":
-                return CreateAgent(options, logger);
+                return CreateAgent(options, loggerFactory, logger);
 
             case "term":
                 // The local terminal: microphone in via ffmpeg, the other side out as Matroska on stdout. It
@@ -98,7 +118,7 @@ public static class BridgeFactory
         }
     }
 
-    private static IBridgeParticipant CreateAgent(BridgeOptions options, ILogger logger)
+    private static IBridgeParticipant CreateAgent(BridgeOptions options, ILoggerFactory loggerFactory, ILogger logger)
     {
         string? azureKey = options.AzureKey ?? Environment.GetEnvironmentVariable("AZURE_SPEECH_KEY");
         string? azureRegion = options.AzureRegion ?? Environment.GetEnvironmentVariable("AZURE_SPEECH_REGION");
@@ -111,13 +131,26 @@ public static class BridgeFactory
                 "AZURE_SPEECH_KEY/AZURE_SPEECH_REGION) for its speech-to-text and text-to-speech.");
         }
 
-        string? llm = options.Llm ?? Environment.GetEnvironmentVariable("LLM_ENDPOINT");
-        string? llmModel = options.LlmModel ?? Environment.GetEnvironmentVariable("LLM_MODEL");
-        string? llmApiKey = options.LlmApiKey ?? Environment.GetEnvironmentVariable("LLM_API_KEY");
+        // The chat client first: a bad --llm is an argument error before anything else is built.
+        var chat = CreateChatClient(options, logger);
+        var avatar = CreateAvatar(options, loggerFactory, logger);
 
-        // The avatar name (wav2lip, max, or "" for the default) is checked by AgentAvatar.
-        return new AzureAgentParticipant(azureKey!, azureRegion!, voice, options.Persona,
-            llm, llmModel, llmApiKey, options.Greeting, options.Avatar, logger);
+        var synthesizer = new AzureSpeechSynthesizer(azureKey!, azureRegion!, voice, logger);
+        var session = new AgentSessionOptions
+        {
+            Instructions = string.IsNullOrWhiteSpace(options.Persona) ? MAX_HEADROOM_PERSONA : options.Persona!,
+            Recognizer = new AzureSpeechRecognizer(azureKey!, azureRegion!, logger),
+            ChatClient = chat,
+            Synthesizer = synthesizer,
+            Avatar = avatar?.Renderer,
+            LoggerFactory = loggerFactory,
+        };
+
+        string description = $"agent (azure stt -> llm{(chat is EchoChatClient ? " (echo)" : "")} -> azure tts{AvatarSuffix(avatar)})";
+        string greeting = string.IsNullOrWhiteSpace(options.Greeting) ? AGENT_GREETING : options.Greeting!;
+
+        // Half-duplex: the cascade has no voice detection of its own to tell the caller from its own echo.
+        return new AgentParticipant(description, session, greeting, halfDuplex: true, logger, null, synthesizer, chat);
     }
 
     private static IBridgeParticipant CreateOpenAi(BridgeOptions options, ILoggerFactory loggerFactory, ILogger logger)
@@ -140,8 +173,68 @@ public static class BridgeFactory
                 $"Unknown OpenAI voice '{options.Voice}'. Choose one of: {string.Join(", ", Enum.GetNames<RealtimeVoicesEnum>())}.");
         }
 
-        // The avatar name (wav2lip, max, or "" for the default) is checked by AgentAvatar.
-        return new OpenAiAgentParticipant(apiKey!, voice, options.Persona, options.Greeting, options.Avatar, loggerFactory, logger);
+        var avatar = CreateAvatar(options, loggerFactory, logger);
+        var engine = new OpenAiRealtimeEngine(apiKey!, voice, loggerFactory);
+        var session = new AgentSessionOptions
+        {
+            // Blank leaves OpenAI's own instructions in place.
+            Instructions = options.Persona ?? string.Empty,
+            SpeechToSpeech = engine,
+            Avatar = avatar?.Renderer,
+            LoggerFactory = loggerFactory,
+        };
+
+        string description = $"openai ({voice}{AvatarSuffix(avatar)})";
+        string greeting = string.IsNullOrWhiteSpace(options.Greeting) ? OPENAI_GREETING : options.Greeting!;
+
+        // Full duplex: OpenAI's voice detection tells the caller from its own voice, and the caller can
+        // talk over it. The participant ends if the OpenAI connection does.
+        return new AgentParticipant(description, session, greeting, halfDuplex: false, logger, engine.Closed);
+    }
+
+    /// <summary>The agent's face for --avatar (null without it). The name is checked by AgentAvatar.</summary>
+    private static (IAvatarRenderer Renderer, string Name)? CreateAvatar(BridgeOptions options, ILoggerFactory loggerFactory, ILogger logger) =>
+        options.Avatar == null ? null : AgentAvatar.Create(options.Avatar, loggerFactory, logger);
+
+    private static string AvatarSuffix((IAvatarRenderer Renderer, string Name)? avatar) =>
+        avatar is { } face ? $" + {face.Name} avatar" : "";
+
+    /// <summary>
+    /// The agent's model: an OpenAI-compatible chat endpoint at --llm/LLM_ENDPOINT (Ollama, LM Studio,
+    /// llama.cpp, or a hosted gateway with --api-key/LLM_API_KEY), or the echo stand-in without one.
+    /// The endpoint is the chat completions URL or the base it's under.
+    /// </summary>
+    private static IChatClient CreateChatClient(BridgeOptions options, ILogger logger)
+    {
+        const string CHAT_COMPLETIONS = "/chat/completions";
+
+        string? endpoint = options.Llm ?? Environment.GetEnvironmentVariable("LLM_ENDPOINT");
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            logger.LogDebug("Agent LLM: none configured (--llm/LLM_ENDPOINT unset); echoing recognised speech.");
+            return new EchoChatClient();
+        }
+
+        string model = options.LlmModel ?? Environment.GetEnvironmentVariable("LLM_MODEL") ?? DEFAULT_LLM_MODEL;
+        string? apiKey = options.LlmApiKey ?? Environment.GetEnvironmentVariable("LLM_API_KEY");
+
+        string baseUrl = endpoint.Trim().TrimEnd('/');
+        if (baseUrl.EndsWith(CHAT_COMPLETIONS, StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = baseUrl[..^CHAT_COMPLETIONS.Length];
+        }
+
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new EdgeException($"The --llm endpoint '{endpoint}' is not an http(s) URL, e.g. http://localhost:11434/v1/chat/completions.");
+        }
+
+        logger.LogDebug("Agent LLM: model '{Model}' at {Endpoint}.", model, endpoint);
+
+        // A local server ignores the key, but the client wants one.
+        var client = new OpenAIClient(new ApiKeyCredential(string.IsNullOrWhiteSpace(apiKey) ? "none" : apiKey),
+            new OpenAIClientOptions { Endpoint = uri });
+        return client.GetChatClient(model).AsIChatClient();
     }
 
     private static IBridgeParticipant CreateSip(string spec, BridgeOptions options, ILogger logger)
