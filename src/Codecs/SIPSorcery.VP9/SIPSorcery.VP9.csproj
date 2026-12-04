@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- net8.0 and net9.0 too, as the other SIPSorcery libraries (the net8.0 CLI tool). -->
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <!-- net8.0 and net9.0 too, as the other SIPSorcery libraries (the net8.0 CLI tool).
+         netstandard2.1 for Unity's Mono: no SIMD there (see netstandard/). -->
+    <TargetFrameworks>netstandard2.1;net8.0;net9.0;net10.0</TargetFrameworks>
     <!-- The port relies on C# 12: inline arrays, aliases for pointer and function pointer
          types. The repo-wide Directory.Build.props pins 8.0, so override it here. -->
     <LangVersion>12.0</LangVersion>
@@ -53,6 +54,16 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
 
   <ItemGroup>
     <ProjectReference Include="..\..\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!-- netstandard2.1 is the build Unity's Mono loads. It has no inline arrays (a .NET 8 runtime
+       feature) and no System.Runtime.Intrinsics, so netstandard/ stands in for
+       vpx_ports/inline_arrays.cs and the SIMD kernels (simd/), and polyfills the newer APIs. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
+    <Compile Remove="vpx_ports/inline_arrays.cs;simd/*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' != 'netstandard2.1'">
+    <Compile Remove="netstandard/*.cs" />
   </ItemGroup>
 
   <ItemGroup>

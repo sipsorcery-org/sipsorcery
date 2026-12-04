@@ -182,9 +182,49 @@ internal static unsafe class worker_threads
     private static readonly nint s_tileWorkerHook = (nint)(VPxWorkerHook)(&vp9_decodeframe.tile_worker_hook);
     private static readonly nint s_packHook = (nint)(VPxWorkerHook)(&pack_hook);
 
+#if NETSTANDARD2_1
+    // Mono, the runtime that loads the netstandard2.1 build (Unity's), gives &method a jump
+    // trampoline until the method is compiled and its code once it is, and each call site keeps
+    // the address it got when the site itself was compiled. So a worker's hook can come with
+    // either address: matching only the ones above, a hook taken after its method had run went
+    // unrecognised, ran on the launching thread, and the loop filter's rows waited for each
+    // other forever. The addresses above were taken when this class was first used, as the
+    // encoder or decoder started; these are the compiled code (GetFunctionPointer compiles it).
+    private static readonly (nint code, nint hook)[] s_hookCode =
+    {
+        (Code(typeof(vp9_ethread), nameof(vp9_ethread.enc_worker_hook)), s_encWorkerHook),
+        (Code(typeof(vp9_ethread), nameof(vp9_ethread.enc_row_mt_worker_hook)), s_encRowMtWorkerHook),
+        (Code(typeof(vp9_bitstream), nameof(vp9_bitstream.encode_tile_worker)), s_encodeTileWorker),
+        (Code(typeof(vp9_thread_common), nameof(vp9_thread_common.loop_filter_row_worker)), s_loopFilterRowWorker),
+        (Code(typeof(vp9_loopfilter), nameof(vp9_loopfilter.vp9_loop_filter_worker)), s_loopFilterWorker),
+        (Code(typeof(vp9_decodeframe), nameof(vp9_decodeframe.tile_worker_hook)), s_tileWorkerHook),
+        (Code(typeof(worker_threads), nameof(pack_hook)), s_packHook),
+    };
+
+    private static nint Code(Type type, string name) =>
+        type.GetMethod(name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic).MethodHandle.GetFunctionPointer();
+
+    /// <summary>The hook's address as the statics above have it.</summary>
+    private static nint Canonical(nint h)
+    {
+        foreach (var (code, hook) in s_hookCode)
+        {
+            if (h == code)
+            {
+                return hook;
+            }
+        }
+        return h;
+    }
+#endif
+
     private static bool Threaded(VPxWorker* worker)
     {
         nint h = (nint)worker->hook;
+#if NETSTANDARD2_1
+        h = Canonical(h);
+#endif
         if (h == s_tileWorkerHook)
         {
             // With lpf_mt_opt the tile workers also share out the loop filter's

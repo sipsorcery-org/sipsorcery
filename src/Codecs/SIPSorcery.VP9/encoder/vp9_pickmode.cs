@@ -286,7 +286,7 @@ Done:
     }
     cpi->find_fractional_mv_step(
         x, &tmp_mv->as_mv, &ref_mv, cpi->common.allow_high_precision_mv,
-        x->errorperbit, &cpi->fn_ptr[bsize], subpel_force_stop,
+        x->errorperbit, addr(ref cpi->fn_ptr[bsize]), subpel_force_stop,
         cpi->sf.mv.subpel_search_level, cond_cost_list(cpi, cost_list),
         x->nmvjointcost, x->mvcost, &dis, &x->pred_sse[@ref], null, 0, 0,
         cpi->sf.use_accurate_subpel_search);
@@ -391,8 +391,8 @@ Done:
 
     private static void compute_intra_yprediction(PREDICTION_MODE mode, BLOCK_SIZE bsize, MACROBLOCK* x, MACROBLOCKD* xd)
     {
-  macroblockd_plane* pd = &xd->plane[0];
-  macroblock_plane* p = &x->plane[0];
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
+  macroblock_plane* p = addr(ref x->plane[0]);
   uint8_t* src_buf_base = p->src.buf;
   uint8_t* dst_buf_base = pd->dst.buf;
   int src_stride = p->src.stride;
@@ -438,8 +438,8 @@ Done:
   uint sse;
   int rate = default;
   int64_t dist = default;
-  macroblock_plane* p = &x->plane[0];
-  macroblockd_plane* pd = &xd->plane[0];
+  macroblock_plane* p = addr(ref x->plane[0]);
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
   uint32_t dc_quant = (uint)(pd->dequant[0]);
   uint32_t ac_quant = (uint)(pd->dequant[1]);
   int64_t dc_thr = dc_quant * dc_quant >> 6;
@@ -547,8 +547,8 @@ Done:
 
     // Transform skipping test in UV planes.
     for (i = 1; i <= 2; i++) {
-      macroblock_plane* p_uv = &x->plane[i];
-      macroblockd_plane* pd_uv = &xd->plane[i];
+      macroblock_plane* p_uv = addr(ref x->plane[i]);
+      macroblockd_plane* pd_uv = addr(ref xd->plane[i]);
       TX_SIZE uv_tx_size = get_uv_tx_size(xd->mi[0], pd_uv);
       BLOCK_SIZE unit_size = txsize_to_bsize[uv_tx_size];
       BLOCK_SIZE uv_bsize = get_plane_block_size(bsize, pd_uv);
@@ -609,8 +609,8 @@ Done:
   uint sse;
   int rate = default;
   int64_t dist = default;
-  macroblock_plane* p = &x->plane[0];
-  macroblockd_plane* pd = &xd->plane[0];
+  macroblock_plane* p = addr(ref x->plane[0]);
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
   int64_t dc_thr = p->quant_thred[0] >> 6;
   int64_t ac_thr = p->quant_thred[1] >> 6;
   uint32_t dc_quant = (uint)(pd->dequant[0]);
@@ -674,8 +674,8 @@ Done:
     private static void block_yrd(VP9_COMP* cpi, MACROBLOCK* x, RD_COST* this_rdc, int* skippable, int64_t* sse, BLOCK_SIZE bsize, TX_SIZE tx_size, int rd_computed, int is_intra)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblockd_plane* pd = &xd->plane[0];
-  macroblock_plane* p = &x->plane[0];
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
+  macroblock_plane* p = addr(ref x->plane[0]);
   int num_4x4_w = num_4x4_blocks_wide_lookup[bsize];
   int num_4x4_h = num_4x4_blocks_high_lookup[bsize];
   int step = 1 << (tx_size << 1);
@@ -801,8 +801,8 @@ Done:
   this_rdc->dist = 0;
 
   for (i = start_plane; i <= stop_plane; ++i) {
-    macroblock_plane* p = &x->plane[i];
-    macroblockd_plane* pd = &xd->plane[i];
+    macroblock_plane* p = addr(ref x->plane[i]);
+    macroblockd_plane* pd = addr(ref xd->plane[i]);
     uint32_t dc_quant = (uint)(pd->dequant[0]);
     uint32_t ac_quant = (uint)(pd->dequant[1]);
     BLOCK_SIZE bs = plane_bsize;
@@ -854,7 +854,7 @@ Done:
     {
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  BLOCK_SIZE uv_size = get_plane_block_size(bsize, &xd->plane[1]);
+  BLOCK_SIZE uv_size = get_plane_block_size(bsize, addr(ref xd->plane[1]));
   uint var = var_y; uint sse = sse_y;
   // Skipping threshold for ac.
   uint thresh_ac;
@@ -945,8 +945,8 @@ Done:
   VP9_COMP* cpi = args->cpi;
   MACROBLOCK* x = args->x;
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   BLOCK_SIZE bsize_tx = txsize_to_bsize[tx_size];
   uint8_t* src_buf_base = p->src.buf;
   uint8_t* dst_buf_base = pd->dst.buf;
@@ -1029,7 +1029,7 @@ Done:
     private static void update_thresh_freq_fact(VP9_COMP* cpi, TileDataEnc* tile_data, uint source_variance, BLOCK_SIZE bsize, MV_REFERENCE_FRAME ref_frame, THR_MODES best_mode_idx, PREDICTION_MODE mode)
     {
   THR_MODES thr_mode_idx = mode_idx[ref_frame][mode_offset(mode)];
-  int* freq_fact = &tile_data->thresh_freq_fact[bsize][thr_mode_idx];
+  int* freq_fact = addr(ref tile_data->thresh_freq_fact[bsize][thr_mode_idx]);
   if (thr_mode_idx == best_mode_idx)
     *freq_fact -= (*freq_fact >> 4);
   else if (((cpi->sf.limit_newmv_early_exit) != 0) && mode == NEWMV &&
@@ -1056,7 +1056,7 @@ Done:
   MODE_INFO* left_mi = xd->left_mi;
   PREDICTION_MODE A = vp9_above_block_mode(mic, above_mi, 0);
   PREDICTION_MODE L = vp9_left_block_mode(mic, left_mi, 0);
-  bmode_costs = (int*)&(cpi->y_mode_costs[A][L]);
+  bmode_costs = (int*)addr(ref cpi->y_mode_costs[A][L]);
 
   _ = ctx;
   vp9_rd_cost_reset(&best_rdc);
@@ -1189,8 +1189,8 @@ Done:
   frame_mv[ZEROMV][ref_frame].as_int = 0;
   // this needs various further optimizations. to be continued..
   if (((cpi->ref_frame_flags & ref_frame_to_flag(ref_frame)) != 0) && (yv12 != null)) {
-    int_mv* candidates = (int_mv*)&(x->mbmi_ext->ref_mvs[ref_frame]);
-    scale_factors* sf = &cm->frame_refs[ref_frame - 1].sf;
+    int_mv* candidates = (int_mv*)addr(ref x->mbmi_ext->ref_mvs[ref_frame]);
+    scale_factors* sf = addr(ref cm->frame_refs[ref_frame - 1].sf);
     vp9_setup_pred_block(xd, (buf_2d*)&yv12_mb[ref_frame], yv12, mi_row, mi_col, sf, sf);
     if (((cm->use_prev_frame_mvs) != 0) || (comp_pred_allowed != 0)) {
       vp9_find_mv_refs(cm, xd, xd->mi[0], ref_frame, candidates, mi_row, mi_col,
@@ -1198,12 +1198,12 @@ Done:
     } else {
       const_motion[ref_frame] =
           mv_refs_rt(cpi, cm, x, xd, tile_info, xd->mi[0], ref_frame,
-                     candidates, &frame_mv[NEWMV][ref_frame], mi_row, mi_col,
+                     candidates, addr(ref frame_mv[NEWMV][ref_frame]), mi_row, mi_col,
                      (int)((((cpi->svc.use_base_mv) != 0) && ((cpi->svc.spatial_layer_id) != 0)) ? 1 : 0));
     }
     vp9_find_best_ref_mvs(xd, cm->allow_high_precision_mv, candidates,
-                          &frame_mv[NEARESTMV][ref_frame],
-                          &frame_mv[NEARMV][ref_frame]);
+                          addr(ref frame_mv[NEARESTMV][ref_frame]),
+                          addr(ref frame_mv[NEARMV][ref_frame]));
     // Early exit for golden frame if force_skip_low_temp_var is set.
     if (((vp9_is_scaled(sf)) == 0) && bsize >= BLOCK_8X8 &&
         !((force_skip_low_temp_var != 0) && ref_frame == GOLDEN_FRAME)) {
@@ -1322,7 +1322,7 @@ Done:
     {
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  macroblockd_plane* pd = &xd->plane[0];
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
   int bw = num_4x4_blocks_wide_lookup[bsize] << 2;
 
   int* pf_rate = stackalloc int[3]; memset(pf_rate, 0, 3 * sizeof(int));
@@ -1417,23 +1417,23 @@ Done:
 
     tmp_sad = (int)(vp9_int_pro_motion_estimation(
         cpi, x, bsize, mi_row, mi_col,
-        &x->mbmi_ext->ref_mvs[ref_frame][0].as_mv));
+        addr(ref x->mbmi_ext->ref_mvs[ref_frame][0].as_mv)));
 
     if (tmp_sad > x->pred_mv_sad[LAST_FRAME]) return -1;
     if (tmp_sad + (num_pels_log2_lookup[bsize] << 4) > best_pred_sad) return -1;
 
     frame_mv[NEWMV][ref_frame].as_int = mi->mv[0].as_int;
-    *rate_mv = vp9_mv_bit_cost(&frame_mv[NEWMV][ref_frame].as_mv,
-                               &x->mbmi_ext->ref_mvs[ref_frame][0].as_mv,
+    *rate_mv = vp9_mv_bit_cost(addr(ref frame_mv[NEWMV][ref_frame].as_mv),
+                               addr(ref x->mbmi_ext->ref_mvs[ref_frame][0].as_mv),
                                x->nmvjointcost, x->mvcost, MV_COST_WEIGHT);
     frame_mv[NEWMV][ref_frame].as_mv.row >>= 3;
     frame_mv[NEWMV][ref_frame].as_mv.col >>= 3;
 
     cpi->find_fractional_mv_step(
-        x, &frame_mv[NEWMV][ref_frame].as_mv,
-        &x->mbmi_ext->ref_mvs[ref_frame][0].as_mv,
+        x, addr(ref frame_mv[NEWMV][ref_frame].as_mv),
+        addr(ref x->mbmi_ext->ref_mvs[ref_frame][0].as_mv),
         cpi->common.allow_high_precision_mv, x->errorperbit,
-        &cpi->fn_ptr[bsize], cpi->sf.mv.subpel_force_stop,
+        addr(ref cpi->fn_ptr[bsize]), cpi->sf.mv.subpel_force_stop,
         cpi->sf.mv.subpel_search_level, cond_cost_list(cpi, cost_list),
         x->nmvjointcost, x->mvcost, &dis, &x->pred_sse[ref_frame], null, 0, 0,
         cpi->sf.use_accurate_subpel_search);
@@ -1470,22 +1470,22 @@ Done:
             frame_mv[NEWMV][ref_frame].as_mv.col == 0)
           return -1;
         if ((combined_motion_search(cpi, x, bsize, mi_row, mi_col,
-                                    &frame_mv[NEWMV][ref_frame], rate_mv,
+                                    addr(ref frame_mv[NEWMV][ref_frame]), rate_mv,
                                     best_rdc->rdcost, 1)) == 0) {
           return -1;
         }
       } else if ((combined_motion_search(cpi, x, bsize, mi_row, mi_col,
-                                         &frame_mv[NEWMV][ref_frame], rate_mv,
+                                         addr(ref frame_mv[NEWMV][ref_frame]), rate_mv,
                                          best_rdc->rdcost, 0)) == 0) {
         return -1;
       }
     } else if ((combined_motion_search(cpi, x, bsize, mi_row, mi_col,
-                                       &frame_mv[NEWMV][ref_frame], rate_mv,
+                                       addr(ref frame_mv[NEWMV][ref_frame]), rate_mv,
                                        best_rdc->rdcost, 0)) == 0) {
       return -1;
     }
   } else if ((combined_motion_search(cpi, x, bsize, mi_row, mi_col,
-                                     &frame_mv[NEWMV][ref_frame], rate_mv,
+                                     addr(ref frame_mv[NEWMV][ref_frame]), rate_mv,
                                      best_rdc->rdcost, 0)) == 0) {
     return -1;
   }
@@ -1513,7 +1513,7 @@ Done:
   SVC* svc = &cpi->svc;
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  macroblockd_plane* pd = &xd->plane[0];
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
 
   BEST_PICKMODE best_pickmode;
 
@@ -1528,12 +1528,12 @@ Done:
   uint sse_y = UINT_MAX;
   int intra_cost_penalty = vp9_get_intra_cost_penalty(cpi, bsize, cm->base_qindex, cm->y_dc_delta_q);
   int64_t inter_mode_thresh = ROUND_POWER_OF_TWO(((int64_t)( intra_cost_penalty)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( 0) << ( x->rddiv));
-  int* rd_threshes = (int*)&(cpi->rd.threshes[mi->segment_id][bsize]);
+  int* rd_threshes = (int*)addr(ref cpi->rd.threshes[mi->segment_id][bsize]);
   int sb_row = mi_row >> MI_BLOCK_SIZE_LOG2;
   int thresh_freq_fact_idx = (sb_row * BLOCK_SIZES + bsize) * MAX_MODES;
   int* rd_thresh_freq_fact = ((cpi->sf.adaptive_rd_thresh_row_mt) != 0)
           ? &(tile_data->row_base_thresh_freq_fact[thresh_freq_fact_idx])
-          : (int*)&(tile_data->thresh_freq_fact[bsize]);
+          : (int*)addr(ref tile_data->thresh_freq_fact[bsize]);
   INTERP_FILTER filter_ref;
   int pred_filter_search = ((cm->interp_filter == SWITCHABLE) ? 1 : 0);
   int* const_motion = stackalloc int[MAX_REF_FRAMES]; memset(const_motion, 0, 4 * sizeof(int));
@@ -1593,7 +1593,7 @@ Done:
   if (((cpi->use_svc) != 0) && svc->spatial_layer_id > 0) {
     int layer = ((svc->spatial_layer_id - 1) * (
                          svc->number_temporal_layers) + ( svc->temporal_layer_id));
-    LAYER_CONTEXT* lc = &svc->layer_context[layer];
+    LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
     if (lc->scaling_factor_num == lc->scaling_factor_den) no_scaling = 1;
   }
   if (svc->spatial_layer_id > 0 &&
@@ -1613,8 +1613,8 @@ Done:
   if (((cpi->use_svc) == 0) ||
       (((svc->use_gf_temporal_ref_current_layer) != 0) &&
        ((svc->layer_context[svc->temporal_layer_id].is_key_frame) == 0))) {
-    scale_factors* sf_last = &cm->frame_refs[LAST_FRAME - 1].sf;
-    scale_factors* sf_golden = &cm->frame_refs[GOLDEN_FRAME - 1].sf;
+    scale_factors* sf_last = addr(ref cm->frame_refs[LAST_FRAME - 1].sf);
+    scale_factors* sf_golden = addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf);
     gf_temporal_ref = 1;
     // For temporal long term prediction, check that the golden reference
     // is same scale as last reference, otherwise disable.
@@ -1630,7 +1630,7 @@ Done:
   }
 
   init_ref_frame_cost(cm, xd, ref_frame_cost);
-  memset(&mode_checked[0][0], 0, MB_MODE_COUNT * MAX_REF_FRAMES);
+  memset(addr(ref mode_checked[0][0]), 0, MB_MODE_COUNT * MAX_REF_FRAMES);
 
   if (reuse_inter_pred != 0) {
     int i;
@@ -1679,7 +1679,7 @@ Done:
 
   if (((sf->short_circuit_flat_blocks) != 0) || ((sf->limit_newmv_early_exit) != 0)) {
       x->source_variance =
-          vp9_get_sby_perpixel_variance(cpi, &x->plane[0].src, bsize);
+          vp9_get_sby_perpixel_variance(cpi, addr(ref x->plane[0].src), bsize);
 
     if (cpi->oxcf.content == VP9E_CONTENT_SCREEN &&
         cpi->oxcf.aq_mode == CYCLIC_REFRESH_AQ && mi->segment_id > 0 &&
@@ -1718,14 +1718,14 @@ Done:
   if (((cpi->use_svc) != 0) && ((svc->force_zero_mode_spatial_ref) != 0) &&
       svc->spatial_layer_id > 0 && (gf_temporal_ref == 0)) {
     if ((cpi->ref_frame_flags & VP9_LAST_FLAG) != 0) {
-      scale_factors* ref_sf = &cm->frame_refs[LAST_FRAME - 1].sf;
+      scale_factors* ref_sf = addr(ref cm->frame_refs[LAST_FRAME - 1].sf);
       if ((vp9_is_scaled(ref_sf)) != 0) {
         svc_force_zero_mode[LAST_FRAME - 1] = 1;
         inter_layer_ref = LAST_FRAME;
       }
     }
     if ((cpi->ref_frame_flags & VP9_GOLD_FLAG) != 0) {
-      scale_factors* ref_sf = &cm->frame_refs[GOLDEN_FRAME - 1].sf;
+      scale_factors* ref_sf = addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf);
       if ((vp9_is_scaled(ref_sf)) != 0) {
         svc_force_zero_mode[GOLDEN_FRAME - 1] = 1;
         inter_layer_ref = GOLDEN_FRAME;
@@ -2137,7 +2137,7 @@ Done:
         this_rdc.rate = (vp9_prob_cost[(( 1) != 0) ? 256 - (vp9_get_skip_prob(cm, xd)) : (vp9_get_skip_prob(cm, xd))]);
       } else {
         if (ROUND_POWER_OF_TWO(((int64_t)( this_rdc.rate)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( this_rdc.dist) << ( x->rddiv)) <
-            ROUND_POWER_OF_TWO(((int64_t)( 0)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( this_sse) << ( x->rddiv))) {
+            ROUND_POWER_OF_TWO(((int64_t)( 0)), VP9_PROB_COST_SHIFT) + (( this_sse) << ( x->rddiv))) {
           this_rdc.rate += (vp9_prob_cost[(( 0) != 0) ? 256 - (vp9_get_skip_prob(cm, xd)) : (vp9_get_skip_prob(cm, xd))]);
         } else {
           this_rdc.rate = (vp9_prob_cost[(( 1) != 0) ? 256 - (vp9_get_skip_prob(cm, xd)) : (vp9_get_skip_prob(cm, xd))]);
@@ -2161,7 +2161,7 @@ Done:
     if ((this_early_term == 0) &&
         (((x->color_sensitivity[0]) != 0) || ((x->color_sensitivity[1]) != 0))) {
       RD_COST rdc_uv;
-      BLOCK_SIZE uv_bsize = get_plane_block_size(bsize, &xd->plane[1]);
+      BLOCK_SIZE uv_bsize = get_plane_block_size(bsize, addr(ref xd->plane[1]));
       if (((x->color_sensitivity[0]) != 0) && (flag_preduv_computed[0] == 0)) {
         vp9_build_inter_predictors_sbp(xd, mi_row, mi_col, bsize, 1);
         flag_preduv_computed[0] = 1;
@@ -2502,8 +2502,8 @@ Done:
 
     if (((cpi->ref_frame_flags & ref_frame_to_flag(ref_frame)) != 0) &&
         (yv12 != null)) {
-      int_mv* candidates = (int_mv*)&(mbmi_ext->ref_mvs[ref_frame]);
-      scale_factors* ref_sf = &cm->frame_refs[ref_frame - 1].sf;
+      int_mv* candidates = (int_mv*)addr(ref mbmi_ext->ref_mvs[ref_frame]);
+      scale_factors* ref_sf = addr(ref cm->frame_refs[ref_frame - 1].sf);
       vp9_setup_pred_block(xd, (buf_2d*)&yv12_mb[ref_frame], yv12, mi_row, mi_col, ref_sf,
                            ref_sf);
       vp9_find_mv_refs(cm, xd, xd->mi[0], ref_frame, candidates, mi_row, mi_col,
@@ -2533,7 +2533,7 @@ Done:
     // TODO(jingning, agrange): Scaling reference frame not supported for
     // sub8x8 blocks. Is this supported now?
     if (ref_frame > INTRA_FRAME &&
-        ((vp9_is_scaled(&cm->frame_refs[ref_frame - 1].sf)) != 0))
+        ((vp9_is_scaled(addr(ref cm->frame_refs[ref_frame - 1].sf))) != 0))
       continue;
 
     // If the segment reference frame feature is enabled....
@@ -2559,13 +2559,13 @@ Done:
         RD_COST this_rdc;
         uint var_y; uint sse_y;
 
-        macroblock_plane* p = &x->plane[0];
-        macroblockd_plane* pd = &xd->plane[0];
+        macroblock_plane* p = addr(ref x->plane[0]);
+        macroblockd_plane* pd = addr(ref xd->plane[0]);
 
         buf_2d orig_src = p->src;
         buf_2d orig_dst = pd->dst;
         
-        memcpy(orig_pre, (void*)&(xd->plane[0].pre), ((nuint)(2 * sizeof(buf_2d))));
+        memcpy(orig_pre, (void*)addr(ref xd->plane[0].pre), ((nuint)(2 * sizeof(buf_2d))));
 
         // set buffer pointers for sub8x8 motion search.
         p->src.buf =
@@ -2603,12 +2603,12 @@ Done:
             }
 
             vp9_set_mv_search_range(&x->mv_limits,
-                                    &mbmi_ext->ref_mvs[ref_frame][0].as_mv);
+                                    addr(ref mbmi_ext->ref_mvs[ref_frame][0].as_mv));
 
             vp9_full_pixel_search(
                 cpi, x, bsize, &mvp_full, step_param, cpi->sf.mv.search_method,
                 x->sadperbit4, cond_cost_list(cpi, cost_list),
-                &mbmi_ext->ref_mvs[ref_frame][0].as_mv, &tmp_mv, INT_MAX, 0);
+                addr(ref mbmi_ext->ref_mvs[ref_frame][0].as_mv), &tmp_mv, INT_MAX, 0);
 
             x->mv_limits = tmp_mv_limits;
 
@@ -2617,7 +2617,7 @@ Done:
             mvp_full.col = (short)(tmp_mv.col * 8);
 
             b_rate += vp9_mv_bit_cost(
-                &mvp_full, &mbmi_ext->ref_mvs[ref_frame][0].as_mv,
+                &mvp_full, addr(ref mbmi_ext->ref_mvs[ref_frame][0].as_mv),
                 x->nmvjointcost, x->mvcost, MV_COST_WEIGHT);
 
             b_rate += unchecked((int)(cpi->inter_mode_cost[x->mbmi_ext->mode_context[ref_frame]]
@@ -2625,9 +2625,9 @@ Done:
             if (ROUND_POWER_OF_TWO(((int64_t)( b_rate)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( 0) << ( x->rddiv)) > b_best_rd) continue;
 
             cpi->find_fractional_mv_step(
-                x, &tmp_mv, &mbmi_ext->ref_mvs[ref_frame][0].as_mv,
+                x, &tmp_mv, addr(ref mbmi_ext->ref_mvs[ref_frame][0].as_mv),
                 cpi->common.allow_high_precision_mv, x->errorperbit,
-                &cpi->fn_ptr[bsize], cpi->sf.mv.subpel_force_stop,
+                addr(ref cpi->fn_ptr[bsize]), cpi->sf.mv.subpel_force_stop,
                 cpi->sf.mv.subpel_search_level, cond_cost_list(cpi, cost_list),
                 x->nmvjointcost, x->mvcost, &dummy_dist,
                 &x->pred_sse[ref_frame], null, 0, 0,
@@ -2641,7 +2641,7 @@ Done:
 
             vp9_build_inter_predictor(
                 pd->pre[0].buf, pd->pre[0].stride, pd->dst.buf, pd->dst.stride,
-                &xd->mi[0]->bmi[i].as_mv[0].as_mv, &xd->block_refs[0]->sf,
+                addr(ref xd->mi[0]->bmi[i].as_mv[0].as_mv), &xd->block_refs[0]->sf,
                 4 * num_4x4_blocks_wide, 4 * num_4x4_blocks_high, 0,
                 vp9_filter_kernels[mi->interp_filter], MV_PRECISION_Q3,
                 mi_col * MI_SIZE + 4 * (i & 0x01),

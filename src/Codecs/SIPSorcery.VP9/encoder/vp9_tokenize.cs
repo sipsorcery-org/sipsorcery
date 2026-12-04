@@ -248,8 +248,8 @@ internal static unsafe partial class vp9_tokenize
   ThreadData* td = args->td;
   MACROBLOCK* x = &td->mb;
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   vp9_set_contexts(xd, pd, plane_bsize, tx_size, ((p->eobs[block] > 0) ? 1 : 0), col, row);
 }
 
@@ -279,8 +279,8 @@ internal static unsafe partial class vp9_tokenize
   MACROBLOCKD* xd = &x->e_mbd;
   TOKENEXTRA** tp = args->tp;
   uint8_t* token_cache = stackalloc uint8_t[32*32];
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   MODE_INFO* mi = xd->mi[0];
   int pt; /* near block/prev token context index */
   int c;
@@ -291,9 +291,9 @@ internal static unsafe partial class vp9_tokenize
   int16_t* scan; int16_t* nb;
   ScanOrder* so;
   int @ref = is_inter_block(mi);
-  A6<A12<uint>>* counts = (A6<A12<uint>>*)&(td->rd_counts.coef_counts[tx_size][type][@ref]);
-  A6<A3<vpx_prob>>* coef_probs = (A6<A3<byte>>*)&(cpi->common.fc->coef_probs[tx_size][type][@ref]);
-  A6<uint>* eob_branch = (A6<uint>*)&(td->counts->eob_branch[tx_size][type][@ref]);
+  A6<A12<uint>>* counts = (A6<A12<uint>>*)addr(ref td->rd_counts.coef_counts[tx_size][type][@ref]);
+  A6<A3<vpx_prob>>* coef_probs = (A6<A3<byte>>*)addr(ref cpi->common.fc->coef_probs[tx_size][type][@ref]);
+  A6<uint>* eob_branch = (A6<uint>*)addr(ref td->counts->eob_branch[tx_size][type][@ref]);
   uint8_t* band = get_band_translate(tx_size);
   int tx_eob = 16 << (tx_size << 1);
   int16_t token;
@@ -311,8 +311,8 @@ internal static unsafe partial class vp9_tokenize
     ++eob_branch[band[c]][pt];
 
     while (v == 0) {
-      add_token_no_extra(&t, (byte*)&(coef_probs[band[c]][pt]), ZERO_TOKEN,
-                         (uint*)&(counts[band[c]][pt]));
+      add_token_no_extra(&t, (byte*)addr(ref coef_probs[band[c]][pt]), ZERO_TOKEN,
+                         (uint*)addr(ref counts[band[c]][pt]));
 
       token_cache[scan[c]] = 0;
       ++c;
@@ -322,7 +322,7 @@ internal static unsafe partial class vp9_tokenize
 
     vp9_get_token_extra(v, &token, &extra);
 
-    add_token(&t, (byte*)&(coef_probs[band[c]][pt]), token, extra, (uint*)&(counts[band[c]][pt]));
+    add_token(&t, (byte*)addr(ref coef_probs[band[c]][pt]), token, extra, (uint*)addr(ref counts[band[c]][pt]));
 
     token_cache[scan[c]] = vp9_pt_energy_class[token];
     ++c;
@@ -330,8 +330,8 @@ internal static unsafe partial class vp9_tokenize
   }
   if (c < tx_eob) {
     ++eob_branch[band[c]][pt];
-    add_token_no_extra(&t, (byte*)&(coef_probs[band[c]][pt]), EOB_TOKEN,
-                       (uint*)&(counts[band[c]][pt]));
+    add_token_no_extra(&t, (byte*)addr(ref coef_probs[band[c]][pt]), EOB_TOKEN,
+                       (uint*)addr(ref counts[band[c]][pt]));
   }
 
   *tp = t;

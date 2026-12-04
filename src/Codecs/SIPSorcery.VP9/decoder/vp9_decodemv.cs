@@ -43,7 +43,7 @@ internal static unsafe partial class vp9_decodemv
 
     private static PREDICTION_MODE read_intra_mode_y(VP9_COMMON* cm, MACROBLOCKD* xd, vpx_reader* r, int size_group)
     {
-  PREDICTION_MODE y_mode = read_intra_mode(r, (byte*)&(cm->fc->y_mode_prob[size_group]));
+  PREDICTION_MODE y_mode = read_intra_mode(r, (byte*)addr(ref cm->fc->y_mode_prob[size_group]));
   FRAME_COUNTS* counts = xd->counts;
   if (counts != null) ++counts->y_mode[size_group][y_mode];
   return y_mode;
@@ -51,7 +51,7 @@ internal static unsafe partial class vp9_decodemv
 
     private static PREDICTION_MODE read_intra_mode_uv(VP9_COMMON* cm, MACROBLOCKD* xd, vpx_reader* r, PREDICTION_MODE y_mode)
     {
-  PREDICTION_MODE uv_mode = read_intra_mode(r, (byte*)&(cm->fc->uv_mode_prob[y_mode]));
+  PREDICTION_MODE uv_mode = read_intra_mode(r, (byte*)addr(ref cm->fc->uv_mode_prob[y_mode]));
   FRAME_COUNTS* counts = xd->counts;
   if (counts != null) ++counts->uv_mode[y_mode][uv_mode];
   return uv_mode;
@@ -59,7 +59,7 @@ internal static unsafe partial class vp9_decodemv
 
     private static PREDICTION_MODE read_inter_mode(VP9_COMMON* cm, MACROBLOCKD* xd, vpx_reader* r, int ctx)
     {
-  int mode = vpx_read_tree(r, vp9_inter_mode_tree, (byte*)&(cm->fc->inter_mode_probs[ctx]));
+  int mode = vpx_read_tree(r, vp9_inter_mode_tree, (byte*)addr(ref cm->fc->inter_mode_probs[ctx]));
   FRAME_COUNTS* counts = xd->counts;
   if (counts != null) ++counts->inter_mode[ctx][mode];
 
@@ -259,7 +259,7 @@ internal static unsafe partial class vp9_decodemv
 
   // Fractional part
   fr = vpx_read_tree(r, vp9_mv_fp_tree,
-                     class0 != 0 ? (vpx_prob*)&mvcomp->class0_fp[d] : (vpx_prob*)mvcomp->fp);
+                     class0 != 0 ? (vpx_prob*)addr(ref mvcomp->class0_fp[d]) : (vpx_prob*)mvcomp->fp);
 
   // High precision part (if hp is not used, the default value of the hp is 1)
   hp = (usehp != 0) ? vpx_read(r, (class0 != 0) ? mvcomp->class0_hp : mvcomp->hp) : 1;
@@ -276,10 +276,10 @@ internal static unsafe partial class vp9_decodemv
   MV diff = new MV { row = 0, col = 0 };
 
   if ((mv_joint_vertical(joint_type)) != 0)
-    diff.row = (short)(read_mv_component(r, &ctx->comps[0], use_hp));
+    diff.row = (short)(read_mv_component(r, addr(ref ctx->comps[0]), use_hp));
 
   if ((mv_joint_horizontal(joint_type)) != 0)
-    diff.col = (short)(read_mv_component(r, &ctx->comps[1], use_hp));
+    diff.col = (short)(read_mv_component(r, addr(ref ctx->comps[1]), use_hp));
 
   vp9_inc_mv(&diff, counts);
 
@@ -344,7 +344,7 @@ internal static unsafe partial class vp9_decodemv
     {
   int ctx = get_pred_context_switchable_interp(xd);
   INTERP_FILTER type = (INTERP_FILTER)vpx_read_tree(
-      r, vp9_switchable_interp_tree, (byte*)&(cm->fc->switchable_interp_prob[ctx]));
+      r, vp9_switchable_interp_tree, (byte*)addr(ref cm->fc->switchable_interp_prob[ctx]));
   FRAME_COUNTS* counts = xd->counts;
   if (counts != null) ++counts->switchable_interp[ctx][type];
   return type;
@@ -849,7 +849,7 @@ Done:
           }
         }
 
-        if ((assign_mv(cm, xd, b_mode, (int_mv*)&(mi->bmi[j].as_mv), best_ref_mvs,
+        if ((assign_mv(cm, xd, b_mode, (int_mv*)addr(ref mi->bmi[j].as_mv), best_ref_mvs,
                        best_sub8x8, is_compound, allow_hp, r)) == 0) {
           xd->corrupted |= 1;
           return;
@@ -862,7 +862,7 @@ Done:
 
     mi->mode = b_mode;
 
-    copy_mv_pair((int_mv*)&(mi->mv), (int_mv*)&(mi->bmi[3].as_mv));
+    copy_mv_pair((int_mv*)&(mi->mv), (int_mv*)addr(ref mi->bmi[3].as_mv));
   } else {
     if (mi->mode != ZEROMV) {
       for (@ref = 0; @ref < 1 + is_compound; ++@ref) {

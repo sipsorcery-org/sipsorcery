@@ -1597,7 +1597,7 @@ internal static unsafe partial class vp9_cx_iface
   for (sl = 0; sl < cpi->svc.number_spatial_layers; ++sl) {
     for (tl = 0; tl < cpi->svc.number_temporal_layers; ++tl) {
       int layer = ((sl) * ( cpi->svc.number_temporal_layers) + ( tl));
-      LAYER_CONTEXT* lc = &cpi->svc.layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[layer]);
       lc->max_q = @params->max_quantizers[layer];
       lc->min_q = @params->min_quantizers[layer];
       // Checks on valid scale factors.

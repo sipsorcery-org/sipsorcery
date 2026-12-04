@@ -524,19 +524,19 @@ internal static unsafe partial class vp9_entropy
     {
   do {                                   
     Debug.Assert((2 * sizeof(vp9_coeff_probs_model)) == (2 * sizeof(vp9_coeff_probs_model))); 
-    memcpy((void*)&(cm->fc->coef_probs[TX_4X4]),  default_coef_probs_4x4, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
+    memcpy((void*)addr(ref cm->fc->coef_probs[TX_4X4]),  default_coef_probs_4x4, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
   } while (0 != 0);
   do {                                   
     Debug.Assert((2 * sizeof(vp9_coeff_probs_model)) == (2 * sizeof(vp9_coeff_probs_model))); 
-    memcpy((void*)&(cm->fc->coef_probs[TX_8X8]),  default_coef_probs_8x8, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
+    memcpy((void*)addr(ref cm->fc->coef_probs[TX_8X8]),  default_coef_probs_8x8, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
   } while (0 != 0);
   do {                                   
     Debug.Assert((2 * sizeof(vp9_coeff_probs_model)) == (2 * sizeof(vp9_coeff_probs_model))); 
-    memcpy((void*)&(cm->fc->coef_probs[TX_16X16]),  default_coef_probs_16x16, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
+    memcpy((void*)addr(ref cm->fc->coef_probs[TX_16X16]),  default_coef_probs_16x16, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
   } while (0 != 0);
   do {                                   
     Debug.Assert((2 * sizeof(vp9_coeff_probs_model)) == (2 * sizeof(vp9_coeff_probs_model))); 
-    memcpy((void*)&(cm->fc->coef_probs[TX_32X32]),  default_coef_probs_32x32, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
+    memcpy((void*)addr(ref cm->fc->coef_probs[TX_32X32]),  default_coef_probs_32x32, ((nuint)(2 * sizeof(vp9_coeff_probs_model))));      
   } while (0 != 0);
 }
 
@@ -551,10 +551,10 @@ internal static unsafe partial class vp9_entropy
     {
   A2<uint>* branch_ct = stackalloc A2<uint>[UNCONSTRAINED_NODES];
   FRAME_CONTEXT* pre_fc = &cm->frame_contexts[cm->frame_context_idx];
-  vp9_coeff_probs_model* probs = (A2<A6<A6<A3<byte>>>>*)&(cm->fc->coef_probs[tx_size]);
-  vp9_coeff_probs_model* pre_probs = (A2<A6<A6<A3<byte>>>>*)&(pre_fc->coef_probs[tx_size]);
-  vp9_coeff_count_model* counts = (A2<A6<A6<A4<uint>>>>*)&(cm->counts.coef[tx_size]);
-  A2<A6<A6<uint>>>* eob_counts = (A2<A6<A6<uint>>>*)&(cm->counts.eob_branch[tx_size]);
+  vp9_coeff_probs_model* probs = (A2<A6<A6<A3<byte>>>>*)addr(ref cm->fc->coef_probs[tx_size]);
+  vp9_coeff_probs_model* pre_probs = (A2<A6<A6<A3<byte>>>>*)addr(ref pre_fc->coef_probs[tx_size]);
+  vp9_coeff_count_model* counts = (A2<A6<A6<A4<uint>>>>*)addr(ref cm->counts.coef[tx_size]);
+  A2<A6<A6<uint>>>* eob_counts = (A2<A6<A6<uint>>>*)addr(ref cm->counts.eob_branch[tx_size]);
   int i; int j; int k; int l; int m;
 
   for (i = 0; i < PLANE_TYPES; ++i)

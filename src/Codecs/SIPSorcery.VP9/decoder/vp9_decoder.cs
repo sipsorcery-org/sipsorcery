@@ -315,7 +315,7 @@ internal static unsafe partial class vp9_decoder
   }
 
   // Get the destination reference buffer.
-  ref_buf = &cm->buffer_pool->frame_bufs[idx].buf;
+  ref_buf = addr(ref cm->buffer_pool->frame_bufs[idx].buf);
 
   if ((equal_dimensions(ref_buf, sd)) == 0) {
     vpx_internal_error(&cm->error, VPX_CODEC_ERROR,
@@ -450,7 +450,7 @@ internal static unsafe partial class vp9_decoder
   }
 
   // Assign a MV array to the frame buffer.
-  cm->cur_frame = &pool->frame_bufs[cm->new_fb_idx];
+  cm->cur_frame = addr(ref pool->frame_bufs[cm->new_fb_idx]);
 
   pbi->hold_ref_buf = 0;
   pbi->cur_buf = &frame_bufs[cm->new_fb_idx];
@@ -499,7 +499,6 @@ internal static unsafe partial class vp9_decoder
     {
   VP9_COMMON* cm = &pbi->common;
   int ret = -1;
-  _ = *flags;
 
   if (pbi->ready_for_new_data == 1) return ret;
 

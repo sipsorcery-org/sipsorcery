@@ -156,7 +156,7 @@ internal static unsafe partial class vp9_svc_layercontext
   for (sl = 0; sl < oxcf->ss_number_layers; ++sl) {
     for (tl = 0; tl < oxcf->ts_number_layers; ++tl) {
       int layer = ((sl) * ( oxcf->ts_number_layers) + ( tl));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       lc->current_video_frame_in_layer = 0;
       lc->layer_size = 0;
@@ -262,7 +262,7 @@ internal static unsafe partial class vp9_svc_layercontext
           oxcf->layer_target_bitrate[layer];
 
       for (tl = 0; tl < oxcf->ts_number_layers; ++tl) {
-        LAYER_CONTEXT* lc = &svc->layer_context[sl * oxcf->ts_number_layers + tl];
+        LAYER_CONTEXT* lc = addr(ref svc->layer_context[sl * oxcf->ts_number_layers + tl]);
         RATE_CONTROL* lrc = &lc->rc;
 
         lc->spatial_layer_target_bandwidth = spatial_layer_target;
@@ -296,7 +296,7 @@ internal static unsafe partial class vp9_svc_layercontext
     }
 
     for (layer = 0; layer < layer_end; ++layer) {
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
 
       lc->target_bandwidth = oxcf->layer_target_bitrate[layer];
@@ -344,13 +344,13 @@ internal static unsafe partial class vp9_svc_layercontext
     private static LAYER_CONTEXT* get_layer_context(VP9_COMP* cpi)
     {
   if ((is_one_pass_svc(cpi)) != 0)
-    return &cpi->svc.layer_context[cpi->svc.spatial_layer_id *
+    return addr(ref cpi->svc.layer_context[cpi->svc.spatial_layer_id *
                                        cpi->svc.number_temporal_layers +
-                                   cpi->svc.temporal_layer_id];
+                                   cpi->svc.temporal_layer_id]);
   else
     return (cpi->svc.number_temporal_layers > 1 && cpi->oxcf.rc_mode == VPX_CBR)
-               ? &cpi->svc.layer_context[cpi->svc.temporal_layer_id]
-               : &cpi->svc.layer_context[cpi->svc.spatial_layer_id];
+               ? addr(ref cpi->svc.layer_context[cpi->svc.temporal_layer_id])
+               : addr(ref cpi->svc.layer_context[cpi->svc.spatial_layer_id]);
 }
 
     internal static void vp9_update_temporal_layer_framerate(VP9_COMP* cpi)
@@ -474,8 +474,8 @@ internal static unsafe partial class vp9_svc_layercontext
 
     internal static void vp9_inc_frame_in_layer(VP9_COMP* cpi)
     {
-  LAYER_CONTEXT* lc = &cpi->svc.layer_context[cpi->svc.spatial_layer_id *
-                              cpi->svc.number_temporal_layers];
+  LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[cpi->svc.spatial_layer_id *
+                              cpi->svc.number_temporal_layers]);
   ++lc->current_video_frame_in_layer;
   ++lc->frames_from_key_frame;
   if (cpi->svc.spatial_layer_id == cpi->svc.number_spatial_layers - 1)
@@ -841,7 +841,7 @@ internal static unsafe partial class vp9_svc_layercontext
       for (sl = svc->number_spatial_layers - 1;
            sl >= svc->first_spatial_layer_to_encode; sl--) {
         int layer = sl * svc->number_temporal_layers + svc->temporal_layer_id;
-        LAYER_CONTEXT* sl_lc = &svc->layer_context[layer];
+        LAYER_CONTEXT* sl_lc = addr(ref svc->layer_context[layer]);
         cpi->rc = sl_lc->rc;
         cpi->oxcf.target_bandwidth = sl_lc->target_bandwidth;
         if ((vp9_test_drop(cpi)) != 0) {
@@ -935,8 +935,8 @@ internal static unsafe partial class vp9_svc_layercontext
     }
   }
 
-  lc = &svc->layer_context[svc->spatial_layer_id * svc->number_temporal_layers +
-                           svc->temporal_layer_id];
+  lc = addr(ref svc->layer_context[svc->spatial_layer_id * svc->number_temporal_layers +
+                           svc->temporal_layer_id]);
 
   // Setting the worst/best_quality via the encoder control: SET_SVC_PARAMETERS,
   // only for non-BYPASS mode for now.
@@ -980,8 +980,8 @@ internal static unsafe partial class vp9_svc_layercontext
   if (svc->number_spatial_layers > 1) {
     int sl;
     for (sl = 0; sl < svc->number_spatial_layers - 1; ++sl) {
-      lc = &svc->layer_context[sl * svc->number_temporal_layers +
-                               svc->temporal_layer_id];
+      lc = addr(ref svc->layer_context[sl * svc->number_temporal_layers +
+                               svc->temporal_layer_id]);
       if ((lc->scaling_factor_num != lc->scaling_factor_den >> 1) &&
           !(lc->scaling_factor_num == lc->scaling_factor_den >> 2 && sl == 0 &&
             svc->number_spatial_layers == 3)) {
@@ -1058,7 +1058,7 @@ internal static unsafe partial class vp9_svc_layercontext
   for (sl = 0; sl < oxcf->ss_number_layers; ++sl) {
     for (tl = 0; tl < oxcf->ts_number_layers; ++tl) {
       int layer = ((sl) * ( oxcf->ts_number_layers) + ( tl));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       if ((lc->map) != null) vpx_free(lc->map);
       if ((lc->last_coded_q_map) != null) vpx_free(lc->last_coded_q_map);
       if ((lc->consec_zero_mv) != null) vpx_free(lc->consec_zero_mv);
@@ -1074,7 +1074,7 @@ internal static unsafe partial class vp9_svc_layercontext
   LAYER_CONTEXT* lc = null;
   for (sl = 0; sl < svc->number_spatial_layers; ++sl) {
     for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
-      lc = &cpi->svc.layer_context[sl * svc->number_temporal_layers + tl];
+      lc = addr(ref cpi->svc.layer_context[sl * svc->number_temporal_layers + tl]);
       lc->current_video_frame_in_layer = 0;
       if (is_key != 0) lc->frames_from_key_frame = 0;
     }
@@ -1099,14 +1099,14 @@ internal static unsafe partial class vp9_svc_layercontext
     // Check for reset based on avg_frame_bandwidth for spatial layer sl.
     int spatial_layer_idx = ((
         sl) * ( svc->number_temporal_layers) + ( svc->number_temporal_layers - 1));
-    LAYER_CONTEXT* lc = &svc->layer_context[spatial_layer_idx];
+    LAYER_CONTEXT* lc = addr(ref svc->layer_context[spatial_layer_idx]);
     RATE_CONTROL* lrc = &lc->rc;
     if (lrc->avg_frame_bandwidth / 3 > (lrc->last_avg_frame_bandwidth >> 1) ||
         lrc->avg_frame_bandwidth < (lrc->last_avg_frame_bandwidth >> 1)) {
       // Reset for all temporal layers with spatial layer sl.
       for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
         int temporal_layer_idx = ((sl) * ( svc->number_temporal_layers) + ( tl));
-        lrc = &svc->layer_context[temporal_layer_idx].rc;
+        lrc = addr(ref svc->layer_context[temporal_layer_idx].rc);
         lrc->rc_1_frame = 0;
         lrc->rc_2_frame = 0;
         lrc->bits_off_target = lrc->optimal_buffer_level;
@@ -1136,7 +1136,7 @@ internal static unsafe partial class vp9_svc_layercontext
       YV12_BUFFER_CONFIG* yv12 = get_ref_frame_buffer(cpi, ref_frame);
       if (yv12 != null &&
           ((cpi->ref_frame_flags & ref_frame_to_flag(ref_frame)) != 0)) {
-        scale_factors* scale_fac = &cm->frame_refs[ref_frame - 1].sf;
+        scale_factors* scale_fac = addr(ref cm->frame_refs[ref_frame - 1].sf);
         if ((vp9_is_scaled(scale_fac)) != 0) {
           cpi->ref_frame_flags &= (~ref_frame_to_flag(ref_frame));
           // Point golden/altref frame buffer index to last.
@@ -1161,7 +1161,7 @@ internal static unsafe partial class vp9_svc_layercontext
     // check both here.
     MV_REFERENCE_FRAME ref_frame;
     for (ref_frame = LAST_FRAME; ref_frame <= GOLDEN_FRAME; ref_frame++) {
-      scale_factors* scale_fac = &cm->frame_refs[ref_frame - 1].sf;
+      scale_factors* scale_fac = addr(ref cm->frame_refs[ref_frame - 1].sf);
       if ((vp9_is_scaled(scale_fac)) != 0) {
         // If this reference  was updated on the previous spatial layer of the
         // current superframe, then we keep this reference (don't disable).
@@ -1381,8 +1381,8 @@ internal static unsafe partial class vp9_svc_layercontext
         VPXMAX(rc->avg_frame_qindex[INTER_FRAME],
                (cm->base_qindex + rc->worst_quality) >> 1);
     for (tl = 0; tl < svc->number_temporal_layers; ++tl) {
-      int layer = ((0) * ( svc->number_temporal_layers) + ( tl));
-      LAYER_CONTEXT* lc = &svc->layer_context[layer];
+      int layer = ((0) + ( tl));
+      LAYER_CONTEXT* lc = addr(ref svc->layer_context[layer]);
       RATE_CONTROL* lrc = &lc->rc;
       lrc->avg_frame_qindex[INTER_FRAME] = rc->avg_frame_qindex[INTER_FRAME];
     }

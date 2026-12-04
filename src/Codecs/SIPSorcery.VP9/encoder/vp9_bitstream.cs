@@ -114,7 +114,7 @@ internal static unsafe partial class vp9_bitstream
   int k;
 
   for (k = 0; k < SKIP_CONTEXTS; ++k)
-    vp9_cond_prob_diff_update(w, &cm->fc->skip_probs[k], (uint*)&(counts->skip[k]));
+    vp9_cond_prob_diff_update(w, &cm->fc->skip_probs[k], (uint*)addr(ref counts->skip[k]));
 }
 
     private static void update_switchable_interp_probs(VP9_COMMON* cm, vpx_writer* w, FRAME_COUNTS* counts)
@@ -122,8 +122,8 @@ internal static unsafe partial class vp9_bitstream
   int j;
   for (j = 0; j < SWITCHABLE_FILTER_CONTEXTS; ++j)
     prob_diff_update(vp9_switchable_interp_tree,
-                     (byte*)&(cm->fc->switchable_interp_prob[j]),
-                     (uint*)&(counts->switchable_interp[j]), SWITCHABLE_FILTERS, w);
+                     (byte*)addr(ref cm->fc->switchable_interp_prob[j]),
+                     (uint*)addr(ref counts->switchable_interp[j]), SWITCHABLE_FILTERS, w);
 }
 
     private static void pack_mb_tokens(vpx_writer* w, TOKENEXTRA** tp, TOKENEXTRA* stop, vpx_bit_depth_t bit_depth)
@@ -263,7 +263,7 @@ internal static unsafe partial class vp9_bitstream
 
   if (is_inter == 0) {
     if (bsize >= BLOCK_8X8) {
-      write_intra_mode(w, mode, (byte*)&(cm->fc->y_mode_prob[size_group_lookup[bsize]]));
+      write_intra_mode(w, mode, (byte*)addr(ref cm->fc->y_mode_prob[size_group_lookup[bsize]]));
     } else {
       int idx; int idy;
       int num_4x4_w = num_4x4_blocks_wide_lookup[bsize];
@@ -271,14 +271,14 @@ internal static unsafe partial class vp9_bitstream
       for (idy = 0; idy < 2; idy += num_4x4_h) {
         for (idx = 0; idx < 2; idx += num_4x4_w) {
           PREDICTION_MODE b_mode = mi->bmi[idy * 2 + idx].as_mode;
-          write_intra_mode(w, b_mode, (byte*)&(cm->fc->y_mode_prob[0]));
+          write_intra_mode(w, b_mode, (byte*)addr(ref cm->fc->y_mode_prob[0]));
         }
       }
     }
-    write_intra_mode(w, mi->uv_mode, (byte*)&(cm->fc->uv_mode_prob[mode]));
+    write_intra_mode(w, mi->uv_mode, (byte*)addr(ref cm->fc->uv_mode_prob[mode]));
   } else {
     int mode_ctx = mbmi_ext->mode_context[mi->ref_frame[0]];
-    vpx_prob* inter_probs = (byte*)&(cm->fc->inter_mode_probs[mode_ctx]);
+    vpx_prob* inter_probs = (byte*)addr(ref cm->fc->inter_mode_probs[mode_ctx]);
     write_ref_frames(cm, xd, w);
 
     // If segment skip is not enabled code the mode.
@@ -291,7 +291,7 @@ internal static unsafe partial class vp9_bitstream
     if (cm->interp_filter == SWITCHABLE) {
       int ctx = get_pred_context_switchable_interp(xd);
       vp9_write_token(w, vp9_switchable_interp_tree,
-                      (byte*)&(cm->fc->switchable_interp_prob[ctx]),
+                      (byte*)addr(ref cm->fc->switchable_interp_prob[ctx]),
                       &switchable_interp_encodings[mi->interp_filter]);
       ++interp_filter_selected[0][mi->interp_filter];
     } else {
@@ -309,8 +309,8 @@ internal static unsafe partial class vp9_bitstream
           write_inter_mode(w, b_mode, inter_probs);
           if (b_mode == NEWMV) {
             for (@ref = 0; @ref < 1 + is_compound; ++@ref)
-              vp9_encode_mv(cpi, w, &mi->bmi[j].as_mv[@ref].as_mv,
-                            &mbmi_ext->ref_mvs[mi->ref_frame[@ref]][0].as_mv,
+              vp9_encode_mv(cpi, w, addr(ref mi->bmi[j].as_mv[@ref].as_mv),
+                            addr(ref mbmi_ext->ref_mvs[mi->ref_frame[@ref]][0].as_mv),
                             nmvc, allow_hp, max_mv_magnitude);
           }
         }
@@ -318,8 +318,8 @@ internal static unsafe partial class vp9_bitstream
     } else {
       if (mode == NEWMV) {
         for (@ref = 0; @ref < 1 + is_compound; ++@ref)
-          vp9_encode_mv(cpi, w, &mi->mv[@ref].as_mv,
-                        &mbmi_ext->ref_mvs[mi->ref_frame[@ref]][0].as_mv, nmvc,
+          vp9_encode_mv(cpi, w, addr(ref mi->mv[@ref].as_mv),
+                        addr(ref mbmi_ext->ref_mvs[mi->ref_frame[@ref]][0].as_mv), nmvc,
                         allow_hp, max_mv_magnitude);
       }
     }
@@ -490,8 +490,8 @@ internal static unsafe partial class vp9_bitstream
 
     private static void build_tree_distribution(VP9_COMP* cpi, TX_SIZE tx_size, vp9_coeff_stats* coef_branch_ct, vp9_coeff_probs_model* coef_probs)
     {
-  vp9_coeff_count* coef_counts = (A2<A6<A6<A12<uint>>>>*)&(cpi->td.rd_counts.coef_counts[tx_size]);
-  A2<A6<A6<uint>>>* eob_branch_ct = (A2<A6<A6<uint>>>*)&(cpi->common.counts.eob_branch[tx_size]);
+  vp9_coeff_count* coef_counts = (A2<A6<A6<A12<uint>>>>*)addr(ref cpi->td.rd_counts.coef_counts[tx_size]);
+  A2<A6<A6<uint>>>* eob_branch_ct = (A2<A6<A6<uint>>>*)addr(ref cpi->common.counts.eob_branch[tx_size]);
   int i; int j; int k; int l; int m;
 
   for (i = 0; i < PLANE_TYPES; ++i) {
@@ -499,8 +499,8 @@ internal static unsafe partial class vp9_bitstream
       for (k = 0; k < COEF_BANDS; ++k) {
         for (l = 0; l < ((k) == 0 ? 3 : COEFF_CONTEXTS); ++l) {
           vp9_tree_probs_from_distribution(vp9_coef_tree,
-                                           (A2<uint>*)&coef_branch_ct[i][j][k][l],
-                                           (uint*)&coef_counts[i][j][k][l]);
+                                           (A2<uint>*)addr(ref coef_branch_ct[i][j][k][l]),
+                                           (uint*)addr(ref coef_counts[i][j][k][l]));
           coef_branch_ct[i][j][k][l][0][1] =
               eob_branch_ct[i][j][k][l] - coef_branch_ct[i][j][k][l][0][0];
           for (m = 0; m < UNCONSTRAINED_NODES; ++m)
@@ -515,7 +515,7 @@ internal static unsafe partial class vp9_bitstream
 
     private static void update_coef_probs_common(vpx_writer* bc, VP9_COMP* cpi, TX_SIZE tx_size, vp9_coeff_stats* frame_branch_ct, vp9_coeff_probs_model* new_coef_probs)
     {
-  vp9_coeff_probs_model* old_coef_probs = (A2<A6<A6<A3<byte>>>>*)&(cpi->common.fc->coef_probs[tx_size]);
+  vp9_coeff_probs_model* old_coef_probs = (A2<A6<A6<A3<byte>>>>*)addr(ref cpi->common.fc->coef_probs[tx_size]);
   vpx_prob upd = DIFF_UPDATE_PROB;
   int entropy_nodes_update = UNCONSTRAINED_NODES;
   int i; int j; int k; int l; int t;
@@ -537,11 +537,11 @@ internal static unsafe partial class vp9_bitstream
                 int u = 0;
                 if (t == PIVOT_NODE)
                   s = vp9_prob_diff_update_savings_search_model(
-                      (uint*)&frame_branch_ct[i][j][k][l][0], oldp, &newp, upd,
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][0]), oldp, &newp, upd,
                       stepsize);
                 else
                   s = vp9_prob_diff_update_savings_search(
-                      (uint*)&frame_branch_ct[i][j][k][l][t], oldp, &newp, upd);
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][t]), oldp, &newp, upd);
                 if (s > 0 && newp != oldp) u = 1;
                 if (u != 0)
                   savings += s - (int)((vp9_prob_cost[upd]));
@@ -568,16 +568,16 @@ internal static unsafe partial class vp9_bitstream
               // calc probs and branch cts for this frame only
               for (t = 0; t < entropy_nodes_update; ++t) {
                 vpx_prob newp = new_coef_probs[i][j][k][l][t];
-                vpx_prob* oldp = ((byte*)&old_coef_probs[i][j][k][l]) + t;
+                vpx_prob* oldp = ((byte*)addr(ref old_coef_probs[i][j][k][l])) + t;
                 int64_t s;
                 int u = 0;
                 if (t == PIVOT_NODE)
                   s = vp9_prob_diff_update_savings_search_model(
-                      (uint*)&frame_branch_ct[i][j][k][l][0], *oldp, &newp, upd,
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][0]), *oldp, &newp, upd,
                       stepsize);
                 else
                   s = vp9_prob_diff_update_savings_search(
-                      (uint*)&frame_branch_ct[i][j][k][l][t], *oldp, &newp, upd);
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][t]), *oldp, &newp, upd);
                 if (s > 0 && newp != *oldp) u = 1;
                 vpx_write(bc, u, upd);
                 if (u != 0) {
@@ -604,17 +604,17 @@ internal static unsafe partial class vp9_bitstream
               // calc probs and branch cts for this frame only
               for (t = 0; t < entropy_nodes_update; ++t) {
                 vpx_prob newp = new_coef_probs[i][j][k][l][t];
-                vpx_prob* oldp = ((byte*)&old_coef_probs[i][j][k][l]) + t;
+                vpx_prob* oldp = ((byte*)addr(ref old_coef_probs[i][j][k][l])) + t;
                 int64_t s;
                 int u = 0;
 
                 if (t == PIVOT_NODE) {
                   s = vp9_prob_diff_update_savings_search_model(
-                      (uint*)&frame_branch_ct[i][j][k][l][0], *oldp, &newp, upd,
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][0]), *oldp, &newp, upd,
                       stepsize);
                 } else {
                   s = vp9_prob_diff_update_savings_search(
-                      (uint*)&frame_branch_ct[i][j][k][l][t], *oldp, &newp, upd);
+                      (uint*)addr(ref frame_branch_ct[i][j][k][l][t]), *oldp, &newp, upd);
                 }
 
                 if (s > 0 && newp != *oldp) u = 1;
@@ -803,22 +803,22 @@ internal static unsafe partial class vp9_bitstream
     A2<uint>* ct_32x32p = stackalloc A2<uint>[TX_SIZES-1];
 
     for (i = 0; i < TX_SIZE_CONTEXTS; i++) {
-      tx_counts_to_branch_counts_8x8((uint*)&(counts->tx.p8x8[i]), ct_8x8p);
+      tx_counts_to_branch_counts_8x8((uint*)addr(ref counts->tx.p8x8[i]), ct_8x8p);
       for (j = 0; j < TX_SIZES - 3; j++)
-        vp9_cond_prob_diff_update(w, &cm->fc->tx_probs.p8x8[i][j], (uint*)&ct_8x8p[j]);
+        vp9_cond_prob_diff_update(w, addr(ref cm->fc->tx_probs.p8x8[i][j]), (uint*)&ct_8x8p[j]);
     }
 
     for (i = 0; i < TX_SIZE_CONTEXTS; i++) {
-      tx_counts_to_branch_counts_16x16((uint*)&(counts->tx.p16x16[i]), ct_16x16p);
+      tx_counts_to_branch_counts_16x16((uint*)addr(ref counts->tx.p16x16[i]), ct_16x16p);
       for (j = 0; j < TX_SIZES - 2; j++)
-        vp9_cond_prob_diff_update(w, &cm->fc->tx_probs.p16x16[i][j],
+        vp9_cond_prob_diff_update(w, addr(ref cm->fc->tx_probs.p16x16[i][j]),
                                   (uint*)&ct_16x16p[j]);
     }
 
     for (i = 0; i < TX_SIZE_CONTEXTS; i++) {
-      tx_counts_to_branch_counts_32x32((uint*)&(counts->tx.p32x32[i]), ct_32x32p);
+      tx_counts_to_branch_counts_32x32((uint*)addr(ref counts->tx.p32x32[i]), ct_32x32p);
       for (j = 0; j < TX_SIZES - 1; j++)
-        vp9_cond_prob_diff_update(w, &cm->fc->tx_probs.p32x32[i][j],
+        vp9_cond_prob_diff_update(w, addr(ref cm->fc->tx_probs.p32x32[i][j]),
                                   (uint*)&ct_32x32p[j]);
     }
   }
@@ -1321,15 +1321,15 @@ internal static unsafe partial class vp9_bitstream
     int i;
 
     for (i = 0; i < INTER_MODE_CONTEXTS; ++i)
-      prob_diff_update(vp9_inter_mode_tree, (byte*)&(cm->fc->inter_mode_probs[i]),
-                       (uint*)&(counts->inter_mode[i]), INTER_MODES, &header_bc);
+      prob_diff_update(vp9_inter_mode_tree, (byte*)addr(ref cm->fc->inter_mode_probs[i]),
+                       (uint*)addr(ref counts->inter_mode[i]), INTER_MODES, &header_bc);
 
     if (cm->interp_filter == SWITCHABLE)
       update_switchable_interp_probs(cm, &header_bc, counts);
 
     for (i = 0; i < INTRA_INTER_CONTEXTS; i++)
       vp9_cond_prob_diff_update(&header_bc, &fc->intra_inter_prob[i],
-                                (uint*)&(counts->intra_inter[i]));
+                                (uint*)addr(ref counts->intra_inter[i]));
 
     if ((cpi->allow_comp_inter_inter) != 0) {
       int use_compound_pred = ((cm->reference_mode != SINGLE_REFERENCE) ? 1 : 0);
@@ -1341,31 +1341,31 @@ internal static unsafe partial class vp9_bitstream
         if (use_hybrid_pred != 0)
           for (i = 0; i < COMP_INTER_CONTEXTS; i++)
             vp9_cond_prob_diff_update(&header_bc, &fc->comp_inter_prob[i],
-                                      (uint*)&(counts->comp_inter[i]));
+                                      (uint*)addr(ref counts->comp_inter[i]));
       }
     }
 
     if (cm->reference_mode != COMPOUND_REFERENCE) {
       for (i = 0; i < REF_CONTEXTS; i++) {
-        vp9_cond_prob_diff_update(&header_bc, &fc->single_ref_prob[i][0],
-                                  (uint*)&(counts->single_ref[i][0]));
-        vp9_cond_prob_diff_update(&header_bc, &fc->single_ref_prob[i][1],
-                                  (uint*)&(counts->single_ref[i][1]));
+        vp9_cond_prob_diff_update(&header_bc, addr(ref fc->single_ref_prob[i][0]),
+                                  (uint*)addr(ref counts->single_ref[i][0]));
+        vp9_cond_prob_diff_update(&header_bc, addr(ref fc->single_ref_prob[i][1]),
+                                  (uint*)addr(ref counts->single_ref[i][1]));
       }
     }
 
     if (cm->reference_mode != SINGLE_REFERENCE)
       for (i = 0; i < REF_CONTEXTS; i++)
         vp9_cond_prob_diff_update(&header_bc, &fc->comp_ref_prob[i],
-                                  (uint*)&(counts->comp_ref[i]));
+                                  (uint*)addr(ref counts->comp_ref[i]));
 
     for (i = 0; i < BLOCK_SIZE_GROUPS; ++i)
-      prob_diff_update(vp9_intra_mode_tree, (byte*)&(cm->fc->y_mode_prob[i]),
-                       (uint*)&(counts->y_mode[i]), INTRA_MODES, &header_bc);
+      prob_diff_update(vp9_intra_mode_tree, (byte*)addr(ref cm->fc->y_mode_prob[i]),
+                       (uint*)addr(ref counts->y_mode[i]), INTRA_MODES, &header_bc);
 
     for (i = 0; i < PARTITION_CONTEXTS; ++i)
-      prob_diff_update(vp9_partition_tree, (byte*)&(fc->partition_prob[i]),
-                       (uint*)&(counts->partition[i]), PARTITION_TYPES, &header_bc);
+      prob_diff_update(vp9_partition_tree, (byte*)addr(ref fc->partition_prob[i]),
+                       (uint*)addr(ref counts->partition[i]), PARTITION_TYPES, &header_bc);
 
     vp9_write_nmv_probs(cm, cm->allow_high_precision_mv, &header_bc,
                         &counts->mv);

@@ -55,8 +55,8 @@ internal static unsafe partial class vp9_rdopt
   int i;
 
   for (i = min_plane; i < max_plane; ++i) {
-    macroblock_plane* p = &x->plane[i];
-    macroblockd_plane* pd = &x->e_mbd.plane[i];
+    macroblock_plane* p = addr(ref x->plane[i]);
+    macroblockd_plane* pd = addr(ref x->e_mbd.plane[i]);
 
     p->coeff = ctx->coeff_pbuf[i][m];
     p->qcoeff = ctx->qcoeff_pbuf[i][m];
@@ -115,12 +115,12 @@ internal static unsafe partial class vp9_rdopt
     {
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  macroblock_plane* p = &x->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
   PLANE_TYPE type = get_plane_type(plane);
-  int16_t* band_count = &band_counts[tx_size][1];
+  int16_t* band_count = addr(ref band_counts[tx_size][1]);
   int eob = p->eobs[block];
   tran_low_t* qcoeff = ((p->qcoeff) + ( block)*16);
-  A2<A6<A12<uint>>>* token_costs = (A2<A6<A12<uint>>>*)&(x->token_costs[tx_size][type][is_inter_block(mi)]);
+  A2<A6<A12<uint>>>* token_costs = (A2<A6<A12<uint>>>*)addr(ref x->token_costs[tx_size][type][is_inter_block(mi)]);
   uint8_t* token_cache = stackalloc uint8_t[32*32];
   int cost;
   uint16_t* cat6_high_cost = vp9_get_high_cost_table(8);
@@ -128,7 +128,7 @@ internal static unsafe partial class vp9_rdopt
   // Check for consistency of tx_size with mode info
   Debug.Assert(type == PLANE_TYPE_Y
              ? mi->tx_size == tx_size
-             : get_uv_tx_size(mi, &xd->plane[plane]) == tx_size);
+             : get_uv_tx_size(mi, addr(ref xd->plane[plane])) == tx_size);
 
   if (eob == 0) {
     // single eob token
@@ -179,7 +179,7 @@ internal static unsafe partial class vp9_rdopt
       token_cache[0] = vp9_pt_energy_class[tok];
       ++token_costs;
 
-      tok_cost_ptr = &((*token_costs)[((tok == 0) ? 1 : 0)]);
+      tok_cost_ptr = addr(ref (*token_costs)[((tok == 0) ? 1 : 0)]);
 
       // ac tokens
       for (c = 1; c < eob; c++) {
@@ -194,7 +194,7 @@ internal static unsafe partial class vp9_rdopt
           band_left = *band_count++;
           ++token_costs;
         }
-        tok_cost_ptr = &((*token_costs)[((tok == 0) ? 1 : 0)]);
+        tok_cost_ptr = addr(ref (*token_costs)[((tok == 0) ? 1 : 0)]);
       }
 
       // eob token
@@ -283,8 +283,8 @@ internal static unsafe partial class vp9_rdopt
     private static void dist_block(VP9_COMP* cpi, MACROBLOCK* x, int plane, BLOCK_SIZE plane_bsize, int block, int blk_row, int blk_col, TX_SIZE tx_size, int64_t* out_dist, int64_t* out_sse, buf_2d* out_recon, int sse_calc_done)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   int eob = p->eobs[block];
 
   if ((out_recon == null) && ((x->block_tx_domain) != 0) && (eob != 0)) {
@@ -382,7 +382,7 @@ internal static unsafe partial class vp9_rdopt
   int coeff_ctx = combine_entropy_contexts(args->t_left[blk_row], args->t_above[blk_col]);
   buf_2d* recon = args->this_recon;
   BLOCK_SIZE tx_bsize = txsize_to_bsize[tx_size];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   int dst_stride = pd->dst.stride;
   uint8_t* dst = &pd->dst.buf[4 * (blk_row * dst_stride + blk_col)];
   int enable_trellis_opt = args->cpi->sf.trellis_opt_tx_rd.method;
@@ -404,7 +404,7 @@ internal static unsafe partial class vp9_rdopt
       dist_block(args->cpi, x, plane, plane_bsize, block, blk_row, blk_col,
                  tx_size, &dist, &sse, /*out_recon=*/null, sse_calc_done);
     } else {
-      macroblock_plane* p = &x->plane[plane];
+      macroblock_plane* p = addr(ref x->plane[plane]);
       int src_stride = p->src.stride;
       uint8_t* src = &p->src.buf[4 * (blk_row * src_stride + blk_col)];
       uint tmp;
@@ -435,7 +435,7 @@ internal static unsafe partial class vp9_rdopt
 
     if (skip_txfm_flag == SKIP_TXFM_NONE ||
         ((recon != null) && skip_txfm_flag == SKIP_TXFM_AC_ONLY)) {
-      macroblock_plane* p = &x->plane[plane];
+      macroblock_plane* p = addr(ref x->plane[plane]);
       int diff_stride = 4 * num_4x4_blocks_wide_lookup[plane_bsize];
       int16_t* diff = &p->src_diff[4 * (blk_row * diff_stride + blk_col)];
       int use_trellis_opt = do_trellis_opt(pd, diff, diff_stride, blk_row, blk_col, plane_bsize,
@@ -466,7 +466,7 @@ internal static unsafe partial class vp9_rdopt
     }
   }
 
-  rd = ROUND_POWER_OF_TWO(((int64_t)( 0)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( dist) << ( x->rddiv));
+  rd = ROUND_POWER_OF_TWO(((int64_t)( 0)), VP9_PROB_COST_SHIFT) + (( dist) << ( x->rddiv));
   if (args->this_rd + rd > args->best_rd) {
     args->exit_early = 1;
     return;
@@ -476,7 +476,7 @@ internal static unsafe partial class vp9_rdopt
   args->t_above[blk_col] = (byte)((x->plane[plane].eobs[block] > 0) ? 1 : 0);
   args->t_left[blk_row] = (byte)((x->plane[plane].eobs[block] > 0) ? 1 : 0);
   rd1 = ROUND_POWER_OF_TWO(((int64_t)( rate)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( dist) << ( x->rddiv));
-  rd2 = ROUND_POWER_OF_TWO(((int64_t)( 0)) * (x->rdmult), VP9_PROB_COST_SHIFT) + (( sse) << ( x->rddiv));
+  rd2 = ROUND_POWER_OF_TWO(((int64_t)( 0)), VP9_PROB_COST_SHIFT) + (( sse) << ( x->rddiv));
 
   // TODO(jingning): temporarily enabled only for luma component
   rd = VPXMIN(rd1, rd2);
@@ -503,7 +503,7 @@ internal static unsafe partial class vp9_rdopt
     private static void txfm_rd_in_plane(VP9_COMP* cpi, MACROBLOCK* x, int* rate, int64_t* distortion, int* skippable, int64_t* sse, int64_t ref_best_rd, int plane, BLOCK_SIZE bsize, TX_SIZE tx_size, int use_fast_coef_costing, buf_2d* recon)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   rdcost_block_args args; Unsafe.SkipInit(out args);
   vp9_zero(ref args);
   args.cpi = cpi;
@@ -586,10 +586,10 @@ internal static unsafe partial class vp9_rdopt
       buf_2d this_recon;
       this_recon.buf = (byte*)&recon_buf[n];
       this_recon.stride = recon->stride;
-      txfm_rd_in_plane(cpi, x, &r[n][0], &d[n], &s[n], &sse[n], best_rd, 0, bs,
+      txfm_rd_in_plane(cpi, x, addr(ref r[n][0]), &d[n], &s[n], &sse[n], best_rd, 0, bs,
                        (byte)n, cpi->sf.use_fast_coef_costing, &this_recon);
     } else {
-      txfm_rd_in_plane(cpi, x, &r[n][0], &d[n], &s[n], &sse[n], best_rd, 0, bs,
+      txfm_rd_in_plane(cpi, x, addr(ref r[n][0]), &d[n], &s[n], &sse[n], best_rd, 0, bs,
                        (byte)n, cpi->sf.use_fast_coef_costing, null);
     }
     r[n][1] = r[n][0];
@@ -677,8 +677,8 @@ internal static unsafe partial class vp9_rdopt
   PREDICTION_MODE mode;
   MACROBLOCKD* xd = &x->e_mbd;
   int64_t best_rd = rd_thresh;
-  macroblock_plane* p = &x->plane[0];
-  macroblockd_plane* pd = &xd->plane[0];
+  macroblock_plane* p = addr(ref x->plane[0]);
+  macroblockd_plane* pd = addr(ref xd->plane[0]);
   int src_stride = p->src.stride;
   int dst_stride = pd->dst.stride;
   uint8_t* src_init = &p->src.buf[row * 4 * src_stride + col * 4];
@@ -745,7 +745,7 @@ internal static unsafe partial class vp9_rdopt
         } else {
           int64_t unused;
           TX_TYPE tx_type = get_tx_type_4x4(PLANE_TYPE_Y, xd, block);
-          ScanOrder* so = &vp9_scan_orders[TX_4X4][tx_type];
+          ScanOrder* so = addr(ref vp9_scan_orders[TX_4X4][tx_type]);
           int coeff_ctx = combine_entropy_contexts(tempa[idx], templ[idy]);
           vp9_fht4x4_simd(src_diff, coeff, 8, tx_type);
           vpx_quantize_b_simd(coeff, 4 * 4, p, qcoeff, dqcoeff, pd->dequant, eob,
@@ -819,7 +819,7 @@ internal static unsafe partial class vp9_rdopt
         PREDICTION_MODE A = vp9_above_block_mode(mic, above_mi, i);
         PREDICTION_MODE L = vp9_left_block_mode(mic, left_mi, i);
 
-        bmode_costs = (int*)&(cpi->y_mode_costs[A][L]);
+        bmode_costs = (int*)addr(ref cpi->y_mode_costs[A][L]);
       }
 
       this_rd = rd_pick_intra4x4block(
@@ -867,7 +867,7 @@ internal static unsafe partial class vp9_rdopt
   MODE_INFO* left_mi = xd->left_mi;
   PREDICTION_MODE A = vp9_above_block_mode(mic, above_mi, 0);
   PREDICTION_MODE L = vp9_left_block_mode(mic, left_mi, 0);
-  bmode_costs = (int*)&(cpi->y_mode_costs[A][L]);
+  bmode_costs = (int*)addr(ref cpi->y_mode_costs[A][L]);
 
   memset(x->skip_txfm, SKIP_TXFM_NONE, (12 * sizeof(uint8_t)));
   /* Y Search for intra prediction mode */
@@ -912,7 +912,7 @@ internal static unsafe partial class vp9_rdopt
     {
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  TX_SIZE uv_tx_size = get_uv_tx_size(mi, &xd->plane[1]);
+  TX_SIZE uv_tx_size = get_uv_tx_size(mi, addr(ref xd->plane[1]));
   int plane;
   int pnrate = 0; int pnskip = 1;
   int64_t pndist = 0; int64_t pnsse = 0;

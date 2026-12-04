@@ -181,8 +181,8 @@ internal static unsafe partial class vp9_loopfilter
 
     if (block_inside_limit < 1) block_inside_limit = 1;
 
-    memset(lfi->lfthr[lvl].lim, block_inside_limit, SIMD_WIDTH);
-    memset(lfi->lfthr[lvl].mblim, (2 * (lvl + 2) + block_inside_limit),
+    memset(addr(ref lfi->lfthr[lvl])->lim, block_inside_limit, SIMD_WIDTH);
+    memset(addr(ref lfi->lfthr[lvl])->mblim, (2 * (lvl + 2) + block_inside_limit),
            SIMD_WIDTH);
   }
 }
@@ -204,7 +204,7 @@ internal static unsafe partial class vp9_loopfilter
 
   // init hev threshold const vectors
   for (lvl = 0; lvl <= MAX_LOOP_FILTER; lvl++)
-    memset(lfi->lfthr[lvl].hev_thr, (lvl >> 4), SIMD_WIDTH);
+    memset(addr(ref lfi->lfthr[lvl])->hev_thr, (lvl >> 4), SIMD_WIDTH);
 }
 
     internal static void vp9_loop_filter_frame_init(VP9_COMMON* cm, int default_filt_lvl)
@@ -236,7 +236,7 @@ internal static unsafe partial class vp9_loopfilter
     if ((lf->mode_ref_delta_enabled) == 0) {
       // we could get rid of this if we assume that deltas are set to
       // zero when not in use; encoder always uses deltas
-      memset((void*)&(lfi->lvl[seg_id]), lvl_seg, (8 * sizeof(uint8_t)));
+      memset((void*)addr(ref lfi->lvl[seg_id]), lvl_seg, (8 * sizeof(uint8_t)));
     } else {
       int @ref; int mode;
       int intra_lvl = lvl_seg + lf->ref_deltas[INTRA_FRAME] * scale;

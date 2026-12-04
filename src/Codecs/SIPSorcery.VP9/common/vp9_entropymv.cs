@@ -240,11 +240,11 @@ internal static unsafe partial class vp9_entropymv
     ++counts->joints[j];
 
     if ((mv_joint_vertical(j)) != 0) {
-      inc_mv_component(mv->row, &counts->comps[0], 1, 1);
+      inc_mv_component(mv->row, addr(ref counts->comps[0]), 1, 1);
     }
 
     if ((mv_joint_horizontal(j)) != 0) {
-      inc_mv_component(mv->col, &counts->comps[1], 1, 1);
+      inc_mv_component(mv->col, addr(ref counts->comps[1]), 1, 1);
     }
   }
 }
@@ -261,9 +261,9 @@ internal static unsafe partial class vp9_entropymv
                        fc->joints);
 
   for (i = 0; i < 2; ++i) {
-    nmv_component* comp = &fc->comps[i];
-    nmv_component* pre_comp = &pre_fc->comps[i];
-    nmv_component_counts* c = &counts->comps[i];
+    nmv_component* comp = addr(ref fc->comps[i]);
+    nmv_component* pre_comp = addr(ref pre_fc->comps[i]);
+    nmv_component_counts* c = addr(ref counts->comps[i]);
 
     comp->sign = mode_mv_merge_probs(pre_comp->sign, c->sign);
     vpx_tree_merge_probs(vp9_mv_class_tree, pre_comp->classes, c->classes,
@@ -272,11 +272,11 @@ internal static unsafe partial class vp9_entropymv
                          comp->class0);
 
     for (j = 0; j < MV_OFFSET_BITS; ++j)
-      comp->bits[j] = mode_mv_merge_probs(pre_comp->bits[j], (uint*)&(c->bits[j]));
+      comp->bits[j] = mode_mv_merge_probs(pre_comp->bits[j], (uint*)addr(ref c->bits[j]));
 
     for (j = 0; j < CLASS0_SIZE; ++j)
-      vpx_tree_merge_probs(vp9_mv_fp_tree, (byte*)&(pre_comp->class0_fp[j]),
-                           (uint*)&(c->class0_fp[j]), (byte*)&(comp->class0_fp[j]));
+      vpx_tree_merge_probs(vp9_mv_fp_tree, (byte*)addr(ref pre_comp->class0_fp[j]),
+                           (uint*)addr(ref c->class0_fp[j]), (byte*)addr(ref comp->class0_fp[j]));
 
     vpx_tree_merge_probs(vp9_mv_fp_tree, pre_comp->fp, c->fp, comp->fp);
 

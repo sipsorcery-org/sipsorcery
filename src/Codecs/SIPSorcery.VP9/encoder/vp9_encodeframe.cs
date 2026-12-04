@@ -231,35 +231,35 @@ internal static unsafe partial class vp9_encodeframe
       v64x64* vt = (v64x64 *)data;
       node->part_variances = &vt->part_variances;
       for (i = 0; i < 4; i++)
-        node->split[i] = &vt->split[i].part_variances.none;
+        node->split[i] = addr(ref vt->split[i].part_variances.none);
       break;
     }
     case BLOCK_32X32: {
       v32x32* vt = (v32x32 *)data;
       node->part_variances = &vt->part_variances;
       for (i = 0; i < 4; i++)
-        node->split[i] = &vt->split[i].part_variances.none;
+        node->split[i] = addr(ref vt->split[i].part_variances.none);
       break;
     }
     case BLOCK_16X16: {
       v16x16* vt = (v16x16 *)data;
       node->part_variances = &vt->part_variances;
       for (i = 0; i < 4; i++)
-        node->split[i] = &vt->split[i].part_variances.none;
+        node->split[i] = addr(ref vt->split[i].part_variances.none);
       break;
     }
     case BLOCK_8X8: {
       v8x8* vt = (v8x8 *)data;
       node->part_variances = &vt->part_variances;
       for (i = 0; i < 4; i++)
-        node->split[i] = &vt->split[i].part_variances.none;
+        node->split[i] = addr(ref vt->split[i].part_variances.none);
       break;
     }
     default: {
       v4x4* vt = (v4x4 *)data;
       Debug.Assert(bsize == BLOCK_4X4);
       node->part_variances = &vt->part_variances;
-      for (i = 0; i < 4; i++) node->split[i] = &vt->split[i];
+      for (i = 0; i < 4; i++) node->split[i] = addr(ref vt->split[i]);
       break;
     }
   }
@@ -294,11 +294,11 @@ internal static unsafe partial class vp9_encodeframe
   variance_node node;
   memset(&node, 0, sizeof(variance_node));
   tree_to_node(data, bsize, &node);
-  sum_2_variances(node.split[0], node.split[1], &node.part_variances->horz[0]);
-  sum_2_variances(node.split[2], node.split[3], &node.part_variances->horz[1]);
-  sum_2_variances(node.split[0], node.split[2], &node.part_variances->vert[0]);
-  sum_2_variances(node.split[1], node.split[3], &node.part_variances->vert[1]);
-  sum_2_variances(&node.part_variances->vert[0], &node.part_variances->vert[1],
+  sum_2_variances(node.split[0], node.split[1], addr(ref node.part_variances->horz[0]));
+  sum_2_variances(node.split[2], node.split[3], addr(ref node.part_variances->horz[1]));
+  sum_2_variances(node.split[0], node.split[2], addr(ref node.part_variances->vert[0]));
+  sum_2_variances(node.split[1], node.split[3], addr(ref node.part_variances->vert[1]));
+  sum_2_variances(addr(ref node.part_variances->vert[0]), addr(ref node.part_variances->vert[1]),
                   &node.part_variances->none);
 }
 
@@ -347,11 +347,11 @@ internal static unsafe partial class vp9_encodeframe
     // Check vertical split.
     if (mi_row + block_height / 2 < cm->mi_rows) {
       BLOCK_SIZE subsize = get_subsize(bsize, PARTITION_VERT);
-      get_variance(&vt.part_variances->vert[0]);
-      get_variance(&vt.part_variances->vert[1]);
+      get_variance(addr(ref vt.part_variances->vert[0]));
+      get_variance(addr(ref vt.part_variances->vert[1]));
       if (vt.part_variances->vert[0].variance < threshold &&
           vt.part_variances->vert[1].variance < threshold &&
-          get_plane_block_size(subsize, &xd->plane[1]) < BLOCK_INVALID) {
+          get_plane_block_size(subsize, addr(ref xd->plane[1])) < BLOCK_INVALID) {
         set_block_size(cpi, x, xd, mi_row, mi_col, subsize);
         set_block_size(cpi, x, xd, mi_row, mi_col + block_width / 2, subsize);
         return 1;
@@ -360,11 +360,11 @@ internal static unsafe partial class vp9_encodeframe
     // Check horizontal split.
     if (mi_col + block_width / 2 < cm->mi_cols) {
       BLOCK_SIZE subsize = get_subsize(bsize, PARTITION_HORZ);
-      get_variance(&vt.part_variances->horz[0]);
-      get_variance(&vt.part_variances->horz[1]);
+      get_variance(addr(ref vt.part_variances->horz[0]));
+      get_variance(addr(ref vt.part_variances->horz[1]));
       if (vt.part_variances->horz[0].variance < threshold &&
           vt.part_variances->horz[1].variance < threshold &&
-          get_plane_block_size(subsize, &xd->plane[1]) < BLOCK_INVALID) {
+          get_plane_block_size(subsize, addr(ref xd->plane[1])) < BLOCK_INVALID) {
         set_block_size(cpi, x, xd, mi_row, mi_col, subsize);
         set_block_size(cpi, x, xd, mi_row + block_height / 2, mi_col, subsize);
         return 1;
@@ -527,7 +527,7 @@ internal static unsafe partial class vp9_encodeframe
       sum = s_avg - d_avg;
       sse = (uint)(sum * sum);
     }
-    fill_variance(sse, sum, 0, &vst->split[k].part_variances.none);
+    fill_variance(sse, sum, 0, addr(ref vst->split[k].part_variances.none));
   }
 }
 
@@ -547,7 +547,7 @@ internal static unsafe partial class vp9_encodeframe
       sum = s_avg - d_avg;
       sse = (uint)(sum * sum);
     }
-    fill_variance(sse, sum, 0, &vst->split[k].part_variances.none);
+    fill_variance(sse, sum, 0, addr(ref vst->split[k].part_variances.none));
   }
 }
 
@@ -704,9 +704,8 @@ internal static unsafe partial class vp9_encodeframe
   if ((cpi->use_svc) != 0) {
     // For SVC, don't allow copy if base spatial layer is key frame, or if
     // frame is not a temporal enhancement layer frame.
-    int layer = ((0) * (
-                                 cpi->svc.number_temporal_layers) + ( cpi->svc.temporal_layer_id));
-    LAYER_CONTEXT* lc = &cpi->svc.layer_context[layer];
+    int layer = ((0) + ( cpi->svc.temporal_layer_id));
+    LAYER_CONTEXT* lc = addr(ref cpi->svc.layer_context[layer]);
     if (((lc->is_key_frame) != 0) || ((cpi->svc.non_reference_frame) == 0)) svc_copy_allowed = 0;
     frames_since_key_thresh = cpi->svc.number_spatial_layers << 1;
   }
@@ -943,8 +942,8 @@ internal static unsafe partial class vp9_encodeframe
 
   for (i = 1; i <= 2; ++i) {
     uint uv_sad = UINT_MAX;
-    macroblock_plane* p = &x->plane[i];
-    macroblockd_plane* pd = &xd->plane[i];
+    macroblock_plane* p = addr(ref x->plane[i]);
+    macroblockd_plane* pd = addr(ref xd->plane[i]);
     BLOCK_SIZE bs = get_plane_block_size((byte)bsize, pd);
 
     if (bs != BLOCK_INVALID)
@@ -1170,7 +1169,7 @@ internal static unsafe partial class vp9_encodeframe
     if (cpi->oxcf.speed < 8 && (yv12_g != null) && yv12_g != yv12 &&
         ((cpi->ref_frame_flags & VP9_GOLD_FLAG) != 0)) {
       vp9_setup_pre_planes(xd, 0, yv12_g, mi_row, mi_col,
-                           &cm->frame_refs[GOLDEN_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf));
       y_sad_g = cpi->fn_ptr[bsize].sdf(
           x->plane[0].src.buf, x->plane[0].src.stride, xd->plane[0].pre[0].buf,
           xd->plane[0].pre[0].stride);
@@ -1182,12 +1181,12 @@ internal static unsafe partial class vp9_encodeframe
         ((cpi->rc.is_src_frame_alt_ref) != 0)) {
       yv12 = get_ref_frame_buffer(cpi, ALTREF_FRAME);
       vp9_setup_pre_planes(xd, 0, yv12, mi_row, mi_col,
-                           &cm->frame_refs[ALTREF_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[ALTREF_FRAME - 1].sf));
       mi->ref_frame[0] = ALTREF_FRAME;
       y_sad_g = UINT_MAX;
     } else {
       vp9_setup_pre_planes(xd, 0, yv12, mi_row, mi_col,
-                           &cm->frame_refs[LAST_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[LAST_FRAME - 1].sf));
       mi->ref_frame[0] = LAST_FRAME;
     }
     mi->ref_frame[1] = NO_REF_FRAME;
@@ -1231,7 +1230,7 @@ internal static unsafe partial class vp9_encodeframe
     y_sad_thr = ((cpi->sf.short_circuit_low_temp_var) != 0) ? (y_sad * 7) >> 3 : y_sad;
     if (y_sad_g < y_sad_thr) {
       vp9_setup_pre_planes(xd, 0, yv12_g, mi_row, mi_col,
-                           &cm->frame_refs[GOLDEN_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf));
       mi->ref_frame[0] = GOLDEN_FRAME;
       mi->mv[0].as_int = 0;
       y_sad = y_sad_g;
@@ -1303,14 +1302,14 @@ internal static unsafe partial class vp9_encodeframe
       int x16_idx = x32_idx + ((j & 1) << 4);
       int y16_idx = y32_idx + ((j >> 1) << 4);
       int split_index = 5 + i2 + j;
-      v16x16* vst = &vt.split[i].split[j];
+      v16x16* vst = addr(ref vt.split[i].split[j]);
       force_split[split_index] = 0;
       variance4x4downsample[i2 + j] = 0;
       if (is_key_frame == 0) {
         fill_variance_8x8avg(s, sp, d, dp, x16_idx, y16_idx, vst,
                              pixels_wide, pixels_high, is_key_frame);
-        fill_variance_tree(&vt.split[i].split[j], BLOCK_16X16);
-        get_variance(&vt.split[i].split[j].part_variances.none);
+        fill_variance_tree(addr(ref vt.split[i].split[j]), BLOCK_16X16);
+        get_variance(addr(ref vt.split[i].split[j].part_variances.none));
         avg_16x16[i] += vt.split[i].split[j].part_variances.none.variance;
         if (vt.split[i].split[j].part_variances.none.variance < minvar_16x16[i])
           minvar_16x16[i] = vt.split[i].split[j].part_variances.none.variance;
@@ -1350,7 +1349,7 @@ internal static unsafe partial class vp9_encodeframe
         for (k = 0; k < 4; k++) {
           int x8_idx = x16_idx + ((k & 1) << 3);
           int y8_idx = y16_idx + ((k >> 1) << 3);
-          v8x8* vst2 = (is_key_frame != 0) ? &vst->split[k] : &vt2[i2 + j].split[k];
+          v8x8* vst2 = (is_key_frame != 0) ? addr(ref vst->split[k]) : addr(ref vt2[i2 + j].split[k]);
           fill_variance_4x4avg(s, sp, d, dp, x8_idx, y8_idx, vst2,
                                pixels_wide, pixels_high, is_key_frame);
         }
@@ -1365,8 +1364,8 @@ internal static unsafe partial class vp9_encodeframe
     int i2 = i << 2;
     for (j = 0; j < 4; j++) {
       if (variance4x4downsample[i2 + j] == 1) {
-        v16x16* vtemp = (is_key_frame == 0) ? &vt2[i2 + j] : &vt.split[i].split[j];
-        for (m = 0; m < 4; m++) fill_variance_tree(&vtemp->split[m], BLOCK_8X8);
+        v16x16* vtemp = (is_key_frame == 0) ? &vt2[i2 + j] : addr(ref vt.split[i].split[j]);
+        for (m = 0; m < 4; m++) fill_variance_tree(addr(ref vtemp->split[m]), BLOCK_8X8);
         fill_variance_tree(vtemp, BLOCK_16X16);
         // If variance of this 16x16 block is above the threshold, force block
         // to split. This also forces a split on the upper levels.
@@ -1378,13 +1377,13 @@ internal static unsafe partial class vp9_encodeframe
         }
       }
     }
-    fill_variance_tree(&vt.split[i], BLOCK_32X32);
+    fill_variance_tree(addr(ref vt.split[i]), BLOCK_32X32);
     // If variance of this 32x32 block is above the threshold, or if its above
     // (some threshold of) the average variance over the sub-16x16 blocks, then
     // force this block to split. This also forces a split on the upper
     // (64x64) level.
     if (force_split[i + 1] == 0) {
-      get_variance(&vt.split[i].part_variances.none);
+      get_variance(addr(ref vt.split[i].part_variances.none));
       var_32x32 = vt.split[i].part_variances.none.variance;
       max_var_32x32 = VPXMAX(var_32x32, max_var_32x32);
       min_var_32x32 = VPXMIN(var_32x32, min_var_32x32);
@@ -1431,7 +1430,7 @@ internal static unsafe partial class vp9_encodeframe
       int x32_idx = ((i & 1) << 2);
       int y32_idx = ((i >> 1) << 2);
       int i2 = i << 2;
-      if ((set_vt_partitioning(cpi, x, xd, &vt.split[i], BLOCK_32X32,
+      if ((set_vt_partitioning(cpi, x, xd, addr(ref vt.split[i]), BLOCK_32X32,
                                (mi_row + y32_idx), (mi_col + x32_idx),
                                thresholds[1], BLOCK_16X16,
                                force_split[i + 1])) == 0) {
@@ -1443,7 +1442,7 @@ internal static unsafe partial class vp9_encodeframe
           // in set_vt_partitioning(), otherwise use vt.
           v16x16* vtemp = ((is_key_frame == 0) && variance4x4downsample[i2 + j] == 1)
                               ? &vt2[i2 + j]
-                              : &vt.split[i].split[j];
+                              : addr(ref vt.split[i].split[j]);
           if ((set_vt_partitioning(
                   cpi, x, xd, vtemp, BLOCK_16X16, mi_row + y32_idx + y16_idx,
                   mi_col + x32_idx + x16_idx, thresholds[2], cpi->vbp_bsize_min,
@@ -1452,7 +1451,7 @@ internal static unsafe partial class vp9_encodeframe
               int x8_idx = (k & 1);
               int y8_idx = (k >> 1);
               if (use_4x4_partition != 0) {
-                if ((set_vt_partitioning(cpi, x, xd, &vtemp->split[k],
+                if ((set_vt_partitioning(cpi, x, xd, addr(ref vtemp->split[k]),
                                          BLOCK_8X8,
                                          mi_row + y32_idx + y16_idx + y8_idx,
                                          mi_col + x32_idx + x16_idx + x8_idx,
@@ -1501,7 +1500,7 @@ internal static unsafe partial class vp9_encodeframe
   x->e_mbd.cur_buf = src;
 
   for (i = 0; i < MAX_MB_PLANE; i++)
-    setup_pred_plane(&x->plane[i].src, buffers[i], strides[i], mi_row, mi_col,
+    setup_pred_plane(addr(ref x->plane[i].src), buffers[i], strides[i], mi_row, mi_col,
                      null, x->e_mbd.plane[i].subsampling_x,
                      x->e_mbd.plane[i].subsampling_y);
 }
@@ -1865,18 +1864,18 @@ internal static unsafe partial class vp9_encodeframe
       break;
     case PARTITION_VERT:
       encode_b_rt(cpi, td, tile, tp, mi_row, mi_col, output_enabled, subsize,
-                  &pc_tree->vertical[0]);
+                  addr(ref pc_tree->vertical[0]));
       if (mi_col + hbs < cm->mi_cols && bsize > BLOCK_8X8) {
         encode_b_rt(cpi, td, tile, tp, mi_row, mi_col + hbs, output_enabled,
-                    subsize, &pc_tree->vertical[1]);
+                    subsize, addr(ref pc_tree->vertical[1]));
       }
       break;
     case PARTITION_HORZ:
       encode_b_rt(cpi, td, tile, tp, mi_row, mi_col, output_enabled, subsize,
-                  &pc_tree->horizontal[0]);
+                  addr(ref pc_tree->horizontal[0]));
       if (mi_row + hbs < cm->mi_rows && bsize > BLOCK_8X8) {
         encode_b_rt(cpi, td, tile, tp, mi_row + hbs, mi_col, output_enabled,
-                    subsize, &pc_tree->horizontal[1]);
+                    subsize, addr(ref pc_tree->horizontal[1]));
       }
       break;
     default:
@@ -2129,7 +2128,7 @@ internal static unsafe partial class vp9_encodeframe
   mi->sb_type = bsize;
 
   for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     memcpy(a + num_4x4_blocks_wide * plane, pd->above_context,
            (sizeof(ENTROPY_CONTEXT) * num_4x4_blocks_wide) >> pd->subsampling_x);
     memcpy(l + num_4x4_blocks_high * plane, pd->left_context,
@@ -2161,7 +2160,7 @@ internal static unsafe partial class vp9_encodeframe
   duplicate_mode_info_in_sb(cm, xd, mi_row, mi_col, bsize);
 
   for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     memcpy(pd->above_context, a + num_4x4_blocks_wide * plane,
            (sizeof(ENTROPY_CONTEXT) * num_4x4_blocks_wide) >> pd->subsampling_x);
     memcpy(pd->left_context, l + num_4x4_blocks_high * plane,
@@ -2337,7 +2336,6 @@ internal static unsafe partial class vp9_encodeframe
   int partition_vert_allowed = (((force_horz_split == 0) && xss <= yss && bsize >= BLOCK_8X8) ? 1 : 0);
   int use_ml_based_partitioning = ((sf->partition_search_type == ML_BASED_PARTITION) ? 1 : 0);
 
-  _ = *tp_orig;
 
   // Avoid checking for rectangular partitions for speed >= 5.
   if (cpi->oxcf.speed >= 5) do_rect = 0;
@@ -2460,7 +2458,7 @@ internal static unsafe partial class vp9_encodeframe
     load_pred_mv(x, ctx);
     pc_tree->horizontal[0].pred_pixel_ready = 1;
     nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, &sum_rdc, subsize,
-                        &pc_tree->horizontal[0]);
+                        addr(ref pc_tree->horizontal[0]));
 
     pc_tree->horizontal[0].mic = *xd->mi[0];
     pc_tree->horizontal[0].mbmi_ext = *x->mbmi_ext;
@@ -2471,7 +2469,7 @@ internal static unsafe partial class vp9_encodeframe
       load_pred_mv(x, ctx);
       pc_tree->horizontal[1].pred_pixel_ready = 1;
       nonrd_pick_sb_modes(cpi, tile_data, x, mi_row + ms, mi_col, &this_rdc,
-                          subsize, &pc_tree->horizontal[1]);
+                          subsize, addr(ref pc_tree->horizontal[1]));
 
       pc_tree->horizontal[1].mic = *xd->mi[0];
       pc_tree->horizontal[1].mbmi_ext = *x->mbmi_ext;
@@ -2504,7 +2502,7 @@ internal static unsafe partial class vp9_encodeframe
     load_pred_mv(x, ctx);
     pc_tree->vertical[0].pred_pixel_ready = 1;
     nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, &sum_rdc, subsize,
-                        &pc_tree->vertical[0]);
+                        addr(ref pc_tree->vertical[0]));
     pc_tree->vertical[0].mic = *xd->mi[0];
     pc_tree->vertical[0].mbmi_ext = *x->mbmi_ext;
     pc_tree->vertical[0].skip_txfm[0] = x->skip_txfm[0];
@@ -2514,7 +2512,7 @@ internal static unsafe partial class vp9_encodeframe
       load_pred_mv(x, ctx);
       pc_tree->vertical[1].pred_pixel_ready = 1;
       nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col + ms, &this_rdc,
-                          subsize, &pc_tree->vertical[1]);
+                          subsize, addr(ref pc_tree->vertical[1]));
       pc_tree->vertical[1].mic = *xd->mi[0];
       pc_tree->vertical[1].mbmi_ext = *x->mbmi_ext;
       pc_tree->vertical[1].skip_txfm[0] = x->skip_txfm[0];
@@ -2614,7 +2612,7 @@ internal static unsafe partial class vp9_encodeframe
       case PARTITION_VERT:
         pc_tree->vertical[0].pred_pixel_ready = 1;
         nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, rd_cost, subsize,
-                            &pc_tree->vertical[0]);
+                            addr(ref pc_tree->vertical[0]));
         pc_tree->vertical[0].mic = *xd->mi[0];
         pc_tree->vertical[0].mbmi_ext = *x->mbmi_ext;
         pc_tree->vertical[0].skip_txfm[0] = x->skip_txfm[0];
@@ -2622,7 +2620,7 @@ internal static unsafe partial class vp9_encodeframe
         if (mi_col + hbs < cm->mi_cols) {
           pc_tree->vertical[1].pred_pixel_ready = 1;
           nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col + hbs,
-                              &this_rdc, subsize, &pc_tree->vertical[1]);
+                              &this_rdc, subsize, addr(ref pc_tree->vertical[1]));
           pc_tree->vertical[1].mic = *xd->mi[0];
           pc_tree->vertical[1].mbmi_ext = *x->mbmi_ext;
           pc_tree->vertical[1].skip_txfm[0] = x->skip_txfm[0];
@@ -2637,7 +2635,7 @@ internal static unsafe partial class vp9_encodeframe
       case PARTITION_HORZ:
         pc_tree->horizontal[0].pred_pixel_ready = 1;
         nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, rd_cost, subsize,
-                            &pc_tree->horizontal[0]);
+                            addr(ref pc_tree->horizontal[0]));
         pc_tree->horizontal[0].mic = *xd->mi[0];
         pc_tree->horizontal[0].mbmi_ext = *x->mbmi_ext;
         pc_tree->horizontal[0].skip_txfm[0] = x->skip_txfm[0];
@@ -2645,7 +2643,7 @@ internal static unsafe partial class vp9_encodeframe
         if (mi_row + hbs < cm->mi_rows) {
           pc_tree->horizontal[1].pred_pixel_ready = 1;
           nonrd_pick_sb_modes(cpi, tile_data, x, mi_row + hbs, mi_col,
-                              &this_rdc, subsize, &pc_tree->horizontal[1]);
+                              &this_rdc, subsize, addr(ref pc_tree->horizontal[1]));
           pc_tree->horizontal[1].mic = *xd->mi[0];
           pc_tree->horizontal[1].mbmi_ext = *x->mbmi_ext;
           pc_tree->horizontal[1].skip_txfm[0] = x->skip_txfm[0];
@@ -2731,46 +2729,46 @@ internal static unsafe partial class vp9_encodeframe
     case PARTITION_VERT:
       pc_tree->vertical[0].pred_pixel_ready = 1;
       nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, dummy_cost,
-                          subsize, &pc_tree->vertical[0]);
+                          subsize, addr(ref pc_tree->vertical[0]));
       pc_tree->vertical[0].mic = *xd->mi[0];
       pc_tree->vertical[0].mbmi_ext = *x->mbmi_ext;
       pc_tree->vertical[0].skip_txfm[0] = x->skip_txfm[0];
       pc_tree->vertical[0].skip = x->skip;
       encode_b_rt(cpi, td, tile_info, tp, mi_row, mi_col, output_enabled,
-                  subsize, &pc_tree->vertical[0]);
+                  subsize, addr(ref pc_tree->vertical[0]));
       if (mi_col + hbs < cm->mi_cols && bsize > BLOCK_8X8) {
         pc_tree->vertical[1].pred_pixel_ready = 1;
         nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col + hbs, dummy_cost,
-                            subsize, &pc_tree->vertical[1]);
+                            subsize, addr(ref pc_tree->vertical[1]));
         pc_tree->vertical[1].mic = *xd->mi[0];
         pc_tree->vertical[1].mbmi_ext = *x->mbmi_ext;
         pc_tree->vertical[1].skip_txfm[0] = x->skip_txfm[0];
         pc_tree->vertical[1].skip = x->skip;
         encode_b_rt(cpi, td, tile_info, tp, mi_row, mi_col + hbs,
-                    output_enabled, subsize, &pc_tree->vertical[1]);
+                    output_enabled, subsize, addr(ref pc_tree->vertical[1]));
       }
       break;
     case PARTITION_HORZ:
       pc_tree->horizontal[0].pred_pixel_ready = 1;
       nonrd_pick_sb_modes(cpi, tile_data, x, mi_row, mi_col, dummy_cost,
-                          subsize, &pc_tree->horizontal[0]);
+                          subsize, addr(ref pc_tree->horizontal[0]));
       pc_tree->horizontal[0].mic = *xd->mi[0];
       pc_tree->horizontal[0].mbmi_ext = *x->mbmi_ext;
       pc_tree->horizontal[0].skip_txfm[0] = x->skip_txfm[0];
       pc_tree->horizontal[0].skip = x->skip;
       encode_b_rt(cpi, td, tile_info, tp, mi_row, mi_col, output_enabled,
-                  subsize, &pc_tree->horizontal[0]);
+                  subsize, addr(ref pc_tree->horizontal[0]));
 
       if (mi_row + hbs < cm->mi_rows && bsize > BLOCK_8X8) {
         pc_tree->horizontal[1].pred_pixel_ready = 1;
         nonrd_pick_sb_modes(cpi, tile_data, x, mi_row + hbs, mi_col, dummy_cost,
-                            subsize, &pc_tree->horizontal[1]);
+                            subsize, addr(ref pc_tree->horizontal[1]));
         pc_tree->horizontal[1].mic = *xd->mi[0];
         pc_tree->horizontal[1].mbmi_ext = *x->mbmi_ext;
         pc_tree->horizontal[1].skip_txfm[0] = x->skip_txfm[0];
         pc_tree->horizontal[1].skip = x->skip;
         encode_b_rt(cpi, td, tile_info, tp, mi_row + hbs, mi_col,
-                    output_enabled, subsize, &pc_tree->horizontal[1]);
+                    output_enabled, subsize, addr(ref pc_tree->horizontal[1]));
       }
       break;
     default:
@@ -2832,7 +2830,7 @@ internal static unsafe partial class vp9_encodeframe
     if (cpi->oxcf.speed < 8 && (yv12_g != null) && yv12_g != yv12 &&
         ((cpi->ref_frame_flags & VP9_GOLD_FLAG) != 0)) {
       vp9_setup_pre_planes(xd, 0, yv12_g, mi_row, mi_col,
-                           &cm->frame_refs[GOLDEN_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf));
       y_sad_g = cpi->fn_ptr[bsize].sdf(
           x->plane[0].src.buf, x->plane[0].src.stride, xd->plane[0].pre[0].buf,
           xd->plane[0].pre[0].stride);
@@ -2844,12 +2842,12 @@ internal static unsafe partial class vp9_encodeframe
         ((cpi->rc.is_src_frame_alt_ref) != 0)) {
       yv12 = get_ref_frame_buffer(cpi, ALTREF_FRAME);
       vp9_setup_pre_planes(xd, 0, yv12, mi_row, mi_col,
-                           &cm->frame_refs[ALTREF_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[ALTREF_FRAME - 1].sf));
       mi->ref_frame[0] = ALTREF_FRAME;
       y_sad_g = UINT_MAX;
     } else {
       vp9_setup_pre_planes(xd, 0, yv12, mi_row, mi_col,
-                           &cm->frame_refs[LAST_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[LAST_FRAME - 1].sf));
       mi->ref_frame[0] = LAST_FRAME;
     }
     mi->ref_frame[1] = NO_REF_FRAME;
@@ -2871,7 +2869,7 @@ internal static unsafe partial class vp9_encodeframe
     y_sad_thr = ((cpi->sf.short_circuit_low_temp_var) != 0) ? (y_sad * 7) >> 3 : y_sad;
     if (y_sad_g < y_sad_thr) {
       vp9_setup_pre_planes(xd, 0, yv12_g, mi_row, mi_col,
-                           &cm->frame_refs[GOLDEN_FRAME - 1].sf);
+                           addr(ref cm->frame_refs[GOLDEN_FRAME - 1].sf));
       mi->ref_frame[0] = GOLDEN_FRAME;
       mi->mv[0].as_int = 0;
     } else {
@@ -3456,7 +3454,7 @@ internal static unsafe partial class vp9_encodeframe
       source_var_based_partition_search_method(cpi);
   } else if ((gf_group_index != 0) && gf_group_index < MAX_ARF_GOP_SIZE &&
              ((cpi->sf.enable_tpl_model) != 0)) {
-    TplDepFrame* tpl_frame = &cpi->tpl_stats[cpi->twopass.gf_group.index];
+    TplDepFrame* tpl_frame = addr(ref cpi->tpl_stats[cpi->twopass.gf_group.index]);
     TplDepStats* tpl_stats = tpl_frame->tpl_stats_ptr;
 
     int tpl_stride = tpl_frame->stride;
@@ -3617,8 +3615,8 @@ internal static unsafe partial class vp9_encodeframe
     // that for subsequent frames.
     // It also does the same analysis for transform size selection.
     MV_REFERENCE_FRAME frame_type = get_frame_type(cpi);
-    int64_t* mode_thrs = (long*)&(rd_opt->prediction_type_threshes[frame_type]);
-    int64_t* filter_thrs = (long*)&(rd_opt->filter_threshes[frame_type]);
+    int64_t* mode_thrs = (long*)addr(ref rd_opt->prediction_type_threshes[frame_type]);
+    int64_t* filter_thrs = (long*)addr(ref rd_opt->filter_threshes[frame_type]);
     int is_alt_ref = ((frame_type == ALTREF_FRAME) ? 1 : 0);
 
     /* prediction (compound, single or hybrid) mode selection */
@@ -3849,7 +3847,7 @@ internal static unsafe partial class vp9_encodeframe
     }
 
     ++td->counts->tx.tx_totals[mi->tx_size];
-    ++td->counts->tx.tx_totals[get_uv_tx_size(mi, &xd->plane[1])];
+    ++td->counts->tx.tx_totals[get_uv_tx_size(mi, addr(ref xd->plane[1]))];
     if (((cm->seg.enabled) != 0) && cpi->oxcf.aq_mode == CYCLIC_REFRESH_AQ &&
         ((cpi->cyclic_refresh->content_mode) != 0))
       vp9_cyclic_refresh_update_sb_postencode(cpi, mi, mi_row, mi_col, bsize);

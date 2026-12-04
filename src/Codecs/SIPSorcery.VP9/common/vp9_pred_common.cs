@@ -176,9 +176,9 @@ internal static unsafe partial class vp9_pred_common
     internal static vpx_prob* get_tx_probs(TX_SIZE max_tx_size, int ctx, tx_probs* tx_probs)
     {
   switch (max_tx_size) {
-    case TX_8X8: return (byte*)&(tx_probs->p8x8[ctx]);
-    case TX_16X16: return (byte*)&(tx_probs->p16x16[ctx]);
-    case TX_32X32: return (byte*)&(tx_probs->p32x32[ctx]);
+    case TX_8X8: return (byte*)addr(ref tx_probs->p8x8[ctx]);
+    case TX_16X16: return (byte*)addr(ref tx_probs->p16x16[ctx]);
+    case TX_32X32: return (byte*)addr(ref tx_probs->p32x32[ctx]);
     default: Debug.Assert(false, "Invalid max_tx_size."); return null;
   }
 }
@@ -186,9 +186,9 @@ internal static unsafe partial class vp9_pred_common
     internal static uint* get_tx_counts(TX_SIZE max_tx_size, int ctx, tx_counts* tx_counts)
     {
   switch (max_tx_size) {
-    case TX_8X8: return (uint*)&(tx_counts->p8x8[ctx]);
-    case TX_16X16: return (uint*)&(tx_counts->p16x16[ctx]);
-    case TX_32X32: return (uint*)&(tx_counts->p32x32[ctx]);
+    case TX_8X8: return (uint*)addr(ref tx_counts->p8x8[ctx]);
+    case TX_16X16: return (uint*)addr(ref tx_counts->p16x16[ctx]);
+    case TX_32X32: return (uint*)addr(ref tx_counts->p32x32[ctx]);
     default: Debug.Assert(false, "Invalid max_tx_size."); return null;
   }
 }

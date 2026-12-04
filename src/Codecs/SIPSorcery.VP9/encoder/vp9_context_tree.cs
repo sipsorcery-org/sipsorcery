@@ -86,25 +86,25 @@ internal static unsafe partial class vp9_context_tree
     private static void alloc_tree_contexts(VP9_COMMON* cm, PC_TREE* tree, int num_4x4_blk)
     {
   alloc_mode_context(cm, num_4x4_blk, &tree->none);
-  alloc_mode_context(cm, num_4x4_blk / 2, &tree->horizontal[0]);
-  alloc_mode_context(cm, num_4x4_blk / 2, &tree->vertical[0]);
+  alloc_mode_context(cm, num_4x4_blk / 2, addr(ref tree->horizontal[0]));
+  alloc_mode_context(cm, num_4x4_blk / 2, addr(ref tree->vertical[0]));
 
   if (num_4x4_blk > 4) {
-    alloc_mode_context(cm, num_4x4_blk / 2, &tree->horizontal[1]);
-    alloc_mode_context(cm, num_4x4_blk / 2, &tree->vertical[1]);
+    alloc_mode_context(cm, num_4x4_blk / 2, addr(ref tree->horizontal[1]));
+    alloc_mode_context(cm, num_4x4_blk / 2, addr(ref tree->vertical[1]));
   } else {
-    memset(&tree->horizontal[1], 0, sizeof(PICK_MODE_CONTEXT));
-    memset(&tree->vertical[1], 0, sizeof(PICK_MODE_CONTEXT));
+    memset(addr(ref tree->horizontal[1]), 0, sizeof(PICK_MODE_CONTEXT));
+    memset(addr(ref tree->vertical[1]), 0, sizeof(PICK_MODE_CONTEXT));
   }
 }
 
     private static void free_tree_contexts(PC_TREE* tree)
     {
   free_mode_context(&tree->none);
-  free_mode_context(&tree->horizontal[0]);
-  free_mode_context(&tree->horizontal[1]);
-  free_mode_context(&tree->vertical[0]);
-  free_mode_context(&tree->vertical[1]);
+  free_mode_context(addr(ref tree->horizontal[0]));
+  free_mode_context(addr(ref tree->horizontal[1]));
+  free_mode_context(addr(ref tree->vertical[0]));
+  free_mode_context(addr(ref tree->vertical[1]));
 }
 
     // This function sets up a tree of contexts such that at each square

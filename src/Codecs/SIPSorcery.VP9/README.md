@@ -177,6 +177,18 @@ frame, and 40 s runs at 1080p (VP8 or VP9 in) and a 30 s run at 720p pass
 read tens to hundreds of frames a run, as with Chromium's own libvpx encoder
 set up the same way.
 
+### netstandard2.1 (Unity)
+
+The library also builds for netstandard2.1, which Unity's Mono runtime loads. That
+build has no SIMD (`Vector128` isn't there), and its inline arrays are nested
+structs, since Mono has no `[InlineArray]` (`netstandard/`, written by the tools).
+It gives the same bytes as the other builds. In the Unity 6 editor (x64 Mono,
+Release code optimisation), 640x360 at speed 9 encodes in about 15 ms a frame on 4
+threads and 960x540 in about 27 ms on 8. With the editor's default Debug code
+optimisation it is about 4x slower. The
+[`UnityAudioVideoSource`](../../../examples/WebRTCExamples/UnityAudioVideoSource)
+example streams a game with it.
+
 ## Port conventions
 
 - **File for file.** Each `.cs` file ports one libvpx source file (and its
@@ -197,8 +209,9 @@ set up the same way.
 
 ## Tests
 
-- `test/SIPSorcery.VP9.UnitTest`: the kernel fixtures, and the SIMD kernels
-  against the C kernels.
+- `test/SIPSorcery.VP9.UnitTest`: the kernel fixtures, the SIMD kernels
+  against the C kernels, and a check of the IL for whole-struct loads that are
+  thrown away (`StackFrameTests`: Mono copies them onto the stack).
 - `test/SIPSorcery.VP9.TestVectors`: the decoder corpus, the encoder scripts
   (byte-exact and decodable, with leak checks), tile column threads against
   one thread and row based multithreading on 3 to 8 threads against 2,

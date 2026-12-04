@@ -63,15 +63,15 @@ internal static unsafe partial class vp9_decodeframe
 
   for (i = 0; i < TX_SIZE_CONTEXTS; ++i)
     for (j = 0; j < TX_SIZES - 3; ++j)
-      vp9_diff_update_prob(r, &tx_probs->p8x8[i][j]);
+      vp9_diff_update_prob(r, addr(ref tx_probs->p8x8[i][j]));
 
   for (i = 0; i < TX_SIZE_CONTEXTS; ++i)
     for (j = 0; j < TX_SIZES - 2; ++j)
-      vp9_diff_update_prob(r, &tx_probs->p16x16[i][j]);
+      vp9_diff_update_prob(r, addr(ref tx_probs->p16x16[i][j]));
 
   for (i = 0; i < TX_SIZE_CONTEXTS; ++i)
     for (j = 0; j < TX_SIZES - 1; ++j)
-      vp9_diff_update_prob(r, &tx_probs->p32x32[i][j]);
+      vp9_diff_update_prob(r, addr(ref tx_probs->p32x32[i][j]));
 }
 
     private static void read_switchable_interp_probs(FRAME_CONTEXT* fc, vpx_reader* r)
@@ -79,7 +79,7 @@ internal static unsafe partial class vp9_decodeframe
   int i; int j;
   for (j = 0; j < SWITCHABLE_FILTER_CONTEXTS; ++j)
     for (i = 0; i < SWITCHABLE_FILTERS - 1; ++i)
-      vp9_diff_update_prob(r, &fc->switchable_interp_prob[j][i]);
+      vp9_diff_update_prob(r, addr(ref fc->switchable_interp_prob[j][i]));
 }
 
     private static void read_inter_mode_probs(FRAME_CONTEXT* fc, vpx_reader* r)
@@ -87,7 +87,7 @@ internal static unsafe partial class vp9_decodeframe
   int i; int j;
   for (i = 0; i < INTER_MODE_CONTEXTS; ++i)
     for (j = 0; j < INTER_MODES - 1; ++j)
-      vp9_diff_update_prob(r, &fc->inter_mode_probs[i][j]);
+      vp9_diff_update_prob(r, addr(ref fc->inter_mode_probs[i][j]));
 }
 
     private static REFERENCE_MODE read_frame_reference_mode(VP9_COMMON* cm, vpx_reader* r)
@@ -112,8 +112,8 @@ internal static unsafe partial class vp9_decodeframe
 
   if (cm->reference_mode != COMPOUND_REFERENCE)
     for (i = 0; i < REF_CONTEXTS; ++i) {
-      vp9_diff_update_prob(r, &fc->single_ref_prob[i][0]);
-      vp9_diff_update_prob(r, &fc->single_ref_prob[i][1]);
+      vp9_diff_update_prob(r, addr(ref fc->single_ref_prob[i][0]));
+      vp9_diff_update_prob(r, addr(ref fc->single_ref_prob[i][1]));
     }
 
   if (cm->reference_mode != SINGLE_REFERENCE)
@@ -135,7 +135,7 @@ internal static unsafe partial class vp9_decodeframe
   update_mv_probs(ctx->joints, MV_JOINTS - 1, r);
 
   for (i = 0; i < 2; ++i) {
-    nmv_component* comp_ctx = &ctx->comps[i];
+    nmv_component* comp_ctx = addr(ref ctx->comps[i]);
     update_mv_probs(&comp_ctx->sign, 1, r);
     update_mv_probs(comp_ctx->classes, MV_CLASSES - 1, r);
     update_mv_probs(comp_ctx->class0, CLASS0_SIZE - 1, r);
@@ -143,15 +143,15 @@ internal static unsafe partial class vp9_decodeframe
   }
 
   for (i = 0; i < 2; ++i) {
-    nmv_component* comp_ctx = &ctx->comps[i];
+    nmv_component* comp_ctx = addr(ref ctx->comps[i]);
     for (j = 0; j < CLASS0_SIZE; ++j)
-      update_mv_probs((byte*)&(comp_ctx->class0_fp[j]), MV_FP_SIZE - 1, r);
+      update_mv_probs((byte*)addr(ref comp_ctx->class0_fp[j]), MV_FP_SIZE - 1, r);
     update_mv_probs(comp_ctx->fp, 3, r);
   }
 
   if (allow_hp != 0) {
     for (i = 0; i < 2; ++i) {
-      nmv_component* comp_ctx = &ctx->comps[i];
+      nmv_component* comp_ctx = addr(ref ctx->comps[i]);
       update_mv_probs(&comp_ctx->class0_hp, 1, r);
       update_mv_probs(&comp_ctx->hp, 1, r);
     }
@@ -160,7 +160,7 @@ internal static unsafe partial class vp9_decodeframe
 
     private static void inverse_transform_block_inter(MACROBLOCKD* xd, int plane, TX_SIZE tx_size, uint8_t* dst, int stride, int eob)
     {
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* dqcoeff = pd->dqcoeff;
   Debug.Assert(eob > 0);
   if ((xd->lossless) != 0) {
@@ -189,7 +189,7 @@ internal static unsafe partial class vp9_decodeframe
 
     private static void inverse_transform_block_intra(MACROBLOCKD* xd, int plane, TX_TYPE tx_type, TX_SIZE tx_size, uint8_t* dst, int stride, int eob)
     {
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* dqcoeff = pd->dqcoeff;
   Debug.Assert(eob > 0);
   if ((xd->lossless) != 0) {
@@ -221,7 +221,7 @@ internal static unsafe partial class vp9_decodeframe
     private static void predict_and_reconstruct_intra_block(TileWorkerData* twd, MODE_INFO* mi, int plane, int row, int col, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   PREDICTION_MODE mode = (plane == 0) ? mi->mode : mi->uv_mode;
   uint8_t* dst;
   dst = &pd->dst.buf[4 * row * pd->dst.stride + 4 * col];
@@ -236,7 +236,7 @@ internal static unsafe partial class vp9_decodeframe
     TX_TYPE tx_type = ((plane != 0) || ((xd->lossless) != 0)) ? DCT_DCT : intra_mode_to_tx_type_lookup[mode];
     ScanOrder* sc = ((plane != 0) || ((xd->lossless) != 0))
                               ? &vp9_default_scan_orders[tx_size]
-                              : &vp9_scan_orders[tx_size][tx_type];
+                              : addr(ref vp9_scan_orders[tx_size][tx_type]);
     int eob = vp9_decode_block_tokens(twd, plane, sc, col, row, tx_size,
                                             mi->segment_id);
     if (eob > 0) {
@@ -255,11 +255,11 @@ internal static unsafe partial class vp9_decodeframe
     if (plane == 0) mode = xd->mi[0]->bmi[(row << 1) + col].as_mode;
 
   if ((mi->skip) == 0) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     TX_TYPE tx_type = ((plane != 0) || ((xd->lossless) != 0)) ? DCT_DCT : intra_mode_to_tx_type_lookup[mode];
     ScanOrder* sc = ((plane != 0) || ((xd->lossless) != 0))
                               ? &vp9_default_scan_orders[tx_size]
-                              : &vp9_scan_orders[tx_size][tx_type];
+                              : addr(ref vp9_scan_orders[tx_size][tx_type]);
     *pd->eob = vp9_decode_block_tokens(twd, plane, sc, col, row, tx_size,
                                        mi->segment_id);
     /* Keep the alignment to 16 */
@@ -271,7 +271,7 @@ internal static unsafe partial class vp9_decodeframe
     private static void predict_and_reconstruct_intra_block_row_mt(TileWorkerData* twd, MODE_INFO* mi, int plane, int row, int col, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   PREDICTION_MODE mode = (plane == 0) ? mi->mode : mi->uv_mode;
   uint8_t* dst = &pd->dst.buf[4 * row * pd->dst.stride + 4 * col];
 
@@ -296,7 +296,7 @@ internal static unsafe partial class vp9_decodeframe
     private static int reconstruct_inter_block(TileWorkerData* twd, MODE_INFO* mi, int plane, int row, int col, TX_SIZE tx_size, int mi_row, int mi_col)
     {
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   ScanOrder* sc = &vp9_default_scan_orders[tx_size];
   int eob = vp9_decode_block_tokens(twd, plane, sc, col, row, tx_size,
                                           mi->segment_id);
@@ -313,7 +313,7 @@ internal static unsafe partial class vp9_decodeframe
     private static int parse_inter_block_row_mt(TileWorkerData* twd, MODE_INFO* mi, int plane, int row, int col, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   ScanOrder* sc = &vp9_default_scan_orders[tx_size];
   int eob = vp9_decode_block_tokens(twd, plane, sc, col, row, tx_size,
                                           mi->segment_id);
@@ -328,7 +328,7 @@ internal static unsafe partial class vp9_decodeframe
     private static int reconstruct_inter_block_row_mt(TileWorkerData* twd, MODE_INFO* mi, int plane, int row, int col, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &twd->xd;
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   int eob = *pd->eob;
 
   _ = mi;
@@ -393,7 +393,7 @@ internal static unsafe partial class vp9_decodeframe
 
     private static void dec_build_inter_predictors(TileWorkerData* twd, MACROBLOCKD* xd, int plane, int bw, int bh, int x, int y, int w, int h, int mi_x, int mi_y, InterpKernel* kernel, scale_factors* sf, buf_2d* pre_buf, buf_2d* dst_buf, MV* mv, RefCntBuffer* ref_frame_buf, int is_scaled, int @ref)
     {
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   uint8_t* dst = dst_buf->buf + dst_buf->stride * y + x;
   MV32 scaled_mv;
   int xs; int ys; int x0; int y0; int x0_16; int y0_16; int frame_width; int frame_height; int buf_stride; int subpel_x; int subpel_y;
@@ -518,11 +518,11 @@ internal static unsafe partial class vp9_decodeframe
 
   for (@ref = 0; @ref < 1 + is_compound; ++@ref) {
     MV_REFERENCE_FRAME frame = mi->ref_frame[@ref];
-    RefBuffer* ref_buf = &pbi->common.frame_refs[frame - LAST_FRAME];
+    RefBuffer* ref_buf = addr(ref pbi->common.frame_refs[frame - LAST_FRAME]);
     scale_factors* sf = &ref_buf->sf;
     int idx = ref_buf->idx;
     BufferPool* pool = pbi->common.buffer_pool;
-    RefCntBuffer* ref_frame_buf = &pool->frame_bufs[idx];
+    RefCntBuffer* ref_frame_buf = addr(ref pool->frame_bufs[idx]);
 
     if ((vp9_is_valid_scale(sf)) == 0)
       vpx_internal_error(xd->error_info, VPX_CODEC_UNSUP_BITSTREAM,
@@ -535,13 +535,13 @@ internal static unsafe partial class vp9_decodeframe
 
     if (sb_type < BLOCK_8X8) {
       for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-        macroblockd_plane* pd = &xd->plane[plane];
+        macroblockd_plane* pd = addr(ref xd->plane[plane]);
         buf_2d* dst_buf = &pd->dst;
         int num_4x4_w = pd->n4_w;
         int num_4x4_h = pd->n4_h;
         int n4w_x4 = 4 * num_4x4_w;
         int n4h_x4 = 4 * num_4x4_h;
-        buf_2d* pre_buf = &pd->pre[@ref];
+        buf_2d* pre_buf = addr(ref pd->pre[@ref]);
         int i = 0; int x; int y;
         for (y = 0; y < num_4x4_h; ++y) {
           for (x = 0; x < num_4x4_w; ++x) {
@@ -556,13 +556,13 @@ internal static unsafe partial class vp9_decodeframe
     } else {
       MV mv = mi->mv[@ref].as_mv;
       for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-        macroblockd_plane* pd = &xd->plane[plane];
+        macroblockd_plane* pd = addr(ref xd->plane[plane]);
         buf_2d* dst_buf = &pd->dst;
         int num_4x4_w = pd->n4_w;
         int num_4x4_h = pd->n4_h;
         int n4w_x4 = 4 * num_4x4_w;
         int n4h_x4 = 4 * num_4x4_h;
-        buf_2d* pre_buf = &pd->pre[@ref];
+        buf_2d* pre_buf = addr(ref pd->pre[@ref]);
         dec_build_inter_predictors(twd, xd, plane, n4w_x4, n4h_x4, 0, 0, n4w_x4,
                                    n4h_x4, mi_x, mi_y, kernel, sf, pre_buf,
                                    dst_buf, &mv, ref_frame_buf, is_scaled, @ref);
@@ -575,7 +575,7 @@ internal static unsafe partial class vp9_decodeframe
     {
   int i;
   for (i = 0; i < MAX_MB_PLANE; i++) {
-    macroblockd_plane* pd = &xd->plane[i];
+    macroblockd_plane* pd = addr(ref xd->plane[i]);
     memset(pd->above_context, 0, sizeof(ENTROPY_CONTEXT) * pd->n4_w);
     memset(pd->left_context, 0, sizeof(ENTROPY_CONTEXT) * pd->n4_h);
   }
@@ -643,7 +643,7 @@ internal static unsafe partial class vp9_decodeframe
   int eobtotal = 0;
   int plane;
   for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(mi, pd) : mi->tx_size;
     int num_4x4_w = pd->n4_w;
     int num_4x4_h = pd->n4_h;
@@ -670,7 +670,7 @@ internal static unsafe partial class vp9_decodeframe
     {
   int plane;
   for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(mi, pd) : mi->tx_size;
     int num_4x4_w = pd->n4_w;
     int num_4x4_h = pd->n4_h;
@@ -722,7 +722,7 @@ internal static unsafe partial class vp9_decodeframe
   if ((is_inter_block(mi)) == 0) {
     int plane;
     for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-      macroblockd_plane* pd = &xd->plane[plane];
+      macroblockd_plane* pd = addr(ref xd->plane[plane]);
       TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(mi, pd) : mi->tx_size;
       int num_4x4_w = pd->n4_w;
       int num_4x4_h = pd->n4_h;
@@ -753,7 +753,7 @@ internal static unsafe partial class vp9_decodeframe
       int plane;
 
       for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-        macroblockd_plane* pd = &xd->plane[plane];
+        macroblockd_plane* pd = addr(ref xd->plane[plane]);
         TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(mi, pd) : mi->tx_size;
         int num_4x4_w = pd->n4_w;
         int num_4x4_h = pd->n4_h;
@@ -857,7 +857,7 @@ internal static unsafe partial class vp9_decodeframe
       // In that case dqcoeff and eob need to be backed up and restored as
       // recon_block will not increment these pointers for skip cases
       for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-        macroblockd_plane* pd = &xd->plane[plane];
+        macroblockd_plane* pd = addr(ref xd->plane[plane]);
         dqcoeff[plane] = pd->dqcoeff;
         eob[plane] = pd->eob;
       }
@@ -866,7 +866,7 @@ internal static unsafe partial class vp9_decodeframe
       if (bsize >= BLOCK_8X8 && eobtotal == 0) {
         mi->skip = 1;  // skip loopfilter
         for (plane = 0; plane < MAX_MB_PLANE; ++plane) {
-          macroblockd_plane* pd = &xd->plane[plane];
+          macroblockd_plane* pd = addr(ref xd->plane[plane]);
           pd->dqcoeff = dqcoeff[plane];
           pd->eob = eob[plane];
         }
@@ -1068,7 +1068,7 @@ internal static unsafe partial class vp9_decodeframe
         for (k = 0; k < COEF_BANDS; ++k)
           for (l = 0; l < ((k) == 0 ? 3 : COEFF_CONTEXTS); ++l)
             for (m = 0; m < UNCONSTRAINED_NODES; ++m)
-              vp9_diff_update_prob(r, &coef_probs[i][j][k][l][m]);
+              vp9_diff_update_prob(r, addr(ref coef_probs[i][j][k][l][m]));
 }
 
     private static void read_coef_probs(FRAME_CONTEXT* fc, TX_MODE tx_mode, vpx_reader* r)
@@ -1076,7 +1076,7 @@ internal static unsafe partial class vp9_decodeframe
   TX_SIZE max_tx_size = tx_mode_to_biggest_tx_size[tx_mode];
   TX_SIZE tx_size;
   for (tx_size = TX_4X4; tx_size <= max_tx_size; ++tx_size)
-    read_coef_probs_common((A2<A6<A6<A3<byte>>>>*)&(fc->coef_probs[tx_size]), r);
+    read_coef_probs_common((A2<A6<A6<A3<byte>>>>*)addr(ref fc->coef_probs[tx_size]), r);
 }
 
     private static void setup_segmentation(segmentation* seg, vpx_read_bit_buffer* rb)
@@ -1266,7 +1266,7 @@ internal static unsafe partial class vp9_decodeframe
           get_frame_new_buffer(cm), cm->width, cm->height, cm->subsampling_x,
           cm->subsampling_y,
           VP9_DEC_BORDER_IN_PIXELS, cm->byte_alignment,
-          &pool->frame_bufs[cm->new_fb_idx].raw_frame_buffer, pool->get_fb_cb,
+          addr(ref pool->frame_bufs[cm->new_fb_idx].raw_frame_buffer), pool->get_fb_cb,
           pool->cb_priv)) != 0) {
     vpx_internal_error(&cm->error, VPX_CODEC_MEM_ERROR,
                        "Failed to allocate frame buffer");
@@ -1318,7 +1318,7 @@ internal static unsafe partial class vp9_decodeframe
   // Check to make sure at least one of frames that this frame references
   // has valid dimensions.
   for (i = 0; i < REFS_PER_FRAME; ++i) {
-    RefBuffer* ref_frame = &cm->frame_refs[i];
+    RefBuffer* ref_frame = addr(ref cm->frame_refs[i]);
     has_valid_ref_frame |=
         ((ref_frame->idx != INVALID_IDX &&
          ((valid_ref_frame_size(ref_frame->buf->y_crop_width,
@@ -1328,7 +1328,7 @@ internal static unsafe partial class vp9_decodeframe
     vpx_internal_error(&cm->error, VPX_CODEC_CORRUPT_FRAME,
                        "Referenced frame has invalid size");
   for (i = 0; i < REFS_PER_FRAME; ++i) {
-    RefBuffer* ref_frame = &cm->frame_refs[i];
+    RefBuffer* ref_frame = addr(ref cm->frame_refs[i]);
     if (ref_frame->idx == INVALID_IDX ||
         ((valid_ref_frame_img_fmt((int)(ref_frame->buf->bit_depth),
                                  ref_frame->buf->subsampling_x,
@@ -1345,7 +1345,7 @@ internal static unsafe partial class vp9_decodeframe
           get_frame_new_buffer(cm), cm->width, cm->height, cm->subsampling_x,
           cm->subsampling_y,
           VP9_DEC_BORDER_IN_PIXELS, cm->byte_alignment,
-          &pool->frame_bufs[cm->new_fb_idx].raw_frame_buffer, pool->get_fb_cb,
+          addr(ref pool->frame_bufs[cm->new_fb_idx].raw_frame_buffer), pool->get_fb_cb,
           pool->cb_priv)) != 0) {
     vpx_internal_error(&cm->error, VPX_CODEC_MEM_ERROR,
                        "Failed to allocate frame buffer");
@@ -1420,7 +1420,7 @@ internal static unsafe partial class vp9_decodeframe
   for (r = 0; r < tile_rows; ++r) {
     for (c = 0; c < tile_cols; ++c) {
       int is_last = (((r == tile_rows - 1) && (c == tile_cols - 1)) ? 1 : 0);
-      TileBuffer* buf = &tile_buffers[r][c];
+      TileBuffer* buf = addr(ref tile_buffers[r][c]);
       buf->col = c;
       get_tile_buffer(data_end, is_last, &pbi->common.error, &data,
                       pbi->decrypt_cb, pbi->decrypt_state, buf);
@@ -1544,7 +1544,7 @@ internal static unsafe partial class vp9_decodeframe
   VP9_COMMON* cm = &pbi->common;
   RowMTWorkerData* row_mt_worker_data = pbi->row_mt_worker_data;
   TileInfo* tile = &tile_data->xd.tile;
-  TileBuffer* buf = &pbi->tile_buffers[cur_tile_col];
+  TileBuffer* buf = addr(ref pbi->tile_buffers[cur_tile_col]);
   int aligned_cols = mi_cols_aligned_to_sb(cm->mi_cols);
 
   memset(tile_data->dqcoeff, 0, (32 * 32) * sizeof(tran_low_t));
@@ -1757,7 +1757,7 @@ internal static unsafe partial class vp9_decodeframe
   // Load all tile information into tile_data.
   for (tile_row = 0; tile_row < tile_rows; ++tile_row) {
     for (tile_col = 0; tile_col < tile_cols; ++tile_col) {
-      TileBuffer* buf = &tile_buffers[tile_row][tile_col];
+      TileBuffer* buf = addr(ref tile_buffers[tile_row][tile_col]);
       tile_data = pbi->tile_worker_data + tile_cols * tile_row + tile_col;
       tile_data->xd = pbi->mb;
       tile_data->xd.corrupted = 0;
@@ -2423,7 +2423,7 @@ internal static unsafe partial class vp9_decodeframe
       for (i = 0; i < REFS_PER_FRAME; ++i) {
         int @ref = vpx_rb_read_literal(rb, REF_FRAMES_LOG2);
         int idx = cm->ref_frame_map[@ref];
-        RefBuffer* ref_frame = &cm->frame_refs[i];
+        RefBuffer* ref_frame = addr(ref cm->frame_refs[i]);
         ref_frame->idx = idx;
         ref_frame->buf = &frame_bufs[idx].buf;
         cm->ref_frame_sign_bias[LAST_FRAME + i] = vpx_rb_read_bit(rb);
@@ -2435,7 +2435,7 @@ internal static unsafe partial class vp9_decodeframe
       cm->interp_filter = read_interp_filter(rb);
 
       for (i = 0; i < REFS_PER_FRAME; ++i) {
-        RefBuffer* ref_buf = &cm->frame_refs[i];
+        RefBuffer* ref_buf = addr(ref cm->frame_refs[i]);
         vp9_setup_scale_factors_for_frame(
             &ref_buf->sf, ref_buf->buf->y_crop_width,
             ref_buf->buf->y_crop_height, cm->width, cm->height);
@@ -2568,11 +2568,11 @@ internal static unsafe partial class vp9_decodeframe
 
     for (j = 0; j < BLOCK_SIZE_GROUPS; j++)
       for (i = 0; i < INTRA_MODES - 1; ++i)
-        vp9_diff_update_prob(&r, &fc->y_mode_prob[j][i]);
+        vp9_diff_update_prob(&r, addr(ref fc->y_mode_prob[j][i]));
 
     for (j = 0; j < PARTITION_CONTEXTS; ++j)
       for (i = 0; i < PARTITION_TYPES - 1; ++i)
-        vp9_diff_update_prob(&r, &fc->partition_prob[j][i]);
+        vp9_diff_update_prob(&r, addr(ref fc->partition_prob[j][i]));
 
     read_mv_probs(nmvc, cm->allow_high_precision_mv, &r);
   }

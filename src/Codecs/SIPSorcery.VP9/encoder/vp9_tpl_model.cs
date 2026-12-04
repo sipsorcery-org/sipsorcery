@@ -90,9 +90,9 @@ internal static unsafe partial class vp9_tpl_model
       for (i = 0; i < 3; ++i) ref_table[i] = -REFS_PER_FRAME;
 
       gf_picture[0].frame =
-          &cm->buffer_pool
+          addr(ref cm->buffer_pool
                ->frame_bufs[cm->ref_frame_map[gf_group->update_ref_idx[0]]]
-               .buf;
+               .buf);
       ref_table[gf_group->update_ref_idx[0]] = 0;
 
       for (i = 0; i < 3; ++i) gf_picture[0].ref_frame[i] = -REFS_PER_FRAME;
@@ -101,7 +101,7 @@ internal static unsafe partial class vp9_tpl_model
       for (i = 0; i < REFS_PER_FRAME; i++) {
         if (cm->ref_frame_map[i] != -1) {
           gf_picture[-i].frame =
-              &cm->buffer_pool->frame_bufs[cm->ref_frame_map[i]].buf;
+              addr(ref cm->buffer_pool->frame_bufs[cm->ref_frame_map[i]].buf);
           ref_table[i] = -i;
         } else {
           ref_table[i] = -REFS_PER_FRAME;
@@ -136,7 +136,7 @@ internal static unsafe partial class vp9_tpl_model
       for (i = 0; i < REFS_PER_FRAME; i++) {
         if (cm->ref_frame_map[i] != -1) {
           gf_picture[-i].frame =
-              &cm->buffer_pool->frame_bufs[cm->ref_frame_map[i]].buf;
+              addr(ref cm->buffer_pool->frame_bufs[cm->ref_frame_map[i]].buf);
           ref_table[i] = -i;
         } else {
           ref_table[i] = -REFS_PER_FRAME;
@@ -379,7 +379,7 @@ internal static unsafe partial class vp9_tpl_model
     {
   int frame_idx;
   for (frame_idx = 0; frame_idx < MAX_ARF_GOP_SIZE; ++frame_idx) {
-    TplDepFrame* tpl_frame = &cpi->tpl_stats[frame_idx];
+    TplDepFrame* tpl_frame = addr(ref cpi->tpl_stats[frame_idx]);
     memset(tpl_frame->tpl_stats_ptr, 0,
            tpl_frame->height * tpl_frame->width *
                sizeof(TplDepStats));
@@ -454,7 +454,7 @@ internal static unsafe partial class vp9_tpl_model
   // Ignore mv costing by sending NULL pointer instead of cost array
   bestsme = cpi->find_fractional_mv_step(
       x, mv, &best_ref_mv1, cpi->common.allow_high_precision_mv, x->errorperbit,
-      &cpi->fn_ptr[bsize], 0, mv_sf->subpel_search_level,
+      addr(ref cpi->fn_ptr[bsize]), 0, mv_sf->subpel_search_level,
       cond_cost_list(cpi, cost_list), null, null, &distortion, &sse, null, 0, 0,
       USE_2_TAPS);
 
@@ -627,8 +627,8 @@ internal static unsafe partial class vp9_tpl_model
     private static void get_quantize_error(MACROBLOCK* x, int plane, tran_low_t* coeff, tran_low_t* qcoeff, tran_low_t* dqcoeff, TX_SIZE tx_size, int64_t* recon_error, int64_t* sse, uint16_t* eob)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   ScanOrder* scan_order = &vp9_default_scan_orders[tx_size];
   int pix_num = 1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]];
   int shift = tx_size == TX_32X32 ? 0 : 2;
@@ -668,7 +668,7 @@ internal static unsafe partial class vp9_tpl_model
 
     private static int rate_estimator(tran_low_t* qcoeff, int eob, TX_SIZE tx_size)
     {
-  ScanOrder* scan_order = &vp9_scan_orders[tx_size][DCT_DCT];
+  ScanOrder* scan_order = addr(ref vp9_scan_orders[tx_size][DCT_DCT]);
   int rate_cost = 1;
   int idx;
   Debug.Assert((1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob);
@@ -785,7 +785,7 @@ internal static unsafe partial class vp9_tpl_model
 
     private static void mc_flow_dispenser(VP9_COMP* cpi, GF_PICTURE* gf_picture, int frame_idx, BLOCK_SIZE bsize)
     {
-  TplDepFrame* tpl_frame = &cpi->tpl_stats[frame_idx];
+  TplDepFrame* tpl_frame = addr(ref cpi->tpl_stats[frame_idx]);
   VpxTplFrameStats* tpl_frame_stats_before_propagation = &cpi->tpl_gop_stats.frame_stats_list[frame_idx];
   YV12_BUFFER_CONFIG* this_frame = gf_picture[frame_idx].frame;
   YV12_BUFFER_CONFIG** ref_frame = stackalloc YV12_BUFFER_CONFIG*[MAX_INTER_REF_FRAMES]; memset(ref_frame, 0, 3 * sizeof(YV12_BUFFER_CONFIG*));
@@ -951,7 +951,7 @@ internal static unsafe partial class vp9_tpl_model
   { Debug.Assert((&cm->error)->setjmp != 0); encode_frame_decision.sb_params_list = (sb_params *)vpx_malloc(frame_height_sb * frame_width_sb * sizeof(sb_params)); if (encode_frame_decision.sb_params_list == null) vpx_internal_error(&cm->error, VPX_CODEC_MEM_ERROR, "Failed to allocate encode_frame_decision.sb_params_list"); }
 
   for (idx = gf_index; idx <= gop_length; ++idx) {
-    TplDepFrame* tpl_frame = &cpi->tpl_stats[idx];
+    TplDepFrame* tpl_frame = addr(ref cpi->tpl_stats[idx]);
     int target_rate = cpi->twopass.gf_group.bit_allocation[idx];
     cpi->twopass.gf_group.index = (byte)idx;
     vp9_rc_set_frame_target(cpi, target_rate);

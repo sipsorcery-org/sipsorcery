@@ -40,8 +40,8 @@ internal static unsafe partial class vp9_encodemb
 
     internal static void vp9_subtract_plane(MACROBLOCK* x, BLOCK_SIZE bsize, int plane)
     {
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &x->e_mbd.plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref x->e_mbd.plane[plane]);
   BLOCK_SIZE plane_bsize = get_plane_block_size(bsize, pd);
   int bw = 4 * num_4x4_blocks_wide_lookup[plane_bsize];
   int bh = 4 * num_4x4_blocks_high_lookup[plane_bsize];
@@ -58,8 +58,8 @@ internal static unsafe partial class vp9_encodemb
     internal static int vp9_optimize_b(MACROBLOCK* mb, int plane, int block, TX_SIZE tx_size, int ctx)
     {
   MACROBLOCKD* xd = &mb->e_mbd;
-  macroblock_plane* p = &mb->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref mb->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   int @ref = is_inter_block(xd->mi[0]);
   uint8_t* token_cache = stackalloc uint8_t[1024];
   tran_low_t* coeff = ((p->coeff) + ( block)*16);
@@ -87,7 +87,7 @@ internal static unsafe partial class vp9_encodemb
   int i; int final_eob;
   int count_high_values_after_eob = 0;
   uint16_t* cat6_high_cost = vp9_get_high_cost_table(8);
-  A2<A6<A12<uint>>>* token_costs = (A2<A6<A12<uint>>>*)&(mb->token_costs[tx_size][plane_type][@ref]);
+  A2<A6<A12<uint>>>* token_costs = (A2<A6<A12<uint>>>*)addr(ref mb->token_costs[tx_size][plane_type][@ref]);
   A2<A6<A12<uint>>>* token_costs_cur;
   int64_t eob_cost0; int64_t eob_cost1;
   int ctx0 = ctx;
@@ -303,8 +303,8 @@ internal static unsafe partial class vp9_encodemb
     internal static void vp9_xform_quant_fp(MACROBLOCK* x, int plane, int block, int row, int col, BLOCK_SIZE plane_bsize, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   ScanOrder* scan_order = &vp9_default_scan_orders[tx_size];
   tran_low_t* coeff = ((p->coeff) + ( block)*16);
   tran_low_t* qcoeff = ((p->qcoeff) + ( block)*16);
@@ -345,8 +345,8 @@ internal static unsafe partial class vp9_encodemb
     internal static void vp9_xform_quant_dc(MACROBLOCK* x, int plane, int block, int row, int col, BLOCK_SIZE plane_bsize, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* coeff = ((p->coeff) + ( block)*16);
   tran_low_t* qcoeff = ((p->qcoeff) + ( block)*16);
   tran_low_t* dqcoeff = ((pd->dqcoeff) + ( block)*16);
@@ -385,8 +385,8 @@ internal static unsafe partial class vp9_encodemb
     internal static void vp9_xform_quant(MACROBLOCK* x, int plane, int block, int row, int col, BLOCK_SIZE plane_bsize, TX_SIZE tx_size)
     {
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   ScanOrder* scan_order = &vp9_default_scan_orders[tx_size];
   tran_low_t* coeff = ((p->coeff) + ( block)*16);
   tran_low_t* qcoeff = ((p->qcoeff) + ( block)*16);
@@ -428,8 +428,8 @@ internal static unsafe partial class vp9_encodemb
   encode_b_args* args = (encode_b_args*)arg;
   MACROBLOCK* x = args->x;
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* dqcoeff = ((pd->dqcoeff) + ( block)*16);
   uint8_t* dst;
   ENTROPY_CONTEXT* a; ENTROPY_CONTEXT* l;
@@ -514,8 +514,8 @@ internal static unsafe partial class vp9_encodemb
     {
   MACROBLOCK* x = (MACROBLOCK *)arg;
   MACROBLOCKD* xd = &x->e_mbd;
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* dqcoeff = ((pd->dqcoeff) + ( block)*16);
   uint8_t* dst;
   dst = &pd->dst.buf[4 * row * pd->dst.stride + 4 * col];
@@ -553,16 +553,16 @@ internal static unsafe partial class vp9_encodemb
     if ((x->skip_recode) == 0) vp9_subtract_plane(x, bsize, plane);
 
     if (((x->optimize) != 0) && (((x->skip_recode) == 0) || ((x->skip_optimize) == 0))) {
-      macroblockd_plane* pd = &xd->plane[plane];
+      macroblockd_plane* pd = addr(ref xd->plane[plane]);
       TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(mi, pd) : mi->tx_size;
-      vp9_get_entropy_contexts(bsize, tx_size, pd, (byte*)&ctx.ta[plane],
-                               (byte*)&ctx.tl[plane]);
+      vp9_get_entropy_contexts(bsize, tx_size, pd, (byte*)addr(ref ctx.ta[plane]),
+                               (byte*)addr(ref ctx.tl[plane]));
       arg.enable_trellis_opt = 1;
     } else {
       arg.enable_trellis_opt = 0;
     }
-    arg.ta = (byte*)&ctx.ta[plane];
-    arg.tl = (byte*)&ctx.tl[plane];
+    arg.ta = (byte*)addr(ref ctx.ta[plane]);
+    arg.tl = (byte*)addr(ref ctx.tl[plane]);
 
     vp9_foreach_transformed_block_in_plane(xd, bsize, plane, &encode_block,
                                            &arg);
@@ -575,8 +575,8 @@ internal static unsafe partial class vp9_encodemb
   MACROBLOCK* x = args->x;
   MACROBLOCKD* xd = &x->e_mbd;
   MODE_INFO* mi = xd->mi[0];
-  macroblock_plane* p = &x->plane[plane];
-  macroblockd_plane* pd = &xd->plane[plane];
+  macroblock_plane* p = addr(ref x->plane[plane]);
+  macroblockd_plane* pd = addr(ref xd->plane[plane]);
   tran_low_t* coeff = ((p->coeff) + ( block)*16);
   tran_low_t* qcoeff = ((p->qcoeff) + ( block)*16);
   tran_low_t* dqcoeff = ((pd->dqcoeff) + ( block)*16);
@@ -600,7 +600,7 @@ internal static unsafe partial class vp9_encodemb
 
   if (tx_size == TX_4X4) {
     tx_type = get_tx_type_4x4(get_plane_type(plane), xd, block);
-    scan_order = &vp9_scan_orders[TX_4X4][tx_type];
+    scan_order = addr(ref vp9_scan_orders[TX_4X4][tx_type]);
     mode = plane == 0 ? get_y_mode(xd->mi[0], block) : mi->uv_mode;
   } else {
     mode = plane == 0 ? mi->mode : mi->uv_mode;
@@ -608,7 +608,7 @@ internal static unsafe partial class vp9_encodemb
       scan_order = &vp9_default_scan_orders[TX_32X32];
     } else {
       tx_type = get_tx_type(get_plane_type(plane), xd);
-      scan_order = &vp9_scan_orders[tx_size][tx_type];
+      scan_order = addr(ref vp9_scan_orders[tx_size][tx_type]);
     }
   }
 
@@ -702,13 +702,13 @@ internal static unsafe partial class vp9_encodemb
     {
   MACROBLOCKD* xd = &x->e_mbd;
   optimize_ctx ctx; Unsafe.SkipInit(out ctx);
-  encode_b_args arg = new encode_b_args { x = x, enable_trellis_opt = enable_trellis_opt, trellis_opt_thresh = 0.0, sse_calc_done = null, sse = null, ta = (byte*)&ctx.ta[plane], tl = (byte*)&ctx.tl[plane], skip = &xd->mi[0]->skip };
+  encode_b_args arg = new encode_b_args { x = x, enable_trellis_opt = enable_trellis_opt, trellis_opt_thresh = 0.0, sse_calc_done = null, sse = null, ta = (byte*)addr(ref ctx.ta[plane]), tl = (byte*)addr(ref ctx.tl[plane]), skip = &xd->mi[0]->skip };
 
   if ((enable_trellis_opt != 0) && ((x->optimize) != 0) &&
       (((x->skip_recode) == 0) || ((x->skip_optimize) == 0))) {
-    macroblockd_plane* pd = &xd->plane[plane];
+    macroblockd_plane* pd = addr(ref xd->plane[plane]);
     TX_SIZE tx_size = (plane != 0) ? get_uv_tx_size(xd->mi[0], pd) : xd->mi[0]->tx_size;
-    vp9_get_entropy_contexts(bsize, tx_size, pd, (byte*)&ctx.ta[plane], (byte*)&ctx.tl[plane]);
+    vp9_get_entropy_contexts(bsize, tx_size, pd, (byte*)addr(ref ctx.ta[plane]), (byte*)addr(ref ctx.tl[plane]));
   } else {
     arg.enable_trellis_opt = 0;
   }
