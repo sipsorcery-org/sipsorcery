@@ -29,7 +29,7 @@
     h264.net, the managed OpenH264 port, is for educational use only and is never packaged, so the
     published tool leaves it out. This script publishes the CLI from source with
     -p:IncludeH264Net=true to measure it; -SkipH264Net leaves it out. vp9.net, the managed libvpx VP9
-    port, isn't packaged yet either: -p:IncludeVp9Net=true puts it in, and -SkipVp9Net leaves it out.
+    port, is in the published tool; -SkipVp9Net leaves its columns out.
 
     -Codecs limits the encode and decode tables to some codecs (vp8, vp9, h264, h265, av1), to
     re-measure those columns only.
@@ -88,7 +88,7 @@ param(
     [string]   $OutputDir = (Join-Path $PSScriptRoot 'results'),
     # Leaves out the h264.net columns, and builds the CLI as it is published, without SIPSorcery.H264.
     [switch]   $SkipH264Net,
-    # Leaves out the vp9.net columns, and builds the CLI without SIPSorcery.VP9.
+    # Leaves out the vp9.net columns.
     [switch]   $SkipVp9Net,
     # Only these codecs' encoders and decoders (vp8, vp9, h264, h265, av1); all of them when empty.
     [string[]] $Codecs = @()
@@ -147,7 +147,6 @@ $binDir = Join-Path ([System.IO.Path]::GetTempPath()) 'sipsorcery-vbench-bin'
 Write-Host "Publishing CLI (Release) ..." -ForegroundColor Cyan
 $publishArgs = @($proj, '-c', 'Release', '-o', $binDir, '--nologo')
 if (-not $SkipH264Net) { $publishArgs += '-p:IncludeH264Net=true' }
-if (-not $SkipVp9Net) { $publishArgs += '-p:IncludeVp9Net=true' }
 dotnet publish @publishArgs | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Publishing the CLI failed." }
 $exe = Join-Path $binDir 'SIPSorcery.Cli.exe'
