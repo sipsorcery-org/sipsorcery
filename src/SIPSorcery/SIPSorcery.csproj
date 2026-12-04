@@ -68,7 +68,8 @@
     <RepositoryBranch>master</RepositoryBranch>
     <PolyArgumentExceptions>true</PolyArgumentExceptions>
     <PackageTags>SIP WebRTC VoIP RTP SDP STUN ICE SIPSorcery</PackageTags>
-    <PackageReleaseNotes>-v10.0.20-pre: New video codec support for C# ports and memory allocation optimisations.
+    <PackageReleaseNotes>-v10.0.21: Bug fixes and improvements, particularly SDP handling.
+-v10.0.20-pre: New video codec support for C# ports and memory allocation optimisations.
 -v10.0.19-pre: Numerous SIP improvements and bug fixes.
 -v10.0.18-pre: Bug fixes. New video Forward Error Correction (FEC) RFC2198 and RFC5109, new SIP Real-time Text (RTT) RFC4103 experimental features. 
 -v10.0.17: Bug fixes, mainly in SIP stack.
@@ -105,9 +106,9 @@
 -v8.0.1-pre: Performance improvements (thanks to @weltmeyer). Add ECDSA as default option for WebRTC DTLS.
 -v8.0.0: RTP header extension improvements (thanks to @ChristopheI). Major version to 8 to reflect highest .net runtime supported.</PackageReleaseNotes>
     <NeutralLanguage>en</NeutralLanguage>
-    <Version>10.0.20-pre</Version>
-    <AssemblyVersion>10.0.20</AssemblyVersion>
-    <FileVersion>10.0.20</FileVersion>
+    <Version>10.0.21</Version>
+    <AssemblyVersion>10.0.21</AssemblyVersion>
+    <FileVersion>10.0.21</FileVersion>
   </PropertyGroup>
 
   <PropertyGroup Label="PackageValidation">
@@ -116,7 +117,7 @@
          build instead of shipping. Runs on 'dotnet pack'. Deliberate, already-shipped
          breaks are listed in CompatibilitySuppressions.xml with a reason. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>10.0.18-pre</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>10.0.21</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <PropertyGroup Label="SourceLink">

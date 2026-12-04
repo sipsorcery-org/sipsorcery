@@ -19,7 +19,7 @@
          separate SIPSorcery.Diagnostics ("sipsorcery-diags") tool are now part of this one. -->
     <ToolCommandName>sipsorcery</ToolCommandName>
     <PackageId>SIPSorcery.Cli</PackageId>
-    <Version>0.10.0-beta</Version>
+    <Version>0.11.0-beta</Version>
     <Authors>Aaron Clauson</Authors>
     <Description>SIPSorcery CLI, built on the SIPSorcery library. Diagnostics and benchmarking for SIP and WebRTC: OPTIONS pings, test calls, registration and load, STUN/TURN/ICE connectivity probes, WHEP/WHIP and echo-test peers, and video pipeline benchmarks. Plus routing and bridging of live media streams between SIP, WebRTC, the major realtime fabrics (Cloudflare Realtime, LiveKit) and AI agents (OpenAI Realtime). Human and agent friendly with JSON output and meaningful exit codes.</Description>
     <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
@@ -79,6 +79,7 @@
     <ProjectReference Include="..\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
     <!-- VP8 encoder for the test pattern video published via LibraryVideoPublisher (webrtc verbs). -->
     <ProjectReference Include="..\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <!-- Managed AV1 encoder (av1rt, no native deps) for the route "video-encoder av1.net" test
          pattern and the webrtc video-bench av1.net stage. -->
     <ProjectReference Include="..\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
@@ -106,21 +107,6 @@
 
   <Target Name="RefuseToPackH264Net" BeforeTargets="GenerateNuspec" Condition="'$(IncludeH264Net)' == 'true'">
     <Error Text="IncludeH264Net is for source builds only: SIPSorcery.H264 is for educational use and is never packaged. Pack the tool without it." />
-  </Target>
-
-  <!-- The managed VP9 port (SIPSorcery.VP9, vp9.net) isn't packaged yet, so the tool leaves it out too.
-       A source build can put it in, for the video-bench vp9.net stage that benchmarks/run-video-bench.ps1
-       measures: pass -p:IncludeVp9Net=true. -->
-  <PropertyGroup Condition="'$(IncludeVp9Net)' == 'true'">
-    <DefineConstants>$(DefineConstants);VP9NET</DefineConstants>
-  </PropertyGroup>
-
-  <ItemGroup Condition="'$(IncludeVp9Net)' == 'true'">
-    <ProjectReference Include="..\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
-  </ItemGroup>
-
-  <Target Name="RefuseToPackVp9Net" BeforeTargets="GenerateNuspec" Condition="'$(IncludeVp9Net)' == 'true'">
-    <Error Text="IncludeVp9Net is for source builds only: SIPSorcery.VP9 isn't packaged yet. Pack the tool without it." />
   </Target>
 
   <ItemGroup>

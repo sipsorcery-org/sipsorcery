@@ -21,7 +21,7 @@
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>SIPSorcery WebRTC Video-Encoding AV1</PackageTags>
     <PackageReleaseNotes>-v10.0.19-pre: Initial release.</PackageReleaseNotes>
-    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <Version>10.0.19-pre</Version>
     <AssemblyVersion>10.0.19</AssemblyVersion>
     <FileVersion>10.0.19</FileVersion>

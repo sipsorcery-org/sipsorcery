@@ -30,18 +30,20 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
     <Company>SIP Sorcery PTY LTD</Company>
     <Product>SIPSorcery.VP9</Product>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/Codecs/SIPSorcery.VP9</PackageProjectUrl>
     <PackageIcon>icon.png</PackageIcon>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>SIPSorcery Video-Encoding VP9 libvpx</PackageTags>
-    <PackageReleaseNotes>-v10.0.20-pre: Initial release.
+    <PackageReleaseNotes>-v10.0.21: Initial stable release.
+-v10.0.20-pre: Initial release.
     </PackageReleaseNotes>
     <NeutralLanguage>en</NeutralLanguage>
-    <Version>10.0.20-pre</Version>
-    <AssemblyVersion>10.0.20</AssemblyVersion>
-    <FileVersion>10.0.20</FileVersion>
+    <Version>10.0.21</Version>
+    <AssemblyVersion>10.0.21</AssemblyVersion>
+    <FileVersion>10.0.21</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
