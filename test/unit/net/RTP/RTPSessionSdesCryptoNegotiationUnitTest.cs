@@ -16,6 +16,7 @@
 // History:
 // 23 May 2026	Claude Code - Opus 4.7	Created.
 // 17 Nov 2026	Claude Code - Opus 5.5	A declined line in an offer is answered without crypto, not refused.
+// 29 Nov 2026	Vadim Genkin	An inactive re-offer is answered on the media port, with the keys kept.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -299,6 +300,45 @@ a=rtpmap:98 t140/1000");
                 Assert.Equal(0, text.Port);
                 Assert.Empty(text.SecurityDescriptions);
                 Assert.True(caller.AudioStream.IsSecurityContextReady());
+            }
+        }
+
+        /// <summary>
+        /// A re-INVITE that holds the call with a=inactive is answered on the audio port with our
+        /// key (RFC 4568 section 5.1.2 wants a key whatever the direction), not declined with port
+        /// 0, and the SRTP contexts are kept for when the call is taken off hold.
+        /// </summary>
+        [Fact]
+        public void InactiveReoffer_AnsweredOnThePortWithTheKeysKept()
+        {
+            using (var session = new RtpSessionBuilder()
+                .WithSdpCryptoNegotiation()
+                .WithAudioTrack()
+                .Build())
+            {
+                const string crypto = "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32";
+                SDP Phone(int version, string direction) => SDP.ParseSDPDescription(
+$@"v=0
+o=- 5000 {version} IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+m=audio 20030 RTP/SAVP 0
+a=rtpmap:0 PCMU/8000
+{crypto}
+a={direction}");
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Phone(1, "sendrecv")));
+                var first = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+                var context = session.AudioStream.GetOrCreateSrtpHandler().Context;
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Phone(2, "inactive")));
+                var hold = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+
+                Assert.Equal(MediaStreamStatusEnum.Inactive, hold.MediaStreamStatus);
+                Assert.Equal(first.Port, hold.Port);
+                Assert.Equal(first.SecurityDescriptions.Single().ToString(), hold.SecurityDescriptions.Single().ToString());
+                Assert.Same(context, session.AudioStream.GetOrCreateSrtpHandler().Context);
             }
         }
 

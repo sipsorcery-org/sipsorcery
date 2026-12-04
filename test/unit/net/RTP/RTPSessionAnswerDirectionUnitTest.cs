@@ -9,6 +9,7 @@
 //
 // History:
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
+// 29 Nov 2026	Vadim Genkin	An inactive offer is answered on the media port, not declined.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -50,11 +51,11 @@ m=video 20002 RTP/AVP 96
 a=rtpmap:96 VP8/90000
 a={direction}";
 
-        private static string AudioSdp(string direction, int version = 0) =>
+        private static string AudioSdp(string direction, int version = 0, string connectionAddress = "192.0.2.10") =>
 $@"v=0
 o=- 2001 {version} IN IP4 192.0.2.10
 s=-
-c=IN IP4 192.0.2.10
+c=IN IP4 {connectionAddress}
 t=0 0
 m=audio 20000 RTP/AVP 0
 a=rtpmap:0 PCMU/8000
@@ -69,7 +70,8 @@ a={direction}";
         /// <summary>
         /// RFC 3264 section 6.1, for a session that would send and receive: each media line in the
         /// answer takes the direction the offer leaves it, and so does the local track, which is
-        /// what decides whether the session sends.
+        /// what decides whether the session sends. Every media line is accepted, an inactive one
+        /// included: port 0 would reject it (section 6).
         /// </summary>
         [Theory]
         [InlineData("sendonly", MediaStreamStatusEnum.RecvOnly)]
@@ -89,8 +91,79 @@ a={direction}";
                 SdpAssert.HasMediaLines(answer, "audio", "video");
                 SdpAssert.HasDirection(SdpAssert.Audio(answer), expected);
                 SdpAssert.HasDirection(SdpAssert.Video(answer), expected);
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                SdpAssert.IsAccepted(SdpAssert.Video(answer));
                 Assert.Equal(expected, session.AudioStream.LocalTrack.StreamStatus);
                 Assert.Equal(expected, session.VideoStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// The far end holds the call with an inactive re-offer, or with the older 0.0.0.0
+        /// connection address (RFC 3264 section 8.4), and then takes it off hold. The hold is
+        /// answered inactive on the same port, not with port 0, which would remove the stream and,
+        /// with audio alone, end the call. The resume is answered sendrecv on that port again.
+        /// </summary>
+        [Theory]
+        [InlineData("inactive", "192.0.2.10")]
+        [InlineData("sendonly", "0.0.0.0")]
+        public void HoldReoffer_AnsweredInactiveOnTheSamePort(string holdDirection, string holdConnectionAddress)
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(AudioSdp("sendrecv", 0)));
+                int port = SdpAssert.Audio(session.CreateAnswer(IPAddress.Loopback)).Port;
+                Assert.NotEqual(0, port);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer,
+                    SDP.ParseSDPDescription(AudioSdp(holdDirection, 1, holdConnectionAddress))));
+                SDP holdAnswer = session.CreateAnswer(IPAddress.Loopback);
+                logger.LogDebug("Hold answer SDP:\n{Sdp}", holdAnswer);
+                SdpAssert.HasDirection(SdpAssert.Audio(holdAnswer), MediaStreamStatusEnum.Inactive);
+                Assert.Equal(port, SdpAssert.Audio(holdAnswer).Port);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer,
+                    SDP.ParseSDPDescription(AudioSdp("sendrecv", 2))));
+                SDP resumeAnswer = session.CreateAnswer(IPAddress.Loopback);
+                SdpAssert.HasDirection(SdpAssert.Audio(resumeAnswer), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(port, SdpAssert.Audio(resumeAnswer).Port);
+            }
+        }
+
+        /// <summary>
+        /// Port 0 is still the answer for a stream that is declined: one the offer declines with
+        /// port 0 (RFC 3264 section 8.2), even if the application then sets a direction on the
+        /// track, and one whose local track the application removed.
+        /// </summary>
+        [Fact]
+        public void DeclinedStreams_StillAnsweredWithPortZero()
+        {
+            using (var session = AudioVideoSession())
+            {
+                session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(AudioVideoSdp("sendrecv", 0)));
+                session.CreateAnswer(IPAddress.Loopback);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer,
+                    SDP.ParseSDPDescription(AudioVideoSdp("sendrecv", 1).Replace("m=video 20002", "m=video 0"))));
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.SendRecv);
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                SdpAssert.IsRejected(SdpAssert.Video(answer));
+            }
+
+            using (var session = AudioVideoSession())
+            {
+                session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(AudioVideoSdp("sendrecv", 0)));
+                session.CreateAnswer(IPAddress.Loopback);
+
+                Assert.True(session.removeTrack(session.VideoStream.LocalTrack));
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer,
+                    SDP.ParseSDPDescription(AudioVideoSdp("sendrecv", 1))));
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                SdpAssert.IsRejected(SdpAssert.Video(answer));
             }
         }
 

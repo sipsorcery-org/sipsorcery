@@ -2432,8 +2432,19 @@ namespace SIPSorcery.Net
                 }
                 mediaIndex++;
 
-                int rtpPort = 0; // A port of zero means the media type is not supported.
-                if (mediaStream.LocalTrack.Capabilities != null && mediaStream.LocalTrack.Capabilities.Count() > 0 && mediaStream.LocalTrack.StreamStatus != MediaStreamStatusEnum.Inactive)
+                bool isAnswer = RemoteDescription != null && !RequireRenegotiation;
+
+                // Port zero rejects the stream (RFC 3264 section 6), so it's only for one we can't take:
+                // no formats in common, a placeholder track (created inactive) for media we don't have,
+                // or a stream the offer declined with port zero (section 8.2). An inactive stream, a
+                // call on hold, is still accepted: it's answered on our port, marked inactive
+                // (section 6.1).
+                bool isDeclined = mediaStream.LocalTrack.Capabilities == null || mediaStream.LocalTrack.Capabilities.Count() == 0 ||
+                    mediaStream.LocalTrack.DefaultStreamStatus == MediaStreamStatusEnum.Inactive ||
+                    (isAnswer && RemoteDescription.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.Port == 0);
+
+                int rtpPort = 0;
+                if (!isDeclined)
                 {
                     if (rtpSessionConfig.IsMediaMultiplexed)
                     {
@@ -2455,7 +2466,6 @@ namespace SIPSorcery.Net
                 // carries no media needs none. E.g. MicroSIP declines our real-time text, then puts
                 // the call on hold (as it does before an attended transfer) with "m=text 0 RTP/SAVP"
                 // and no crypto.
-                bool isAnswer = RemoteDescription != null && !RequireRenegotiation;
                 bool offerSdes = (rtpSessionConfig.UseSdpCryptoNegotiation && !(isAnswer && rtpPort == 0)) ||
                     (rtpSessionConfig.UseSdpCryptoBestEffort && !mediaStream.IsPlainRtpAgreed && rtpPort != 0);
                 announcement.Transport = rtpSessionConfig.UseSdpCryptoNegotiation || (offerSdes && mediaStream.UsesSecureProfile) ?
