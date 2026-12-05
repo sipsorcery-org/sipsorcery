@@ -1,0 +1,134 @@
+# Softphone v2 – Microsoft Store package
+
+The desktop softphone ([../desktop](../desktop/README.md)) packaged as MSIX for the Microsoft
+Store. It's the same app with nothing taken out: a self-contained .NET build (the Store doesn't
+install .NET), its page, and the package's manifest and images.
+
+| File | What it is |
+|---|---|
+| `build-msix.ps1` | Builds the package: publish, lay out, index the images, pack, and sign if asked. |
+| `Package.appxmanifest` | The manifest, with `$...$` tokens the script fills in (identity, name, version). |
+| `Assets/` | The tile and icon images, every scale and size Windows asks for. Made by `make-assets.py`. |
+| `listing-images/` | Partner Center's two Store listing logos (1:1 app tile icon, 1:1 box art). Also made by `make-assets.py`. |
+| `make-assets.py` | Draws `../desktop/softphone.svg` with headless Edge and cuts every image from it. Run it again if the icon changes. |
+| [`LISTING.md`](LISTING.md) | Draft text for Partner Center: the Store listing, the certification notes, the reason for `runFullTrust`. |
+| [`PRIVACY.md`](PRIVACY.md) | Draft privacy policy. The Store needs one at a public URL, because the app uses the microphone and camera. |
+
+## Building it
+
+```powershell
+./build-msix.ps1
+```
+
+needs the .NET SDK and the Windows SDK (for `makeappx`, `makepri` and `signtool`). It writes
+`bin/<Name>_<Version>_x64.msix`, about 54 MB. With no arguments it's a test build with a
+placeholder identity (`SIPSorcery.Softphone.Dev`, `CN=SIPSorcery Dev`), and unsigned.
+
+A Store build needs the identity Partner Center gives when the app's name is reserved (the app's
+*Product identity* page) and a version above the last one submitted:
+
+```powershell
+./build-msix.ps1 -Name <Package/Identity/Name> -Publisher "<Package/Identity/Publisher>" -PublisherDisplayName "<Package/Properties/PublisherDisplayName>" -DisplayName "<the reserved name>" -Version 0.1.0.0
+```
+
+and is uploaded unsigned: the Store signs it. The version's last number must be 0. Without
+`-Version` it's the `.csproj`'s `<Version>` minus its suffix (`0.0.1-preview` gives `0.0.1.0`).
+
+### Installing a test build
+
+Windows only installs a signed package from a publisher it trusts, so a test build needs one of:
+
+- **A test certificate.** Make one whose subject is the build's publisher, sign with it, and trust
+  it on the test PC (the last step needs an administrator, and adds a certificate Windows
+  trusts for installing apps, so remove it afterwards):
+
+  ```powershell
+  $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=SIPSorcery Dev" -KeyUsage DigitalSignature -FriendlyName "Softphone test package" -CertStoreLocation Cert:\CurrentUser\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+  ```
+
+  ```powershell
+  Export-PfxCertificate -Cert $cert -FilePath bin\test.pfx -Password (ConvertTo-SecureString -String "test" -Force -AsPlainText)
+  ```
+
+  ```powershell
+  ./build-msix.ps1 -CertificatePath bin\test.pfx -CertificatePassword test
+  ```
+
+  then, as administrator, `Import-Certificate` the certificate (exported as a `.cer`) into
+  `Cert:\LocalMachine\TrustedPeople`, and double-click the `.msix`.
+- **Developer Mode** (Settings, System, For developers), then register the unsigned layout:
+  `Add-AppxPackage -Register bin\layout\AppxManifest.xml`.
+
+Remove it with `Get-AppxPackage *Softphone* | Remove-AppxPackage`.
+
+The Windows App Certification Kit runs the Store's automated checks on an installed package:
+`appcert.exe test -appxpackagepath bin\<package>.msix -reportoutputpath bin\wack.xml` (in
+`C:\Program Files (x86)\Windows Kits\10\App Certification Kit`).
+
+## How the package differs from running the exe
+
+- **Where data goes.** The app keeps everything in `%LOCALAPPDATA%\SIPSorcery\Softphonev2`.
+  In the package, Windows sends what it writes there to the package's own copy, under
+  `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\SIPSorcery\Softphonev2`, and
+  removes it when the app is uninstalled. That's where the log is, too.
+- **Firewall.** The manifest adds inbound UDP and TCP rules for `Softphone.exe` on install (and
+  takes them away on uninstall), so incoming calls and media get through without Windows
+  Firewall asking on the first call. If certification ever objects to them, take the extension
+  out: Windows then asks the first time instead.
+- **Microphone and camera.** The manifest declares both, so the app has its own switches under
+  Settings, Privacy & security, and Windows asks once.
+- **WebView2.** The package doesn't carry the WebView2 Runtime. Windows 11 always has it and
+  nearly every Windows 10 PC does; on one that doesn't, the app says so and offers Microsoft's
+  download page (`Program.cs`) instead of failing.
+- **x64 only.** Windows 11 on Arm runs it emulated. An Arm64 package is a second publish and a
+  bundle; not done yet.
+
+## Getting it into the Store
+
+Done, in this folder: the package and the script that builds it, its images, and drafts of the
+listing, the certification notes and the privacy policy.
+
+Yours, in [Partner Center](https://partner.microsoft.com/dashboard), because each needs your
+identity or your agreement:
+
+1. **Open a developer account** at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com).
+   Free for individuals and, since May 2026, for companies too. An individual account needs a
+   personal Microsoft account and an ID check (government ID and a selfie); a company account is
+   verified as the company. The publisher name shown in the Store comes from this.
+2. **Reserve the app's name.** "SIPSorcery Softphone" is the placeholder here; "Softphone" on its
+   own will be taken. The name is the package's `DisplayName`.
+3. **Copy the identity** from the app's *Product identity* page into `build-msix.ps1`'s
+   arguments (above), and build.
+4. **Publish the privacy policy** somewhere public (this repo on GitHub is enough once
+   [PRIVACY.md](PRIVACY.md) is merged and checked) and give its URL in the listing.
+5. **Start a submission:**
+   - *Pricing and availability*: free; markets; and to begin with, **Private audience** or
+     *hidden*, so you can install it from the Store yourself before anyone else sees it.
+   - *Properties*: category (Business, or Productivity), the privacy policy URL, a support URL
+     (the repo's issues page will do), and "This product accesses, collects or transmits personal
+     information": yes.
+   - *Age ratings*: the IARC questionnaire. It's a communication app: users talk to each other by
+     audio, video and text, unmoderated. It doesn't share location or offer purchases.
+   - *Packages*: upload the `.msix`.
+   - *Store listings*: the text from [LISTING.md](LISTING.md), at least one screenshot
+     (1366 × 768 or larger; not made yet), and the logos in `listing-images/`.
+   - *Submission options*: the reason for `runFullTrust` and the notes for the testers, both in
+     [LISTING.md](LISTING.md).
+6. **Submit.** Certification usually takes a few days. Its report says what, if anything, to
+   change.
+
+## Before it's listed publicly
+
+Things a Store user would trip over that the example doesn't need to care about:
+
+- **A second launch opens a second softphone.** Each copy takes the next free profile and SIP
+  port (`Program.ClaimProfile`), which suits testing but not someone clicking the Start menu tile
+  again. It should bring the open window forward instead.
+- **The SIP over WebSocket listener** (port 8081, for browser phones) is on by default. Fine for
+  testing; a Store user wouldn't expect it.
+- **`sip:` and `tel:` links.** The package could make the app their handler (a `uap:Protocol`
+  extension), once the app takes an address on its command line and passes it to the running
+  copy.
+- **The version** in Settings is `0.0.1-preview`, and the window title is "Softphone": both
+  should match what the Store shows.
+- **Screenshots** for the listing.

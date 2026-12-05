@@ -26,6 +26,8 @@ The rest of its documentation:
 - [TESTING.md](TESTING.md): what's been checked, test by test, and what hasn't yet.
 - [PLUGINS.md](PLUGINS.md): the plan for plugins, each its own process, and the first one, an
   AI receptionist (proposed, not built).
+- [../store](../store/README.md): the app packaged as MSIX for the Microsoft Store, and what's
+  left to do to get it listed.
 
 ## Files
 

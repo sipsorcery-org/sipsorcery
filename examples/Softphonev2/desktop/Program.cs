@@ -21,6 +21,7 @@ internal static class Program
         try
         {
             ApplicationConfiguration.Initialize();
+            if (!WebView2Installed()) return;
             LibraryLog.Install();
             var settings = Settings.Load(args);
             settings.Profile = ClaimProfile(settings.Profile);
@@ -30,6 +31,30 @@ internal static class Program
         {
             ShowError(ex);
         }
+    }
+
+    /// <summary>
+    /// The page runs in WebView2, so nothing works without its runtime. Windows 11 always has it,
+    /// and nearly every Windows 10 PC does; on one that doesn't, say so plainly (rather than the
+    /// "Softphone failed" box with a stack trace) and offer Microsoft's download page.
+    /// </summary>
+    private static bool WebView2Installed()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString()))
+                return true;
+        }
+        catch (Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException) { }
+
+        var answer = MessageBox.Show(
+            "Softphone needs the Microsoft Edge WebView2 Runtime, which isn't installed on this PC." +
+            $"{Environment.NewLine}{Environment.NewLine}Open Microsoft's download page?",
+            "Softphone", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        if (answer == DialogResult.Yes)
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+        return false;
     }
 
     /// <summary>
