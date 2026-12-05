@@ -432,7 +432,8 @@ namespace SIPSorcery.net.RTP.Packetisation
                         return true;
 
                     default:
-                        if (marker >= SOF2 && marker <= SOF15 && marker != DHT && marker != JPG && marker != DAC)
+                        // DHT (0xC4) is in this range too but has its own case above.
+                        if (marker >= SOF2 && marker <= SOF15 && marker != JPG && marker != DAC)
                         {
                             error = $"the JPEG is coded with SOF{marker - (byte)JpegMarkerTypes.jmt_SOF0}, RFC 2435 can only carry baseline sequential DCT JPEGs";
                             return false;

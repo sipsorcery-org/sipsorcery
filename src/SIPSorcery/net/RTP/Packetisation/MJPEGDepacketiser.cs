@@ -51,7 +51,7 @@ namespace SIPSorcery.net.RTP.Packetisation
         /// </summary>
         private const int JpegHeaderFixedSize = 485;
 
-        private static byte[] EndMarkerBytes = { 0xFF, 0xD9 };
+        private static readonly byte[] EndMarkerBytes = { 0xFF, 0xD9 };
 
         private static readonly byte[] DefaultQuantizers =
         {

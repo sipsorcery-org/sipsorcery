@@ -34,7 +34,7 @@ namespace SIPSorcery.Net.UnitTests
     {
         private const int MAX_PAYLOAD = 1200;
 
-        private Microsoft.Extensions.Logging.ILogger logger = null;
+        private readonly Microsoft.Extensions.Logging.ILogger logger;
 
         public MJPEGDepacketiserUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
