@@ -7,39 +7,53 @@
 // various integer sizes from byte arrays, comparing byte sequences, and generating necessary JPEG
 // headers and tables for proper frame reconstruction.
 //
+// A frame is only returned once all of its packets have arrived. A frame that
+// lost a packet would decode as noise from the missing packet on, and at high
+// resolutions, where a frame takes hundreds of packets, that happens often
+// enough to be seen, so such frames are dropped.
+//
 // Author(s):
 // Morten Palner Drescher (mdr@milestone.dk)
 //
 // History:
 // 23 Jan 2025 Morten Palner Drescher  Created, Copenhagen, Denmark.
+// 05 Dec 2026 Aaron Clauson           Drop frames that lost packets and return a frame as soon as its last packet
+//                                     arrives (issue #1387).
 //
-// License: 
+// License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 using System;
 using System.IO;
+using Microsoft.Extensions.Logging;
 
 namespace SIPSorcery.net.RTP.Packetisation
 {
     /// <summary>
-    /// Based on https://github.com/BogdanovKirill/RtspClientSharp/blob/master/RtspClientSharp/MediaParsers/MJPEGVideoPayloadParser.cs 
+    /// Based on https://github.com/BogdanovKirill/RtspClientSharp/blob/master/RtspClientSharp/MediaParsers/MJPEGVideoPayloadParser.cs
     /// Distributed under MIT License
-    /// 
+    ///
     /// @author mdr@milestone.dk
     /// </summary>
     public class MJPEGDepacketiser
     {
+        private static readonly ILogger logger = LogFactory.CreateLogger<MJPEGDepacketiser>();
+
         #region Payload helper fields
         private const int JpegHeaderSize = 8;
+        private const int RestartMarkerHeaderSize = 4;
+        private const int QTableHeaderSize = 4;
         private const int JpegMaxSize = 16 * 1024 * 1024;
 
-        private static byte[] StartMarkerBytes = { 0xFF, 0xD8 };
-        private static byte[] EndMarkerBytes = { 0xFF, 0xD9 };
+        /// <summary>
+        /// The size of the JPEG header written in front of the scan data, without its quantisation tables and restart
+        /// interval: SOI, APP0, SOF, the four Huffman tables and SOS.
+        /// </summary>
+        private const int JpegHeaderFixedSize = 485;
 
-        private static ArraySegment<byte> JpegEndMarkerByteSegment =
-            new ArraySegment<byte>(EndMarkerBytes);
+        private static readonly byte[] EndMarkerBytes = { 0xFF, 0xD9 };
 
-        private static byte[] DefaultQuantizers =
+        private static readonly byte[] DefaultQuantizers =
         {
             16, 11, 12, 14, 12, 10, 16, 14,
             13, 14, 18, 17, 16, 19, 24, 40,
@@ -59,22 +73,22 @@ namespace SIPSorcery.net.RTP.Packetisation
             99, 99, 99, 99, 99, 99, 99, 99
         };
 
-        private static byte[] LumDcCodelens =
+        internal static readonly byte[] LumDcCodelens =
         {
             0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0
         };
 
-        private static byte[] LumDcSymbols =
+        internal static readonly byte[] LumDcSymbols =
         {
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
         };
 
-        private static byte[] LumAcCodelens =
+        internal static readonly byte[] LumAcCodelens =
         {
             0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d
         };
 
-        private static byte[] LumAcSymbols =
+        internal static readonly byte[] LumAcSymbols =
         {
             0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12,
             0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
@@ -99,22 +113,22 @@ namespace SIPSorcery.net.RTP.Packetisation
             0xf9, 0xfa
         };
 
-        private static byte[] ChmDcCodelens =
+        internal static readonly byte[] ChmDcCodelens =
         {
             0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0
         };
 
-        private static byte[] ChmDcSymbols =
+        internal static readonly byte[] ChmDcSymbols =
         {
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
         };
 
-        private static byte[] ChmAcCodelens =
+        internal static readonly byte[] ChmAcCodelens =
         {
             0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77
         };
 
-        private static byte[] ChmAcSymbols =
+        internal static readonly byte[] ChmAcSymbols =
         {
             0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21,
             0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
@@ -139,37 +153,79 @@ namespace SIPSorcery.net.RTP.Packetisation
             0xf9, 0xfa
         };
 
-        private MemoryStream _frameStream = new MemoryStream();
-        private MemoryStream _returnFrame = new MemoryStream();
-        private bool _resetReturnFrame;
+        /// <summary>
+        /// The frame being reassembled, from its first packet on, or null if there isn't one.
+        /// </summary>
+        private MemoryStream _frameStream;
 
-        private int _currentDri;
-        private int _currentQ;
-        private int _currentType;
+        /// <summary>
+        /// How much scan data the frame being reassembled has, which is where the next packet's data goes.
+        /// </summary>
+        private int _scanLength;
+
+        private ushort _lastSeqNum;
+        private bool _haveLastSeqNum;
+
+        private int _currentDri = -1;
+        private int _currentQ = -1;
+        private int _currentType = -1;
         private int _currentFrameWidth;
         private int _currentFrameHeight;
 
-        private bool _hasExternalQuantizationTable;
+        private byte[] _jpegHeaderBytes;
 
-        private byte[] _jpegHeaderBytes = new byte[0];
-        private ArraySegment<byte> _jpegHeaderBytesSegment;
-
+        /// <summary>
+        /// The quantisation tables the JPEG header was built with: one or two, each 64 bytes, or 128 if its bit in
+        /// <see cref="_quantizationPrecision"/> is set.
+        /// </summary>
         private byte[] _quantizationTables = new byte[0];
         private int _quantizationTablesLength;
+        private int _quantizationPrecision;
+        private bool _quantizationTablesChanged;
 
-        
+        /// <summary>
+        /// The Q value the tables in <see cref="_quantizationTables"/> belong to, or -1 if there are none.
+        /// </summary>
+        private int _quantizationTablesQ = -1;
+
         #endregion
 
+        /// <summary>
+        /// Processes the payload of an RTP packet carrying part of an RFC 2435 JPEG frame.
+        /// </summary>
+        /// <param name="rtpPayload">The RTP payload, starting with the RTP JPEG header.</param>
+        /// <param name="seqNum">The packet's sequence number, used to tell when packets have been lost.</param>
+        /// <param name="timestamp">The packet's RTP timestamp.</param>
+        /// <param name="markbit">The packet's marker bit, which the sender sets on the last packet of a frame.</param>
+        /// <param name="isKeyFrame">Always true, every JPEG frame stands on its own.</param>
+        /// <returns>A complete JPEG frame, if this packet completed one, otherwise null. A frame that lost a packet is
+        /// dropped rather than returned.</returns>
+        /// <remarks>
+        /// A frame is complete when its scan data runs without a gap from its first packet and either ends with an end
+        /// of image marker or ends in the packet with the marker bit set. Senders that do neither have each frame
+        /// returned when the first packet of the next one arrives, as long as no packet was lost in between.
+        /// </remarks>
         public virtual MemoryStream ProcessRTPPayload(byte[] rtpPayload, ushort seqNum, uint timestamp, int markbit, out bool isKeyFrame)
         {
             //MJPEG only contains full frames
             isKeyFrame = true;
 
-            if (_resetReturnFrame)
+            if (_haveLastSeqNum && seqNum == _lastSeqNum)
             {
-                _returnFrame = new MemoryStream();
-                _resetReturnFrame = false;
+                // A duplicate.
+                return null;
             }
+
+            bool inSequence = _haveLastSeqNum && seqNum == unchecked((ushort)(_lastSeqNum + 1));
+            _lastSeqNum = seqNum;
+            _haveLastSeqNum = true;
+
+            if (rtpPayload == null || rtpPayload.Length < JpegHeaderSize)
+            {
+                DropFrame("a packet was too short to hold an RTP JPEG header");
+                return null;
+            }
+
             int offset = 1;
             int fragmentOffset = ReadUInt24(rtpPayload, offset);
             offset += 3;
@@ -180,50 +236,49 @@ namespace SIPSorcery.net.RTP.Packetisation
             int height = rtpPayload[offset++] * 8;
             int dri = 0;
 
-            if(type > 63)
+            if (type > 63)
             {
-                dri = ReadUInt16(rtpPayload, offset);
-                offset += 4;
-            }
-
-            if(fragmentOffset == 0)
-            {
-                if(_frameStream.Position != 0)
+                if (rtpPayload.Length < offset + RestartMarkerHeaderSize)
                 {
-                    GenerateFrame();
+                    DropFrame("a packet was too short to hold its restart marker header");
+                    return null;
                 }
 
-                bool quantizationTablesChanged = false;
+                dri = ReadUInt16(rtpPayload, offset);
+                offset += RestartMarkerHeaderSize;
+            }
 
-                if (q > 127)
+            MemoryStream completedFrame = null;
+
+            if (fragmentOffset == 0)
+            {
+                if (_frameStream != null)
                 {
-                    int mbz = rtpPayload[offset];
-
-                    if(mbz == 0)
+                    // The frame before this one never showed that it was complete. It is if no packet has been lost
+                    // since its last one, as only its own packets can have come in between.
+                    if (inSequence)
                     {
-                        _hasExternalQuantizationTable = true;
-
-                        int quantizationTablesLength = ReadUInt16(rtpPayload, offset + 2);
-                        offset += 4;
-
-                        if(!AreBytesEqual(rtpPayload, offset, quantizationTablesLength, _quantizationTables, 0, _quantizationTablesLength))
-                        {
-                            if(_quantizationTablesLength < quantizationTablesLength)
-                            {
-                                _quantizationTables = new byte[quantizationTablesLength];
-                            }
-
-                            Buffer.BlockCopy(rtpPayload, offset, _quantizationTables, 0, quantizationTablesLength);
-                            _quantizationTablesLength = quantizationTablesLength;
-                            quantizationTablesChanged = true;
-                        }
-
-                        offset += quantizationTablesLength;
-
+                        completedFrame = FinishFrame();
+                    }
+                    else
+                    {
+                        DropFrame("packets were lost");
                     }
                 }
 
-                if(quantizationTablesChanged || _currentType != type || _currentQ != q ||
+                if (!TryReadQuantizationTables(rtpPayload, ref offset, q))
+                {
+                    logger.LogDebug("MJPEG frame dropped, its quantisation tables could not be read (Q {Q}).", q);
+                    return completedFrame;
+                }
+
+                if (width == 0 || height == 0)
+                {
+                    logger.LogDebug("MJPEG frame dropped, its RTP JPEG header has no width or height.");
+                    return completedFrame;
+                }
+
+                if (_quantizationTablesChanged || _jpegHeaderBytes == null || _currentType != type || _currentQ != q ||
                     _currentFrameWidth != width || _currentFrameHeight != height || _currentDri != dri)
                 {
                     _currentType = type;
@@ -231,28 +286,49 @@ namespace SIPSorcery.net.RTP.Packetisation
                     _currentFrameWidth = width;
                     _currentFrameHeight = height;
                     _currentDri = dri;
+                    _quantizationTablesChanged = false;
 
                     ReInitializeJpegHeader();
                 }
 
-                _frameStream.Write(_jpegHeaderBytesSegment.Array, _jpegHeaderBytesSegment.Offset, _jpegHeaderBytesSegment.Count);
+                _frameStream = new MemoryStream();
+                _frameStream.Write(_jpegHeaderBytes, 0, _jpegHeaderBytes.Length);
+                _scanLength = 0;
             }
-
-            //if(fragmentOffset != 0 && _frameStream.Position == 0)
-            //{
-            //    return;
-            //}
+            else if (_frameStream == null)
+            {
+                // The start of this frame was lost, or it began before this stream was joined, or it has already been
+                // returned. Either way there is nothing to add this packet to.
+                return null;
+            }
+            else if (!inSequence)
+            {
+                DropFrame("packets were lost");
+                return null;
+            }
 
             int dataSize = rtpPayload.Length - offset;
 
-            _frameStream.Write(rtpPayload, offset, dataSize);
-
-            if(_returnFrame.Length > 0)
+            if (_frameStream.Length + dataSize > JpegMaxSize)
             {
-                _resetReturnFrame = true;
-                return _returnFrame;
+                DropFrame($"it was larger than {JpegMaxSize} bytes");
+                return completedFrame;
             }
-            return null;
+
+            // The marker bit can be trusted to end the frame once the fragment offsets have shown that they count the
+            // scan data, as RFC 2435 has them do. SIPSorcery senders before 10.0.18 set the marker bit on every packet
+            // of a frame but the last, and advanced the fragment offset by the packet size, so their marker bit can't.
+            bool lastPacket = markbit != 0 && fragmentOffset > 0 && fragmentOffset == _scanLength;
+
+            _frameStream.Write(rtpPayload, offset, dataSize);
+            _scanLength += dataSize;
+
+            if (completedFrame == null && (lastPacket || ScanEndsWithEndMarker()))
+            {
+                completedFrame = FinishFrame();
+            }
+
+            return completedFrame;
         }
 
         private uint ReadUInt32(byte[] buffer, int offset)
@@ -315,17 +391,93 @@ namespace SIPSorcery.net.RTP.Packetisation
             return true;
         }
 
-        private void ReInitializeJpegHeader()
+        /// <summary>
+        /// Whether the scan data ends with an end of image marker. The marker can't occur inside the scan data, where
+        /// every 0xFF byte is followed by a zero byte or a restart marker, so if it is there the frame is complete.
+        /// </summary>
+        private bool ScanEndsWithEndMarker()
         {
-            if (!_hasExternalQuantizationTable)
+            return _scanLength >= EndMarkerBytes.Length &&
+                EndsWith(_frameStream.GetBuffer(), 0, (int)_frameStream.Length, EndMarkerBytes);
+        }
+
+        /// <summary>
+        /// Reads the quantisation table header, if the Q value calls for one, and makes sure
+        /// <see cref="_quantizationTables"/> holds the tables for the frame.
+        /// </summary>
+        /// <returns>False if there are no tables for the frame, in which case it can't be decoded.</returns>
+        private bool TryReadQuantizationTables(byte[] rtpPayload, ref int offset, int q)
+        {
+            if (q < 128)
             {
-                GenerateQuantizationTables(_currentQ);
+                // The tables are derived from Q.
+                if (_quantizationTablesQ != q)
+                {
+                    GenerateQuantizationTables(q);
+                    _quantizationPrecision = 0;
+                    _quantizationTablesQ = q;
+                    _quantizationTablesChanged = true;
+                }
+                return true;
             }
 
+            if (rtpPayload.Length < offset + QTableHeaderSize)
+            {
+                return false;
+            }
+
+            int precision = rtpPayload[offset + 1];
+            int length = ReadUInt16(rtpPayload, offset + 2);
+            offset += QTableHeaderSize;
+
+            if (length > rtpPayload.Length - offset)
+            {
+                // RFC 2435 4.2: a packet whose length field is larger than what is left of it must be discarded.
+                return false;
+            }
+
+            if (length == 0)
+            {
+                // Tables for Q 128 to 254 may be sent in an earlier frame only, Q 255 tables must come in every frame.
+                return q != 255 && _quantizationTablesQ == q;
+            }
+
+            int firstTableLength = (precision & 0x01) != 0 ? 128 : 64;
+            int secondTableLength = (precision & 0x02) != 0 ? 128 : 64;
+
+            if (length < firstTableLength)
+            {
+                return false;
+            }
+
+            // Any tables past the two the YUV types use are ignored.
+            int tablesLength = length >= firstTableLength + secondTableLength ? firstTableLength + secondTableLength : firstTableLength;
+            int tablesPrecision = precision & (tablesLength > firstTableLength ? 0x03 : 0x01);
+
+            if (_quantizationTablesQ != q || _quantizationPrecision != tablesPrecision ||
+                !AreBytesEqual(rtpPayload, offset, tablesLength, _quantizationTables, 0, _quantizationTablesLength))
+            {
+                if (_quantizationTables.Length < tablesLength)
+                {
+                    _quantizationTables = new byte[tablesLength];
+                }
+
+                Buffer.BlockCopy(rtpPayload, offset, _quantizationTables, 0, tablesLength);
+                _quantizationTablesLength = tablesLength;
+                _quantizationPrecision = tablesPrecision;
+                _quantizationTablesQ = q;
+                _quantizationTablesChanged = true;
+            }
+
+            offset += length;
+            return true;
+        }
+
+        private void ReInitializeJpegHeader()
+        {
             var jpegHeaderSize = GetJpegHeaderSize(_currentDri);
 
             _jpegHeaderBytes = new byte[jpegHeaderSize];
-            _jpegHeaderBytesSegment = new ArraySegment<byte>(_jpegHeaderBytes);
 
             FillJpegHeader(_jpegHeaderBytes, _currentType, _currentFrameWidth, _currentFrameHeight, _currentDri);
         }
@@ -376,20 +528,18 @@ namespace SIPSorcery.net.RTP.Packetisation
             }
         }
 
+        private int FirstQuantizationTableLength => (_quantizationPrecision & 0x01) != 0 ? 128 : 64;
+
+        private int QuantizationTablesCount => _quantizationTablesLength > FirstQuantizationTableLength ? 2 : 1;
+
         private int GetJpegHeaderSize(int dri)
         {
-            int qtlen = _quantizationTablesLength;
-
-            int qtlenHalf = qtlen / 2;
-            qtlen = qtlenHalf * 2;
-
-            int qtablesCount = qtlen > 64 ? 2 : 1;
-            return 485 + qtablesCount * 5 + qtlen + (dri > 0 ? 6 : 0);
+            return JpegHeaderFixedSize + QuantizationTablesCount * 5 + _quantizationTablesLength + (dri > 0 ? 6 : 0);
         }
 
         private void FillJpegHeader(byte[] buffer, int type, int width, int height, int dri)
         {
-            int qtablesCount = _quantizationTablesLength > 64 ? 2 : 1;
+            int qtablesCount = QuantizationTablesCount;
             int offset = 0;
 
             buffer[offset++] = 0xFF;
@@ -423,33 +573,25 @@ namespace SIPSorcery.net.RTP.Packetisation
                 buffer[offset++] = (byte)dri;
             }
 
-            int tableSize = qtablesCount == 1 ? _quantizationTablesLength : _quantizationTablesLength / 2;
-            buffer[offset++] = 0xFF;
-            buffer[offset++] = 0xdb;
-            buffer[offset++] = 0x00;
-            buffer[offset++] = (byte)(tableSize + 3);
-            buffer[offset++] = 0x00;
-
             int qtablesOffset = 0;
-            Buffer.BlockCopy(_quantizationTables, qtablesOffset, buffer, offset, tableSize);
-            qtablesOffset += tableSize;
-            offset += tableSize;
-
-            if (qtablesCount > 1)
+            for (int table = 0; table < qtablesCount; table++)
             {
-                tableSize = _quantizationTablesLength - _quantizationTablesLength / 2;
+                int tablePrecision = (_quantizationPrecision >> table) & 0x01;
+                int tableSize = tablePrecision != 0 ? 128 : 64;
 
                 buffer[offset++] = 0xFF;
                 buffer[offset++] = 0xdb;
                 buffer[offset++] = 0x00;
                 buffer[offset++] = (byte)(tableSize + 3);
-                buffer[offset++] = 0x01;
+                buffer[offset++] = (byte)((tablePrecision << 4) | table);
                 Buffer.BlockCopy(_quantizationTables, qtablesOffset, buffer, offset, tableSize);
+                qtablesOffset += tableSize;
                 offset += tableSize;
             }
 
             buffer[offset++] = 0xFF;
-            buffer[offset++] = 0xc0;
+            // Baseline JPEGs can only have 8 bit quantisation tables, so 16 bit ones need the extended sequential frame.
+            buffer[offset++] = _quantizationPrecision == 0 ? (byte)0xc0 : (byte)0xc1;
             buffer[offset++] = 0x00;
             buffer[offset++] = 0x11;
             buffer[offset++] = 0x08;
@@ -513,16 +655,32 @@ namespace SIPSorcery.net.RTP.Packetisation
             Buffer.BlockCopy(symbols, 0, buffer, offset, nsymbols);
         }
 
-        private void GenerateFrame()
+        /// <summary>
+        /// Ends the frame being reassembled, adding an end of image marker if the sender left it out, and returns it.
+        /// </summary>
+        private MemoryStream FinishFrame()
         {
-            if (!EndsWith(_frameStream.GetBuffer(), 0,
-                (int)_frameStream.Position, EndMarkerBytes))
+            var frame = _frameStream;
+            _frameStream = null;
+
+            if (!EndsWith(frame.GetBuffer(), 0, (int)frame.Length, EndMarkerBytes))
             {
-                _frameStream.Write(JpegEndMarkerByteSegment.Array, JpegEndMarkerByteSegment.Offset, JpegEndMarkerByteSegment.Count);
+                frame.Write(EndMarkerBytes, 0, EndMarkerBytes.Length);
             }
 
-            _returnFrame.Write(_frameStream.ToArray(), 0, (int)_frameStream.Length);
-            _frameStream = new MemoryStream();
+            return frame;
+        }
+
+        /// <summary>
+        /// Abandons the frame being reassembled, if there is one.
+        /// </summary>
+        private void DropFrame(string reason)
+        {
+            if (_frameStream != null)
+            {
+                logger.LogDebug("MJPEG frame dropped, {Reason}.", reason);
+                _frameStream = null;
+            }
         }
     }
 }
