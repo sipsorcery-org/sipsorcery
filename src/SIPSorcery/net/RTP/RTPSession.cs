@@ -3145,9 +3145,13 @@ namespace SIPSorcery.Net
                 }
                 else if (!IsClosed)
                 {
-                    if (mediaStream?.RtcpSession != null)
+                    // Read once: a Close on another thread can null the stream's RTCP session at any
+                    // point in this block, the IsClosed check above only narrows that window.
+                    var rtcpSession = mediaStream?.RtcpSession;
+
+                    if (rtcpSession != null)
                     {
-                        if (mediaStream.RtcpSession.LastActivityAt == DateTime.MinValue)
+                        if (rtcpSession.LastActivityAt == DateTime.MinValue)
                         {
                             // On the first received RTCP report for a session check whether the remote end point matches the
                             // expected remote end point. If not it's "likely" that a private IP address was specified in the SDP.
@@ -3161,7 +3165,7 @@ namespace SIPSorcery.Net
                             }
                         }
 
-                        mediaStream.RtcpSession.ReportReceived(remoteEndPoint, rtcpPkt);
+                        rtcpSession.ReportReceived(remoteEndPoint, rtcpPkt);
                         mediaStream.RaiseOnReceiveReportByIndex(remoteEndPoint, rtcpPkt);
                     }
                     else if (rtcpPkt.ReceiverReport?.SSRC == RTCP_RR_NOSTREAM_SSRC)
