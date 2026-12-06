@@ -80,6 +80,9 @@ The Windows App Certification Kit runs the Store's automated checks on an instal
 - **WebView2.** The package doesn't carry the WebView2 Runtime. Windows 11 always has it and
   nearly every Windows 10 PC does; on one that doesn't, the app says so and offers Microsoft's
   download page (`Program.cs`) instead of failing.
+- **`softphone` on the command line.** The package registers `softphone` as an alias, so Run or
+  a terminal can start the packaged app with its switches, which the Start menu can't pass:
+  `softphone --profile b` starts a second softphone, so one PC can call itself.
 - **x64 only.** Windows 11 on Arm runs it emulated. An Arm64 package is a second publish and a
   bundle; not done yet.
 
@@ -121,14 +124,10 @@ identity or your agreement:
 
 Things a Store user would trip over that the example doesn't need to care about:
 
-- **A second launch opens a second softphone.** Each copy takes the next free profile and SIP
-  port (`Program.ClaimProfile`), which suits testing but not someone clicking the Start menu tile
-  again. It should bring the open window forward instead.
 - **The SIP over WebSocket listener** (port 8081, for browser phones) is on by default. Fine for
   testing; a Store user wouldn't expect it.
 - **`sip:` and `tel:` links.** The package could make the app their handler (a `uap:Protocol`
-  extension), once the app takes an address on its command line and passes it to the running
-  copy.
-- **The version** in Settings is `0.0.1-preview`, and the window title is "Softphone": both
-  should match what the Store shows.
+  extension). A later launch already hands `--dial` to the running copy, so what's left is taking
+  a bare `sip:` or `tel:` address on the command line as `--dial` does.
+- **The version** in Settings is `0.0.1-preview`. It should match the package's version.
 - **Screenshots** for the listing.

@@ -7,9 +7,6 @@ namespace SIPSorcery.Softphone;
 
 internal static class Program
 {
-    /// <summary>Held for the life of the process so no other copy uses the same profile.</summary>
-    private static Mutex? _profileLock;
-
     [STAThread]
     private static void Main(string[] args)
     {
@@ -24,7 +21,8 @@ internal static class Program
             if (!WebView2Installed()) return;
             LibraryLog.Install();
             var settings = Settings.Load(args);
-            settings.Profile = ClaimProfile(settings.Profile);
+            // A copy with this profile is already running: it has the command line now.
+            if (!SingleInstance.Claim(settings.Profile, args)) return;
             Application.Run(new MainForm(settings));
         }
         catch (Exception ex)
@@ -55,26 +53,6 @@ internal static class Program
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
                 "https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
         return false;
-    }
-
-    /// <summary>
-    /// The profile names the log file and the WebView2 data folder, and neither can be shared by
-    /// two running copies. If another copy already has this one, use the next free "name-2",
-    /// "name-3", and so on, so a second copy just starts.
-    /// </summary>
-    private static string ClaimProfile(string profile)
-    {
-        for (int n = 1; ; n++)
-        {
-            var name = n == 1 ? profile : $"{profile}-{n}";
-            var mutex = new Mutex(true, $@"Local\SIPSorcery.Softphonev2.{name}", out bool mine);
-            if (mine)
-            {
-                _profileLock = mutex;
-                return name;
-            }
-            mutex.Dispose();
-        }
     }
 
     private static void ShowError(Exception? ex)

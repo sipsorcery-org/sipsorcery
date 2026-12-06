@@ -160,6 +160,8 @@ internal sealed class MainForm : Form
         };
 
         Load += async (_, _) => await StartAsync();
+        // Once there's a window to bring forward. A launch before then waits for the pipe.
+        Shown += (_, _) => SingleInstance.Listen(_settings.Profile, args => BeginInvoke(() => LaunchedAgain(args)), WriteLog);
         FormClosing += (_, _) =>
         {
             WindowPlacement.Save(this, _settings.Profile);
@@ -588,6 +590,28 @@ internal sealed class MainForm : Form
     private object HistoryMessage() => new { type = "history", entries = _history.All, max = CallHistory.MaxEntries };
 
     /// <summary>--dial (testing): places its call, and remembers it for --dial-count.</summary>
+    /// <summary>
+    /// The app was launched again with this profile (see <see cref="SingleInstance"/>): come
+    /// forward, and if that launch had <c>--dial</c>, place its call, a video call with
+    /// <c>--video</c>. Its other switches are for starting a copy and are ignored here.
+    /// </summary>
+    private void LaunchedAgain(string[] args)
+    {
+        SingleInstance.BringForward(this);
+        int at = Array.IndexOf(args, "--dial");
+        if (at < 0 || at + 1 >= args.Length || string.IsNullOrWhiteSpace(args[at + 1])) return;
+        string address = args[at + 1];
+        bool video = args.Contains("--video");
+        WriteLog($"launched again to dial {address}");
+        if (_pageReady) _phone.Dial(address, video, _accounts.SelectedId);
+        else
+        {
+            // Still starting: the page's ready message places it, as it does this copy's own --dial.
+            _settings.Dial = address;
+            _settings.VideoCall = video;
+        }
+    }
+
     private void DialAtStart() => _dialCallId = _phone.Dial(_settings.Dial!, _settings.VideoCall, _accounts.SelectedId)?.Id;
 
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();

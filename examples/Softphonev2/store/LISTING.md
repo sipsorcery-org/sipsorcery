@@ -72,8 +72,8 @@ Business (or Productivity).
 > No account or server is needed to test calls. The app makes direct SIP calls between two PCs,
 > or two copies of the app on one PC:
 >
-> 1. Start the app, then start it again from the Start menu. The second copy listens on a port
->    of its own.
+> 1. Start the app from the Start menu. Then press Windows+R and run: softphone --profile b
+>    That starts a second copy of the app, with its own settings and its own port.
 > 2. In the second copy, click Manage accounts (under "Call from"): the note there gives the
 >    address to call this copy on, and copies it.
 > 3. In the first copy, paste the address into the dial bar and click Call (or Video call). The

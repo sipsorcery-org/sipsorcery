@@ -36,6 +36,7 @@ The host (C#: WinForms and WebView2):
 | File | What it is |
 |---|---|
 | `Program.cs` | Start-up: the switches, and one running copy per profile. |
+| `SingleInstance.cs` | One running copy per profile: launching it again hands the command line to the copy that's open, which comes forward (and places the call, with `--dial`). |
 | `MainForm.cs` | The window: WebView2 showing the page, and the messages between the page and `Phone`. |
 | `Phone.cs` | SIP: the transport, each account's registration, and up to 8 calls (dial, answer, hold, transfer). |
 | `MediaRelay.cs` | One per call: passes its SIP media to and from the page's WebRTC connection without decoding it. |
@@ -135,7 +136,7 @@ Switches, mostly for testing:
 |---|---|
 | `--config <file>` | Use another settings file. Its `account` seeds the profile's accounts once. |
 | `--port <n>` | SIP port (default 5060). |
-| `--profile <name>` | Names the WebView2 profile and log file (default `default`). If another running copy already has that profile, the next free `name-2`, `name-3`… is used. |
+| `--profile <name>` | Names the profile: its accounts, contacts, history, settings, log file and WebView2 data (default `default`). One copy runs per profile, so launching with a profile that's already open brings that window forward instead, and hands it `--dial` (and `--video`) if given; its other switches are ignored. Two softphones on one PC need two profiles. |
 | `--fake-media` | Chromium's fake camera and microphone (a test pattern and a beep). |
 | `--dial <uri>` | Call this address as soon as the window is up. |
 | `--auto-answer` | Answer incoming calls after a second. |

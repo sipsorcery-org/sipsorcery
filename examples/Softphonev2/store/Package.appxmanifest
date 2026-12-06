@@ -8,9 +8,11 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
-  IgnorableNamespaces="uap rescap desktop2">
+  IgnorableNamespaces="uap uap3 desktop rescap desktop2">
 
   <Identity
     Name="$Name$"
@@ -48,6 +50,15 @@
           Square71x71Logo="Assets\SmallTile.png"
           Square310x310Logo="Assets\LargeTile.png" />
       </uap:VisualElements>
+      <Extensions>
+        <!-- "softphone" in Run or a terminal starts the app with its switches, which the Start menu
+             can't pass: a second profile, say, so one PC can call itself (see store/README.md). -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="Softphone.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="softphone.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
     </Application>
   </Applications>
 
