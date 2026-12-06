@@ -443,14 +443,14 @@ sipsorcery route --from sip:music@iptel.org --to web --scope
 #### The `sip:` sink (watch on a SIP phone)
 
 `--to sip:<uri>` places a SIP call and sends the stream down it, so any SIP phone can be the viewer. The
-[Softphone v2 example](../../examples/Softphonev2/desktop/README.md) suits it: started with `--auto-answer`
+[Softphone v2](../SIPSorcery.Softphone/desktop/README.md) suits it: started with `--auto-answer`
 it takes the call, shows the video and plays the audio, and its diagnostics panel (F12) adds what the
 browser page doesn't have: *Call details* (the codecs, resolution and encryption the call agreed),
 *Call quality* (the loss, jitter and frame rate of what it receives) and *Network*, whose sliders drop a
 share of the packets to see how the stream copes.
 
 ```bash
-Softphone.exe --port 5080 --profile view --auto-answer      # in examples/Softphonev2/desktop: dotnet run -- --port 5080 ...
+Softphone.exe --port 5080 --profile view --auto-answer      # in src/SIPSorcery.Softphone/desktop: dotnet run -- --port 5080 ...
 sipsorcery route --from testpattern --to sip:view@127.0.0.1:5080
 sipsorcery route --from testpattern --to sip:view@127.0.0.1:5080 --to sip:view@127.0.0.1:5080   # two calls at once: it takes both
 sipsorcery route --from whep:https://b.siobud.com/api/whep --token key --to sip:view@127.0.0.1:5080 --video-codec h264

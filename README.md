@@ -41,7 +41,7 @@ Some performance mesaurements of the various codecs can be found [below](#video-
 
 ### Demo Softphone
 
-A fully featured Windows and Web softphone application ([README](examples/Softphonev2/desktop/README.md)). Web version available for GitHub users to experiment with [here](https://www.sipsorcery.com/softphone/).
+A fully featured Windows and Web softphone application ([README](src/SIPSorcery.Softphone/desktop/README.md)). Web version available for GitHub users to experiment with [here](https://www.sipsorcery.com/softphone/).
 
 <p>
   <img src="https://raw.githubusercontent.com/sipsorcery-org/sipsorcery/refs/heads/master/img/softphonev2-1.png" alt="Softphone Screenshot 1" width="49%">
