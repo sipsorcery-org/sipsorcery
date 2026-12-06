@@ -39,8 +39,8 @@ and is uploaded unsigned: the Store signs it. The version's last number must be 
 Windows only installs a signed package from a publisher it trusts, so a test build needs one of:
 
 - **A test certificate.** Make one whose subject is the build's publisher, sign with it, and trust
-  it on the test PC (the last step needs an administrator, and adds a certificate Windows
-  trusts for installing apps, so remove it afterwards):
+  it on the test PC (the last step needs an administrator, and makes the PC trust anything
+  signed with that key, so keep the `.pfx` to yourself and remove the trust afterwards):
 
   ```powershell
   $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=SIPSorcery Dev" -KeyUsage DigitalSignature -FriendlyName "Softphone test package" -CertStoreLocation Cert:\CurrentUser\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
@@ -60,19 +60,25 @@ Windows only installs a signed package from a publisher it trusts, so a test bui
   Export-Certificate -Cert (Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq "CN=SIPSorcery Dev" | Select-Object -First 1) -FilePath bin\test.cer
   ```
 
-  and in a PowerShell window run as administrator, from this folder, trust it for installing
-  apps:
+  and in a PowerShell window run as administrator (it starts in `System32`, so `cd` to this
+  folder first), make it one of the PC's trusted roots, and a trusted publisher of apps:
+
+  ```powershell
+  Import-Certificate -FilePath bin\test.cer -CertStoreLocation Cert:\LocalMachine\Root
+  ```
 
   ```powershell
   Import-Certificate -FilePath bin\test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
   ```
 
-  It has to be the local machine's store. Windows installs packages from a system service, which
-  doesn't look at your own stores, where double-clicking a `.cer` or `.pfx` puts it; with the
-  certificate only there, installing fails with 0x800B0109 ("must be trusted").
+  Both have to be the local machine's stores: Windows installs packages from a system service,
+  which doesn't look at your own, where double-clicking a `.cer` or `.pfx` puts it. And Trusted
+  People on its own isn't enough on Windows 11 (seen on build 26200). Short of either, installing
+  fails with 0x800B0109 ("The root certificate of the signature in the app package or bundle
+  must be trusted").
 
   Then double-click the `.msix`. To take the trust away afterwards (as administrator):
-  `Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq "CN=SIPSorcery Dev" | Remove-Item`.
+  `Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq "CN=SIPSorcery Dev" | Remove-Item`.
 - **Developer Mode** (Settings, System, For developers), then register the unsigned layout:
   `Add-AppxPackage -Register bin\layout\AppxManifest.xml`.
 
