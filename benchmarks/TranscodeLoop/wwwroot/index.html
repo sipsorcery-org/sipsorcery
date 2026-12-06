@@ -62,7 +62,6 @@
       </label>
       <label>In <select id="codecIn"></select></label>
       <label>Decoder <select id="decoder"></select></label>
-      <label title="Between decoding and encoding, SIPSorcery JPEG encodes each frame, sends it to itself as RFC 2435 RTP over 127.0.0.1, puts it back together and decodes it. Browsers can't send or receive MJPEG over WebRTC, so it can't be leg A's or leg B's codec.">MJPEG hop <select id="mjpeg"></select></label>
       <label>Out <select id="codecOut"></select></label>
       <label>Encoder <select id="encoder"></select></label>
       <label>Encoder bitrate
@@ -108,7 +107,6 @@
     </article>
 
     <div class="hop" id="hopB" data-state="idle">
-      <span class="hop-via" id="hopBVia" hidden></span>
       <span class="hop-leg">Leg B</span>
       <span class="hop-codec" id="hopBCodec">–</span>
       <span class="hop-arrow"></span>
@@ -146,10 +144,6 @@
       <legend>Leg B, out of SIPSorcery</legend>
       <label class="slider">Packet loss <input type="range" id="lossB" min="0" max="20" value="0"><output id="lossBOut">0%</output></label>
       <button id="keyB" title="Forces a keyframe from SIPSorcery's encoder (in relay mode, asks page A)">Keyframe from SIPSorcery</button>
-    </fieldset>
-    <fieldset id="mjpegTools" disabled title="Pick an MJPEG hop (SIPSorcery ▸ MJPEG hop) to use these">
-      <legend>MJPEG hop, inside SIPSorcery</legend>
-      <label class="slider" title="RTP packets dropped between the hop's two sessions. Nothing asks for a resend, so a frame that loses one is dropped whole.">Packet loss <input type="range" id="lossM" min="0" max="5" step="0.1" value="0"><output id="lossMOut">0.0%</output></label>
     </fieldset>
     <fieldset>
       <legend>View</legend>

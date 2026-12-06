@@ -78,14 +78,12 @@ internal sealed class Options
                 case "--decoder": o.Page["dec"] = Next(ref i); break;            // vp8.net | h264.net | vp9.net | ffmpeg
                 case "--codec-out": o.Page["out"] = Next(ref i); break;
                 case "--encoder": o.Page["enc"] = Next(ref i); break;            // vp8.net | av1.net | h264.net | vp9.net | ffmpeg
-                case "--mjpeg": o.Page["mjpeg"] = Next(ref i); break;            // JPEG quality of the MJPEG hop: 50 | 75 | 90, 0 for none
                 case "--try-h265": o.Page["h265"] = "try"; break;               // offer H265 out though WebView2 lacks it
                 case "--browser-kbps": o.Page["kbps"] = Next(ref i); break;
                 case "--encoder-kbps": o.Page["enckbps"] = Next(ref i); break;
                 case "--drop-a": o.Page["dropA"] = Next(ref i); break;            // percent of leg A frames dropped before decode
                 case "--no-drop-pli": o.Page["pliOnDrop"] = "0"; break;          // leave recovery from a drop to the decoder
                 case "--loss-b": o.Page["lossB"] = Next(ref i); break;            // percent of leg B packets dropped
-                case "--loss-mjpeg": o.Page["lossM"] = Next(ref i); break;        // percent of the MJPEG hop's packets dropped
                 case "--no-decoded-view": o.Page["decoded"] = "0"; break;
                 case "--decoded-view": o.Page["decoded"] = "1"; break;           // on even above 1080p
                 case "--capture": o.CapturePath = Path.GetFullPath(Next(ref i)); o.Page["start"] = "1"; break;
