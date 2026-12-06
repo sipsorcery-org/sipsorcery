@@ -323,11 +323,16 @@ namespace SIPSorcery.Net
 
             uint ssrc = rtpPacket.Header.SyncSource;
 
-            if (m_receptionReport == null)
+            // The field is read once because an RTCP BYE arriving on another thread can null it,
+            // see RemoveReceptionReport.
+            var receptionReport = m_receptionReport;
+
+            if (receptionReport == null)
             {
-                m_receptionReport = new ReceptionReport(ssrc);
+                receptionReport = new ReceptionReport(ssrc);
+                m_receptionReport = receptionReport;
             }
-            else if (m_receptionReport.SSRC != ssrc && !IsReplacingReceptionReportSource(ssrc, arrivalTime))
+            else if (receptionReport.SSRC != ssrc && !IsReplacingReceptionReportSource(ref receptionReport, ssrc, arrivalTime))
             {
                 // The packet is from a different source than the one being reported on. Mixing
                 // its sequence numbers and timestamps into the report would corrupt it.
@@ -344,12 +349,12 @@ namespace SIPSorcery.Net
                 // The arrival times are about to be measured in different units to the previous
                 // packet's, and the RTP timestamps will usually change units too, so the previous
                 // packet's transit time cannot be compared with this one's.
-                m_receptionReport.ResetJitterTransit();
+                receptionReport.ResetJitterTransit();
                 m_receiveClockRate = clockRate;
             }
 
             var arrivalTimestamp = clockRate == 0 ? DateTimeToNtpTimestamp32(arrivalTime) : SecondsToRtpUnits((arrivalTime - CreatedAt).TotalSeconds, clockRate);
-            m_receptionReport.RtpPacketReceived(rtpPacket.Header.SequenceNumber, rtpPacket.Header.Timestamp, arrivalTimestamp);
+            receptionReport.RtpPacketReceived(rtpPacket.Header.SequenceNumber, rtpPacket.Header.Timestamp, arrivalTimestamp);
         }
 
         /// <summary>
@@ -362,10 +367,12 @@ namespace SIPSorcery.Net
         /// the new SSRC has sent a few packets in a row, so interleaved sources cannot make the
         /// report flip-flop between them.
         /// </summary>
+        /// <param name="receptionReport">The current reception report. Set to the new one if it
+        /// is replaced.</param>
         /// <param name="ssrc">The SSRC of the received packet.</param>
         /// <param name="arrivalTime">The time the packet was received.</param>
         /// <returns>True if the reception report was replaced with one for the new SSRC.</returns>
-        private bool IsReplacingReceptionReportSource(uint ssrc, DateTime arrivalTime)
+        private bool IsReplacingReceptionReportSource(ref ReceptionReport receptionReport, uint ssrc, DateTime arrivalTime)
         {
             if (ssrc != m_candidateSsrc || m_candidatePacketCount == 0)
             {
@@ -382,9 +389,10 @@ namespace SIPSorcery.Net
             }
 
             logger.LogDebug("RTCP session for {MediaType} switching reception report from remote ssrc {OldSsrc} to {NewSsrc}.",
-                MediaType, m_receptionReport.SSRC, ssrc);
+                MediaType, receptionReport.SSRC, ssrc);
 
-            m_receptionReport = new ReceptionReport(ssrc);
+            receptionReport = new ReceptionReport(ssrc);
+            m_receptionReport = receptionReport;
             return true;
         }
 
@@ -413,10 +421,17 @@ namespace SIPSorcery.Net
         /// should be the SSRC received in the RTCP BYE.</param>
         public void RemoveReceptionReport(uint ssrc)
         {
-            if (m_receptionReport != null && m_receptionReport.SSRC == ssrc)
+            // This is called from the RTCP receive path while the RTP receive path, the report
+            // timer and Close can all be using the reception report. They each read the field
+            // once into a local, so nulling it here cannot leave them holding null. The compare
+            // exchange only removes the report that was checked, not one the RTP receive path
+            // has just replaced it with for a new source.
+            var receptionReport = m_receptionReport;
+
+            if (receptionReport != null && receptionReport.SSRC == ssrc &&
+                Interlocked.CompareExchange(ref m_receptionReport, null, receptionReport) == receptionReport)
             {
                 logger.LogDebug("RTCP session removing reception report for remote ssrc {Ssrc}.", ssrc);
-                m_receptionReport = null;
             }
         }
 
@@ -499,9 +514,11 @@ namespace SIPSorcery.Net
 
                 if (rtcpCompoundPacket != null)
                 {
-                    if (rtcpCompoundPacket.SenderReport != null && m_receptionReport != null)
+                    var receptionReport = m_receptionReport;
+
+                    if (rtcpCompoundPacket.SenderReport != null && receptionReport != null)
                     {
-                        m_receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp);
+                        receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp);
                     }
 
                     // TODO: Apply information from report.
@@ -593,7 +610,11 @@ namespace SIPSorcery.Net
         public RTCPCompoundPacket GetRtcpReport()
         {
             var ntcTime = DateTimeToNtpTimestamp(DateTime.Now);
-            ReceptionReportSample rr = (m_receptionReport != null) ? m_receptionReport.GetSample(To32Bit(ntcTime)) : null;
+
+            // Read once: an RTCP BYE received while the report is being built, for example while
+            // both parties are closing, nulls the field, see RemoveReceptionReport.
+            var receptionReport = m_receptionReport;
+            ReceptionReportSample rr = receptionReport?.GetSample(To32Bit(ntcTime));
             var sdesReport = new RTCPSDesReport(Ssrc, Cname);
 
             if (PacketsSentCount > m_previousPacketsSentCount)
