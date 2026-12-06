@@ -58,6 +58,9 @@ function Find-SdkTool([string]$tool) {
 
 # makeappx and makepri list every file they touch, so their output is shown only if they fail.
 function Invoke-Tool([string]$exe, [string[]]$arguments) {
+    # Windows PowerShell 5.1 turns a tool's stderr into errors, which 'Stop' would throw on even when
+    # the tool succeeds. The exit code says whether it failed.
+    $ErrorActionPreference = 'Continue'
     $output = & $exe @arguments 2>&1
     if ($LASTEXITCODE -ne 0) {
         $output | Write-Host
@@ -93,7 +96,7 @@ Get-ChildItem $layout -File | Where-Object { $_.Extension -in '.xml', '.pdb' -or
     Remove-Item -Force
 Copy-Item (Join-Path $here 'Assets') (Join-Path $layout 'Assets') -Recurse
 
-$manifest = Get-Content (Join-Path $here 'Package.appxmanifest') -Raw
+$manifest = Get-Content (Join-Path $here 'Package.appxmanifest') -Raw -Encoding UTF8
 $values = @{
     Name = $Name; Publisher = $Publisher; PublisherDisplayName = $PublisherDisplayName
     DisplayName = $DisplayName; Version = $Version
@@ -102,7 +105,8 @@ foreach ($key in $values.Keys) {
     $manifest = $manifest.Replace("`$$key`$", [System.Security.SecurityElement]::Escape($values[$key]))
 }
 if ($manifest -match '\$\w+\$') { throw "Token $($Matches[0]) left in the manifest." }
-Set-Content (Join-Path $layout 'AppxManifest.xml') $manifest -Encoding utf8NoBOM
+# UTF-8 without a BOM, in Windows PowerShell 5.1 as well as 7 (5.1's Set-Content can't write that).
+[System.IO.File]::WriteAllText((Join-Path $layout 'AppxManifest.xml'), $manifest, (New-Object System.Text.UTF8Encoding $false))
 
 # 3. resources.pri, from just the manifest and the images, so the app's own files aren't indexed.
 New-Item $priRoot -ItemType Directory | Out-Null

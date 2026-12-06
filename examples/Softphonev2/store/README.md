@@ -54,8 +54,21 @@ Windows only installs a signed package from a publisher it trusts, so a test bui
   ./build-msix.ps1 -CertificatePath bin\test.pfx -CertificatePassword test
   ```
 
-  then, as administrator, `Import-Certificate` the certificate (exported as a `.cer`) into
-  `Cert:\LocalMachine\TrustedPeople`, and double-click the `.msix`.
+  then export the certificate without its key:
+
+  ```powershell
+  Export-Certificate -Cert (Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq "CN=SIPSorcery Dev" | Select-Object -First 1) -FilePath bin\test.cer
+  ```
+
+  and in a PowerShell window run as administrator, from this folder, trust it for installing
+  apps:
+
+  ```powershell
+  Import-Certificate -FilePath bin\test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+  ```
+
+  Then double-click the `.msix`. To take the trust away afterwards (as administrator):
+  `Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq "CN=SIPSorcery Dev" | Remove-Item`.
 - **Developer Mode** (Settings, System, For developers), then register the unsigned layout:
   `Add-AppxPackage -Register bin\layout\AppxManifest.xml`.
 
