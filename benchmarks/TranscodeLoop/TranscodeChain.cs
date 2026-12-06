@@ -2,6 +2,7 @@
 //
 //   page A (browser encodes) ══ leg A ══► RTCPeerConnection A (recvonly)
 //        → depacketise → decode (vp8.net | h264.net | vp9.net | ffmpeg) → BGR frame
+//        [→ MJPEG hop: JPEG → RTP (RFC 2435) → SIPSorcery's depacketiser → JPEG → BGR frame]
 //        → encode (vp8.net | av1.net | h264.net | vp9.net | ffmpeg)
 //   RTCPeerConnection B (sendonly) ══ leg B ══► page B (browser decodes and shows)
 //
@@ -16,6 +17,10 @@
 // frames, not a stalled receive thread. If the queue reaches half a second the decoder drops it
 // all and waits for a keyframe, as a real receiver would.
 //
+// With the MJPEG hop (MjpegHop.cs) in, decoded frames queue for the mjpeg thread instead, which
+// JPEG encodes and sends them; the frames the hop's receiving session puts back together queue,
+// up to 3 in the same way, for the encode thread, which JPEG decodes each before encoding it.
+//
 // Relay mode skips both codecs: frames go from leg A to leg B as they came, and keyframe
 // requests from page B go on to page A. It's the baseline: the plumbing without the codecs.
 
@@ -29,13 +34,16 @@ using SIPSorceryMedia.FFmpeg;
 
 namespace SIPSorcery.TranscodeLoop;
 
-internal sealed record ChainConfig(string Source, int Width, int Height, string Mode, string CodecIn, string Decoder, string CodecOut, string Encoder, int EncoderKbps)
+/// <param name="Mjpeg">The MJPEG hop's JPEG quality, 1 to 100; 0 for no hop.</param>
+internal sealed record ChainConfig(string Source, int Width, int Height, string Mode, string CodecIn, string Decoder, string CodecOut, string Encoder, int EncoderKbps, int Mjpeg)
 {
     public bool Relay => Mode == "relay";
     public bool TestCard => Source == "card";
+    public bool MjpegHop => !Relay && Mjpeg > 0;
     public string Describe() => $"{Width}x{Height} " + (Relay
         ? $"relay {CodecIn} (no decode or encode)"
         : $"transcode {CodecIn} ({Codecs.Describe(Decoder, CodecIn, encode: false)}) → " +
+          (MjpegHop ? $"MJPEG hop (quality {Mjpeg}) → " : "") +
           $"{CodecOut} ({Codecs.Describe(Encoder, CodecOut, encode: true)}{(EncoderKbps > 0 ? $", {EncoderKbps} kbit/s" : "")})");
 }
 
@@ -56,11 +64,15 @@ internal sealed class TranscodeChain : IDisposable
     private readonly BlockingCollection<InFrame> _queue = new();
     private readonly AutoResetEvent _encodeSignal = new(false);
     private readonly CancellationTokenSource _cts = new();
-    private readonly Thread? _decodeThread, _encodeThread;
+    private readonly Thread? _decodeThread, _encodeThread, _mjpegThread;
     private readonly ConcurrentQueue<object> _events = new();
     /// <summary>Decoded frames waiting for the encoder: a few, so two arriving together aren't a skip.</summary>
     private readonly ConcurrentQueue<DecodedFrame> _toEncode = new();
     private const int EncodeQueueMax = 3;
+    /// <summary>The MJPEG hop, if it's in; and the JPEG frames out of it waiting for the encode thread, a few as above.</summary>
+    private readonly MjpegHop? _hop;
+    private readonly ConcurrentQueue<(byte[] Jpeg, MjpegHop.Sent Sent)> _fromHop = new();
+    private readonly AutoResetEvent _hopSignal = new(false);
     private bool _waitForKey;
     private double _lastPliA = double.MinValue;
     private uint _aVideoSsrc;
@@ -73,6 +85,18 @@ internal sealed class TranscodeChain : IDisposable
 
     /// <summary>Leg B's stand-in network, which drops packets for the loss slider. Null if it couldn't be put in.</summary>
     private LossyLink? _linkB;
+
+    /// <summary>Percent of the MJPEG hop's packets lost on the way, between its two sessions.</summary>
+    public float LossPercentMjpeg
+    {
+        get => _lossPercentMjpeg;
+        set
+        {
+            _lossPercentMjpeg = value;
+            if (_hop != null) _hop.LossPercent = value;
+        }
+    }
+    private volatile float _lossPercentMjpeg;
 
     /// <summary>Set from the page while the stream runs.</summary>
     public volatile int DropPercentA;
@@ -101,11 +125,16 @@ internal sealed class TranscodeChain : IDisposable
     private double _lastNumberAt;
     // Encode.
     private long _encoded, _encodeSkipped, _encodeErrors, _encodeNoOutput, _keyOut, _bytesOut, _forced;
+    // MJPEG hop: decoded frames the JPEG encoder had no time for; frames its JPEG decoder couldn't
+    // decode, or whose number it read differently from SIPSorcery's decoder (damaged on the way).
+    private long _jpegSkipped, _jpegErrors, _hopDamaged, _hopEventsLost, _hopEventsDropped;
+    private string? _jpegErrorLogged;
     // Leg B.
     private long _framesOutB, _pliFromB, _firFromB, _nackFromB, _audioOut, _nackReported, _lossReported;
     private double? _rrLossB, _rrJitterB;
 
     private readonly Timings _decodeMs = new(), _encodeMs = new(), _queueWaitMs = new(), _inChainMs = new(), _audioMs = new();
+    private readonly Timings _jpegEncodeMs = new(), _jpegSendMs = new(), _jpegDecodeMs = new();
 
     private readonly record struct InFrame(uint Ts, byte[] Data, bool Key, double ArrivedMs);
     private sealed record DecodedFrame(uint Ts, byte[] Bgr, int Width, int Height, int Number, double ArrivedMs);
@@ -125,6 +154,11 @@ internal sealed class TranscodeChain : IDisposable
         {
             _decoder = Codecs.Create(cfg.Decoder, 0);
             _encoder = Codecs.Create(cfg.Encoder, cfg.EncoderKbps);
+        }
+        if (cfg.MjpegHop)
+        {
+            _hop = new MjpegHop(cfg.Mjpeg, cfg.Width, cfg.Height, log);
+            _hop.FrameReceived += OnHopFrame;
         }
 
         _a = new RTCPeerConnection(new RTCConfiguration { X_UseRtpFeedbackProfile = true });
@@ -168,6 +202,11 @@ internal sealed class TranscodeChain : IDisposable
             _decodeThread.Start();
             _encodeThread.Start();
         }
+        if (_hop != null)
+        {
+            _mjpegThread = new Thread(MjpegLoop) { IsBackground = true, Name = "mjpeg" };
+            _mjpegThread.Start();
+        }
         _log($"chain: {cfg.Describe()}");
     }
 
@@ -177,6 +216,7 @@ internal sealed class TranscodeChain : IDisposable
     /// </summary>
     public async Task<(string A, string B)> CreateOffersAsync()
     {
+        if (_hop != null) await _hop.StartAsync();
         var a = _a.createOffer();
         await _a.setLocalDescription(a);
         var b = _b.createOffer();
@@ -418,11 +458,13 @@ internal sealed class TranscodeChain : IDisposable
 
         if (ShowDecoded) _view?.Write(bgr, w, h, number);
 
+        // For the encode thread, or with the MJPEG hop in, the mjpeg thread.
         var frame = new DecodedFrame(f.Ts, bgr, w, h, number, f.ArrivedMs);
         _toEncode.Enqueue(frame);
         while (_toEncode.Count > EncodeQueueMax && _toEncode.TryDequeue(out var skipped))
         {
-            _encodeSkipped++;
+            if (_hop != null) _jpegSkipped++;
+            else _encodeSkipped++;
             ReturnFrame(skipped.Bgr);
         }
         _encodeSignal.Set();
@@ -439,10 +481,94 @@ internal sealed class TranscodeChain : IDisposable
         return new byte[size];
     }
 
-    /// <summary>Back to the pool, if it came from it (only the FFmpeg, h264.net and vp9.net decoders' frames do); others are left to the GC.</summary>
+    /// <summary>
+    /// Back to the pool, if it came from it (the FFmpeg, h264.net and vp9.net decoders' frames do,
+    /// and with the MJPEG hop in, its JPEG decoder's); others are left to the GC. With the hop in,
+    /// vp8.net's frames are pooled too, for the JPEG decoder: vp8.net doesn't reuse them.
+    /// </summary>
     private void ReturnFrame(byte[] bgr)
     {
-        if (_decoder is FFmpegVideoEncoder or H264Codec or VP9Codec && _framePool.Count < EncodeQueueMax + 4) _framePool.Enqueue(bgr);
+        if ((_hop != null || _decoder is FFmpegVideoEncoder or H264Codec or VP9Codec) && _framePool.Count < EncodeQueueMax + 4) _framePool.Enqueue(bgr);
+    }
+
+    // ---- MJPEG hop ----
+
+    /// <summary>Decoded frames JPEG encoded and sent across the hop, as fast as they come; a slow JPEG encoder shows as skipped frames.</summary>
+    private void MjpegLoop()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            if (!_toEncode.TryDequeue(out var f))
+            {
+                _encodeSignal.WaitOne(200);
+                continue;
+            }
+            if (_disposed) continue;
+            try
+            {
+                double t0 = Clock.NowMs;
+                var jpeg = _hop!.Encode(f.Bgr, f.Width, f.Height);
+                double t1 = Clock.NowMs;
+                _hop.Send(f.Ts, jpeg, f.ArrivedMs, f.Number);
+                _jpegEncodeMs.Add(t1 - t0);
+                _jpegSendMs.Add(Clock.NowMs - t1);
+            }
+            // GDI+ throws its own types (ExternalException, ArgumentException) on a frame it can't take.
+            catch (Exception ex)
+            {
+                JpegError("encode", ex);
+            }
+            finally
+            {
+                ReturnFrame(f.Bgr);
+            }
+        }
+    }
+
+    /// <summary>A frame out of the hop's depacketiser, on its receive thread: queued for the encode thread, the oldest skipped beyond a few.</summary>
+    private void OnHopFrame(byte[] jpeg, MjpegHop.Sent sent)
+    {
+        if (_disposed) return;
+        _fromHop.Enqueue((jpeg, sent));
+        while (_fromHop.Count > EncodeQueueMax && _fromHop.TryDequeue(out _)) _encodeSkipped++;
+        _hopSignal.Set();
+    }
+
+    /// <summary>
+    /// A JPEG from the hop decoded for the encoder, with its number read again: a frame SIPSorcery's
+    /// decoder read but that doesn't read the same now was damaged on the hop. Null if it won't decode.
+    /// </summary>
+    private DecodedFrame? FromHop(byte[] jpeg, MjpegHop.Sent sent)
+    {
+        double t0 = Clock.NowMs;
+        byte[] bgr;
+        int w, h;
+        try
+        {
+            (bgr, w, h) = MjpegHop.Decode(jpeg, RentFrame);
+        }
+        catch (Exception ex)
+        {
+            JpegError("decode", ex);
+            return null;
+        }
+        _jpegDecodeMs.Add(Clock.NowMs - t0);
+        int number = sent.Number;
+        if (_cfg.TestCard && sent.Number >= 0 && Barcode.Read(bgr, w, h) != sent.Number)
+        {
+            _hopDamaged++;
+            Event("m-damage");
+        }
+        return new DecodedFrame(sent.Ts, bgr, w, h, number, sent.ArrivedMs);
+    }
+
+    private void JpegError(string what, Exception ex)
+    {
+        _jpegErrors++;
+        Event(what == "encode" ? "enc-err" : "dec-err", note: $"MJPEG {what}");
+        var message = $"MJPEG {what} threw {ex.GetType().Name}: {ex.Message}";
+        if (message != _jpegErrorLogged) _log(message);
+        _jpegErrorLogged = message;
     }
 
     // ---- Encode ----
@@ -452,10 +578,23 @@ internal sealed class TranscodeChain : IDisposable
         var codec = Codecs.Codec(_cfg.CodecOut);
         while (!_cts.IsCancellationRequested)
         {
-            if (!_toEncode.TryDequeue(out var f))
+            DecodedFrame? f;
+            if (_hop == null)
             {
-                _encodeSignal.WaitOne(200);
-                continue;
+                if (!_toEncode.TryDequeue(out f))
+                {
+                    _encodeSignal.WaitOne(200);
+                    continue;
+                }
+            }
+            else
+            {
+                if (!_fromHop.TryDequeue(out var j))
+                {
+                    _hopSignal.WaitOne(200);
+                    continue;
+                }
+                if (_disposed || (f = FromHop(j.Jpeg, j.Sent)) == null) continue;
             }
             if (_disposed) continue;
 
@@ -598,6 +737,13 @@ internal sealed class TranscodeChain : IDisposable
         if (nacks > _nackReported) events.Add(new { t = now, k = "b-nack", n = nacks - _nackReported, note = (string?)null });
         if (lost > _lossReported) events.Add(new { t = now, k = "b-loss", n = lost - _lossReported, note = (string?)null });
         (_nackReported, _lossReported) = (nacks, lost);
+        if (_hop != null)
+        {
+            long framesLost = _hop.FramesLost, dropped = _hop.PacketsDropped;
+            if (framesLost > _hopEventsLost) events.Add(new { t = now, k = "m-lost", n = framesLost - _hopEventsLost, note = (string?)null });
+            if (dropped > _hopEventsDropped) events.Add(new { t = now, k = "m-loss", n = dropped - _hopEventsDropped, note = (string?)null });
+            (_hopEventsLost, _hopEventsDropped) = (framesLost, dropped);
+        }
 
         return new
         {
@@ -620,6 +766,13 @@ internal sealed class TranscodeChain : IDisposable
             {
                 encoded = _encoded, skipped = _encodeSkipped, noOutput = _encodeNoOutput, queue = _toEncode.Count, ms = _encodeMs.Summary(), errors = _encodeErrors,
                 keyOut = _keyOut, bytesOut = _bytesOut, cropped = _cropped, forced = Interlocked.Read(ref _forced),
+            },
+            mjpeg = _hop == null ? null : new
+            {
+                quality = _hop.Quality, framesSent = _hop.FramesSent, framesReceived = _hop.FramesReceived, framesLost = _hop.FramesLost,
+                bytesSent = _hop.BytesSent, packetsSent = _hop.PacketsSent, packetsLost = _hop.PacketsLost, packetsDropped = _hop.PacketsDropped,
+                skipped = _jpegSkipped, damaged = _hopDamaged, errors = _jpegErrors, queue = _fromHop.Count,
+                encodeMs = _jpegEncodeMs.Summary(), sendMs = _jpegSendMs.Summary(), decodeMs = _jpegDecodeMs.Summary(), transitMs = _hop.TransitMs.Summary(),
             },
             inChain = _inChainMs.Summary(),
             b = new
@@ -647,11 +800,14 @@ internal sealed class TranscodeChain : IDisposable
         _cts.Cancel();
         _queue.CompleteAdding();
         _encodeSignal.Set();
+        _hopSignal.Set();
         _decodeThread?.Join(1000);
         _encodeThread?.Join(1000);
+        _mjpegThread?.Join(1000);
         _a.close();
         _b.close();
         _linkB?.Dispose();
+        _hop?.Dispose();
         _decoder?.Dispose();
         _encoder?.Dispose();
         _audioDecoder.Dispose();

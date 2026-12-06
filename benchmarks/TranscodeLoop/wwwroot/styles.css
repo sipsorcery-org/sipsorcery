@@ -287,6 +287,7 @@ select:disabled { opacity: 0.45; }
 .hop-codec { color: var(--text); font-weight: 600; font-size: 13px; }
 .hop-rate { color: var(--text-2); white-space: nowrap; }
 .hop-impl { color: var(--text-3); white-space: nowrap; }
+.hop-via { color: var(--text-2); white-space: nowrap; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
 .hop-arrow {
   width: 64px;
   height: 2px;
