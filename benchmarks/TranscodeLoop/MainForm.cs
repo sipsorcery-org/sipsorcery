@@ -177,12 +177,15 @@ internal sealed class MainForm : Form
         StopChain();
         string S(string name) => c.GetProperty(name).GetString() ?? "";
         var cfg = new ChainConfig(S("source"), c.GetProperty("width").GetInt32(), c.GetProperty("height").GetInt32(),
-            S("mode"), S("codecIn"), S("decoder"), S("codecOut"), S("encoder"), c.GetProperty("encoderKbps").GetInt32());
+            S("mode"), S("codecIn"), S("decoder"), S("codecOut"), S("encoder"), c.GetProperty("encoderKbps").GetInt32(),
+            c.GetProperty("mjpeg").GetInt32());
         if (!cfg.Relay)
         {
             if (!Codecs.CanDecode(cfg.Decoder, cfg.CodecIn)) throw new InvalidOperationException($"{cfg.Decoder} can't decode {cfg.CodecIn}");
             if (!Codecs.CanEncode(cfg.Encoder, cfg.CodecOut)) throw new InvalidOperationException($"{cfg.Encoder} can't encode {cfg.CodecOut}");
         }
+        if (cfg.MjpegHop && (cfg.Width > MjpegHop.MaxDimension || cfg.Height > MjpegHop.MaxDimension))
+            throw new InvalidOperationException($"the MJPEG hop can't carry {cfg.Width}x{cfg.Height}: RFC 2435 frames are at most {MjpegHop.MaxDimension}x{MjpegHop.MaxDimension}");
         SizeDecodedView(cfg.Width, cfg.Height);
         var chain = new TranscodeChain(cfg, _view, Log);
         _running = cfg.Describe();
@@ -190,6 +193,7 @@ internal sealed class MainForm : Form
         chain.PliOnDrop = c.GetProperty("pliOnDrop").GetBoolean();
         chain.DropPercentA = c.GetProperty("dropA").GetInt32();
         chain.LossPercentB = c.GetProperty("lossB").GetInt32();
+        chain.LossPercentMjpeg = c.GetProperty("lossM").GetSingle();
         chain.StateChanged += (leg, state) =>
         {
             Log($"leg {leg}: {state}");
@@ -237,6 +241,7 @@ internal sealed class MainForm : Form
         {
             case "dropA": chain.DropPercentA = value.GetInt32(); break;
             case "lossB": chain.LossPercentB = value.GetInt32(); break;
+            case "lossM": chain.LossPercentMjpeg = value.GetSingle(); break;
             case "pliOnDrop": chain.PliOnDrop = value.GetBoolean(); break;
             case "showDecoded": chain.ShowDecoded = value.GetBoolean(); break;
         }

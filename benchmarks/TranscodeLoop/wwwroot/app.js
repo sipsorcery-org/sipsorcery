@@ -61,6 +61,10 @@ const BITRATES = {
 // SIPSorcery's decode thread and uploaded to the GPU on the page's main thread (25 MB a frame at
 // 4K), which would slow the pipeline being measured and starve the test card. It can be turned on.
 const BIG = 1920 * 1080;
+// The MJPEG hop's JPEG qualities (0: no hop). RFC 2435 gives the width and height in 8 pixel
+// blocks, a byte each, so it carries frames up to 2040×2040: no hop at 4K.
+const MJPEG_QUALITIES = [0, 50, 75, 90];
+const MJPEG_MAX = 2040;
 const isBig = () => { const [w, h] = $("size").value.split("x").map(Number); return w * h > BIG; };
 function defaultDecodedTile() {
   $("showDecoded").checked = !isBig();
@@ -136,7 +140,12 @@ function refreshPickers(initial = false) {
   pick("codecOut", codecs.map((c) => ({ value: c, label: c, why: whyOut(c) })), "out");
   const codecOut = $("codecOut").value;
   fillOptions($("encoder"), impls.filter((i) => i.encode.includes(codecOut)).map((i) => ({ value: i.name, label: implLabel(i.name, codecOut, "encode") })), initial ? params.get("enc") : null);
-  for (const id of ["decoder", "codecOut", "encoder", "encKbps"]) $(id).disabled = relay;
+  const [w, h] = $("size").value.split("x").map(Number);
+  const tooBig = w > MJPEG_MAX || h > MJPEG_MAX ? `RFC 2435 carries up to ${MJPEG_MAX}×${MJPEG_MAX}` : null;
+  const mjpegWhy = fillOptions($("mjpeg"), MJPEG_QUALITIES.map((q) => ({ value: String(q), label: q ? `quality ${q}` : "off", why: q ? tooBig : null })), initial ? params.get("mjpeg") : null);
+  if (mjpegWhy) refused.push(`the MJPEG hop can't be used at ${w}×${h}: ${mjpegWhy}`);
+  for (const id of ["decoder", "mjpeg", "codecOut", "encoder", "encKbps"]) $(id).disabled = relay;
+  $("mjpegTools").disabled = relay || $("mjpeg").value === "0";
   if (relay) $("codecOut").value = codecIn;
   const encoder = $("encoder").value;
   $("encKbps").disabled = relay || encoder === "vp8.net";
@@ -153,8 +162,9 @@ function readConfig() {
     mode: $("mode").value, codecIn: $("codecIn").value, decoder: $("decoder").value,
     codecOut: $("mode").value === "relay" ? $("codecIn").value : $("codecOut").value, encoder: $("encoder").value,
     encoderKbps: Number($("encKbps").value),
+    mjpeg: $("mode").value === "relay" ? 0 : Number($("mjpeg").value),
     showDecoded: $("showDecoded").checked, pliOnDrop: $("pliOnDrop").checked,
-    dropA: Number($("dropA").value), lossB: Number($("lossB").value),
+    dropA: Number($("dropA").value), lossB: Number($("lossB").value), lossM: Number($("lossM").value),
   };
 }
 
@@ -162,14 +172,13 @@ function initControls() {
   fillSelect($("size"), SIZES, params.get("size") ?? "640x480", SIZE_LABELS);
   suggestBitrates();   // the switches below override these
   $("size").addEventListener("change", () => { suggestBitrates(); defaultDecodedTile(); });   // before the restart below
-  for (const [id, key] of [["source", "source"], ["fps", "fps"], ["mode", "mode"], ["kbps", "kbps"], ["encKbps", "enckbps"], ["dropA", "dropA"], ["lossB", "lossB"]]) {
+  for (const [id, key] of [["source", "source"], ["fps", "fps"], ["mode", "mode"], ["kbps", "kbps"], ["encKbps", "enckbps"], ["dropA", "dropA"], ["lossB", "lossB"], ["lossM", "lossM"]]) {
     if (params.get(key)) $(id).value = params.get(key);
   }
-  $("dropAOut").textContent = `${$("dropA").value}%`;
-  $("lossBOut").textContent = `${$("lossB").value}%`;
+  for (const id of ["dropA", "lossB", "lossM"]) $(id + "Out").textContent = sliderText(id);
   $("showDecoded").checked = params.get("decoded") ? params.get("decoded") !== "0" : !isBig();
   if (params.get("pliOnDrop") === "0") $("pliOnDrop").checked = false;
-  for (const id of ["source", "size", "fps", "kbps", "mode", "codecIn", "decoder", "codecOut", "encoder", "encKbps"]) {
+  for (const id of ["source", "size", "fps", "kbps", "mode", "codecIn", "decoder", "mjpeg", "codecOut", "encoder", "encKbps"]) {
     $(id).addEventListener("change", () => {
       refreshPickers();
       setAspect();
@@ -177,10 +186,10 @@ function initControls() {
     });
   }
   $("startBtn").addEventListener("click", () => (running ? stop() : start()));
-  for (const [id, key] of [["dropA", "dropA"], ["lossB", "lossB"]]) {
+  for (const id of ["dropA", "lossB", "lossM"]) {
     $(id).addEventListener("input", () => {
-      $(id + "Out").textContent = `${$(id).value}%`;
-      post({ type: "set", key, value: Number($(id).value) });
+      $(id + "Out").textContent = sliderText(id);
+      post({ type: "set", key: id, value: Number($(id).value) });
     });
   }
   $("pliOnDrop").addEventListener("change", () => post({ type: "set", key: "pliOnDrop", value: $("pliOnDrop").checked }));
@@ -195,6 +204,9 @@ function initControls() {
   for (const s of document.querySelectorAll(".screen")) s.addEventListener("click", (e) => toggleZoom(e, s));
   setAspect();
 }
+
+/** A slider's percent: whole for the leg sliders, to 0.1 for the MJPEG hop's (a 1080p frame is 100 or more packets). */
+const sliderText = (id) => `${id === "lossM" ? Number($(id).value).toFixed(1) : $(id).value}%`;
 
 function setAspect() {
   const [w, h] = $("size").value.split("x").map(Number);
@@ -254,7 +266,7 @@ async function start() {
     // tested). setParameters below says the same once leg A is up.
     for (const t of source.stream.getVideoTracks()) t.contentHint = "detail";
     $("srcVideo").srcObject = source.stream;
-    log(`start: ${cfg.source} ${cfg.width}x${cfg.height} at ${cfg.fps} fps, ${cfg.mode === "relay" ? `relay ${cfg.codecIn}` : `${cfg.codecIn} (${cfg.decoder}) -> ${cfg.codecOut} (${cfg.encoder})`}`);
+    log(`start: ${cfg.source} ${cfg.width}x${cfg.height} at ${cfg.fps} fps, ${cfg.mode === "relay" ? `relay ${cfg.codecIn}` : `${cfg.codecIn} (${cfg.decoder}) -> ${cfg.mjpeg ? `MJPEG hop (quality ${cfg.mjpeg}) -> ` : ""}${cfg.codecOut} (${cfg.encoder})`}`);
     post({ type: "start", config: cfg });
   } catch (err) {
     showError(`Couldn't start the source: ${err.message}`);
@@ -657,6 +669,8 @@ const KINDS = {
   error: { lane: 2, colour: "--bad", label: "error" },
   overrun: { lane: 2, colour: "--bad", label: "decoder fell behind" },
   gap: { lane: 2, colour: "--gap", label: "frames missing" },
+  "hop-lost": { lane: 2, colour: "--gap", label: "frames lost on the MJPEG hop" },
+  "hop-damaged": { lane: 2, colour: "--unread", label: "frame damaged on the MJPEG hop" },
   repeat: { lane: 2, colour: "--gap", label: "frame repeated" },
   unread: { lane: 2, colour: "--unread", label: "frame unreadable" },
   limit: { lane: 2, colour: "--muted", label: "browser limited" },
@@ -681,6 +695,9 @@ const HOST_EVENTS = {
   "b-key": ["dec", "key-out", "keyframe encoded for page B"],
   "b-pli": ["dec", "pli", "page B asked for a keyframe"],
   "b-force": ["dec", "pli", "keyframe forced by hand"],
+  "m-lost": ["dec", "hop-lost", "frames lost on the MJPEG hop (a packet missing, so the depacketiser dropped them)"],
+  "m-damage": ["dec", "hop-damaged", "frame damaged on the MJPEG hop (its number doesn't read as it did before)"],
+  "m-loss": ["dec", "loss", "packets dropped on the MJPEG hop (simulated)"],
   "b-nack": ["out", "nack", "NACKs from page B"],
   "b-loss": ["out", "loss", "packets dropped on leg B (simulated)"],
   "a-state": ["src", "state", "leg A"],
@@ -754,7 +771,7 @@ let freezeTimes = [];
 function resetStats() {
   host = prevHost = null;
   hostHistory = [];
-  decFps = decKbpsIn = encKbpsOut = srcBaseline = null;
+  decFps = decKbpsIn = encKbpsOut = mjpegKbps = srcBaseline = null;
   srcStats = {};
   outStats = {};
   prevSrc = prevOut = null;
@@ -870,7 +887,7 @@ function hostRate(key, sub) {
   return ((host[key][sub] - prevHost[key][sub]) * 1000) / (host.now - prevHost.now);
 }
 
-let decFps = null, decKbpsIn = null, encKbpsOut = null, srcBaseline = null;
+let decFps = null, decKbpsIn = null, encKbpsOut = null, mjpegKbps = null, srcBaseline = null;
 
 function render() {
   const now = performance.now();
@@ -894,6 +911,7 @@ function render() {
     decKbpsIn = ((host.a.bytesIn - prevHost.a.bytesIn) * 8) / (host.now - prevHost.now);
     if (host.dec && prevHost.dec) decFps = hostRate("dec", "decoded");
     if (host.enc && prevHost.enc) encKbpsOut = ((host.enc.bytesOut - prevHost.enc.bytesOut) * 8) / (host.now - prevHost.now);
+    if (host.mjpeg && prevHost.mjpeg) mjpegKbps = ((host.mjpeg.bytesSent - prevHost.mjpeg.bytesSent) * 8) / (host.now - prevHost.now);
   }
   const h = host;
   let decLines = [];
@@ -911,6 +929,7 @@ function render() {
       decLines = [
         `<b>${size(h.dec.width, h.dec.height)}</b> · ${f1(decFps)} fps decoded${h.dec.number >= 0 ? ` · #${h.dec.number}` : ""}`,
         `decode ${ms(h.dec.ms)} · queue ${h.dec.queue}`,
+        ...mjpegLines(h.mjpeg),
         `encode ${ms(h.enc.ms)} · queue ${h.enc.queue} · ${bad(h.enc.skipped, "skipped")}` +
           (h.enc.noOutput ? ` · <span title="Frames the encoder took and gave nothing back for: its rate control dropped them. Page B counts them as missing.">${bad(h.enc.noOutput, "dropped by encoder")}</span>` : "") +
           (h.enc.cropped ? ` · <em>cropped to ${h.enc.cropped}</em>` : ""),
@@ -954,6 +973,8 @@ function render() {
   $("hopBRate").textContent = running ? mbps(relay ? o.kbps : encKbpsOut ?? o.kbps) : "";
   $("hopAImpl").textContent = cfg && !relay ? `decode: ${implLabel(cfg.decoder, cfg.codecIn, "decode")}` : relay ? "no decode" : "";
   $("hopBImpl").textContent = cfg && !relay ? `encode: ${implLabel(cfg.encoder, cfg.codecOut, "encode")}` : relay ? "no encode" : "";
+  $("hopBVia").hidden = !(cfg?.mjpeg && !relay);
+  $("hopBVia").innerHTML = cfg?.mjpeg ? `via MJPEG q${cfg.mjpeg}${running ? `<br>${mbps(mjpegKbps)}` : ""}` : "";
 
   // Judged on frames page B decoded, not shown: the display drops frames to fit its refresh, and
   // that isn't SIPSorcery's doing (missing frames are counted from decoded frames too).
@@ -961,6 +982,19 @@ function render() {
 }
 
 const bad = (n, label) => (n ? `<em>${label} ${n}</em>` : `${label} 0`);
+
+/** The MJPEG hop's lines on the decoded tile, between decode and encode as in the chain. */
+function mjpegLines(m) {
+  if (!m) return [];
+  const perFrame = m.framesSent ? Math.round(m.packetsSent / m.framesSent) : null;
+  return [
+    `MJPEG q${m.quality} · ${mbps(mjpegKbps)} · ${f0(perFrame)} packets a frame · ${bad(m.packetsLost, "lost")}` +
+      (m.packetsDropped ? ` <i>(${m.packetsDropped} simulated)</i>` : ""),
+    `JPEG encode ${ms(m.encodeMs)} · send ${m.sendMs ? f1(m.sendMs.p50) : "–"} ms · across ${m.transitMs ? f1(m.transitMs.p50) : "–"} ms`,
+    `JPEG decode ${ms(m.decodeMs)} · ${bad(m.framesLost, "frames lost")} · ${bad(m.damaged, "damaged")} · ${bad(m.skipped, "skipped")}` +
+      (m.errors ? ` · ${bad(m.errors, "errors")}` : ""),
+  ];
+}
 /** A measured frame rate well under the one picked. */
 const short = (fps) => fps != null && cfg != null && fps < cfg.fps * 0.9;
 
@@ -1016,6 +1050,8 @@ function renderVerdict(outFps) {
   const after = sum(lost.after), before = sum(lost.before);
   const frames = (n) => `${n} frame${n > 1 ? "s" : ""}`;
   if (after) problems.push(`${frames(after)} damaged or missing ${cfg.mode === "relay" ? "" : "after SIPSorcery's decoder "}in 10 s`);
+  const hopLost = sum(events.dec.filter((e) => e.kind === "hop-lost" || e.kind === "hop-damaged"));
+  if (hopLost) problems.push(`${frames(hopLost)} lost or damaged on the MJPEG hop in 10 s`);
   const overruns = events.dec.filter((e) => e.kind === "overrun" && e.t > since).length;
   if (overruns) problems.push(`SIPSorcery's decoder fell behind${overruns > 1 ? ` ${overruns} times` : ""}`);
   const errors = sum(events.dec.filter((e) => e.kind === "error"));

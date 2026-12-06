@@ -13,6 +13,8 @@ again and sends it to a second browser page, and the three pictures are shown si
                                                              ffmpeg
 ```
 
+An MJPEG hop can be put between SIPSorcery's decode and encode (see "The MJPEG hop" below).
+
 The browser does what browsers do well (capture, encode, decode, show) and SIPSorcery does
 everything between: ICE, DTLS/SRTP, RTP, RTCP feedback, depacketising, decoding, encoding and
 packetising. The first version is deliberately a UI, not a headless test: dropped keyframes, a
@@ -51,6 +53,34 @@ over WebRTC: it's built without libwebrtc's H265 code (Chrome isn't), so it can'
 although it claims it can receive it, the first H265 packet crashes it (see "Found so far"). So
 H265 out is greyed for WebView2; `--try-h265` offers it anyway, for a later WebView2 that may have
 it. A codec that can't be used on a leg is shown in its picker, greyed, with the reason.
+
+## The MJPEG hop
+
+Browsers don't send or receive MJPEG over WebRTC, so it can't be leg A's or leg B's codec.
+**MJPEG hop** (quality 50, 75 or 90) puts it between SIPSorcery's decoder and its encoder
+instead. Each decoded frame is JPEG encoded and sent as RFC 2435 RTP from one SIPSorcery
+`RTPSession` to another over 127.0.0.1. SIPSorcery's depacketiser puts it back together, it's JPEG
+decoded, and only then is it encoded for page B:
+
+```
+decode ─► BGR ─► JPEG ─► RTPSession (sendonly) ── relay ──► RTPSession (recvonly) ─► JPEG ─► BGR ─► encode
+```
+
+- The JPEG codec is Windows' own (GDI+), so the hop needs nothing installed. Its JPEGs are
+  baseline, 4:2:0, with the standard Huffman tables: what RFC 2435 can carry.
+- RFC 2435 gives the width and height in 8 pixel blocks, a byte each, so it carries frames up to
+  2040×2040: there's no hop at 4K.
+- MJPEG has no keyframes and nothing asks for a resend. A frame that loses a packet is dropped
+  whole by the depacketiser, and the next one arrives intact.
+- The mjpeg thread JPEG encodes and sends; the encode thread JPEG decodes each frame from the hop
+  before it encodes it. Each has up to 3 frames waiting, and skips the oldest beyond that, as
+  the encoder does without the hop.
+- The decoded tile still shows the frames before the hop. Its overlay adds three lines for the
+  hop: its bitrate and packets a frame; JPEG encode, packetise-and-send and decode times, and
+  the time across; frames lost on the hop, frames damaged on it (their number no longer reads as
+  SIPSorcery's decoder read it), and frames the JPEG encoder had no time for (skipped).
+- Frames lost or damaged on the hop are SIPSorcery's, so they count against a run, and the
+  status line names them.
 
 ## The screen
 
@@ -155,6 +185,10 @@ number after it used to count it again).
   relay is page B, so ICE, DTLS and all the media go through it. Packets are dropped after
   SIPSorcery sent them, so they're in its resend buffer and page B's NACKs are answered, as on a
   real network: the overlay shows packets lost and packets SIPSorcery resent.
+- **MJPEG hop, packet loss**: a relay between the hop's two sessions drops RTP packets (RTCP
+  always gets through). It goes in steps of 0.1%, because a frame is many packets (27 at 640×480
+  and 113 at 1080p at quality 75): at 0.5%, about 1 frame in 8 is lost at 640×480, and 4 in 10
+  at 1080p.
 - **Keyframe buttons**: a PLI to page A, or a forced keyframe from SIPSorcery's encoder.
 
 ## Things the app does that you should know about
@@ -196,11 +230,13 @@ TranscodeLoop.exe --exit-after 15 --stats run.json --capture run.png --capture-a
 | `--mode transcode\|relay` | decode and encode, or pass frames through |
 | `--codec-in`, `--codec-out` | `VP8`, `VP9`, `H264`, `H265` (out only, with `--try-h265`) or `AV1`. A codec a leg can't use isn't swapped for another: the run doesn't start, and a scripted one exits with `refused` in its stats |
 | `--decoder`, `--encoder` | `vp8.net` or `ffmpeg`; `h264.net` decodes and encodes H264, `vp9.net` VP9, and `av1.net` encodes AV1 |
+| `--mjpeg <quality>` | put the MJPEG hop in, at JPEG quality `50`, `75` or `90` (`0`, the default, leaves it out). Not above 2040×2040, so not at 4K |
 | `--try-h265` | offer H265 out though WebView2 can't receive it (it crashes WebView2 158) |
 | `--browser-kbps`, `--encoder-kbps` | bitrates for page A's encoder and SIPSorcery's (default: picked for the size) |
 | `--drop-a <percent>` | leg A frames dropped before decode |
 | `--no-drop-pli` | don't ask page A for a keyframe after a dropped frame, so only the decoder's own keyframe requests recover the stream |
 | `--loss-b <percent>` | leg B video packets lost |
+| `--loss-mjpeg <percent>` | the MJPEG hop's packets lost, 0 to 5 in steps of 0.1 |
 | `--no-decoded-view`, `--decoded-view` | turn the decoded tile off, or on (it's off by default above 1080p) |
 | `--capture <png>`, `--capture-after <s>` | a screenshot this long after both legs connect (default 10 s) |
 | `--exit-after <s>` | close this long after both legs connect |
@@ -359,3 +395,12 @@ What the runs turned up in SIPSorcery. Three are fixed on master; the rest are s
   | 720p, VP8 in, 30 s | none | passed | 9.7 / 11.5 ms | 2.0 Mbit/s |
 
   Page B froze twice (1 s in all) in the first of those runs, and not in the others.
+
+- **The MJPEG hop (December 2026, with the #1387 fixes).** At quality 75 the card is 27 packets a
+  frame at 640×480 (7.6 Mbit/s) and 113 at 1080p (32 Mbit/s). No frames were lost or damaged on
+  the hop in runs of 20 to 40 s: 640×480 VP8 in and out (vp8.net), 1080p H264 (h264.net) to AV1
+  (av1.net), and 1080p H264 to H264 (FFmpeg), which passed after 14 s. At 1080p, GDI+ encodes a
+  frame in 5 to 8 ms (p95 7 to 11), packetising and sending it takes 1.8 to 1.9 ms, and decoding
+  7 to 9 ms (p95 10 to 12); at 640×480, about 1 ms each. With 0.5% loss on the hop at 640×480,
+  79 packets were dropped in 20 s and 73 frames lost, none damaged: the depacketiser drops each
+  frame that lost a packet rather than hand on a broken one.
