@@ -67,6 +67,10 @@ Windows only installs a signed package from a publisher it trusts, so a test bui
   Import-Certificate -FilePath bin\test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
   ```
 
+  It has to be the local machine's store. Windows installs packages from a system service, which
+  doesn't look at your own stores, where double-clicking a `.cer` or `.pfx` puts it; with the
+  certificate only there, installing fails with 0x800B0109 ("must be trusted").
+
   Then double-click the `.msix`. To take the trust away afterwards (as administrator):
   `Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq "CN=SIPSorcery Dev" | Remove-Item`.
 - **Developer Mode** (Settings, System, For developers), then register the unsigned layout:
