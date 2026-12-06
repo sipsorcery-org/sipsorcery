@@ -57,6 +57,9 @@ internal sealed class MainForm : Form
     private string? _dialCallId;   // the call --dial placed, to place it again when it ends (--dial-count)
     private readonly StreamWriter _logFile;
     private bool _logClosed;   // under lock (_logFile): set as the window closes, as the file is disposed
+    private readonly TrayIcon _tray;
+    private bool _quitting;   // Quit was chosen: closing the window now ends the app, rather than hiding it
+    private bool _askingToQuit;   // Quit's "calls in progress" question is open
 
     public MainForm(Settings settings)
     {
@@ -81,6 +84,10 @@ internal sealed class MainForm : Form
         {
             if (ico != null) Icon = new Icon(ico);
         }
+        // The profile's name too, when there's more than one softphone's icon to tell apart.
+        _tray = new TrayIcon(Icon ?? SystemIcons.Application, settings.Profile == "default" ? Text : $"{Text} ({settings.Profile})");
+        _tray.Open += Reveal;
+        _tray.Quit += Quit;
         ClientSize = new Size(1100, 720);
         ApplyMinimumSize();
         DpiChanged += (_, _) => ApplyMinimumSize();
@@ -103,6 +110,9 @@ internal sealed class MainForm : Form
                     // Answered alongside any other calls; holding them is the page's choice.
                     if (_settings.AutoAnswer && state == Phone.CallState.Ringing)
                         _ = Task.Delay(1000).ContinueWith(_ => _phone.AnswerAsync(id));
+                    // A call coming in while the window's closed to the notification area, or
+                    // minimised: the window comes back, since that's where it's answered.
+                    if (state == Phone.CallState.Ringing && !c.Outgoing) BeginInvoke(RevealForCall);
                     // Testing switches: hang up after a while, and dial again once a call has ended.
                     if (state == Phone.CallState.Connected && _settings.HangupAfter is { } secs)
                         _ = Task.Delay(secs * 1000).ContinueWith(_ => _phone.Hangup(id));
@@ -162,8 +172,19 @@ internal sealed class MainForm : Form
         Load += async (_, _) => await StartAsync();
         // Once there's a window to bring forward. A launch before then waits for the pipe.
         Shown += (_, _) => SingleInstance.Listen(_settings.Profile, args => BeginInvoke(() => LaunchedAgain(args)), WriteLog);
-        FormClosing += (_, _) =>
+        FormClosing += (_, e) =>
         {
+            // The × (or Alt+F4) only hides the window, as a softphone's does: it stays registered
+            // and listening, in the notification area. Quit, on the icon's menu, ends it, and so
+            // does Windows shutting down or signing out, Task Manager, or another program closing
+            // it (taskkill without /f, whose WM_CLOSE comes with no reason).
+            if (e.CloseReason == CloseReason.UserClosing && !_quitting)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+            _tray.Dispose();
             WindowPlacement.Save(this, _settings.Profile);
             _phone.Dispose();
             _live.Dispose();
@@ -597,7 +618,7 @@ internal sealed class MainForm : Form
     /// </summary>
     private void LaunchedAgain(string[] args)
     {
-        SingleInstance.BringForward(this);
+        Reveal();
         int at = Array.IndexOf(args, "--dial");
         if (at < 0 || at + 1 >= args.Length || string.IsNullOrWhiteSpace(args[at + 1])) return;
         string address = args[at + 1];
@@ -610,6 +631,61 @@ internal sealed class MainForm : Form
             _settings.Dial = address;
             _settings.VideoCall = video;
         }
+    }
+
+    /// <summary>Shows the window, from the notification area or minimised, and brings it to the front.</summary>
+    private void Reveal()
+    {
+        if (!Visible) Show();
+        SingleInstance.BringForward(this);
+    }
+
+    /// <summary>
+    /// A call is ringing: the window comes back if it's closed to the notification area or
+    /// minimised. Windows only lets it take the foreground if you aren't busy in another app;
+    /// if you are, its taskbar button flashes instead.
+    /// </summary>
+    private void RevealForCall()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) Reveal();
+    }
+
+    /// <summary>The window's ×: it goes, and the softphone carries on in the notification area.</summary>
+    private void HideToTray()
+    {
+        Hide();
+        LogLine($"{DateTime.Now:HH:mm:ss.fff} window closed: still running in the notification area");
+        // Once, ever: the first time, say where it's gone and how to quit, which isn't the × now.
+        var shown = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SIPSorcery", "Softphonev2", "tray-hint-shown");
+        if (File.Exists(shown)) return;
+        _tray.Notify("Softphone is still running",
+            "It's in the notification area, ready for calls. To quit, right-click its icon (under ^ if it's hidden) and choose Quit.");
+        try { File.WriteAllText(shown, ""); } catch { /* shown again next time: no harm */ }
+    }
+
+    /// <summary>Quit, on the notification area icon's menu: ends the app, after asking if it would end calls.</summary>
+    private void Quit()
+    {
+        // Quit again while it's asking: the question's still open, so not a second one.
+        if (_askingToQuit) return;
+        int live = _phone.Calls.Count(c => c.Live);
+        if (live > 0)
+        {
+            Reveal();
+            var question = live == 1 ? "Quitting ends the call in progress." : $"Quitting ends the {live} calls in progress.";
+            _askingToQuit = true;
+            DialogResult answer;
+            try
+            {
+                answer = MessageBox.Show(this, $"{question} Quit anyway?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+            }
+            finally { _askingToQuit = false; }
+            if (answer != DialogResult.Yes) return;
+        }
+        _quitting = true;
+        Close();
     }
 
     private void DialAtStart() => _dialCallId = _phone.Dial(_settings.Dial!, _settings.VideoCall, _accounts.SelectedId)?.Id;

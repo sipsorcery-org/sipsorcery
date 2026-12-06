@@ -37,6 +37,32 @@ in the `.ico` (16, 20, 24, 32, 40, 48, 64 and 256 px) is drawn on its own, with 
 face, robe and handset about a pixel wide at that size, so the parts stay apart at 16 px. The header copy is
 drawn for 28 px. The tile is the same in light and dark.
 
+## Closing the window
+
+A softphone is expected to stay up for calls, so the window's × (or Alt+F4, or Close window on
+the taskbar) doesn't quit it: the window hides, and the app carries on in the notification area,
+registered and listening (`MainForm`'s `FormClosing`, `TrayIcon.cs`). The icon is the app icon's
+small size, and its tooltip is *SIPSorcery Softphone*, with the profile after it when it isn't
+`default`, so two copies' icons can be told apart.
+
+- **Back:** a click on the icon, or Open on its menu, shows the window where it was (maximised if
+  it was). So does launching the app again (see `SingleInstance.cs`). A call that starts ringing
+  brings it back too, if it's hidden or minimised, since that's where it's answered. Windows only
+  lets it take the foreground when you aren't busy in another app; if you are, its taskbar
+  button flashes instead.
+- **Quit:** on the icon's right-click menu. With calls going (calling, ringing or connected) it
+  first shows the window and asks, *Quitting ends the call in progress. Quit anyway?*, with No as
+  the default. Windows shutting down or signing out, Task Manager, and another program closing it
+  (`taskkill` without `/f`, whose WM_CLOSE carries no reason, unlike the ×'s SC_CLOSE) quit it
+  without asking, as they would any app. The window's place is saved when it quits.
+- **The first time** the window is closed, a notification says it's still running and how to
+  quit it, mentioning the ^ because Windows 11 puts a new app's icon in the hidden icons. Only
+  once, ever (the `tray-hint-shown` file).
+- **The page keeps running** while the window's hidden: WebView2 doesn't even mark it hidden, so
+  nothing in it is throttled. A call's audio went on at 50 packets a second each way with the
+  window hidden (see TESTING.md). One side effect: the notices' clocks, which stop while the
+  window's minimised, keep running while it's in the notification area.
+
 ## Call and Video call
 
 Beside the address, two buttons, so the kind of call is the button you press, as on a phone's

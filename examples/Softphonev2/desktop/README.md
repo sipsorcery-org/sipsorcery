@@ -38,6 +38,7 @@ The host (C#: WinForms and WebView2):
 | `Program.cs` | Start-up: the switches, and one running copy per profile. |
 | `SingleInstance.cs` | One running copy per profile: launching it again hands the command line to the copy that's open, which comes forward (and places the call, with `--dial`). |
 | `MainForm.cs` | The window: WebView2 showing the page, and the messages between the page and `Phone`. |
+| `TrayIcon.cs` | The icon in the notification area: closing the window hides it there, a click or Open brings it back, and Quit ends the app. |
 | `Phone.cs` | SIP: the transport, each account's registration, and up to 8 calls (dial, answer, hold, transfer). |
 | `MediaRelay.cs` | One per call: passes its SIP media to and from the page's WebRTC connection without decoding it. |
 | `StreamLog.cs` | One per call: its offers and answers as they went over the wire, for Diagnostics' Streams tab. |
@@ -89,6 +90,13 @@ dotnet run -c Release
 
 On its own it listens on port 5060 (UDP and TCP), or if that's taken on a port the OS picks (the log says which), and makes direct calls: type
 `sip:user@host[:port]` or `user@host` and press Call.
+
+**Closing the window doesn't quit it.** As with other softphones, the × (or Alt+F4) hides the
+window in the notification area, where the phone stays registered and listening. A call coming
+in brings the window back, and so do clicking the icon and launching the app again. To quit,
+right-click the icon and choose **Quit**; it asks first if that would end calls. Windows shutting
+down or signing out, Task Manager, and `taskkill` (without `/f`) quit it too. See
+[Closing the window](DESIGN.md#closing-the-window).
 
 **Diagnostics: F12.** As in a browser's developer tools, F12 opens a panel docked along the
 bottom of the window, and F12 again (or its ×) closes it. It's closed at every start

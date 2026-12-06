@@ -4,8 +4,8 @@ namespace SIPSorcery.Softphone;
 
 /// <summary>
 /// Remembers where the window was and how big, per profile, in
-/// <c>%LOCALAPPDATA%\SIPSorcery\Softphonev2\window-{profile}.json</c>: saved on close, put back on
-/// start. Windows doesn't do this for an app; each app keeps its own. A window closed maximised
+/// <c>%LOCALAPPDATA%\SIPSorcery\Softphonev2\window-{profile}.json</c>: saved when the app quits (its
+/// × only hides it), put back on start. Windows doesn't do this for an app; each app keeps its own. A window closed maximised
 /// opens maximised, over the normal size it had; one closed minimised opens normally. If the saved
 /// place is no longer on a screen (a monitor unplugged, say), the window opens at its default size
 /// and where Windows puts it, so it can't come up out of reach.
