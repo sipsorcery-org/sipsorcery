@@ -2,7 +2,14 @@
 // Filename: Mjpeg.cs
 //
 // Description: A rudimentary decoder for an mjpeg RTP stream.
-// 
+//
+// Obsolete: superseded by SIPSorcery.net.RTP.Packetisation.MJPEGDepacketiser,
+// which is what VideoStream uses for MJPEG (payload type 26). This class
+// orders packets without allowing for the 16-bit sequence number wrap and
+// doesn't check fragment offsets for gaps, so frames that cross the wrap or
+// lose a packet come out as corrupt JPEGs. It has had no callers in the
+// library since the RTSP client was removed.
+//
 // History:
 // 19 Jun 2015	Aaron Clauson	Derived almost completely from https://net7mma.codeplex.com (license @ https://net7mma.codeplex.com/license).
 //
@@ -52,6 +59,17 @@ using Microsoft.Extensions.Logging;
 
 namespace SIPSorcery.Net
 {
+    /// <summary>
+    /// Rebuilds a JPEG image from the RTP packets (RFC 2435) of one MJPEG frame.
+    /// </summary>
+    /// <remarks>
+    /// Obsolete. Use <see cref="SIPSorcery.net.RTP.Packetisation.MJPEGDepacketiser"/> instead, which
+    /// handles the sequence number wrap and drops frames with missing fragments rather than
+    /// producing a corrupt JPEG.
+    /// </remarks>
+    [Obsolete("Mjpeg is no longer maintained and can produce corrupt JPEGs: it ignores the RTP sequence number wrap " +
+        "and doesn't detect lost packets. Use SIPSorcery.net.RTP.Packetisation.MJPEGDepacketiser instead, " +
+        "which is what VideoStream uses for MJPEG (payload type 26).")]
     public class Mjpeg
     {
         private static readonly ILogger logger = LogFactory.CreateLogger<Mjpeg>();
