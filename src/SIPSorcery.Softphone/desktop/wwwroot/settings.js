@@ -1,4 +1,4 @@
-// Settings: the gear in the top bar opens them, as in the UX prototype (prototype/web). Only
+// Settings: the gear in the top bar opens them, as in the UX prototype (examples/Softphonev2/prototype/web). Only
 // the options with something behind them in these apps:
 //  - Audio & video: your default devices, the microphone, speaker and camera every call you place
 //    or answer starts with. A change for one call is made on demand, from Your devices or the ▾

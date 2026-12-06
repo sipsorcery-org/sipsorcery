@@ -3,7 +3,7 @@
   Builds the desktop softphone as an MSIX package, for the Microsoft Store or a local test install.
 
 .DESCRIPTION
-  1. Publishes desktop/Softphonev2.Desktop.csproj, self-contained for win-x64 (the Store doesn't
+  1. Publishes desktop/SIPSorcery.Softphone.csproj, self-contained for win-x64 (the Store doesn't
      install .NET, so the runtime goes in the package).
   2. Lays out the package: the published app, Assets, and Package.appxmanifest with its tokens
      filled in, as AppxManifest.xml.
@@ -39,7 +39,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
-$project = Join-Path $here '..\desktop\Softphonev2.Desktop.csproj' | Resolve-Path
+$project = Join-Path $here '..\desktop\SIPSorcery.Softphone.csproj' | Resolve-Path
 $bin = Join-Path $here 'bin'
 $publish = Join-Path $bin 'publish'
 $layout = Join-Path $bin 'layout'

@@ -145,7 +145,7 @@ identity or your agreement:
 
 ## Before it's listed publicly
 
-Things a Store user would trip over that the example doesn't need to care about:
+Things a Store user would trip over, still to do:
 
 - **`sip:` and `tel:` links.** The package could make the app their handler (a `uap:Protocol`
   extension). A later launch already hands `--dial` to the running copy, so what's left is taking

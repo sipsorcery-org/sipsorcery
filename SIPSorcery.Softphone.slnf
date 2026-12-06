@@ -1,0 +1,10 @@
+{
+  "solution": {
+    "path": "SIPSorcery.slnx",
+    "projects": [
+      "src\\SIPSorceryMedia.Abstractions\\SIPSorceryMedia.Abstractions.csproj",
+      "src\\SIPSorcery\\SIPSorcery.csproj",
+      "src\\SIPSorcery.Softphone\\desktop\\SIPSorcery.Softphone.csproj"
+    ]
+  }
+}

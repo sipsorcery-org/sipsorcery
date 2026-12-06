@@ -93,10 +93,10 @@ from the stub or a local server isn't tried against sipsorcery.com.
 
 1. Start the desktop app with `--ws-port 8081`: it only listens for browser phones when asked.
    Its debug log starts with "browser phones: connect to ws://…:8081".
-2. Serve this folder's parent (`examples/Softphonev2`) over HTTP, from the same PC:
+2. Serve this folder's parent (`src/SIPSorcery.Softphone`) over HTTP, from the same PC:
 
    ```bash
-   python -m http.server 5181 --bind 127.0.0.1 --directory examples/Softphonev2
+   python -m http.server 5181 --bind 127.0.0.1 --directory src/SIPSorcery.Softphone
    ```
 
 3. Open <http://localhost:5181/web/index.html?api=stub> and click **Create a test account**.

@@ -2,7 +2,7 @@
 // and plays the far end. The host (C#) handles SIP and relays the media, still encoded, between
 // the SIP call and the local RTCPeerConnection created here when a call connects.
 //
-// What the stage shows during a call, from the UX prototype (prototype/web):
+// What the stage shows during a call, from the UX prototype (examples/Softphonev2/prototype/web):
 //  - their video, while frames are arriving;
 //  - their initial, if video was agreed but nothing is arriving ("No video arriving from X" after
 //    2 s; another softphone sends a placeholder while its camera is off, see placeholderTrack, so

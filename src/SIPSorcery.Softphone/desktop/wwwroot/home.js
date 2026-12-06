@@ -1,4 +1,4 @@
-// Home: the stage when there's no call, from the devices mock (prototype/devices).
+// Home: the stage when there's no call, from the devices mock (examples/Softphonev2/prototype/devices).
 //
 // At the left, New call, then Recent. New call is the address bar's list (address.js), drawn
 // here instead of in a drop-down: with nothing typed, your most-called contacts, and

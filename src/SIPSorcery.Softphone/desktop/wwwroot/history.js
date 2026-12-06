@@ -1,4 +1,4 @@
-// Call history, from the UX prototype (prototype/web, "Call history"). The host keeps it (on the
+// Call history, from the UX prototype (examples/Softphonev2/prototype/web, "Call history"). The host keeps it (on the
 // desktop, history-<profile>.json beside the accounts; in the web softphone, this browser's
 // storage) and sends all of it, newest first, whenever it changes:
 //   history {entries: [{id, dir: out|in|missed, name, uri, account, accountName, at, duration,

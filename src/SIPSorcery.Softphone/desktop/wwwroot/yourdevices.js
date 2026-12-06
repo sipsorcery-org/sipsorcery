@@ -1,6 +1,6 @@
 // Your devices: the microphone, speaker and camera calls use, on Home and in the dial view
 // (home.js) and under a call ringing on the stage (app.js), from the devices mock
-// (prototype/devices). Folded, three lines: the device for each (Settings' defaults, unless one's
+// (examples/Softphonev2/prototype/devices). Folded, three lines: the device for each (Settings' defaults, unless one's
 // been changed here or from the ▾ menus, which says so: that's for this call or the next, until the
 // last call ends), and on the camera's a word on what the call will do with it when that isn't
 // plain. The camera's list ends with Camera off: a video call then starts with your camera-off

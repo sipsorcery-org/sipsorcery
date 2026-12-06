@@ -149,7 +149,7 @@ or it's your preview). A click says why each is open, the device, and when each 
 
 ## The control bar
 
-Under the stage, from the UX prototype (`prototype/web`), once a call's been answered (connected,
+Under the stage, from the UX prototype (`examples/Softphonev2/prototype/web`), once a call's been answered (connected,
 or on hold) and until the last one ends. Before that, while Home shows, a call is being placed
 or one is ringing in, there's no bar and the stage has its room: Your devices is there instead.
 Mute and the camera button are for the call you're on, and only that call; their ▾ menus pick
@@ -1701,7 +1701,7 @@ saying this, but there's no room for it there; for now the tooltips carry it.
 ## SIP accounts
 
 The accounts this phone registers with and calls from are managed in the app, as in the UX
-prototype's *Call from* and *Manage accounts* (`prototype/web`). Every enabled account registers
+prototype's *Call from* and *Manage accounts* (`examples/Softphonev2/prototype/web`). Every enabled account registers
 at once; *Call from* picks the one calls go out from.
 
 - **Call from**, at the left of the dial bar: the enabled accounts, plus *No account (direct)*

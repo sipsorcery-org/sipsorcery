@@ -1,5 +1,5 @@
 // SIP accounts, desktop only: "Call from" in the dial bar, and the Manage accounts view over the
-// stage, from the UX prototype (prototype/web). The host keeps the accounts (passwords protected,
+// stage, from the UX prototype (examples/Softphonev2/prototype/web). The host keeps the accounts (passwords protected,
 // never sent here) and registers them; this page only shows them and posts edits:
 //   account-select {id}            the account calls go out from (null: direct calls, no account)
 //   account-save {account}         add (no id) or update; an empty password keeps the saved one

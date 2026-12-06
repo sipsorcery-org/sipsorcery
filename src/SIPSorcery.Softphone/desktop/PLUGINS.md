@@ -171,7 +171,7 @@ greeting says it's an AI assistant.
 
 ## The receptionist plugin
 
-- In `examples/softphonev2/plugins/Receptionist`, its own executable, referencing
+- In `src/SIPSorcery.Softphone/plugins/Receptionist`, its own executable, referencing
   `SIPSorcery.RealtimeAgents` and the engine packages it uses.
 - Per call: a `PeerConnectionMediaStream` and an `AgentSession` with a recogniser of its own;
   the chat client and synthesiser are loaded once and shared.
