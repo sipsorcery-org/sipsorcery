@@ -35,6 +35,12 @@ namespace SIPSorcery.Net
         private VideoFormat sendingFormat;
         private bool sendingFormatFound = false;
 
+        /// <summary>
+        /// Why the last MJPEG frame could not be sent, if it couldn't, so the warning is only logged when the reason
+        /// changes rather than for every frame.
+        /// </summary>
+        private string _lastMjpegFrameError;
+
         // Monotonically increasing 15-bit VP9 picture ID, stamped on the descriptor of every VP9 frame sent.
         private int _vp9PictureId = 0;
 
@@ -528,40 +534,48 @@ namespace SIPSorcery.Net
             SendMJPEGFrameCore(null, durationRtpUnits, payloadID, sample);
         }
 
-        private void SendMJPEGFrameCore(uint? rtpTimestamp, uint duration, int payloadID, byte[] sample)
+        private void SendMJPEGFrameCore(uint? rtpTimestamp, uint duration, int payloadID, ReadOnlySpan<byte> sample)
         {
             if (CheckIfCanSendRtpRaw())
             {
                 try
                 {
-                    var frameData = MJPEGPacketiser.GetFrameData(sample, out var customData);
-
-                    var rtpHeader = MJPEGPacketiser.GetMJPEGRTPHeader(customData, 0);
-                    if (rtpHeader.Length + frameData.Data.Length <= RTPSession.RTP_MAX_PAYLOAD)
+                    if (!MJPEGPacketiser.TryParseFrame(sample, out var customData, out int scanOffset, out string error))
                     {
-                        var payload = rtpHeader.Concat(frameData.Data).ToArray();
-                        SendRtpRaw(payload, rtpTimestamp ?? LocalTrack.Timestamp, 1, payloadID, true);
-                    }
-                    else
-                    {
-                        var restBytes = frameData.Data;
-                        var offset = 0;
-                        while (restBytes.Length > 0)
+                        // Sending the frame anyway would have the receiver decode noise.
+                        if (error != _lastMjpegFrameError)
                         {
-                            var dataSize = RTPSession.RTP_MAX_PAYLOAD - rtpHeader.Length;
-                            var isLast = dataSize >= restBytes.Length;
-                            var data = isLast ? restBytes : restBytes.AsSpan(0, dataSize).ToArray();
-                            var markerBit = isLast ? 1 : 0; // Marker bit set on the last packet of the frame.
-                            var payload = rtpHeader.Concat(data).ToArray();
-                            SendRtpRaw(payload, rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadID, true);
-
-                            // The fragment offset is the position of the next packet's data within the JPEG
-                            // scan data (RFC 2435), so it advances by the data sent, not including the headers.
-                            offset += data.Length;
-                            rtpHeader = MJPEGPacketiser.GetMJPEGRTPHeader(customData, offset);
-                            restBytes = restBytes.AsSpan(data.Length).ToArray();
+                            logger.LogWarning("MJPEG frame not sent, {Error}.", error);
+                            _lastMjpegFrameError = error;
                         }
+                        else
+                        {
+                            logger.LogDebug("MJPEG frame not sent, {Error}.", error);
+                        }
+
+                        AdvanceTimestamp(rtpTimestamp, duration);
+                        return;
                     }
+
+                    _lastMjpegFrameError = null;
+
+                    var scanData = sample.Slice(scanOffset);
+                    int offset = 0;
+
+                    do
+                    {
+                        // The fragment offset is the position of the packet's data within the JPEG scan data
+                        // (RFC 2435), so it advances by the data sent, not including the headers.
+                        var rtpHeader = MJPEGPacketiser.GetMJPEGRTPHeader(customData, offset);
+                        int dataSize = Math.Min(RTPSession.RTP_MAX_PAYLOAD - rtpHeader.Length, scanData.Length - offset);
+                        bool isLast = offset + dataSize >= scanData.Length;
+
+                        // Marker bit set on the last packet of the frame.
+                        SendRtpRaw(rtpHeader, scanData.Slice(offset, dataSize), rtpTimestamp ?? LocalTrack.Timestamp, isLast ? 1 : 0, payloadID);
+
+                        offset += dataSize;
+                    }
+                    while (offset < scanData.Length);
 
                     AdvanceTimestamp(rtpTimestamp, duration);
                 }
@@ -669,8 +683,8 @@ namespace SIPSorcery.Net
         /// For VP8, VP9, H264 and H265 each packet is built directly from its slice of the sample, which is copied once,
         /// into the packet. The exception is H265 NALs small enough to share an aggregation packet, which are gathered
         /// in a buffer on the stack first. AV1 payloads, whose OBUs lose their size fields, are written into a buffer
-        /// rented from the shared array pool, and each packet is built from its slice of it. For MJPEG the sample is
-        /// copied into an array and sent as the array overload sends it.
+        /// rented from the shared array pool, and each packet is built from its slice of it. MJPEG packets are built
+        /// from their slice of the sample's scan data.
         /// </para>
         /// </remarks>
         public void SendVideo(uint durationRtpUnits, ReadOnlySpan<byte> sample)
@@ -714,9 +728,13 @@ namespace SIPSorcery.Net
             {
                 SendAv1FrameCore(rtpTimestamp, durationRtpUnits, sendingFormat.FormatID, sample);
             }
+            else if (sendingFormat.Codec == VideoCodecsEnum.JPEG)
+            {
+                SendMJPEGFrameCore(rtpTimestamp, durationRtpUnits, sendingFormat.FormatID, sample);
+            }
             else if (rtpTimestamp.HasValue)
             {
-                // The MJPEG packetiser works on arrays.
+                // Unsupported codecs throw from the array overload.
                 SendVideoAt(rtpTimestamp.Value, sample.ToArray());
             }
             else
