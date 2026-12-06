@@ -22,9 +22,11 @@ public sealed class Settings
 
     /// <summary>
     /// SIP over WebSocket, for browser phones (sip.js, JsSIP): they connect here to call us,
-    /// and calls with them use WebRTC media. 0 turns it off.
+    /// and calls with them use WebRTC media. Off (0) unless asked for: the app doesn't need it,
+    /// it's for testing the web softphone against the app with no SIP server between them
+    /// (<c>--ws-port 8081</c>). A browser registered with a server reaches the app without it.
     /// </summary>
-    public int WsPort { get; set; } = 8081;
+    public int WsPort { get; set; }
     public AccountSettings? Account { get; set; }
 
     /// <summary>A separate WebView2 profile, so two copies can run side by side for testing.</summary>

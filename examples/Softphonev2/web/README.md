@@ -2,8 +2,9 @@
 
 The desktop softphone's page, running in an ordinary browser, so the desktop app can be tested
 against a browser phone without Asterisk or FreeSWITCH. It registers with a SIP server
-(sipsorcery.com) over `wss`, or connects straight to the desktop app's SIP WebSocket to call it
-(see the desktop README, "Browser phones").
+(sipsorcery.com) over `wss`, or connects straight to the desktop app's SIP WebSocket to call it,
+when the desktop app is started with `--ws-port 8081` (see the desktop DESIGN.md, "Browser
+phones").
 
 Nothing here is a copy of the desktop's UI. `index.html` sets its base to `../desktop/wwwroot/`,
 and `host.js` loads that page's markup, styles and `app.js` as they are. What `host.js` adds is
@@ -83,14 +84,15 @@ addresses but nothing that costs money, a few per IP per hour, deleted after 30 
 The page creates them on sipsorcery.com (`https://www.sipsorcery.com/api/guest-accounts`).
 `api=stub` uses a stub instead (Sign in with GitHub too: no popup, the login `octocat`, or
 `github=<login>`), which makes the account up in the browser and connects it to
-the desktop app's WebSocket (`ws://localhost:8081`) without registering: the desktop isn't a
+the desktop app's WebSocket (`ws://localhost:8081`, with the app started with `--ws-port 8081`) without registering: the desktop isn't a
 registrar, so it can call the desktop but nothing can call it ("Calls out only" in the chip's
 menu). A test account kept in the browser is only used with the `api=` that created it, so one
 from the stub or a local server isn't tried against sipsorcery.com.
 
 ## Running it
 
-1. Start the desktop app. Its debug log starts with "browser phones: connect to ws://…:8081".
+1. Start the desktop app with `--ws-port 8081`: it only listens for browser phones when asked.
+   Its debug log starts with "browser phones: connect to ws://…:8081".
 2. Serve this folder's parent (`examples/Softphonev2`) over HTTP, from the same PC:
 
    ```bash

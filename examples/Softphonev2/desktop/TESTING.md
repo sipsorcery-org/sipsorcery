@@ -1,7 +1,7 @@
 # Softphone v2 desktop – what's been checked
 
 Each row is a test and what it showed. Most run two or three copies side by side, each with its
-own `--profile`, `--port` and `--ws-port` (see [Running it](README.md#running-it)), and
+own `--profile` and `--port` (and `--ws-port`, before it was off by default; see [Running it](README.md#running-it)), and
 `--fake-media`; [DESIGN.md](DESIGN.md) says how each part is meant to behave.
 
 | Test | Result |

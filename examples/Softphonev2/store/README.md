@@ -147,8 +147,6 @@ identity or your agreement:
 
 Things a Store user would trip over that the example doesn't need to care about:
 
-- **The SIP over WebSocket listener** (port 8081, for browser phones) is on by default. Fine for
-  testing; a Store user wouldn't expect it.
 - **`sip:` and `tel:` links.** The package could make the app their handler (a `uap:Protocol`
   extension). A later launch already hands `--dial` to the running copy, so what's left is taking
   a bare `sip:` or `tel:` address on the command line as `--dial` does.

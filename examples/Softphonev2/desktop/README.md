@@ -153,7 +153,7 @@ Switches, mostly for testing:
 | `--audio-bars` | Send the microphone's frequency bars instead of the camera. |
 | `--diagnostics` | Open the diagnostics panel (F12) at start. |
 | `--loss-audio <percent>`, `--loss-video <percent>` | Start with the Network tab's loss sliders at these values. |
-| `--ws-port <n>` | SIP over WebSocket port for browser phones (default 8081, 0 for none). |
+| `--ws-port <n>` | Listen for SIP over WebSocket on this port, for browser phones (off unless given). Only for testing the web softphone with no SIP server: `--ws-port 8081`. |
 | `--webrtc` | Calls we place use WebRTC media whatever the transport, for browsers registered with a server. A plain SIP phone won't take them. (Will be per account.) |
 | `--no-srtp` | No SRTP offered on plain SIP calls (see [SRTP](DESIGN.md#srtp)); an offer that requires it (`RTP/SAVP`) is still answered with it. |
 | `--no-text` | No real-time text: it's left out of offers and answers (no `m=text`, and on WebRTC calls no T.140 data channel), so the other side adding it is turned down. (Will be per account.) |

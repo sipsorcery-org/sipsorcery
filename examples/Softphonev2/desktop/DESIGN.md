@@ -1166,9 +1166,12 @@ Focus view, and the stage narrows to make room. There's no choice to make.
 
 ## Browser phones (WebSocket)
 
-So a browser can call the desktop app without Asterisk or FreeSWITCH, the app also listens for
-SIP over WebSocket (port 8081, `--ws-port`; 0 turns it off). The SIP
-log's first lines give the address, e.g. `browser phones: connect to ws://192.168.1.123:8081`.
+So a browser can call the desktop app without Asterisk or FreeSWITCH, the app can also listen
+for SIP over WebSocket, with `--ws-port 8081` (or `"WsPort": 8081` in `softphone.json`). It's
+off unless asked for: the app itself doesn't need it, and a browser registered with a SIP server
+reaches it over UDP, TCP or TLS anyway. It's for testing the web softphone against the app with
+no server between them. When it's on, the SIP log's first lines give the address, e.g.
+`browser phones: connect to ws://192.168.1.123:8081`.
 
 - **WebRTC media or plain RTP.** A call with a browser uses an `RTCPeerConnection` as its SIP
   media session (ICE, DTLS-SRTP, bundle, which is what a browser expects); other calls keep the
@@ -1225,7 +1228,7 @@ log's first lines give the address, e.g. `browser phones: connect to ws://192.16
   TURN yet), so a browser on another network may not get media through.
 - **To call the desktop from a browser**, use the web softphone in [../web](../web/README.md)
   (this app's own page with SIP.js), or point any SIP.js or JsSIP page at `ws://<this PC>:8081`
-  and dial any user at it, e.g. `sip:desktop@localhost`. The page has
+  (the app started with `--ws-port 8081`) and dial any user at it, e.g. `sip:desktop@localhost`. The page has
   to be on `localhost` or `https` for the browser to give it the camera and microphone, and an
   `https` page can only open `wss://`, which the app doesn't listen on yet. So for now the
   browser runs on the same PC.

@@ -568,8 +568,9 @@ public sealed class Phone : IDisposable
         _transport.AddSIPChannel(new SIPTLSChannel(new IPEndPoint(IPAddress.Any, 0)));
         DirectAddress = $"sip:{SIPSorcery.Sys.NetServices.InternetDefaultAddress ?? IPAddress.Loopback}:{udp.Port}";
 
-        // SIP over WebSocket for browser phones, on its own port. Plain ws: browsers allow it from
-        // a page on localhost; another machine needs wss (not yet).
+        // SIP over WebSocket for browser phones, on its own port, only with --ws-port (testing the
+        // web softphone with no server). Plain ws: browsers allow it from a page on localhost;
+        // another machine needs wss (not yet).
         if (_settings.WsPort > 0)
         {
             try
