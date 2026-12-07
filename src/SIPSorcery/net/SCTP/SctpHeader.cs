@@ -69,7 +69,7 @@ namespace SIPSorcery.Net
         /// <returns>A new SCTPHeaer instance.</returns>
         public static SctpHeader Parse(byte[] buffer, int posn)
         {
-            if (buffer.Length < SCTP_HEADER_LENGTH)
+            if (buffer.Length - posn < SCTP_HEADER_LENGTH)
             {
                 throw new ApplicationException("The buffer did not contain the minimum number of bytes for an SCTP header.");
             }

@@ -326,13 +326,19 @@ namespace SIPSorcery.Net
                     }
                     else if (bytesRead > 0)
                     {
-                        if (!SctpPacket.VerifyChecksum(recvBuffer, 0, bytesRead))
+                        // Parse an exact-length copy of the packet rather than the reused receive buffer.
+                        // The chunk parsers check their reads against the length each chunk declares, but
+                        // should one ever miss a check, reading past the end of the packet then fails as a
+                        // dropped packet instead of quietly picking up bytes earlier packets left behind.
+                        var packetBuffer = recvBuffer.AsSpan(0, bytesRead).ToArray();
+
+                        if (!SctpPacket.VerifyChecksum(packetBuffer, 0, packetBuffer.Length))
                         {
                             logger.LogWarning("SCTP packet received on DTLS transport dropped due to invalid checksum.");
                         }
                         else
                         {
-                            var pkt = SctpPacket.Parse(recvBuffer, 0, bytesRead);
+                            var pkt = SctpPacket.Parse(packetBuffer, 0, packetBuffer.Length);
 
                             if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
                             {

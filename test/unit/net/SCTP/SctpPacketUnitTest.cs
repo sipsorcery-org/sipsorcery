@@ -229,6 +229,98 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Gets a buffer the size of the real SCTP receive buffer, filled with a marker byte to stand in
+        /// for bytes left behind by earlier packets.
+        /// </summary>
+        private static byte[] GetStaleReceiveBuffer()
+        {
+            var buffer = new byte[(int)SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW];
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                buffer[i] = 0xAB;
+            }
+            return buffer;
+        }
+
+        /// <summary>
+        /// A SHUTDOWN chunk declaring only its 4 byte header, at the end of a packet in a reused receive
+        /// buffer, must be rejected rather than having its Cumulative TSN Ack filled from the bytes that
+        /// follow the packet.
+        /// </summary>
+        [Fact]
+        public void ParseTruncatedShutdownPacketIsRejected()
+        {
+            var buffer = GetStaleReceiveBuffer();
+            byte[] packet = {
+                0x13, 0x88, 0x13, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x04 };
+            Buffer.BlockCopy(packet, 0, buffer, 0, packet.Length);
+
+            Assert.Throws<ApplicationException>(() => SctpPacket.Parse(buffer, 0, packet.Length));
+        }
+
+        /// <summary>
+        /// A packet that does not start at the beginning of the buffer must have all of its chunks parsed.
+        /// The chunk loop used to compare the absolute chunk position against the packet length, so with
+        /// a large enough offset it parsed no chunks at all.
+        /// </summary>
+        [Fact]
+        public void ParsePacketAtOffset()
+        {
+            byte[] packet = {
+                0x00, 0x07, 0xdf, 0x90, 0xe3, 0x1c, 0x55, 0x36, 0xb2, 0x04, 0xdf, 0x21, 0x0b, 0x00, 0x00, 0x04 };
+
+            int offset = 40;
+            var buffer = GetStaleReceiveBuffer();
+            Buffer.BlockCopy(packet, 0, buffer, offset, packet.Length);
+
+            Assert.True(SctpPacket.VerifyChecksum(buffer, offset, packet.Length));
+
+            var sctpPkt = SctpPacket.Parse(buffer, offset, packet.Length);
+
+            Assert.Equal(7, sctpPkt.Header.SourcePort);
+            Assert.Equal(57232, sctpPkt.Header.DestinationPort);
+            Assert.Equal(0xe31c5536U, sctpPkt.Header.VerificationTag);
+            Assert.Equal(SctpChunkType.COOKIE_ACK, Assert.Single(sctpPkt.Chunks).KnownType);
+        }
+
+        /// <summary>
+        /// A packet shorter than the SCTP common header must fail its checksum without the checksum
+        /// check reading or overwriting bytes beyond the packet, and must be rejected by the parser.
+        /// </summary>
+        [Fact]
+        public void PacketShorterThanHeaderIsRejected()
+        {
+            var buffer = GetStaleReceiveBuffer();
+            byte[] packet = { 0x13, 0x88, 0x13, 0x88, 0x00, 0x00, 0x00, 0x00 };
+            Buffer.BlockCopy(packet, 0, buffer, 0, packet.Length);
+
+            Assert.False(SctpPacket.VerifyChecksum(buffer, 0, packet.Length));
+            Assert.Equal(new byte[] { 0xAB, 0xAB, 0xAB, 0xAB }, buffer.Skip(8).Take(4).ToArray());
+
+            Assert.Throws<ApplicationException>(() => SctpPacket.Parse(buffer, 0, packet.Length));
+        }
+
+        /// <summary>
+        /// The error causes in a short ERROR chunk must be parsed. The parser used to compare the
+        /// absolute position of the causes against their length, which skipped every cause in a chunk
+        /// shorter than its own offset in the buffer.
+        /// </summary>
+        [Fact]
+        public void ParseShortErrorChunkCauses()
+        {
+            byte[] buffer = {
+                0x13, 0x88, 0x13, 0x88, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,     // Common header.
+                0x09, 0x00, 0x00, 0x0c,                                                     // ERROR chunk, length 12.
+                0x00, 0x09, 0x00, 0x08, 0x01, 0x02, 0x03, 0x04 };                           // No User Data, TSN.
+
+            var sctpPkt = SctpPacket.Parse(buffer, 0, buffer.Length);
+
+            var errorChunk = Assert.IsType<SctpErrorChunk>(Assert.Single(sctpPkt.Chunks));
+            var cause = Assert.IsType<SctpErrorNoUserData>(Assert.Single(errorChunk.ErrorCauses));
+            Assert.Equal(0x01020304U, cause.TSN);
+        }
+
+        /// <summary>
         /// Tests that an SCTP packet with an INIT chunk can be successfully serialised and parsed.
         /// </summary>
         [Fact]

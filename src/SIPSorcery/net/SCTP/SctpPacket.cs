@@ -159,6 +159,11 @@ namespace SIPSorcery.Net
         /// <param name="length">The length of the serialised packet in the buffer.</param>
         public static SctpPacket Parse(byte[] buffer, int offset, int length)
         {
+            if (length < SctpHeader.SCTP_HEADER_LENGTH)
+            {
+                throw new ApplicationException($"The SCTP packet was too short. The minimum length is {SctpHeader.SCTP_HEADER_LENGTH} bytes but the packet was {length} bytes.");
+            }
+
             var pkt = new SctpPacket();
             pkt.Header = SctpHeader.Parse(buffer, offset);
             (pkt.Chunks, pkt.UnrecognisedChunks) = ParseChunks(buffer, offset, length);
@@ -179,12 +184,13 @@ namespace SIPSorcery.Net
             List<byte[]> unrecognisedChunks = new List<byte[]>();
 
             int posn = offset + SctpHeader.SCTP_HEADER_LENGTH;
+            int endPosn = offset + length;
 
             bool stop = false;
 
-            while (posn < length)
+            while (posn < endPosn)
             {
-                if (length - posn < SctpChunk.SCTP_CHUNK_HEADER_LENGTH)
+                if (endPosn - posn < SctpChunk.SCTP_CHUNK_HEADER_LENGTH)
                 {
                     throw new ApplicationException("The SCTP packet buffer was too short to contain a complete chunk header.");
                 }
@@ -197,9 +203,9 @@ namespace SIPSorcery.Net
                     throw new ApplicationException($"The SCTP chunk length was invalid. The minimum length is {SctpChunk.SCTP_CHUNK_HEADER_LENGTH} bytes but the packet specified {chunkLength} bytes.");
                 }
 
-                if (posn + chunkLength > length)
+                if (posn + chunkLength > endPosn)
                 {
-                    throw new ApplicationException($"The SCTP packet buffer was too short. Required {chunkLength} chunk bytes but only {length - posn} available.");
+                    throw new ApplicationException($"The SCTP packet buffer was too short. Required {chunkLength} chunk bytes but only {endPosn - posn} available.");
                 }
 
                 if (Enum.IsDefined(typeof(SctpChunkType), chunkType))
@@ -247,6 +253,13 @@ namespace SIPSorcery.Net
         /// <returns>True if the checksum was valid, false if not.</returns>
         public static bool VerifyChecksum(byte[] buffer, int posn, int length)
         {
+            if (length < SctpHeader.SCTP_HEADER_LENGTH)
+            {
+                // Too short to hold the checksum field. Reading it would pick up bytes from beyond the
+                // packet, and resetting it would overwrite them.
+                return false;
+            }
+
             uint origChecksum = NetConvert.ParseUInt32(buffer, posn + CHECKSUM_BUFFER_POSITION);
             NetConvert.ToBuffer(0U, buffer, posn + CHECKSUM_BUFFER_POSITION);
             uint calcChecksum = CRC32C.Calculate(buffer, posn, length);

@@ -17,6 +17,7 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
 using SIPSorcery.Sys;
 
 namespace SIPSorcery.Net
@@ -82,6 +83,15 @@ namespace SIPSorcery.Net
         public static SctpShutdownChunk ParseChunk(byte[] buffer, int posn)
         {
             var shutdownChunk = new SctpShutdownChunk();
+            ushort chunkLen = shutdownChunk.ParseFirstWord(buffer, posn);
+
+            // The caller only guarantees the chunk length is at least an SCTP chunk header, so the
+            // Cumulative TSN Ack field must be checked to be inside the chunk before it is read.
+            if (chunkLen < SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH)
+            {
+                throw new ApplicationException($"The SCTP SHUTDOWN chunk was too short. The minimum length is {SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH} bytes but the chunk specified {chunkLen} bytes.");
+            }
+
             shutdownChunk.CumulativeTsnAck = NetConvert.ParseUInt32(buffer, posn + SCTP_CHUNK_HEADER_LENGTH);
             return shutdownChunk;
         }

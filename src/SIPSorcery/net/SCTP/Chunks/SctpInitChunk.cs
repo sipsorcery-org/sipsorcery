@@ -349,6 +349,14 @@ namespace SIPSorcery.Net
             var initChunk = new SctpInitChunk();
             ushort chunkLen = initChunk.ParseFirstWord(buffer, posn);
 
+            // The chunk must be long enough to hold the fixed parameters before they are read. The caller
+            // only guarantees the chunk length is at least an SCTP chunk header and that the chunk fits in
+            // the packet, so anything shorter than this would read bytes belonging to whatever follows.
+            if (chunkLen < SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH)
+            {
+                throw new ApplicationException($"The SCTP {(SctpChunkType)initChunk.ChunkType} chunk was too short. The minimum length is {SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH} bytes but the chunk specified {chunkLen} bytes.");
+            }
+
             int startPosn = posn + SCTP_CHUNK_HEADER_LENGTH;
 
             initChunk.InitiateTag = NetConvert.ParseUInt32(buffer, startPosn);
@@ -375,7 +383,10 @@ namespace SIPSorcery.Net
                             break;
 
                         case (ushort)SctpInitChunkParameterType.CookiePreservative:
-                            initChunk.CookiePreservative = NetConvert.ParseUInt32(varParam.ParameterValue, 0);
+                            if (varParam.ParameterValue?.Length >= 4)
+                            {
+                                initChunk.CookiePreservative = NetConvert.ParseUInt32(varParam.ParameterValue, 0);
+                            }
                             break;
 
                         case (ushort)SctpInitChunkParameterType.HostNameAddress:
@@ -383,7 +394,7 @@ namespace SIPSorcery.Net
                             break;
 
                         case (ushort)SctpInitChunkParameterType.SupportedAddressTypes:
-                            for (int valPosn = 0; valPosn < varParam.ParameterValue.Length; valPosn += 2)
+                            for (int valPosn = 0; valPosn + 1 < (varParam.ParameterValue?.Length ?? 0); valPosn += 2)
                             {
                                 switch (NetConvert.ParseUInt16(varParam.ParameterValue, valPosn))
                                 {

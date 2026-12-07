@@ -134,7 +134,7 @@ namespace SIPSorcery.Net
             int paramPosn = posn + SCTP_CHUNK_HEADER_LENGTH;
             int paramsBufferLength = chunkLen - SCTP_CHUNK_HEADER_LENGTH;
 
-            if (paramPosn < paramsBufferLength)
+            if (paramsBufferLength > 0)
             {
                 bool stopProcessing = false;
 
@@ -143,7 +143,7 @@ namespace SIPSorcery.Net
                     switch (varParam.ParameterType)
                     {
                         case (ushort)SctpErrorCauseCode.InvalidStreamIdentifier:
-                            ushort streamID = (ushort)((varParam.ParameterValue != null) ?
+                            ushort streamID = (ushort)((varParam.ParameterValue?.Length >= 2) ?
                                 NetConvert.ParseUInt16(varParam.ParameterValue, 0) : 0);
                             var invalidStreamID = new SctpErrorInvalidStreamIdentifier { StreamID = streamID };
                             errorChunk.AddErrorCause(invalidStreamID);
@@ -152,7 +152,7 @@ namespace SIPSorcery.Net
                             List<ushort> missingIDs = new List<ushort>();
                             if (varParam.ParameterValue != null)
                             {
-                                for (int i = 0; i < varParam.ParameterValue.Length; i += 2)
+                                for (int i = 0; i + 1 < varParam.ParameterValue.Length; i += 2)
                                 {
                                     missingIDs.Add(NetConvert.ParseUInt16(varParam.ParameterValue, i));
                                 }
@@ -161,7 +161,7 @@ namespace SIPSorcery.Net
                             errorChunk.AddErrorCause(missingMandatory);
                             break;
                         case (ushort)SctpErrorCauseCode.StaleCookieError:
-                            uint staleness = (uint)((varParam.ParameterValue != null) ?
+                            uint staleness = (uint)((varParam.ParameterValue?.Length >= 4) ?
                                 NetConvert.ParseUInt32(varParam.ParameterValue, 0) : 0);
                             var staleCookie = new SctpErrorStaleCookieError { MeasureOfStaleness = staleness };
                             errorChunk.AddErrorCause(staleCookie);
@@ -185,7 +185,7 @@ namespace SIPSorcery.Net
                             errorChunk.AddErrorCause(unrecognisedParams);
                             break;
                         case (ushort)SctpErrorCauseCode.NoUserData:
-                            uint tsn = (uint)((varParam.ParameterValue != null) ?
+                            uint tsn = (uint)((varParam.ParameterValue?.Length >= 4) ?
                                 NetConvert.ParseUInt32(varParam.ParameterValue, 0) : 0);
                             var noData = new SctpErrorNoUserData { TSN = tsn };
                             errorChunk.AddErrorCause(noData);
