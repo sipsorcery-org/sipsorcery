@@ -306,12 +306,35 @@ namespace SIPSorcery.Net
         /// parameters from.</param>
         /// <param name="length">The length of the TLV chunk parameters in the buffer.</param>
         /// <returns>A list of chunk parameters. Can be empty.</returns>
+        /// <exception cref="ApplicationException">A parameter's header or declared length runs past
+        /// the end of the parameters.</exception>
         public static IEnumerable<SctpTlvChunkParameter> GetParameters(byte[] buffer, int posn, int length)
         {
             int paramPosn = posn;
+            int endPosn = posn + length;
 
-            while (paramPosn < posn + length)
+            while (paramPosn < endPosn)
             {
+                // Each parameter's header and declared length must fit in what is left of the chunk.
+                // The TLV parser only checks against the end of the buffer, and the SCTP receive buffer is
+                // reused, so a parameter claiming more bytes than the chunk holds would otherwise be
+                // filled from whatever earlier packets left behind it. A parameter that is never reported
+                // back is harmless, but an unrecognised one marked for reporting is echoed to the remote
+                // party in the INIT ACK, and an INIT ACK's state cookie is echoed in the COOKIE ECHO.
+                int remaining = endPosn - paramPosn;
+
+                if (remaining < SctpTlvChunkParameter.SCTP_PARAMETER_HEADER_LENGTH)
+                {
+                    throw new ApplicationException($"The SCTP chunk had {remaining} bytes left over after its last parameter, too few for a parameter header.");
+                }
+
+                ushort paramLen = NetConvert.ParseUInt16(buffer, paramPosn + 2);
+
+                if (paramLen < SctpTlvChunkParameter.SCTP_PARAMETER_HEADER_LENGTH || paramLen > remaining)
+                {
+                    throw new ApplicationException($"The SCTP chunk parameter length of {paramLen} was invalid. It must be at least {SctpTlvChunkParameter.SCTP_PARAMETER_HEADER_LENGTH} bytes and no more than the {remaining} bytes left in the chunk.");
+                }
+
                 var chunkParam = SctpTlvChunkParameter.ParseTlvParameter(buffer, paramPosn);
 
                 yield return chunkParam;

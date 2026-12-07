@@ -208,9 +208,11 @@ namespace SIPSorcery.Net
             var dataChunk = new SctpDataChunk();
             ushort chunkLen = dataChunk.ParseFirstWord(buffer, posn);
 
-            if (chunkLen < FIXED_PARAMETERS_LENGTH)
+            // The fixed parameters follow the chunk header, so both must fit inside the chunk before they
+            // are read.
+            if (chunkLen < SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH)
             {
-                throw new ApplicationException($"SCTP data chunk cannot be parsed as buffer too short for fixed parameter fields.");
+                throw new ApplicationException($"The SCTP DATA chunk was too short. The minimum length is {SCTP_CHUNK_HEADER_LENGTH + FIXED_PARAMETERS_LENGTH} bytes but the chunk specified {chunkLen} bytes.");
             }
 
             dataChunk.Unordered = (dataChunk.ChunkFlags & 0x04) > 0;

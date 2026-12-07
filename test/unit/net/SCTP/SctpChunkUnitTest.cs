@@ -166,5 +166,219 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(9, sackChunk.GapAckBlocks[1].End);
             Assert.Equal(1234U, sackChunk.DuplicateTSN.Single());
         }
+
+        /// <summary>
+        /// Gets a buffer the size of the real SCTP receive buffer, filled with a marker byte to stand in
+        /// for bytes left behind by earlier packets. A parser that reads past the end of its chunk finds
+        /// the marker rather than running off the end of the array.
+        /// </summary>
+        private static byte[] GetStaleReceiveBuffer()
+        {
+            var buffer = new byte[(int)SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW];
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                buffer[i] = 0xAB;
+            }
+            return buffer;
+        }
+
+        /// <summary>
+        /// An INIT or INIT ACK chunk too short to hold its 16 bytes of fixed parameters must be rejected
+        /// rather than having the fixed parameters filled from whatever follows the chunk.
+        /// </summary>
+        [Theory]
+        [InlineData(SctpChunkType.INIT, 4)]
+        [InlineData(SctpChunkType.INIT, 19)]
+        [InlineData(SctpChunkType.INIT_ACK, 4)]
+        [InlineData(SctpChunkType.INIT_ACK, 19)]
+        public void ParseInitChunkShorterThanFixedParametersIsRejected(SctpChunkType chunkType, int chunkLength)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetStaleReceiveBuffer();
+            buffer[0] = (byte)chunkType;
+            buffer[1] = 0x00;
+            NetConvert.ToBuffer((ushort)chunkLength, buffer, 2);
+
+            Assert.Throws<ApplicationException>(() => SctpInitChunk.ParseChunk(buffer, 0));
+        }
+
+        /// <summary>
+        /// A SHUTDOWN chunk too short to hold its Cumulative TSN Ack must be rejected rather than having
+        /// it filled from whatever follows the chunk.
+        /// </summary>
+        [Theory]
+        [InlineData(4)]
+        [InlineData(7)]
+        public void ParseShutdownChunkShorterThanFixedParametersIsRejected(int chunkLength)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetStaleReceiveBuffer();
+            buffer[0] = (byte)SctpChunkType.SHUTDOWN;
+            buffer[1] = 0x00;
+            NetConvert.ToBuffer((ushort)chunkLength, buffer, 2);
+
+            Assert.Throws<ApplicationException>(() => SctpShutdownChunk.ParseChunk(buffer, 0));
+        }
+
+        /// <summary>
+        /// A SHUTDOWN chunk that holds its Cumulative TSN Ack must still parse.
+        /// </summary>
+        [Fact]
+        public void ParseShutdownChunkSucceeds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetStaleReceiveBuffer();
+            buffer[0] = (byte)SctpChunkType.SHUTDOWN;
+            buffer[1] = 0x00;
+            NetConvert.ToBuffer((ushort)8, buffer, 2);
+            NetConvert.ToBuffer(0x12345678U, buffer, 4);
+
+            var shutdownChunk = SctpShutdownChunk.ParseChunk(buffer, 0);
+
+            Assert.Equal(0x12345678U, shutdownChunk.CumulativeTsnAck);
+        }
+
+        /// <summary>
+        /// A DATA chunk too short to hold its 12 bytes of fixed parameters after the chunk header must be
+        /// rejected. The check used to compare the chunk length against the fixed parameters alone, which
+        /// let lengths 12 to 15 through and read the PPID from past the end of the chunk.
+        /// </summary>
+        [Theory]
+        [InlineData(4)]
+        [InlineData(12)]
+        [InlineData(15)]
+        public void ParseDataChunkShorterThanFixedParametersIsRejected(int chunkLength)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetStaleReceiveBuffer();
+            buffer[0] = (byte)SctpChunkType.DATA;
+            buffer[1] = 0x03;
+            NetConvert.ToBuffer((ushort)chunkLength, buffer, 2);
+
+            Assert.Throws<ApplicationException>(() => SctpDataChunk.ParseChunk(buffer, 0));
+        }
+
+        /// <summary>
+        /// A DATA chunk with the fixed parameters but no user data still parses, so that the association
+        /// can respond with the "No User Data" error the RFC calls for.
+        /// </summary>
+        [Fact]
+        public void ParseDataChunkWithNoUserDataSucceeds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetStaleReceiveBuffer();
+            buffer[0] = (byte)SctpChunkType.DATA;
+            buffer[1] = 0x03;
+            NetConvert.ToBuffer((ushort)16, buffer, 2);
+            NetConvert.ToBuffer(1000U, buffer, 4);                  // TSN.
+            NetConvert.ToBuffer((ushort)1, buffer, 8);              // Stream ID.
+            NetConvert.ToBuffer((ushort)2, buffer, 10);             // Stream sequence number.
+            NetConvert.ToBuffer(51U, buffer, 12);                   // PPID.
+
+            var dataChunk = SctpDataChunk.ParseChunk(buffer, 0);
+
+            Assert.Equal(1000U, dataChunk.TSN);
+            Assert.Equal(51U, dataChunk.PPID);
+            Assert.Null(dataChunk.UserData);
+        }
+
+        /// <summary>
+        /// Gets an INIT chunk with valid fixed parameters followed by the supplied variable length
+        /// parameter bytes, written at the start of a stale receive buffer.
+        /// </summary>
+        private static byte[] GetInitChunkWithParameters(byte[] parameters)
+        {
+            var buffer = GetStaleReceiveBuffer();
+            int chunkLength = SctpChunk.SCTP_CHUNK_HEADER_LENGTH + SctpInitChunk.FIXED_PARAMETERS_LENGTH + parameters.Length;
+
+            buffer[0] = (byte)SctpChunkType.INIT;
+            buffer[1] = 0x00;
+            NetConvert.ToBuffer((ushort)chunkLength, buffer, 2);
+            NetConvert.ToBuffer(0x11111111U, buffer, 4);            // Initiate tag.
+            NetConvert.ToBuffer(131072U, buffer, 8);                // ARwnd.
+            NetConvert.ToBuffer((ushort)1024, buffer, 12);          // Outbound streams.
+            NetConvert.ToBuffer((ushort)1024, buffer, 14);          // Inbound streams.
+            NetConvert.ToBuffer(0x22222222U, buffer, 16);           // Initial TSN.
+            Buffer.BlockCopy(parameters, 0, buffer, 20, parameters.Length);
+
+            return buffer;
+        }
+
+        /// <summary>
+        /// A variable length parameter that declares more bytes than are left in its chunk must be
+        /// rejected. Otherwise the parameter value is filled from whatever follows the chunk, and an
+        /// unrecognised parameter marked "skip and report" is then echoed back in the INIT ACK.
+        /// </summary>
+        [Theory]
+        [InlineData(0xC0FF, 1000)]   // Unrecognised, skip and report: the value would be echoed.
+        [InlineData(0x0009, 8)]      // Cookie preservative, four bytes longer than the chunk holds.
+        [InlineData(0xC0FF, 2)]      // Shorter than a parameter header.
+        public void ParseInitChunkWithParameterPastChunkEndIsRejected(int paramType, int paramLength)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var parameters = new byte[4];
+            NetConvert.ToBuffer((ushort)paramType, parameters, 0);
+            NetConvert.ToBuffer((ushort)paramLength, parameters, 2);
+
+            var buffer = GetInitChunkWithParameters(parameters);
+
+            Assert.Throws<ApplicationException>(() => SctpInitChunk.ParseChunk(buffer, 0));
+        }
+
+        /// <summary>
+        /// Bytes left at the end of a chunk's parameters that are too few for a parameter header must be
+        /// rejected rather than parsed as a header that reaches past the chunk.
+        /// </summary>
+        [Fact]
+        public void ParseInitChunkWithTruncatedParameterHeaderIsRejected()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var buffer = GetInitChunkWithParameters(new byte[] { 0xC0, 0xFF });
+
+            Assert.Throws<ApplicationException>(() => SctpInitChunk.ParseChunk(buffer, 0));
+        }
+
+        /// <summary>
+        /// Parameters that fit inside the chunk must still parse, including an unrecognised parameter
+        /// marked for reporting.
+        /// </summary>
+        [Fact]
+        public void ParseInitChunkWithParametersSucceeds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var parameters = new byte[16];
+            NetConvert.ToBuffer((ushort)SctpInitChunkParameterType.CookiePreservative, parameters, 0);
+            NetConvert.ToBuffer((ushort)8, parameters, 2);
+            NetConvert.ToBuffer(5000U, parameters, 4);
+            NetConvert.ToBuffer((ushort)0xC0FF, parameters, 8);
+            NetConvert.ToBuffer((ushort)8, parameters, 10);
+            NetConvert.ToBuffer(0xCAFEF00DU, parameters, 12);
+
+            var buffer = GetInitChunkWithParameters(parameters);
+
+            var initChunk = SctpInitChunk.ParseChunk(buffer, 0);
+
+            Assert.Equal(0x11111111U, initChunk.InitiateTag);
+            Assert.Equal(0x22222222U, initChunk.InitialTSN);
+            Assert.Equal(5000U, initChunk.CookiePreservative);
+            var unrecognised = Assert.Single(initChunk.UnrecognizedPeerParameters);
+            Assert.Equal(new byte[] { 0xCA, 0xFE, 0xF0, 0x0D }, unrecognised.ParameterValue);
+        }
     }
 }
