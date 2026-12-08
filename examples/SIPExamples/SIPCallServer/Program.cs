@@ -422,6 +422,21 @@ namespace SIPSorcery
                 {
                     // This is an in-dialog request that will be handled directly by a user agent instance.
                 }
+                else if (sipRequest.Method == SIPMethodsEnum.INVITE && !string.IsNullOrWhiteSpace(sipRequest.Header.Replaces))
+                {
+                    // An attended transfer INVITE asking to replace one of the calls (RFC 3891). The user agent that
+                    // owns the dialog accepts it. Every agent on the shared transport sees the request, but only this
+                    // server knows all of them, so it's the place to send the 481 if none of them owns the dialog.
+                    var replaces = SIPReplacesParameter.Parse(sipRequest.Header.Replaces);
+
+                    if (replaces == null || !_calls.Values.Any(x => x.Dialogue?.CallId == replaces.CallID))
+                    {
+                        Log.LogWarning($"Attended transfer INVITE rejected, no call matches Replaces {sipRequest.Header.Replaces}.");
+
+                        var uas = new UASInviteTransaction(_sipTransport, sipRequest, null);
+                        uas.SendFinalResponse(SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null));
+                    }
+                }
                 else if (sipRequest.Method == SIPMethodsEnum.INVITE)
                 {
                     Log.LogInformation($"Incoming call request: {localSIPEndPoint}<-{remoteEndPoint} {sipRequest.URI}.");

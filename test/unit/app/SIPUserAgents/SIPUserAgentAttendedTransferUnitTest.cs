@@ -4,7 +4,9 @@
 // Description: Unit tests for SIPUserAgent attended transfer handling, verifying
 // that when multiple agents share a SIPTransport, only the agent whose dialog
 // matches the Replaces header acts on the INVITE. Non-matching agents must
-// silently ignore the request (not respond with 400).
+// silently ignore the request (not respond with 400). An agent with exclusive
+// use of the transport is the only handler, so it rejects an unmatched
+// Replaces INVITE with 481 (RFC 3891 section 3).
 //
 // Author(s):
 // Contributors
@@ -307,6 +309,123 @@ namespace SIPSorcery.SIP.App.UnitTests
                 agent.Dispose();
                 transport.Shutdown();
             }
+        }
+
+        /// <summary>
+        /// Verifies that an agent with exclusive use of the transport rejects an attended transfer
+        /// INVITE whose Replaces header doesn't match its call with 481 Call/Transaction Does Not Exist.
+        /// No other agent can own the dialog, so ignoring it would leave the transferor waiting for
+        /// the INVITE to time out.
+        /// </summary>
+        [Fact]
+        public async Task ExclusiveAgentRejectsNonMatchingReplacesInvite()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6062);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null, isTransportExclusive: true);
+
+            try
+            {
+                string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
+
+                string transferCallId = CallProperties.CreateNewCallId();
+                string replacesValue = $"{CallProperties.CreateNewCallId()};to-tag={CallProperties.CreateNewTag()};from-tag={CallProperties.CreateNewTag()}";
+
+                InjectReplacesInvite(channel, channelEndPoint, transferCallId, replacesValue);
+
+                string response = await WaitForResponseAsync(channel, transferCallId);
+
+                Assert.NotNull(response);
+                Assert.StartsWith("SIP/2.0 481", response);
+                Assert.Equal(callId, agent.Dialogue?.CallId);
+            }
+            finally
+            {
+                agent.Dispose();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that an agent with exclusive use of the transport and no call rejects an attended
+        /// transfer INVITE with 481 instead of offering it to the application as a new call.
+        /// </summary>
+        [Fact]
+        public async Task ExclusiveAgentWithoutCallRejectsReplacesInvite()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6063);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null, isTransportExclusive: true);
+            bool incomingCall = false;
+            agent.OnIncomingCall += (ua, req) => incomingCall = true;
+
+            try
+            {
+                string transferCallId = CallProperties.CreateNewCallId();
+                string replacesValue = $"{CallProperties.CreateNewCallId()};to-tag={CallProperties.CreateNewTag()};from-tag={CallProperties.CreateNewTag()}";
+
+                InjectReplacesInvite(channel, channelEndPoint, transferCallId, replacesValue);
+
+                string response = await WaitForResponseAsync(channel, transferCallId);
+
+                Assert.NotNull(response);
+                Assert.StartsWith("SIP/2.0 481", response);
+                Assert.False(incomingCall, "An unmatched Replaces INVITE should not be offered as an incoming call.");
+            }
+            finally
+            {
+                agent.Dispose();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Injects an attended transfer INVITE, with the supplied Replaces header, as if it had been
+        /// received on the channel.
+        /// </summary>
+        private static void InjectReplacesInvite(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, string transferCallId, string replacesValue)
+        {
+            var transferInvite = CreateInviteRequest(transferCallId, CallProperties.CreateNewTag(), null, channelEndPoint);
+            transferInvite.Header.Replaces = replacesValue;
+
+            var localEP = new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint);
+            var remoteEP = new SIPEndPoint(SIPProtocolsEnum.udp, new IPEndPoint(IPAddress.Loopback, 5060));
+
+            channel.FireMessageReceived(localEP, remoteEP, Encoding.UTF8.GetBytes(transferInvite.ToString()));
+        }
+
+        /// <summary>
+        /// Waits for the channel to send a final response for the specified Call-ID.
+        /// </summary>
+        /// <returns>The response, or null if none was sent within the timeout.</returns>
+        private static async Task<string> WaitForResponseAsync(RecordingMockSIPChannel channel, string callId, int timeoutMilliseconds = 5000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
+
+            while (DateTime.UtcNow < deadline)
+            {
+                foreach (string msg in channel.AllSentMessages)
+                {
+                    if (msg.Contains(callId) && msg.StartsWith("SIP/2.0 ") && !msg.StartsWith("SIP/2.0 1"))
+                    {
+                        return msg;
+                    }
+                }
+
+                await Task.Delay(50);
+            }
+
+            return null;
         }
     }
 }
