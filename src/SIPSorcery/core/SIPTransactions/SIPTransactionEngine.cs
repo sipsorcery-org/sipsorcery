@@ -98,9 +98,11 @@ namespace SIPSorcery.SIP
                 {
                     throw new ApplicationException("Failed to add transaction to pending list.");
                 }
-
-                m_newPendingTransactionEvent.Set();
             }
+
+            // Wake the engine even for an already pending transaction, so a newly queued response (such as an
+            // INVITE final response) is sent immediately rather than on the next polling interval.
+            m_newPendingTransactionEvent.Set();
         }
 
         public bool Exists(string transactionID)
