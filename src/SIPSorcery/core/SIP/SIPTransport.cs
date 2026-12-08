@@ -618,19 +618,36 @@ namespace SIPSorcery.SIP
             // can't be determined from the channel alone and the destination protocol has to be taken into account.
             if (sipChannel.IsSecure || dstEndPoint.Protocol == SIPProtocolsEnum.wss)
             {
-                // The certificate name needs to match the host the connection is actually being made to. When a route
-                // set is present the destination end point was resolved from the top route, not the request URI, so
-                // it's the top route's host that will be presented in the server's certificate.
-                var routeSet = sipRequest.Header.Routes;
-                string serverCertificateName = (routeSet != null && routeSet.Length > 0) ?
-                    routeSet.TopRoute.URI.HostAddress : sipRequest.URI.HostAddress;
-
+                string serverCertificateName = GetServerCertificateName(dstEndPoint, sipRequest);
                 return sipChannel.SendSecureAsync(dstEndPoint, sipRequest.GetBytes(), serverCertificateName, true, sipRequest.SendFromHintConnectionID);
             }
             else
             {
                 return sipChannel.SendAsync(dstEndPoint, sipRequest.GetBytes(), true, sipRequest.SendFromHintConnectionID);
             }
+        }
+
+        /// <summary>
+        /// Gets the name a server's certificate needs to match for a secure send of a request. The name has
+        /// to be that of the host the connection is actually being made to:
+        ///  - A name set on the destination end point is used first. It's how an outbound proxy, which is
+        ///    sent to without a Route header, is given its own name rather than that of the request's target,
+        ///  - Otherwise if a route set is present the destination was resolved from the top route, so it's
+        ///    the top route's host,
+        ///  - Otherwise the destination was resolved from the request URI, so it's the URI's host.
+        /// </summary>
+        /// <param name="dstEndPoint">The end point the request is being sent to.</param>
+        /// <param name="sipRequest">The request being sent.</param>
+        /// <returns>The name the server's certificate should be validated against.</returns>
+        private static string GetServerCertificateName(SIPEndPoint dstEndPoint, SIPRequest sipRequest)
+        {
+            if (!string.IsNullOrWhiteSpace(dstEndPoint.ServerCertificateName))
+            {
+                return dstEndPoint.ServerCertificateName;
+            }
+
+            var routeSet = sipRequest.Header.Routes;
+            return (routeSet != null && routeSet.Length > 0) ? routeSet.TopRoute.URI.HostAddress : sipRequest.URI.HostAddress;
         }
 
         /// <summary>
