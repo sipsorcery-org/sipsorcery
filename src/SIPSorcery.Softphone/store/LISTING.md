@@ -91,9 +91,27 @@ answers, such as an echo test, here instead.)*
 
 ## Screenshots
 
-Not made yet. At least one, 1366 × 768 or larger; up to 10. Good ones would be a video call with
-the Active calls list, the grid with several calls, Call quality, and the SIP ladder. The
-`--fake-media` and `--test-pattern` switches give a picture without a camera.
+Six, in `screenshots/`, each 2732 × 1536 (the Store needs at least one, 1366 × 768 or larger, and
+takes up to 10). Upload them in this order, with these captions:
+
+| File | Caption |
+|---|---|
+| `01-home.png` | Your contacts, recent calls and accounts at a glance. |
+| `02-video-call.png` | Video calls, with real-time text alongside. |
+| `03-several-calls.png` | Several calls at once: hold one, talk on another, answer the next. |
+| `04-diagnostics.png` | Built-in diagnostics, down to every SIP message in a call. |
+| `05-history.png` | Search and filter your call history. |
+| `06-grid-dark.png` | Every call at once in the grid, in the light or dark theme. |
+
+How they were made, for when the app changes and they need taking again: copies of the app on one
+PC, each on its own `--profile` and `--port`, called each other, and a stand-in registrar on
+loopback answered the accounts' REGISTERs. The pictures came from the main copy's page through
+DevTools (WebView2 started with `--remote-debugging-port`), laid out at 1366 × 768 and captured
+at twice that. The people, contacts, history and addresses are made up (`example.com`,
+`example.net`, 555-01xx numbers). Just before each capture, the copies' loopback addresses, the
+PC's own address and Chromium's fake device names were swapped on the page for sample ones. The
+cameras are two drawn people, played as Chromium's fake camera
+(`--use-file-for-fake-video-capture`).
 
 ## Logos
 
