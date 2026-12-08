@@ -66,6 +66,25 @@ namespace SIPSorcery.SIP
         /// </summary>
         public string ChannelID { get; set; }
 
+        /// <summary>
+        /// Optional. The host name of the server at this end point, for example an outbound proxy's
+        /// name when the end point holds the address it was resolved to. For TLS destinations it's the
+        /// name the server's certificate is validated against, and for secure web socket destinations
+        /// it's also the host the connection is made to. When set it takes precedence over the host in
+        /// the request's top Route header or URI. It isn't part of the end point's identity, so it's
+        /// ignored when end points are compared and isn't serialised.
+        /// </summary>
+        /// <example>
+        /// An outbound proxy known as proxy.example.com that has been resolved to 203.0.113.10:
+        /// <code>
+        /// var proxy = new SIPEndPoint(SIPProtocolsEnum.tls, IPAddress.Parse("203.0.113.10"), 5061)
+        /// {
+        ///     ServerCertificateName = "proxy.example.com"
+        /// };
+        /// </code>
+        /// </example>
+        public string ServerCertificateName { get; set; }
+
         private SIPEndPoint() { }
 
         /// <summary>
@@ -284,7 +303,10 @@ namespace SIPSorcery.SIP
 
         public SIPEndPoint CopyOf()
         {
-            return new SIPEndPoint(Protocol, Address != null ? new IPAddress(Address.GetAddressBytes()) : null, Port, ChannelID, ConnectionID);
+            return new SIPEndPoint(Protocol, Address != null ? new IPAddress(Address.GetAddressBytes()) : null, Port, ChannelID, ConnectionID)
+            {
+                ServerCertificateName = ServerCertificateName
+            };
         }
 
         /// <summary>

@@ -354,5 +354,41 @@ namespace SIPSorcery.SIP.UnitTests
         {
             SIPEndPoint.Empty.GetHashCode();
         }
+
+        /// <summary>
+        /// Tests that a copy keeps the server certificate name. The call user agent copies its outbound
+        /// proxy, so a copy that dropped the name would validate the proxy against the wrong host.
+        /// </summary>
+        [Fact]
+        public void CopyKeepsServerCertificateNameTest()
+        {
+            var proxy = new SIPEndPoint(SIPProtocolsEnum.tls, IPAddress.Parse("203.0.113.10"), 5061)
+            {
+                ServerCertificateName = "proxy.example.org"
+            };
+
+            var copy = proxy.CopyOf();
+
+            Assert.Equal("proxy.example.org", copy.ServerCertificateName);
+            Assert.Equal(proxy, copy);
+        }
+
+        /// <summary>
+        /// Tests that the server certificate name isn't part of an end point's identity, so end points
+        /// for the same socket are equal and hash the same whether or not they carry a name.
+        /// </summary>
+        [Fact]
+        public void ServerCertificateNameIgnoredForEqualityTest()
+        {
+            var named = new SIPEndPoint(SIPProtocolsEnum.tls, IPAddress.Parse("203.0.113.10"), 5061)
+            {
+                ServerCertificateName = "proxy.example.org"
+            };
+            var unnamed = SIPEndPoint.ParseSIPEndPoint("tls:203.0.113.10:5061");
+
+            Assert.Equal(unnamed, named);
+            Assert.Equal(unnamed.GetHashCode(), named.GetHashCode());
+            Assert.Equal("tls:203.0.113.10:5061", named.ToString());
+        }
     }
 }
