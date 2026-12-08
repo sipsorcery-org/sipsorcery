@@ -650,7 +650,7 @@ namespace SIPSorcery.SIP
             {
                 logger.LogWarning("SIP transport was requested to send a transaction in stateless mode (noop).");
             }
-            else if (!m_transactionEngine.Exists(sipTransaction.TransactionId))
+            else
             {
                 m_transactionEngine.AddTransaction(sipTransaction);
             }

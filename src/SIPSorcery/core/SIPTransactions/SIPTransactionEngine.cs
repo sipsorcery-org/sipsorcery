@@ -88,19 +88,22 @@ namespace SIPSorcery.SIP
                 return;
             }
 
-            if (m_pendingTransactions.Count > MaxReliableTranismissionsCount)
+            if (!m_pendingTransactions.ContainsKey(sipTransaction.TransactionId))
             {
-                throw new ApplicationException("Pending transactions list is full.");
-            }
-            else if (!m_pendingTransactions.ContainsKey(sipTransaction.TransactionId))
-            {
+                if (m_pendingTransactions.Count > MaxReliableTranismissionsCount)
+                {
+                    throw new ApplicationException("Pending transactions list is full.");
+                }
+
                 if (!m_pendingTransactions.TryAdd(sipTransaction.TransactionId, sipTransaction))
                 {
                     throw new ApplicationException("Failed to add transaction to pending list.");
                 }
-
-                m_newPendingTransactionEvent.Set();
             }
+
+            // Wake the engine even for an already pending transaction, so a newly queued response (such as an
+            // INVITE final response) is sent immediately rather than on the next polling interval.
+            m_newPendingTransactionEvent.Set();
         }
 
         public bool Exists(string transactionID)

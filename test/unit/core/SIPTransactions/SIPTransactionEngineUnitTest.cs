@@ -292,6 +292,75 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.True(matchingTransaction.TransactionId == serverTransaction.TransactionId, "ACK transaction did not match INVITE transaction.");
         }
 
+        /// <summary>
+        /// Tests that an INVITE final response is sent as soon as it is queued rather than on the
+        /// engine's next polling interval.
+        /// </summary>
+        /// <remarks>
+        /// A UAS INVITE transaction is added to the engine when it is created, so queuing the final
+        /// response later must still wake the engine. A median is used so a single slow scheduling
+        /// of the engine thread cannot fail the test, while waiting for the 50ms poll would.
+        /// </remarks>
+        [Fact]
+        public void InviteFinalResponseSentWithoutWaitingForPollUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            const int attempts = 20;
+
+            SIPEndPoint localEP = new SIPEndPoint(SIPProtocolsEnum.udp, new IPEndPoint(IPAddress.Loopback, 5060));
+            SIPEndPoint remoteEP = new SIPEndPoint(SIPProtocolsEnum.udp, new IPEndPoint(IPAddress.Loopback, 5070));
+
+            SIPTransport sipTransport = new SIPTransport();
+            MockSIPChannel channel = new MockSIPChannel(localEP.GetIPEndPoint());
+            sipTransport.AddSIPChannel(channel);
+
+            try
+            {
+                var latencies = new List<double>();
+
+                for (int i = 0; i < attempts; i++)
+                {
+                    string inviteRequestStr =
+                        $"INVITE sip:bob@127.0.0.1:5060 SIP/2.0{m_CRLF}" +
+                        $"Via: SIP/2.0/UDP 127.0.0.1:5070;branch=z9hG4bK{Guid.NewGuid():N}{m_CRLF}" +
+                        $"From: <sip:alice@127.0.0.1:5070>;tag={CallProperties.CreateNewTag()}{m_CRLF}" +
+                        $"To: <sip:bob@127.0.0.1:5060>{m_CRLF}" +
+                        $"Call-ID: {CallProperties.CreateNewCallId()}{m_CRLF}" +
+                        $"CSeq: 1 INVITE{m_CRLF}" +
+                        $"Contact: <sip:alice@127.0.0.1:5070>{m_CRLF}" +
+                        $"Max-Forwards: 70{m_CRLF}" +
+                        $"Content-Length: 0{m_CRLF}{m_CRLF}";
+
+                    SIPRequest inviteRequest = SIPRequest.ParseSIPRequest(SIPMessageBuffer.ParseSIPMessage(inviteRequestStr, localEP, remoteEP));
+                    UASInviteTransaction uasTransaction = new UASInviteTransaction(sipTransport, inviteRequest, null);
+
+                    // Let the engine settle into its polling wait with the transaction already pending.
+                    System.Threading.Thread.Sleep(10);
+                    channel.SIPMessageSent.Reset();
+
+                    var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                    uasTransaction.SendFinalResponse(SIPResponse.GetResponse(inviteRequest, SIPResponseStatusCodesEnum.Ok, null));
+
+                    Assert.True(channel.SIPMessageSent.WaitOne(TimeSpan.FromSeconds(5)), "The final response was not sent.");
+                    latencies.Add(stopwatch.Elapsed.TotalMilliseconds);
+                    Assert.StartsWith("SIP/2.0 200", channel.LastSIPMessageSent);
+                }
+
+                latencies.Sort();
+                double median = latencies[attempts / 2];
+
+                logger.LogDebug("Final response send latencies (ms): {Latencies}.", string.Join(", ", latencies.Select(x => x.ToString("0.0"))));
+
+                Assert.True(median < 10, $"Median final response send latency was {median:0.0}ms, expected the engine to be woken immediately.");
+            }
+            finally
+            {
+                sipTransport.Shutdown();
+            }
+        }
+
         [Fact]
         public void CancelledInviteWithoutCancelledAt_ExpiresUsingCreatedFallback()
         {
