@@ -10,6 +10,7 @@ install .NET), its page, and the package's manifest and images.
 | `Package.appxmanifest` | The manifest, with `$...$` tokens the script fills in (identity, name, version). |
 | `Assets/` | The tile and icon images, every scale and size Windows asks for. Made by `make-assets.py`. |
 | `listing-images/` | Partner Center's two Store listing logos (1:1 app tile icon, 1:1 box art). Also made by `make-assets.py`. |
+| `screenshots/` | The Store listing's six screenshots, 2732 × 1536, with sample people and addresses. [LISTING.md](LISTING.md#screenshots) has their captions and how they were made. |
 | `make-assets.py` | Draws `../desktop/softphone.svg` with headless Edge and cuts every image from it. Run it again if the icon changes. |
 | [`LISTING.md`](LISTING.md) | Draft text for Partner Center: the Store listing, the certification notes, the reason for `runFullTrust`. |
 | [`PRIVACY.md`](PRIVACY.md) | Draft privacy policy. The Store needs one at a public URL, because the app uses the microphone and camera. |
@@ -136,8 +137,8 @@ identity or your agreement:
    - *Age ratings*: the IARC questionnaire. It's a communication app: users talk to each other by
      audio, video and text, unmoderated. It doesn't share location or offer purchases.
    - *Packages*: upload the `.msix`.
-   - *Store listings*: the text from [LISTING.md](LISTING.md), at least one screenshot
-     (1366 × 768 or larger; not made yet), and the logos in `listing-images/`.
+   - *Store listings*: the text from [LISTING.md](LISTING.md), the screenshots in `screenshots/`
+     in their numbered order (with the captions in LISTING.md), and the logos in `listing-images/`.
    - *Submission options*: the reason for `runFullTrust` and the notes for the testers, both in
      [LISTING.md](LISTING.md).
 6. **Submit.** Certification usually takes a few days. Its report says what, if anything, to
@@ -151,4 +152,3 @@ Things a Store user would trip over, still to do:
   extension). A later launch already hands `--dial` to the running copy, so what's left is taking
   a bare `sip:` or `tel:` address on the command line as `--dial` does.
 - **The version** in Settings is `0.0.1-preview`. It should match the package's version.
-- **Screenshots** for the listing.
