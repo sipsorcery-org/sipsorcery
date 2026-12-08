@@ -88,13 +88,12 @@ namespace SIPSorcery.SIP
                 return;
             }
 
-            if (!m_pendingTransactions.ContainsKey(sipTransaction.TransactionId))
+            if (m_pendingTransactions.Count > MaxReliableTranismissionsCount)
             {
-                if (m_pendingTransactions.Count > MaxReliableTranismissionsCount)
-                {
-                    throw new ApplicationException("Pending transactions list is full.");
-                }
-
+                throw new ApplicationException("Pending transactions list is full.");
+            }
+            else if (!m_pendingTransactions.ContainsKey(sipTransaction.TransactionId))
+            {
                 if (!m_pendingTransactions.TryAdd(sipTransaction.TransactionId, sipTransaction))
                 {
                     throw new ApplicationException("Failed to add transaction to pending list.");
