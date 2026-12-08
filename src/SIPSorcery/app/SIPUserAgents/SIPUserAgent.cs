@@ -1773,10 +1773,19 @@ namespace SIPSorcery.SIP.App
                     // UAS transaction. When multiple SIPUserAgent instances share the same SIPTransport,
                     // each one receives the INVITE. Only the agent whose dialog matches should act on it;
                     // the others must silently ignore it. Rejecting with 400 would race against the
-                    // correct agent's acceptance (see #1459).
+                    // correct agent's acceptance (see #1459). With an exclusive transport there are no
+                    // others, so this agent is the one that has to send RFC 3891's 481.
                     if (!IsReplacingCurrentDialog(sipRequest))
                     {
-                        logger.LogDebug("Attended transfer INVITE ignored, Replaces header {ReplacesHeader} does not match our dialog Call-ID {DialogCallID}.", sipRequest.Header.Replaces, m_sipDialogue.CallId);
+                        if (m_isTransportExclusive && !_isClosed)
+                        {
+                            RejectUnmatchedReplaces(sipRequest);
+                        }
+                        else
+                        {
+                            logger.LogDebug("Attended transfer INVITE ignored, Replaces header {ReplacesHeader} does not match our dialog Call-ID {DialogCallID}.", sipRequest.Header.Replaces, m_sipDialogue.CallId);
+                        }
+
                         return;
                     }
                     else
@@ -1790,6 +1799,11 @@ namespace SIPSorcery.SIP.App
                         await AcceptAttendedTransfer(uas).ConfigureAwait(false);
                     }
                 }
+            }
+            else if (!_isClosed && m_isTransportExclusive && sipRequest.Method == SIPMethodsEnum.INVITE && !string.IsNullOrWhiteSpace(sipRequest.Header.Replaces))
+            {
+                // An attended transfer INVITE but there's no call for it to replace.
+                RejectUnmatchedReplaces(sipRequest);
             }
             else if (!_isClosed && sipRequest.Method == SIPMethodsEnum.INVITE)
             {
@@ -1823,6 +1837,23 @@ namespace SIPSorcery.SIP.App
                 var notSupportedResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.MethodNotAllowed, null);
                 await m_transport.SendResponseAsync(notSupportedResponse).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// Rejects an attended transfer INVITE whose Replaces header matches no dialog with the
+        /// 481 Call/Transaction Does Not Exist that RFC 3891 section 3 requires. Only used when this
+        /// user agent has exclusive use of the transport. When the transport is shared another agent
+        /// may own the dialog, so it's the application, which knows all of its agents, that has to
+        /// decide whether nothing matched.
+        /// </summary>
+        /// <param name="inviteRequest">The INVITE request with the unmatched Replaces header.</param>
+        private void RejectUnmatchedReplaces(SIPRequest inviteRequest)
+        {
+            logger.LogDebug("Attended transfer INVITE rejected, Replaces header {ReplacesHeader} does not match a dialog.", inviteRequest.Header.Replaces);
+
+            var uas = new UASInviteTransaction(m_transport, inviteRequest, m_outboundProxy);
+            var noDialogResponse = SIPResponse.GetResponse(inviteRequest, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null);
+            uas.SendFinalResponse(noDialogResponse);
         }
 
         /// <summary>
