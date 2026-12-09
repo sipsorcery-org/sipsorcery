@@ -123,8 +123,10 @@ namespace SIPSorcery.Net.UnitTests
             {
                 var (offer, _) = await NegotiateAsync(alice, bob);
 
+                // Trickled: with its candidates the offer would say end-of-candidates, after which
+                // trickled ones are ignored anyway.
                 alice.restartIce();
-                var restartOffer = alice.createOffer();
+                var restartOffer = alice.createOffer(new RTCOfferOptions { X_ExcludeIceCandidates = true });
                 await alice.setLocalDescription(restartOffer);
                 Assert.Equal(SetDescriptionResultEnum.OK, bob.setRemoteDescription(restartOffer));
 
