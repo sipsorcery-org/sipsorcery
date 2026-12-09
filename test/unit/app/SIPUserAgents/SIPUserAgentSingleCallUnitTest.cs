@@ -213,6 +213,63 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// Verifies that a call this user agent placed and cancelled doesn't stay its call: the call it
+        /// answers next gets a BYE when it hangs up (https://github.com/sipsorcery-org/sipsorcery/issues/1572).
+        /// The CANCEL, which nothing responds to here, is still reported as on its way.
+        /// </summary>
+        [Fact]
+        public async Task HangupAnsweredCallAfterCancelledCall()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6067);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null);
+
+            try
+            {
+                string failureReason = null;
+                agent.ClientCallFailed += (uac, error, resp) => failureReason = error;
+
+                var callTask = agent.Call("sip:127.0.0.1:6068", null, null, new MockMediaSession());
+
+                for (int i = 0; i < 50 && !channel.AllSentMessages.Any(x => x.StartsWith("INVITE")); i++)
+                {
+                    await Task.Delay(100);
+                }
+                Assert.Contains(channel.AllSentMessages, x => x.StartsWith("INVITE"));
+
+                agent.Cancel();
+
+                Assert.False(await callTask, "The cancelled call should have failed.");
+                Assert.NotNull(failureReason);
+                Assert.True(agent.IsHangingUp, "The unanswered CANCEL should still be on its way.");
+
+                var (callId, _) = await EstablishDialogAsync(agent, channel, channelEndPoint);
+                while (channel.AllSentMessages.TryTake(out _)) { }
+
+                agent.Hangup();
+
+                Assert.False(agent.IsCallActive);
+                Assert.Null(agent.Dialogue);
+
+                for (int i = 0; i < 50 && !channel.AllSentMessages.Any(x => x.StartsWith("BYE")); i++)
+                {
+                    await Task.Delay(100);
+                }
+                Assert.Contains(channel.AllSentMessages, x => x.StartsWith("BYE") && x.Contains(callId));
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// Builds an in-dialog REFER request for the agent's established dialog, i.e. one that will get
         /// matched to the dialog and dispatched to the transfer request handling.
         /// </summary>

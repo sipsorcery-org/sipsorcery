@@ -149,6 +149,12 @@ namespace SIPSorcery.SIP.App
         private SIPCallDescriptor _preTransferCallDescriptor;
 
         /// <summary>
+        /// The client user agent of the last call we placed that has ended, a cancelled one say. Its
+        /// CANCEL or BYE can still be on the way (see <see cref="IsHangingUp"/>).
+        /// </summary>
+        private SIPClientUserAgent _endedUac;
+
+        /// <summary>
         /// Gets set to true if the SIP user agent has been explicitly closed and is no longer
         /// required.
         /// </summary>
@@ -221,19 +227,13 @@ namespace SIPSorcery.SIP.App
         {
             get
             {
-                if (m_uac != null && m_uac.m_cancelTransaction != null && m_uac.m_cancelTransaction.DeliveryPending)
-                {
-                    return true;
-                }
-                else if ((m_uac != null && m_uac.IsHangingUp) || (m_uas != null && m_uas.IsHangingUp))
-                {
-                    return true;
-                }
-                else
-                {
-                    return false;
-                }
+                return IsUacHangingUp(m_uac) || IsUacHangingUp(_endedUac) || (m_uas != null && m_uas.IsHangingUp);
             }
+        }
+
+        private static bool IsUacHangingUp(SIPClientUserAgent uac)
+        {
+            return uac != null && ((uac.m_cancelTransaction != null && uac.m_cancelTransaction.DeliveryPending) || uac.IsHangingUp);
         }
 
         /// <summary>
@@ -741,6 +741,12 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         public void Cancel()
         {
+            // Before the client user agent's cancel, which ends the call attempt and with it its media.
+            if (MediaSession != null)
+            {
+                MediaSession.Close("call cancelled");
+            }
+
             if (m_uac != null)
             {
                 if (m_uac.IsUACAnswered == false)
@@ -751,11 +757,6 @@ namespace SIPSorcery.SIP.App
                 {
                     m_uac.Hangup();
                 }
-            }
-
-            if (MediaSession != null)
-            {
-                MediaSession.Close("call cancelled");
             }
         }
 
@@ -2120,6 +2121,12 @@ namespace SIPSorcery.SIP.App
             _ringTimeout?.Dispose();
 
             ClientCallFailed?.Invoke(uac, errorMessage, sipResponse);
+
+            // The attempt is over (cancelled, timed out, ...): end it as a turned-down one is in
+            // ClientCallAnsweredHandler. Otherwise its client user agent and descriptor stay as this
+            // user agent's, and a call it answers next is hungup on them: no BYE gets sent, and a BYE
+            // from the caller doesn't end it (issue #1572).
+            CallEnded(uac.CallDescriptor?.CallId, raiseHungup: false);
         }
 
         /// <summary>
@@ -2288,12 +2295,15 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// The current call has ended. Reset the state of the user agent.
         /// </summary>
-        private void CallEnded(string callId)
+        /// <param name="callId">The Call-ID of the call that has ended.</param>
+        /// <param name="raiseHungup">False for a call attempt of ours that ended unanswered (cancelled,
+        /// timed out, ...): it wasn't hungup, so <see cref="OnCallHungup"/> isn't raised for it.</param>
+        private void CallEnded(string callId, bool raiseHungup = true)
         {
             try
             {
                 m_semaphoreSlim.Wait();
-                CallEndedSynchronised(callId);
+                CallEndedSynchronised(callId, raiseHungup);
             }
             catch (ObjectDisposedException)
             {
@@ -2305,7 +2315,7 @@ namespace SIPSorcery.SIP.App
             }
         }
 
-        private void CallEndedSynchronised(string callId)
+        private void CallEndedSynchronised(string callId, bool raiseHungup)
         {
             // A call attempt that never became this user agent's call: as transferee, our call to the
             // transfer's target turned down (a 488, say). The established call, with another Call-ID,
@@ -2316,6 +2326,7 @@ namespace SIPSorcery.SIP.App
                 m_callDescriptor != null && callId.Equals(m_callDescriptor.CallId, StringComparison.OrdinalIgnoreCase))
             {
                 logger.LogDebug("Call attempt {CallID} ended; the established call {DialogCallID} goes on.", callId, m_sipDialogue.CallId);
+                _endedUac = m_uac;
                 m_uac = _preTransferUac;
                 m_callDescriptor = _preTransferCallDescriptor;
                 _preTransferUac = null;
@@ -2327,6 +2338,7 @@ namespace SIPSorcery.SIP.App
             {
                 if (!string.IsNullOrWhiteSpace(callId) && m_callDescriptor.CallId.Equals(callId, StringComparison.OrdinalIgnoreCase))
                 {
+                    _endedUac = m_uac;
                     m_uac = null;
                     m_callDescriptor = null;
 
@@ -2339,7 +2351,10 @@ namespace SIPSorcery.SIP.App
                         MediaSession = null;
                     }
 
-                    OnCallHungup?.Invoke(m_sipDialogue);
+                    if (raiseHungup)
+                    {
+                        OnCallHungup?.Invoke(m_sipDialogue);
+                    }
                     m_sipDialogue = null;
                 }
             }

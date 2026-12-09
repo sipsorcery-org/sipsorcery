@@ -1012,6 +1012,127 @@ a=sendrecv";
         }
 
         /// <summary>
+        /// Reproduces https://github.com/sipsorcery-org/sipsorcery/issues/1572: a user agent that
+        /// cancels a call it placed, then answers an incoming call, must end that call properly: send a
+        /// BYE when it hangs up, and reset when the caller hangs up.
+        /// </summary>
+        /// <param name="bobHangsUp">True for Bob, who cancelled and then answered, to hang up; false for
+        /// Alice, the caller, to.</param>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task HangupAnsweredCallAfterCancelledCallUnitTest(bool bobHangsUp)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            SIPTransport aliceTransport = new SIPTransport();
+            aliceTransport.AddSIPChannel(new SIPUDPChannel(IPAddress.Loopback, 0));
+            var alice = new SIPUserAgent(aliceTransport, null, true);
+            SIPServerUserAgent aliceUas = null;
+            // Auto accept but NOT answering.
+            alice.OnIncomingCall += (ua, req) => aliceUas = ua.AcceptCall(req);
+
+            SIPTransport bobTransport = new SIPTransport();
+            bobTransport.AddSIPChannel(new SIPUDPChannel(IPAddress.Loopback, 0));
+            var bob = new SIPUserAgent(bobTransport, null, true);
+            var bobIncomingCall = new TaskCompletionSource<SIPServerUserAgent>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bob.OnIncomingCall += (ua, req) => bobIncomingCall.TrySetResult(ua.AcceptCall(req));
+
+            int byesSentByBob = 0;
+            bobTransport.SIPRequestOutTraceEvent += (lep, rep, req) =>
+            {
+                if (req.Method == SIPMethodsEnum.BYE)
+                {
+                    Interlocked.Increment(ref byesSentByBob);
+                }
+            };
+
+            var aliceHungup = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            alice.OnCallHungup += (dialogue) => aliceHungup.TrySetResult(true);
+            var bobHungup = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bob.OnCallHungup += (dialogue) => bobHungup.TrySetResult(true);
+
+            try
+            {
+                // Bob calls Alice and cancels before she answers.
+                var bobCallTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());
+
+                await Task.Delay(500);
+
+                Assert.True(bob.IsRinging);
+                Assert.NotNull(aliceUas);
+
+                bob.Cancel();
+
+                await Task.WhenAny(bobCallTask, Task.Delay(5000));
+                Assert.True(bobCallTask.IsCompleted, "Bob's cancelled call attempt did not complete.");
+                Assert.False(await bobCallTask);
+
+                for (int i = 0; i < 50 && !aliceUas.IsCancelled; i++)
+                {
+                    await Task.Delay(100);
+                }
+                Assert.True(aliceUas.IsCancelled);
+                Assert.False(bobHungup.Task.IsCompleted, "Cancelling a call attempt isn't the call being hungup.");
+
+                // Alice calls Bob and he answers.
+                var aliceCallTask = alice.Call(bob.ContactURI.ToString(), null, null, CreateMediaSession());
+
+                await Task.WhenAny(bobIncomingCall.Task, Task.Delay(5000));
+                Assert.True(bobIncomingCall.Task.IsCompleted, "Bob did not get Alice's call.");
+
+                Assert.True(await bob.Answer(await bobIncomingCall.Task, CreateMediaSession()));
+
+                await Task.WhenAny(aliceCallTask, Task.Delay(5000));
+                Assert.True(aliceCallTask.IsCompleted, "Alice's call did not complete.");
+                Assert.True(await aliceCallTask, "Alice's call was not answered.");
+                Assert.True(alice.IsCallActive);
+                Assert.True(bob.IsCallActive);
+
+                if (bobHangsUp)
+                {
+                    // Bob hangs up: Alice must get a BYE.
+                    bob.Hangup();
+                }
+                else
+                {
+                    // Alice hangs up: Bob must take her BYE as the end of the call.
+                    alice.Hangup();
+                }
+
+                await Task.WhenAny(Task.WhenAll(aliceHungup.Task, bobHungup.Task), Task.Delay(3000));
+
+                logger.LogDebug("BYEs sent by Bob {ByeCount}, Alice hungup {AliceHungup}, Bob hungup {BobHungup}, Alice call active {AliceActive}, Bob call active {BobActive}.",
+                    byesSentByBob, aliceHungup.Task.IsCompleted, bobHungup.Task.IsCompleted, alice.IsCallActive, bob.IsCallActive);
+
+                // With the call over Bob must be free to place another one.
+                string bobNextCallError = null;
+                bob.ClientCallFailed += (uac, error, resp) => bobNextCallError ??= error;
+                var bobNextCallTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());
+                await Task.Delay(500);
+                bool bobNextCallRinging = bob.IsRinging;
+                string bobNextCallRefusal = bobNextCallError;
+                logger.LogDebug("Bob's next call ringing {BobRinging}, error {BobNextCallError}.", bobNextCallRinging, bobNextCallRefusal);
+                bob.Cancel();
+                await Task.WhenAny(bobNextCallTask, Task.Delay(2000));
+
+                Assert.Equal(bobHangsUp ? 1 : 0, byesSentByBob);
+                Assert.True(aliceHungup.Task.IsCompleted, "Alice's call was not hungup.");
+                Assert.True(bobHungup.Task.IsCompleted, "Bob's call was not hungup.");
+                Assert.False(alice.IsCallActive);
+                Assert.False(bob.IsCallActive);
+                Assert.Null(bobNextCallRefusal);
+                Assert.True(bobNextCallRinging, "Bob's next call didn't get to ringing.");
+            }
+            finally
+            {
+                aliceTransport.Shutdown();
+                bobTransport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// Tests that the SIPUserAgent Hangup on an outgoing call works correctly.
         /// </summary>
         [Fact]
