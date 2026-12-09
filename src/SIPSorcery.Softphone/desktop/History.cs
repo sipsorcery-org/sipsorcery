@@ -59,13 +59,18 @@ public sealed class HistoryEntry
             e.Duration = (long)Math.Max(0, ((c.EndedAt ?? DateTime.Now) - connected).TotalMilliseconds);
             // "Transferred to Dave": the call went on, with someone else.
             e.Note = c.TransferNote;
+            // A plugin answered it: which, and what it says the call came to ("Answering
+            // machine: left a 12 s message"), or that you took it over.
+            if (e.Note == null && c.AnsweredBy is { } plugin)
+                e.Note = c.TakenOver ? $"Answered by {plugin}, then you took it" : c.AgentNotes is { Length: > 0 } notes ? $"{plugin}: {notes}" : $"Answered by {plugin}";
         }
         else if (!c.Outgoing)
         {
             // Declined here, or answering failed; otherwise they gave up (or the app closed) while it rang.
             if (c.EndReason == "Declined") { e.Dir = "in"; e.Note = "Declined"; }
             // Turned away by Do not disturb (486 Busy Here): incoming, not missed, so no badge.
-            else if (c.EndReason == Phone.DoNotDisturbReason) { e.Dir = "in"; e.Note = Phone.DoNotDisturbReason; e.Sip = "486 Busy Here"; }
+            // (So is a call under Do not disturb that went to a plugin, and they hung up before it answered.)
+            else if (c.EndReason == Phone.DoNotDisturbReason || c.Quiet) { e.Dir = "in"; e.Note = Phone.DoNotDisturbReason; e.Sip = c.EndReason == Phone.DoNotDisturbReason ? "486 Busy Here" : null; }
             else if (c.EndReason == "Couldn't answer") { e.Dir = "in"; e.Note = "Couldn't answer"; }
             else e.Dir = "missed";
         }

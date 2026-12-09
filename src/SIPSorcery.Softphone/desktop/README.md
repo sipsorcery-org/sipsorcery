@@ -24,8 +24,9 @@ The rest of its documentation:
 - [DESIGN.md](DESIGN.md): how each part behaves and why (the window, the controls, several
   calls, transfer, video, call quality, SIP accounts…), and what was learned building it.
 - [TESTING.md](TESTING.md): what's been checked, test by test, and what hasn't yet.
-- [PLUGINS.md](PLUGINS.md): the plan for plugins, each its own process, and the first one, an
-  AI receptionist (proposed, not built).
+- [PLUGINS.md](PLUGINS.md): plugins, programs on the same PC that answer calls for you (an
+  answering machine now, an AI receptionist next): how they connect, the pipe's messages, and
+  what's still to come.
 - [../store](../store/README.md): the app packaged as MSIX for the Microsoft Store, and what's
   left to do to get it listed.
 
@@ -44,6 +45,8 @@ The host (C#: WinForms and WebView2):
 | `StreamLog.cs` | One per call: its offers and answers as they went over the wire, for Diagnostics' Streams tab. |
 | `TextPeerConnection.cs` | A WebRTC call's SIP leg, with real-time text on a data channel. |
 | `LiveStream.cs` | Go live: the WHIP exchange for a call's broadcast (POST the page's offer, DELETE to stop), and the endpoint last used. |
+| `PluginHost.cs` | Plugins ([PLUGINS.md](PLUGINS.md)): the named pipe they connect to, your answers about them and which calls go to one (kept per profile), and offering a call. |
+| `PluginMedia.cs` | A call a plugin has: its SIP audio decoded to PCM for the plugin, and the plugin's encoded and sent on a 20 ms clock. |
 | `NetInput.cs` | Network input: a WHIP endpoint on localhost for ffmpeg or OBS, the publisher's connection ended here and its media relayed to the page (a `MediaRelay`); its address, key and on/off kept per profile. |
 | `Accounts.cs`, `Contacts.cs`, `History.cs` | SIP accounts, contacts and call history, kept per profile in `%LOCALAPPDATA%\SIPSorcery\Softphonev2`. |
 | `Settings.cs` | `softphone.json` and the switches. |
@@ -164,6 +167,7 @@ Switches, mostly for testing:
 | `--add-video <s>` | Press Add video this many seconds into an audio call. |
 | `--go-live <url>`, `--live-token <key>` | Two seconds after the first call connects, Go live to this WHIP address with this key. |
 | `--whip-input <port>`, `--whip-token <key>` | Network input on for this run, on this port, with this stream key (nothing saved). |
+| `--plugins <s>` | Plugins on for this run (nothing saved), any plugin allowed without asking, and calls unanswered this many seconds go to one. See [PLUGINS.md](PLUGINS.md#testing). |
 | `--hangup-after <s>` | Hang up a call this many seconds after it connects. |
 | `--dial-count <n>` | With `--dial`, place `n` calls one after another, each 2 s after the last one ends. |
 

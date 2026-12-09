@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using SIPSorcery.Softphone.Plugins;
 
 namespace SIPSorcery.Softphone;
 
@@ -50,6 +51,7 @@ internal sealed class MainForm : Form
     }
     private readonly LiveStreams _live;
     private readonly NetInput _netInput;
+    private readonly PluginHost _plugins;
     private readonly List<object> _pendingOffers = new();   // media offers made before the page was ready
     private bool _pageReady;
     private readonly Dictionary<string, Phone.CallState> _lastStates = new();   // each call's state at the last Changed
@@ -75,6 +77,12 @@ internal sealed class MainForm : Form
         _netInput.Offer += (session, sdp) => Post(new { type = "net-offer", session, sdp });
         _netInput.Ended += session => Post(new { type = "net-ended", session });
         _netInput.Changed += () => Post(StateMessage());
+        // Plugins (PluginHost.cs): programs on this PC that answer calls for you. Off until
+        // turned on in Settings; the pipe opens once the page is there.
+        _plugins = new PluginHost(settings.Profile, settings.PluginRingSeconds);
+        _plugins.Log += WriteLog;
+        _plugins.Changed += () => Post(StateMessage());
+        _phone.Plugins = _plugins;
         var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
         Directory.CreateDirectory(logDir);
         _logFile = new StreamWriter(Path.Combine(logDir, $"softphone-{settings.Profile}.log"), append: false) { AutoFlush = true };
@@ -108,11 +116,13 @@ internal sealed class MainForm : Form
                     var id = c.Id;
                     // Once per call, on starting to ring: Changed comes again while it rings.
                     // Answered alongside any other calls; holding them is the page's choice.
-                    if (_settings.AutoAnswer && state == Phone.CallState.Ringing)
+                    // (Not a call under Do not disturb going to a plugin: it doesn't ring here.)
+                    bool quiet = c.Agent != null;
+                    if (_settings.AutoAnswer && state == Phone.CallState.Ringing && !quiet)
                         _ = Task.Delay(1000).ContinueWith(_ => _phone.AnswerAsync(id));
                     // A call coming in while the window's closed to the notification area, or
                     // minimised: the window comes back, since that's where it's answered.
-                    if (state == Phone.CallState.Ringing && !c.Outgoing) BeginInvoke(RevealForCall);
+                    if (state == Phone.CallState.Ringing && !c.Outgoing && !quiet) BeginInvoke(RevealForCall);
                     // Testing switches: hang up after a while, and dial again once a call has ended.
                     if (state == Phone.CallState.Connected && _settings.HangupAfter is { } secs)
                         _ = Task.Delay(secs * 1000).ContinueWith(_ => _phone.Hangup(id));
@@ -189,6 +199,7 @@ internal sealed class MainForm : Form
             _phone.Dispose();
             _live.Dispose();
             _netInput.Dispose();
+            _plugins.Dispose();
             try { _history.DropRemovedDiagnostics(); } catch (Exception ex) { WriteLog($"history: {ex.Message}"); }
             // The library goes on logging from its own threads after this (TCP and TLS connections
             // dropping as the process ends), so stop listening and close the file under its lock;
@@ -280,6 +291,8 @@ internal sealed class MainForm : Form
                     // Network input listens once there's a page to answer its publishers.
                     _netInput.Start();
                     if (_netInput.On) WriteLog(_netInput.Address != null ? $"network input: publish to {_netInput.Address}" : $"network input not listening: {_netInput.Error}");
+                    if (_plugins.LoadNote != null) WriteLog(_plugins.LoadNote);
+                    _plugins.Start();
                     Post(StateMessage());
                     PostContacts();
                     if (!string.IsNullOrWhiteSpace(_settings.Dial)) DialAtStart();
@@ -288,7 +301,7 @@ internal sealed class MainForm : Form
                     // Do not disturb, the page's button: the page keeps the setting and sends it
                     // with every change, and once it's loaded.
                     _phone.DoNotDisturb = (bool?)msg["on"] ?? false;
-                    WriteLog($"do not disturb {(_phone.DoNotDisturb ? "on: new calls are answered 486 Busy Here" : "off")}");
+                    WriteLog($"do not disturb {(!_phone.DoNotDisturb ? "off" : _plugins.Takes(PluginProtocol.OfferReasons.Busy) ? "on: new calls go to a plugin, or are answered 486 Busy Here" : "on: new calls are answered 486 Busy Here")}");
                     break;
                 case "log":
                     LogLine($"{DateTime.Now:HH:mm:ss.fff} page: {msg["text"]}");
@@ -463,6 +476,27 @@ internal sealed class MainForm : Form
                     break;
                 case "net-input":
                     _netInput.SetOn((bool?)msg["on"] ?? false);
+                    break;
+                // Plugins (PluginHost.cs), from Settings: on or off, which calls go to one, your
+                // answer to a plugin asking to answer calls, and forgetting one.
+                case "plugins":
+                    _plugins.SetOn((bool?)msg["on"] ?? false);
+                    break;
+                case "plugin-rules":
+                    _plugins.SetRules((int?)msg["ringSeconds"] ?? _plugins.RingSeconds, (bool?)msg["whenBusy"] ?? _plugins.AnswerWhenBusy);
+                    break;
+                case "plugin-decide":
+                    _plugins.Decide((int?)msg["link"] ?? 0, (bool?)msg["allow"] ?? false);
+                    break;
+                case "plugin-forget":
+                    _plugins.Forget((string?)msg["name"] ?? "");
+                    break;
+                // A call: send it, ringing, to the plugin; or take it over from the plugin on it.
+                case "plugin-send":
+                    await _phone.SendToPluginAsync(Id(msg), PluginProtocol.OfferReasons.Sent);
+                    break;
+                case "take-over":
+                    await _phone.TakeOverAsync(Id(msg));
                     break;
                 case "net-new-key":
                     _netInput.NewKey();
@@ -721,7 +755,8 @@ internal sealed class MainForm : Form
             calls = calls.Select(c => new
             {
                 id = c.Id,
-                call = c.State.ToString().ToLowerInvariant(),
+                // "agent" while a plugin has it (answering it, or on it), until you take it over.
+                call = c.Agent != null && c.Live ? "agent" : c.State.ToString().ToLowerInvariant(),
                 remote = c.Remote,
                 // The call's account, or null for a direct call: the page shows the address short
                 // with an account (the user part on its domain) and in full without.
@@ -744,6 +779,12 @@ internal sealed class MainForm : Form
                 // A transfer on the call, ours or theirs: { role: out | in | replace, target, by,
                 // attended, partner, status: asking | calling | done | failed, detail (in words) }.
                 transfer = c.Transfer is { } t ? new { t.Role, t.Target, t.By, t.Attended, partner = t.PartnerId, t.Referred, t.Status, t.Detail, t.Reason, t.Rang, t.TransferorGone, t.CanCancel, t.CanLeave, t.CanAnswer } : null,
+                // A plugin has the call (PluginHost.cs): its name, what it says is happening, and
+                // the conversation's last lines. The page shows the call as "agent", not ringing
+                // or connected: no ring, and none of your media on it until you take it over.
+                agent = c.Live ? c.Agent : null,
+                agentStatus = c.Agent != null ? c.AgentStatus : null,
+                agentLines = c.Agent != null ? c.AgentLines.TakeLast(4).Select(l => new { speaker = l.Speaker, text = l.Text }).ToList() : null,
             }).ToList(),
             maxCalls = Phone.MaxCalls,
             // This host can transfer calls (the web softphone's doesn't, and the page hides Transfer).
@@ -753,6 +794,16 @@ internal sealed class MainForm : Form
             // Network input (NetInput.cs): on, where publishers post and with what key, why it
             // isn't listening, and the publisher sending now (its session) if there is one.
             netInput = new { on = _netInput.On, address = _netInput.Address, token = _netInput.Token, error = _netInput.Error, session = _netInput.Session, from = _netInput.From },
+            // Plugins (PluginHost.cs): on, which calls go to one, the pipe, why it isn't open,
+            // the plugin calls would go to now, those connected (asking, or allowed), and the
+            // names allowed.
+            plugins = new
+            {
+                on = _plugins.On, ringSeconds = _plugins.RingSeconds, whenBusy = _plugins.AnswerWhenBusy,
+                pipe = _plugins.PipeName, error = _plugins.Error, answerer = _plugins.Answerer,
+                connected = _plugins.Links.Where(l => l.State != "hello").Select(l => new { id = l.Id, name = l.Name, description = l.Description, state = l.State }).ToList(),
+                allowed = _plugins.Allowed,
+            },
             // The account calls go out from (Call from), and its registration.
             registration = selected == null ? "none" : registration,
             registrationDetail,

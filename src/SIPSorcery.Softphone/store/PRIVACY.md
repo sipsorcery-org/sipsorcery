@@ -34,6 +34,10 @@ the app at any time.
   (gravatar.com, run by Automattic) for the picture belonging to a SHA-256 hash of that address.
   The address itself isn't sent. This is on by default; turn off "Show Gravatar pictures" in
   Settings to stop it. See [Automattic's privacy policy](https://automattic.com/privacy/).
+- **Plugins**, only when you turn them on in Settings and allow one: a plugin is a program on
+  your PC that answers calls for you, such as an answering machine. A call it answers has the
+  caller's address and the call's audio passed to it, on your PC. What it does with them (keeps
+  a recording, or sends them to a speech or AI service) is up to that program, not this app.
 - **Go live**, only when you use it: the call's mixed audio and video go to the WHIP endpoint you
   choose, which is Broadcast Box's public server (b.siobud.com) unless you change it. Anyone with
   the stream's link can watch.

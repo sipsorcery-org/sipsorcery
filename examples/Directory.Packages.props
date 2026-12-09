@@ -69,6 +69,7 @@
     <PackageVersion Include="System.Management" Version="10.0.11" />
     <PackageVersion Include="System.Net.WebSockets.Client" Version="4.3.2" />
     <PackageVersion Include="System.Reactive" Version="7.0.0" />
+    <PackageVersion Include="System.Speech" Version="10.0.16" />
     <PackageVersion Include="WebSocketSharp-netstandard" Version="1.0.1" />
     <PackageVersion Include="Xamarin.Android.Support.Core.Utils" Version="28.0.0.3" />
     <PackageVersion Include="Xamarin.Android.Support.CustomTabs" Version="28.0.0.3" />

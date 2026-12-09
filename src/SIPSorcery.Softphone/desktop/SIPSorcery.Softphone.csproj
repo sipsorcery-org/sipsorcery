@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
   </ItemGroup>
 
   <ItemGroup>
