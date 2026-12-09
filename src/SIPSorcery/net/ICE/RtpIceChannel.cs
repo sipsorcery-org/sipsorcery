@@ -327,10 +327,31 @@ namespace SIPSorcery.Net
             }
         }
 
-        public readonly string LocalIceUser;
-        public readonly string LocalIcePassword;
+        /// <summary>
+        /// The local ICE username fragment. An ICE restart replaces it (RFC 8445 Section 9).
+        /// </summary>
+        public string LocalIceUser { get; private set; }
+
+        /// <summary>
+        /// The local ICE password. An ICE restart replaces it (RFC 8445 Section 9).
+        /// </summary>
+        public string LocalIcePassword { get; private set; }
+
         public string RemoteIceUser { get; private set; }
         public string RemoteIcePassword { get; private set; }
+
+        /// <summary>
+        /// Set by <see cref="Restart"/> until the remote peer's credentials for the restart are set.
+        /// Until then the remote credentials are the ones from before the restart, which the remote
+        /// peer no longer accepts, and the new ones that replace them are part of this restart rather
+        /// than one of the remote peer's.
+        /// </summary>
+        private volatile bool _restartAwaitingRemoteCredentials;
+
+        /// <summary>
+        /// The remote username fragments from before an ICE restart.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, bool> _previousRemoteIceUsers = new ConcurrentDictionary<string, bool>();
 
         private bool _closed = false;
         private Timer _connectivityChecksTimer;
@@ -641,10 +662,30 @@ namespace SIPSorcery.Net
         {
             logger.LogDebug("RTP ICE Channel remote credentials set.");
 
+            bool isChange = RemoteIceUser != null &&
+                (username != RemoteIceUser || password != RemoteIcePassword);
+
+            // After Restart() the new remote credentials are this end's restart completing. Otherwise
+            // new remote credentials are the remote peer restarting ICE (RFC 9429 Section 5.10).
+            bool isRemoteRestart = isChange && !_restartAwaitingRemoteCredentials;
+            _restartAwaitingRemoteCredentials = false;
+
+            if (isChange && username != RemoteIceUser)
+            {
+                _previousRemoteIceUsers.TryAdd(RemoteIceUser, true);
+            }
+
             RemoteIceUser = username;
             RemoteIcePassword = password;
 
-            if (IceConnectionState == RTCIceConnectionState.@new)
+            if (isRemoteRestart && IceConnectionState != RTCIceConnectionState.@new)
+            {
+                // The local credentials stay as they are, the remote peer already has them. The
+                // checks start again with the new remote ones.
+                logger.LogDebug("RTP ICE Channel remote credentials changed, restarting the connectivity checks.");
+                RestartChecks();
+            }
+            else if (IceConnectionState == RTCIceConnectionState.@new)
             {
                 // A potential race condition exists here. The remote peer can send a binding request that
                 // results in the ICE channel connecting BEFORE the remote credentials get set. Since the goal
@@ -876,25 +917,91 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Restarts the ICE gathering and connection checks for this RTP ICE Channel.
+        /// Restarts ICE for this RTP ICE Channel (RFC 8445 Section 9): new local credentials, new
+        /// local candidates and a new checklist. The connectivity checks start once the remote
+        /// peer's credentials are set with <see cref="SetRemoteCredentials"/>.
         /// </summary>
+        /// <remarks>
+        /// The nominated entry is kept until the restart nominates a new one, so media can go on
+        /// using it meanwhile. So are the remote candidates, as the source address filter
+        /// (<see cref="IsKnownRemoteEndPoint"/>) has to go on letting that media through.
+        /// </remarks>
         public void Restart()
         {
             // Reset the session state.
             _connectivityChecksTimer?.Dispose();
             _processIceServersTimer?.Dispose();
             _refreshTurnTimer?.Dispose();
+
+            LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
+            LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
+            _localChecklistCandidate.usernameFragment = LocalIceUser;
+            _restartAwaitingRemoteCredentials = true;
+
             _candidates = new ConcurrentBag<RTCIceCandidate>();
-            lock (_checklistLock)
-            {
-                _checklist?.Clear();
-            }
+            ResetChecklist();
             _iceServerResolver.InitialiseIceServers(_iceServers, _policy);
             IceGatheringState = RTCIceGatheringState.@new;
             IceConnectionState = RTCIceConnectionState.@new;
 
             StartGathering();
         }
+
+        /// <summary>
+        /// Starts the connectivity checks again with a new checklist, for an ICE restart started by
+        /// the remote peer alone. The local credentials and candidates are kept.
+        /// </summary>
+        private void RestartChecks()
+        {
+            ResetChecklist();
+            _checklistStartedAt = DateTime.Now;
+
+            if (IceGatheringState != RTCIceGatheringState.@new && !_closed)
+            {
+                // Once connected the timer runs at the slower connected check period, and once
+                // failed it has been disposed.
+                _connectivityChecksTimer?.Dispose();
+                _connectivityChecksTimer = new Timer(DoConnectivityCheck);
+                _connectivityChecksTimer.Change(0, Ta);
+            }
+
+            if (IceConnectionState != RTCIceConnectionState.checking)
+            {
+                IceConnectionState = RTCIceConnectionState.checking;
+                OnIceConnectionStateChange?.Invoke(IceConnectionState);
+            }
+        }
+
+        /// <summary>
+        /// Discards the checklist, and any remote candidates still waiting to be added to it, for
+        /// an ICE restart.
+        /// </summary>
+        private void ResetChecklist()
+        {
+            lock (_checklistLock)
+            {
+                _checklist?.Clear();
+                _checklistState = ChecklistState.Running;
+            }
+
+            while (_pendingRemoteCandidates.TryDequeue(out _)) { }
+        }
+
+        /// <summary>
+        /// Whether a remote username fragment is one the remote peer used before an ICE restart. A
+        /// candidate with it belongs to an earlier ICE generation. A username fragment that has not
+        /// been seen yet may belong to a remote description still to be set.
+        /// </summary>
+        internal bool IsPreviousRemoteIceUser(string usernameFragment) =>
+            usernameFragment != null && usernameFragment != RemoteIceUser &&
+            _previousRemoteIceUsers.ContainsKey(usernameFragment);
+
+        /// <summary>
+        /// Whether the checklist has still to nominate an entry: before ICE first connects, and
+        /// during an ICE restart, when the nominated entry is the one from before the restart.
+        /// </summary>
+        private bool IsNominationPending =>
+            NominatedEntry == null || _checklistState != ChecklistState.Completed;
 
         /// <summary>
         /// Acquires an ICE candidate for each IP address that this host has except for:
@@ -1539,7 +1646,7 @@ namespace SIPSorcery.Net
                                 if (IceGatheringState == RTCIceGatheringState.complete)
                                 {
                                     //Try force finalize process as probably we lost any RtpPacketResponse during process and we are unable to finalize process
-                                    if (NominatedEntry == null)
+                                    if (IsNominationPending)
                                     {
                                         // Do a check for any timed out that has succeded
                                         var failedNominatedEntries = _checklist.Where(x =>
@@ -1608,12 +1715,19 @@ namespace SIPSorcery.Net
         /// <param name="entry">The checklist entry that was nominated.</param>
         private void SetNominatedEntry(ChecklistEntry entry)
         {
-            if (NominatedEntry == null)
+            if (IsNominationPending)
             {
                 _connectedAt = DateTime.Now;
                 int duration = (int)_connectedAt.Subtract(_startedGatheringAt).TotalMilliseconds;
 
-                logger.LogDebug("ICE RTP channel connected after {Duration:0.##}ms {LocalCandidate}->{RemoteCandidate}.", duration, entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
+                if (NominatedEntry == null)
+                {
+                    logger.LogDebug("ICE RTP channel connected after {Duration:0.##}ms {LocalCandidate}->{RemoteCandidate}.", duration, entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
+                }
+                else
+                {
+                    logger.LogDebug("ICE RTP channel restart connected {LocalCandidate}->{RemoteCandidate}, previously {PreviousRemoteCandidate}.", entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString(), NominatedEntry.RemoteCandidate.ToShortString());
+                }
 
                 entry.Nominated = true;
                 entry.LastConnectedResponseAt = DateTime.Now;
@@ -1871,6 +1985,14 @@ namespace SIPSorcery.Net
                         OnIceConnectionStateChange?.Invoke(IceConnectionState);
                     }
 
+                    if (_restartAwaitingRemoteCredentials)
+                    {
+                        // The remote peer nominated a pair of this end's restart before its answer
+                        // with the new remote credentials has been set. A check with the old ones
+                        // would be rejected, so none is sent until then.
+                        return;
+                    }
+
                     candidatePair.RequestTransactionID = candidatePair.RequestTransactionID ?? Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
                     candidatePair.MarkCheckSent();
                     candidatePair.ChecksSent++;
@@ -1982,7 +2104,7 @@ namespace SIPSorcery.Net
         /// <param name="possibleMatchingCheckEntry">Optional initial ChecklistEntry.</param>
         private void ProcessNominateLogicAsController(ChecklistEntry possibleMatchingCheckEntry)
         {
-            if (IsController && (NominatedEntry == null || !NominatedEntry.Nominated || NominatedEntry.State != ChecklistEntryState.Succeeded))
+            if (IsController && (IsNominationPending || !NominatedEntry.Nominated || NominatedEntry.State != ChecklistEntryState.Succeeded))
             {
                 lock (_checklistLock)
                 {

@@ -272,6 +272,12 @@ namespace SIPSorcery.Net
         /// </summary>
         private int _dtlsHandshakeStarted = 0;
 
+        /// <summary>
+        /// Set once the first offer or answer has decided whether the ICE agent is controlling.
+        /// The role is kept from then on (RFC 8445 Sections 6.1.1 and 9).
+        /// </summary>
+        private bool _iceRoleDetermined = false;
+
         private Task _iceInitiateGatheringTask;
         private readonly TaskCompletionSource<bool> _iceCompletedGatheringTask = new();
 
@@ -853,7 +859,7 @@ namespace SIPSorcery.Net
 
             if (init.type == RTCSdpType.offer)
             {
-                _rtpIceChannel.IsController = true;
+                SetInitialIceRole(true);
             }
 
             if (signalingState == RTCSignalingState.have_remote_offer)
@@ -995,13 +1001,10 @@ namespace SIPSorcery.Net
 
                 SdpSessionID = remoteSdp.SessionId;
 
-                if (remoteSdp.IceImplementation == IceImplementationEnum.lite)
-                {
-                    _rtpIceChannel.IsController = true;
-                }
+                SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || init.type == RTCSdpType.answer);
+
                 if (init.type == RTCSdpType.answer)
                 {
-                    _rtpIceChannel.IsController = true;
                     IceRole = remoteIceRole == IceRolesEnum.passive ? IceRolesEnum.active : IceRolesEnum.passive;
                 }
                 //As Chrome does not support changing IceRole while renegotiating we need to keep same previous IceRole if we already negotiated before
@@ -1019,6 +1022,18 @@ namespace SIPSorcery.Net
 
                 if (remoteIceUser != null && remoteIcePassword != null)
                 {
+                    if (init.type == RTCSdpType.offer && IsIceRestart(remoteIceUser, remoteIcePassword))
+                    {
+                        // New ICE credentials in an offer are the remote peer starting an ICE restart
+                        // (RFC 9429 Section 5.10). The answer has to carry new credentials of its own
+                        // (RFC 8445 Section 9, RFC 8839 Section 4.4.2.1), so the ICE agent restarts
+                        // before it is created. Media goes on over the pair in use until the restart
+                        // nominates a new one, and the DTLS association is kept.
+                        logger.LogDebug("RTCPeerConnection remote offer has new ICE credentials, restarting ICE.");
+                        _rtpIceChannel.Restart();
+                    }
+
+                    // An answer with new credentials restarts the checks in the ICE agent.
                     _rtpIceChannel.SetRemoteCredentials(remoteIceUser, remoteIcePassword);
                 }
 
@@ -1085,6 +1100,35 @@ namespace SIPSorcery.Net
 
             return setResult;
         }
+
+        /// <summary>
+        /// Sets whether the ICE agent is controlling, the first time a description says so: a local
+        /// offer, a remote answer, or a remote ICE lite agent make it controlling. The roles are set
+        /// by the initial offer/answer exchange (RFC 8445 Section 6.1.1) and kept through later ones,
+        /// ICE restarts included (RFC 8445 Section 9). The remote peer keeps its role as well, so an
+        /// answerer that later made an offer, and became controlling, left both ends controlling.
+        /// </summary>
+        /// <param name="isControlling">Whether the description makes the ICE agent controlling.</param>
+        private void SetInitialIceRole(bool isControlling)
+        {
+            if (!_iceRoleDetermined)
+            {
+                _iceRoleDetermined = true;
+
+                if (isControlling)
+                {
+                    _rtpIceChannel.IsController = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether ICE credentials from a remote description differ from the ones already set, which
+        /// signals an ICE restart (RFC 9429 Section 5.10). Either value changing counts.
+        /// </summary>
+        private bool IsIceRestart(string remoteIceUser, string remoteIcePassword) =>
+            _rtpIceChannel.RemoteIceUser != null &&
+            (remoteIceUser != _rtpIceChannel.RemoteIceUser || remoteIcePassword != _rtpIceChannel.RemoteIcePassword);
 
         /// <summary>
         /// Gets the DTLS fingerprint attribute from a remote session description. The session level
@@ -1995,6 +2039,16 @@ namespace SIPSorcery.Net
         /// end-of-candidates indication (RFC 9429 Section 4.1.19), not an error.</param>
         public void addIceCandidate(RTCIceCandidateInit candidateInit)
         {
+            if (_rtpIceChannel.IsPreviousRemoteIceUser(candidateInit?.usernameFragment))
+            {
+                // A candidate the remote peer gathered before an ICE restart that arrived after it. It
+                // belongs to none of the current checks (W3C WebRTC addIceCandidate). An unknown
+                // username fragment is let through: its remote description may still be on its way.
+                logger.LogDebug("Remote ICE candidate ignored, its username fragment {UsernameFragment} is from before an ICE restart.",
+                    candidateInit.usernameFragment);
+                return;
+            }
+
             if (string.IsNullOrWhiteSpace(candidateInit?.candidate))
             {
                 logger.LogDebug("Remote ICE end-of-candidates indication received.");
@@ -2016,7 +2070,9 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Restarts the ICE session gathering and connection checks.
+        /// Restarts ICE: new local ICE credentials and candidates, and new connectivity checks
+        /// (RFC 8445 Section 9). The next offer carries the new credentials, and the checks start
+        /// when the answer to it is set. Media goes on over the pair in use meanwhile.
         /// </summary>
         public void restartIce()
         {
