@@ -363,7 +363,7 @@ namespace SIPSorcery.SIP
         /// </summary>
         /// <param name="dstEndPoint">The destination SIP end point.</param>
         /// <returns>The local SIP end points this channel selects to use for connecting to the destination.</returns>
-        internal override SIPEndPoint GetLocalSIPEndPointForDestination(SIPEndPoint dstEndPoint)
+        public override SIPEndPoint GetLocalSIPEndPointForDestination(SIPEndPoint dstEndPoint)
         {
             IPAddress dstAddress = dstEndPoint.GetIPEndPoint().Address;
             IPAddress localAddress = GetLocalIPAddressForDestination(dstAddress);

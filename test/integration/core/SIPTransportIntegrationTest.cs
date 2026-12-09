@@ -602,7 +602,7 @@ namespace SIPSorcery.SIP.IntegrationTests
             var serverChannel = new SIPWebSocketChannel(IPAddress.Loopback, 9000);
             var clientChannel = new SIPClientWebSocketChannel();
             var sipTransport = new SIPTransport();
-            sipTransport.AddSIPChannel(new List<SIPChannel> { serverChannel, clientChannel });
+            sipTransport.AddSIPChannel(new List<ISIPChannel> { serverChannel, clientChannel });
 
             ManualResetEvent gotResponseMre = new ManualResetEvent(false);
 
@@ -647,7 +647,7 @@ namespace SIPSorcery.SIP.IntegrationTests
             var serverChannel = new SIPWebSocketChannel(IPAddress.Loopback, 9001);
             var clientChannel = new SIPClientWebSocketChannel();
             var sipTransport = new SIPTransport();
-            sipTransport.AddSIPChannel(new List<SIPChannel> { serverChannel, clientChannel });
+            sipTransport.AddSIPChannel(new List<ISIPChannel> { serverChannel, clientChannel });
 
             ManualResetEvent gotResponseMre = new ManualResetEvent(false);
 

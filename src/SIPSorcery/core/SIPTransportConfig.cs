@@ -37,9 +37,9 @@ namespace SIPSorcery.SIP
 
         private static readonly ILogger logger = LogFactory.CreateLogger("SIPSorcery.Core");
 
-        public static List<SIPChannel> ParseSIPChannelsNode(XmlNode sipChannelsNode, int port = 0)
+        public static List<ISIPChannel> ParseSIPChannelsNode(XmlNode sipChannelsNode, int port = 0)
         {
-            var sipChannels = new List<SIPChannel>();
+            var sipChannels = new List<ISIPChannel>();
 
             foreach (XmlNode sipSocketNode in sipChannelsNode.ChildNodes)
             {
