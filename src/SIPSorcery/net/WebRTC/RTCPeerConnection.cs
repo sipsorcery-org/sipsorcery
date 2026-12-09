@@ -291,7 +291,10 @@ namespace SIPSorcery.Net
         private List<RTCIceCandidate> _applicationIceCandidates = new List<RTCIceCandidate>();
 
         /// <summary>
-        /// The ICE role the peer is acting in.
+        /// The DTLS setup role (RFC 4145 "a=setup"), despite the name: active is the DTLS client and
+        /// passive the DTLS server. A remote description sets it, and it is kept once the DTLS
+        /// transport is in place. An initial offer uses it, actpass unless set by the application,
+        /// and later offers use actpass.
         /// </summary>
         public IceRolesEnum IceRole { get; set; } = IceRolesEnum.actpass;
 
@@ -1003,16 +1006,7 @@ namespace SIPSorcery.Net
 
                 SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || init.type == RTCSdpType.answer);
 
-                if (init.type == RTCSdpType.answer)
-                {
-                    IceRole = remoteIceRole == IceRolesEnum.passive ? IceRolesEnum.active : IceRolesEnum.passive;
-                }
-                //As Chrome does not support changing IceRole while renegotiating we need to keep same previous IceRole if we already negotiated before
-                else
-                {
-                    // Set DTLS role as client.
-                    IceRole = IceRolesEnum.active;
-                }
+                NegotiateDtlsRole(init.type, remoteIceRole);
 
                 // The DTLS role is now known, so the transport can be created. This is done before
                 // the remote ICE credentials are set, which is the point connectivity checks can
@@ -1121,6 +1115,56 @@ namespace SIPSorcery.Net
                 }
             }
         }
+
+        /// <summary>
+        /// Sets the DTLS role (<see cref="IceRole"/>) from the setup role of a remote description
+        /// (RFC 4145 Section 4.1, RFC 5763 Section 5).
+        /// </summary>
+        /// <remarks>
+        /// Once the DTLS transport is in place its roles are kept. Changing them takes a new DTLS
+        /// association (RFC 8842 Section 3.1), and this end keeps one association for the life of the
+        /// peer connection, as browsers do. A remote offer used to make this end the DTLS client every
+        /// time, so a re-offer from a peer that had answered this end's first offer as the client got
+        /// an answer reversing the roles.
+        /// </remarks>
+        /// <param name="type">Whether the remote description is an offer or an answer.</param>
+        /// <param name="remoteRole">The setup role in the remote description, null if it has none.</param>
+        private void NegotiateDtlsRole(RTCSdpType type, IceRolesEnum? remoteRole)
+        {
+            var dtlsHandle = _dtlsHandle;
+
+            if (dtlsHandle != null)
+            {
+                var role = dtlsHandle.IsClient ? IceRolesEnum.active : IceRolesEnum.passive;
+
+                if (remoteRole == role)
+                {
+                    logger.LogWarning("RTCPeerConnection remote {Type} has setup:{RemoteRole}, which would reverse the DTLS roles. The DTLS association is kept with this end as {Role}.", type, remoteRole, role);
+                }
+
+                IceRole = role;
+            }
+            else if (type == RTCSdpType.answer)
+            {
+                // A missing setup attribute defaults to active (RFC 4145 Section 4.1).
+                IceRole = remoteRole == IceRolesEnum.passive ? IceRolesEnum.active : IceRolesEnum.passive;
+            }
+            else
+            {
+                // For actpass this end takes the client role, which RFC 5763 Section 5 recommends, as
+                // the handshake can then start without waiting for the answer to reach the offerer.
+                // An offer of active leaves this end the server.
+                IceRole = remoteRole == IceRolesEnum.active ? IceRolesEnum.passive : IceRolesEnum.active;
+            }
+        }
+
+        /// <summary>
+        /// The DTLS setup role for an offer. Once the DTLS transport is in place an offer keeps its
+        /// association, so it is actpass (RFC 8842 Section 5.5) and the answer keeps the roles (see
+        /// <see cref="NegotiateDtlsRole"/>). Before that it is <see cref="IceRole"/>, which is actpass
+        /// unless the application has set it.
+        /// </summary>
+        private IceRolesEnum OfferDtlsRole => _dtlsHandle != null ? IceRolesEnum.actpass : IceRole;
 
         /// <summary>
         /// Whether ICE credentials from a remote description differ from the ones already set, which
@@ -1369,6 +1413,7 @@ namespace SIPSorcery.Net
 
             int indexAudioStream = 0;
             int indexVideoStream = 0;
+            var offerDtlsRole = OfferDtlsRole;
             _rtpExtensionsUsed ??= new Dictionary<string, int>();
             foreach (var ann in offerSdp.Media)
             {
@@ -1467,7 +1512,7 @@ namespace SIPSorcery.Net
                     }
                     indexVideoStream++;
                 }
-                ann.IceRole = IceRole;
+                ann.IceRole = offerDtlsRole;
             }
 
             RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
