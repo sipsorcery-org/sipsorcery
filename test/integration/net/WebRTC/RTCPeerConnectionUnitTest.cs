@@ -8,6 +8,7 @@
 // 14 Dec 2020  Aaron Clauson   Moved from unit to integration tests (while not 
 //              really integration tests the duration is long'ish for a unit test).
 // 30 Nov 2026  George Hazboun  Data channel reliability tests.
+// 09 Dec 2026  Claude          ICE restart test (issue #1789 C13).
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -1026,6 +1027,107 @@ a=rtpmap:126 telephone-event/8000";
 
             pc.close();
         }
+
+        /// <summary>
+        /// An ICE restart on connected peer connections, started by the offerer or the answerer:
+        /// both ends get new ICE credentials, connect again on pairs of the restart with their roles
+        /// kept, and the data channel carries messages afterwards (RFC 8445 Section 9, issue #1789 C13).
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task CheckIceRestartKeepsTheDataChannel(bool offererRestarts)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var aliceOpened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bobChannel = new TaskCompletionSource<RTCDataChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var aliceGotMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bobGotMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var alice = new RTCPeerConnection();
+            var bob = new RTCPeerConnection();
+
+            try
+            {
+                var dc = await alice.createDataChannel("dc1", null);
+                dc.onopen += () => aliceOpened.TrySetResult(true);
+                dc.onmessage += (chan, type, data) => aliceGotMessage.TrySetResult(Encoding.UTF8.GetString(data));
+                bob.ondatachannel += (chan) =>
+                {
+                    chan.onmessage += (c, type, data) => bobGotMessage.TrySetResult(Encoding.UTF8.GetString(data));
+                    bobChannel.TrySetResult(chan);
+                };
+
+                await NegotiateAsync(alice, bob);
+
+                await Task.WhenAny(Task.WhenAll(aliceOpened.Task, bobChannel.Task), Task.Delay(5000));
+                Assert.True(aliceOpened.Task.IsCompleted, "Alice's data channel did not open.");
+                Assert.True(bobChannel.Task.IsCompleted, "Bob did not get the data channel.");
+                var bobData = await bobChannel.Task;
+
+                var aliceIce = GetIceChannel(alice);
+                var bobIce = GetIceChannel(bob);
+                var aliceUser = aliceIce.LocalIceUser;
+                var bobUser = bobIce.LocalIceUser;
+                var aliceNominated = aliceIce.NominatedEntry;
+                var bobNominated = bobIce.NominatedEntry;
+                Assert.NotNull(aliceNominated);
+                Assert.NotNull(bobNominated);
+
+                var restarter = offererRestarts ? alice : bob;
+                restarter.restartIce();
+                await NegotiateAsync(restarter, offererRestarts ? bob : alice);
+
+                bool IsConnectedAgain(RtpIceChannel ice, ChecklistEntry before) =>
+                    ice.IceConnectionState == RTCIceConnectionState.connected &&
+                    ice.NominatedEntry != null &&
+                    !ReferenceEquals(ice.NominatedEntry, before);
+
+                var until = DateTime.Now.AddSeconds(10);
+                while (!(IsConnectedAgain(aliceIce, aliceNominated) && IsConnectedAgain(bobIce, bobNominated)) && DateTime.Now < until)
+                {
+                    await Task.Delay(50);
+                }
+
+                Assert.True(IsConnectedAgain(aliceIce, aliceNominated), $"Alice did not connect again after the restart, ICE state {aliceIce.IceConnectionState}.");
+                Assert.True(IsConnectedAgain(bobIce, bobNominated), $"Bob did not connect again after the restart, ICE state {bobIce.IceConnectionState}.");
+                Assert.NotEqual(aliceUser, aliceIce.LocalIceUser);
+                Assert.NotEqual(bobUser, bobIce.LocalIceUser);
+                Assert.True(aliceIce.IsController);
+                Assert.False(bobIce.IsController);
+
+                dc.send("to bob");
+                bobData.send("to alice");
+
+                await Task.WhenAny(Task.WhenAll(bobGotMessage.Task, aliceGotMessage.Task), Task.Delay(5000));
+                Assert.Equal("to bob", bobGotMessage.Task.IsCompleted ? await bobGotMessage.Task : null);
+                Assert.Equal("to alice", aliceGotMessage.Task.IsCompleted ? await aliceGotMessage.Task : null);
+                Assert.Equal(RTCPeerConnectionState.connected, alice.connectionState);
+                Assert.Equal(RTCPeerConnectionState.connected, bob.connectionState);
+            }
+            finally
+            {
+                bob.close();
+                alice.close();
+            }
+        }
+
+        private static async Task NegotiateAsync(RTCPeerConnection offerer, RTCPeerConnection answerer)
+        {
+            var offer = offerer.createOffer();
+            await offerer.setLocalDescription(offer);
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            var answer = answerer.createAnswer();
+            await answerer.setLocalDescription(answer);
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+        }
+
+        private static RtpIceChannel GetIceChannel(RTCPeerConnection pc) =>
+            (RtpIceChannel)typeof(RTCPeerConnection)
+                .GetField("_rtpIceChannel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(pc);
 
         /// <summary>
         /// Checks that the correct answer is generated for an SDP offer from GStreamer.
