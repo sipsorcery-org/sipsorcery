@@ -269,6 +269,11 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The SCTP destination port, the remote party's port.
+        /// </summary>
+        internal ushort DestinationPort => _sctpDestinationPort;
+
+        /// <summary>
         /// Attempts to update the association's SCTP destination port.
         /// </summary>
         /// <param name="port">The updated destination port.</param>
