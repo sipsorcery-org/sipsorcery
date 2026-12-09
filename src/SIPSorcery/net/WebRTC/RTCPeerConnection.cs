@@ -360,6 +360,25 @@ namespace SIPSorcery.Net
         public RTCSctpTransport sctp { get; private set; }
 
         /// <summary>
+        /// Set while the remote description has an SCTP port of zero, which means there is to be no
+        /// SCTP association (RFC 8841 Section 9.3).
+        /// </summary>
+        private bool _isRemoteSctpPortZero;
+
+        /// <summary>
+        /// Set when DTLS connected while the remote SCTP port was zero, so the SCTP transport wasn't
+        /// started. A later remote description with a non-zero port starts it.
+        /// </summary>
+        private bool _isSctpStartHeldBack;
+
+        /// <summary>
+        /// Set when a remote SCTP port of zero closed the SCTP association.
+        /// </summary>
+        private bool _isSctpClosedForZeroPort;
+
+        private readonly object _sctpStartLock = new object();
+
+        /// <summary>
         /// Informs the application that session negotiation needs to be done (i.e. a createOffer call 
         /// followed by setLocalDescription).
         /// </summary>
@@ -1619,6 +1638,15 @@ namespace SIPSorcery.Net
                 bool waitForIceGatheringToComplete = options != null && options.X_WaitForIceGatheringToComplete;
                 var answerSdp = createBaseSdp(mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
 
+                // RFC 8841 Section 10.3: an offer with an SCTP port of zero gets one in the answer too.
+                if (_isRemoteSctpPortZero)
+                {
+                    foreach (var dataChannelAnnouncement in answerSdp.Media.Where(x => x.Media == SDPMediaTypesEnum.application))
+                    {
+                        dataChannelAnnouncement.SctpPort = 0;
+                    }
+                }
+
                 int indexAudioStream = 0;
                 int indexVideoStream = 0;
                 _rtpExtensionsUsed ??= new Dictionary<string, int>();
@@ -2188,17 +2216,58 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Once the SDP exchange has been made the SCTP transport ports are known. If the destination
-        /// port is not using the default value attempt to update it on the SCTP transport. The remote
-        /// peer's maximum message size is also applied.
+        /// Once the SDP exchange has been made the SCTP transport ports are known. A destination port
+        /// that differs from the association's is applied to it, which only works before the association
+        /// starts. The remote peer's maximum message size is also applied.
         /// </summary>
+        /// <remarks>
+        /// An SCTP port of zero means there is to be no SCTP association (RFC 8841 Sections 9.3, 10.3
+        /// and 10.4): one that hasn't started isn't, and one that has is closed. A closed association
+        /// isn't replaced by a later non-zero port, and nor is one whose remote port changes.
+        /// </remarks>
         private void UpdateSctpTransportFromRemoteDescription()
         {
-            // If a data channel was requested by the application then create the SCTP association.
             var sctpAnn = RemoteDescription.Media.Where(x => x.Media == SDPMediaTypesEnum.application).FirstOrDefault();
-            ushort destinationPort = sctpAnn?.SctpPort != null ? sctpAnn.SctpPort.Value : SCTP_DEFAULT_PORT;
 
-            if (destinationPort != SCTP_DEFAULT_PORT)
+            if (sctpAnn?.SctpPort == 0)
+            {
+                lock (_sctpStartLock)
+                {
+                    _isRemoteSctpPortZero = true;
+                }
+
+                if (sctp.IsStarted && !sctp.IsClosed)
+                {
+                    logger.LogInformation("The remote description has an SCTP port of zero, closing the SCTP association and its data channels.");
+                    _isSctpClosedForZeroPort = true;
+
+                    foreach (var dataChannel in DataChannels)
+                    {
+                        dataChannel?.close();
+                    }
+
+                    sctp.Close();
+                }
+                else
+                {
+                    logger.LogDebug("The remote description has an SCTP port of zero, no SCTP association will be established.");
+                }
+
+                return;
+            }
+
+            bool startHeldBack;
+            lock (_sctpStartLock)
+            {
+                _isRemoteSctpPortZero = false;
+                startHeldBack = _isSctpStartHeldBack;
+                _isSctpStartHeldBack = false;
+            }
+
+            // A missing attribute is taken as the default port, for peers that leave it out.
+            ushort destinationPort = sctpAnn?.SctpPort ?? SCTP_DEFAULT_PORT;
+
+            if (destinationPort != sctp.RTCSctpAssociation.DestinationPort)
             {
                 sctp.UpdateDestinationPort(destinationPort);
             }
@@ -2207,6 +2276,16 @@ namespace SIPSorcery.Net
             if (sctpAnn != null)
             {
                 sctp.UpdateRemoteMaxMessageSize(sctpAnn.HasMaxMessageSizeAttribute, sctpAnn.MaxMessageSize);
+            }
+
+            if (startHeldBack)
+            {
+                logger.LogDebug("The remote description has a non-zero SCTP port, starting the SCTP transport.");
+                _ = InitialiseSctpTransport();
+            }
+            else if (_isSctpClosedForZeroPort && sctpAnn != null)
+            {
+                logger.LogWarning("The remote description has a non-zero SCTP port, but the SCTP association was closed by an earlier port of zero and a new one isn't supported.");
             }
         }
 
@@ -2282,6 +2361,17 @@ namespace SIPSorcery.Net
         /// </summary>
         private async Task InitialiseSctpTransport()
         {
+            lock (_sctpStartLock)
+            {
+                if (_isRemoteSctpPortZero)
+                {
+                    // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero.
+                    logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero.");
+                    _isSctpStartHeldBack = true;
+                    return;
+                }
+            }
+
             try
             {
                 sctp.OnStateChanged += OnSctpTransportStateChanged;

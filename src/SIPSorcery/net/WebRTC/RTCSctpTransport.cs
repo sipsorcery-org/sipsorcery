@@ -119,6 +119,16 @@ namespace SIPSorcery.Net
 
         private bool _isStarted;
         private volatile bool _isClosed;
+
+        /// <summary>
+        /// True once the receive thread has been started.
+        /// </summary>
+        internal bool IsStarted => _isStarted;
+
+        /// <summary>
+        /// True once the transport has been closed. A closed transport can't be started again.
+        /// </summary>
+        internal bool IsClosed => _isClosed;
         private Thread _receiveThread;
         private readonly object _lock = new object();
 
