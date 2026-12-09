@@ -470,6 +470,54 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The identification-tag (a=mid) of this stream's m= section in the remote description,
+        /// or null if it had none.
+        /// </summary>
+        internal string MediaID { get; set; }
+
+        /// <summary>
+        /// The ID of the MID header extension in the remote description's m= section for this
+        /// stream, or 0 if it wasn't there.
+        /// </summary>
+        internal int RemoteMidHeaderExtensionId
+        {
+            get
+            {
+                var extensions = RemoteTrack?.HeaderExtensions;
+                if (extensions != null)
+                {
+                    foreach (var ext in extensions.Values)
+                    {
+                        if (ext is SdesMidExtension)
+                        {
+                            return ext.Id;
+                        }
+                    }
+                }
+
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// The MID header extension sent on this stream's RTP packets, or null if none is sent.
+        /// </summary>
+        private volatile SdesMidExtension _sendMidExtension;
+
+        /// <summary>
+        /// Stands in for a track without header extensions when sending, so the dictionary's struct enumerator is kept.
+        /// </summary>
+        private static readonly Dictionary<int, RTPHeaderExtension> NoHeaderExtensions = new Dictionary<int, RTPHeaderExtension>();
+
+        /// <summary>
+        /// Set once an RTCP reception report from the remote party has covered the local SSRC
+        /// in <see cref="_midAcknowledgedSsrc"/>.
+        /// </summary>
+        private volatile bool _isMidAcknowledged;
+
+        private uint _midAcknowledgedSsrc;
+
+        /// <summary>
         /// The reporting session for this media stream.
         /// </summary>
         public RTCPSession RtcpSession { get; set; }
@@ -925,19 +973,27 @@ namespace SIPSorcery.Net
                 |                          data                                 |
                 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
             */
-            if (LocalTrack?.HeaderExtensions?.Values.Count > 0)
-            {
-                // The marshalled extensions are concatenated in dictionary order and zero padded to a 4 byte boundary.
-                // They are gathered first and copied once into the padded result. Extensions with nothing to send are
-                // left out.
-                byte[] firstPart = null;
-                List<byte[]> moreParts = null;
-                int totalLength = 0;
+            var midElement = GetMidElementToSend();
 
-                foreach (var ext in LocalTrack.HeaderExtensions.Values)
+            if (midElement != null || LocalTrack?.HeaderExtensions?.Values.Count > 0)
+            {
+                // The marshalled extensions are concatenated in dictionary order, after the MID if it's sent, and zero
+                // padded to a 4 byte boundary. They are gathered first and copied once into the padded result. Extensions
+                // with nothing to send are left out.
+                byte[] firstPart = midElement;
+                List<byte[]> moreParts = null;
+                int totalLength = midElement?.Length ?? 0;
+
+                foreach (var ext in (LocalTrack.HeaderExtensions ?? NoHeaderExtensions).Values)
                 {
                     // We support up to 14 extensions .... Not clear at all how to manage more ...
                     if ((ext.Id < 1) || (ext.Id > 14))
+                    {
+                        continue;
+                    }
+
+                    // The negotiated MID is already in, from the m= section rather than the track.
+                    if (midElement != null && ext is SdesMidExtension)
                     {
                         continue;
                     }
@@ -1231,6 +1287,82 @@ namespace SIPSorcery.Net
             {
 
             }
+        }
+
+        /// <summary>
+        /// Starts or stops sending the MID header extension (RFC 9143 Section 15.2), from
+        /// <see cref="MediaID"/> and the MID header extension in the remote description. Only for
+        /// sessions whose own offers and answers include the extension wherever it is negotiated.
+        /// </summary>
+        /// <remarks>
+        /// The extension is sent until an RTCP reception report for the local SSRC is received, and
+        /// again when the local SSRC changes, as RFC 9143 Section 15 asks for it at the start of a
+        /// stream and when the SSRC changes. The SSRC is also signalled with a=ssrc.
+        /// </remarks>
+        internal void UpdateMidHeaderExtension()
+        {
+            int id = RemoteMidHeaderExtensionId;
+            string mid = MediaID;
+
+            if (id == 0 || mid == null)
+            {
+                _sendMidExtension = null;
+                return;
+            }
+
+            if (!SdesMidExtension.CanMarshal(id, mid))
+            {
+                logger.LogWarning("The MID header extension won't be sent for {MediaType} m= section {Mid}: the ID {Id} or the MID doesn't fit a one-byte header extension.", MediaType, mid, id);
+                _sendMidExtension = null;
+                return;
+            }
+
+            var current = _sendMidExtension;
+            if (current != null && current.Id == id && current.Mid == mid)
+            {
+                return;
+            }
+
+            var midExtension = new SdesMidExtension(id);
+            midExtension.Set(mid);
+            _isMidAcknowledged = false;
+            _sendMidExtension = midExtension;
+        }
+
+        /// <summary>
+        /// Records an RTCP reception report from the remote party for an SSRC matching this stream.
+        /// Once one covers the local SSRC, the MID header extension is no longer needed on its packets.
+        /// </summary>
+        /// <param name="ssrc">The SSRC the reception report is for.</param>
+        internal void OnReceptionReport(uint ssrc)
+        {
+            var localTrack = LocalTrack;
+            if (localTrack == null || localTrack.Ssrc != ssrc || (_isMidAcknowledged && _midAcknowledgedSsrc == ssrc))
+            {
+                return;
+            }
+
+            _midAcknowledgedSsrc = ssrc;
+            _isMidAcknowledged = true;
+
+            if (_sendMidExtension != null)
+            {
+                logger.LogDebug("RTCP reception report received for {MediaType} SSRC {Ssrc}, the MID header extension is no longer sent.", MediaType, ssrc);
+            }
+        }
+
+        /// <summary>
+        /// The MID header extension element for the next packet, or null if it isn't needed.
+        /// </summary>
+        private byte[] GetMidElementToSend()
+        {
+            var midExtension = _sendMidExtension;
+            if (midExtension == null || (_isMidAcknowledged && _midAcknowledgedSsrc == LocalTrack?.Ssrc))
+            {
+                return null;
+            }
+
+            return midExtension.Marshal();
         }
 
         /// <summary>

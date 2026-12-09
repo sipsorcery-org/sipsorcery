@@ -14,9 +14,12 @@
 //   AudioLevel       — ssrc-audio-level, audio-only
 //   CVO              — urn:3gpp:video-orientation, video-only
 //   TransportWideCC  — transport-wide-cc-extensions-01, any media
+//   SdesMid          — urn:ietf:params:rtp-hdrext:sdes:mid, audio and video
 //
 // Anything outside this set is silently dropped by the SDP parser, so
-// the negotiation surface for header extensions is bounded to these four.
+// the negotiation surface for header extensions is bounded to these five.
+// RTCPeerConnection adds the MID extension itself, see
+// RTCPeerConnectionMidHeaderExtensionUnitTest.
 //
 // History:
 // 23 May 2026	Claude Code - Opus 4.7	Created.

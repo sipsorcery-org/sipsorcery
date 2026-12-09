@@ -971,6 +971,18 @@ namespace SIPSorcery.Net
 
             if (setResult == SetDescriptionResultEnum.OK)
             {
+                // Offers made here always have the MID header extension, and answers have it when the
+                // offer did, so it's negotiated for each m= section that has it in the remote description.
+                foreach (var audioStream in AudioStreamList)
+                {
+                    audioStream.UpdateMidHeaderExtension();
+                }
+
+                foreach (var videoStream in VideoStreamList)
+                {
+                    videoStream.UpdateMidHeaderExtension();
+                }
+
                 string remoteIceUser = remoteSdp.IceUfrag;
                 string remoteIcePassword = remoteSdp.IcePwd;
                 IceRolesEnum? remoteIceRole = remoteSdp.IceRole;
@@ -1174,6 +1186,66 @@ namespace SIPSorcery.Net
         /// unless the application has set it.
         /// </summary>
         private IceRolesEnum OfferDtlsRole => _dtlsHandle != null ? IceRolesEnum.actpass : IceRole;
+
+        /// <summary>
+        /// The ID for the MID header extension in an offer. RFC 9143 Section 9.1 requires the extension in
+        /// each bundled RTP m= section of every offer and answer, and Section 12 the same ID in all of them.
+        /// </summary>
+        /// <returns>The ID already used for the extension, unless a remote description has since used it for
+        /// another one, otherwise the lowest one-byte ID no other header extension uses, or 0 if there's none free.</returns>
+        private int GetMidHeaderExtensionIdForOffer()
+        {
+            if (_rtpExtensionsUsed.TryGetValue(SdesMidExtension.RTP_HEADER_EXTENSION_URI, out int usedId) &&
+                !_rtpExtensionsUsed.Any(x => x.Value == usedId && x.Key != SdesMidExtension.RTP_HEADER_EXTENSION_URI))
+            {
+                return usedId;
+            }
+
+            var takenIds = new HashSet<int>(_rtpExtensionsUsed.Values);
+            foreach (var mediaStream in AudioStreamList.Cast<MediaStream>().Concat(VideoStreamList))
+            {
+                if (mediaStream.LocalTrack?.HeaderExtensions != null)
+                {
+                    foreach (var extension in mediaStream.LocalTrack.HeaderExtensions.Values)
+                    {
+                        takenIds.Add(extension.Id);
+                    }
+                }
+            }
+
+            for (int id = 1; id <= SdesMidExtension.MAX_ONE_BYTE_ID; id++)
+            {
+                if (!takenIds.Contains(id))
+                {
+                    _rtpExtensionsUsed[SdesMidExtension.RTP_HEADER_EXTENSION_URI] = id;
+                    return id;
+                }
+            }
+
+            logger.LogWarning("No header extension ID is free for the MID header extension, it won't be offered.");
+            return 0;
+        }
+
+        /// <summary>
+        /// Adds the MID header extension to an audio or video m= section of an offer or answer.
+        /// </summary>
+        /// <param name="ann">The m= section.</param>
+        /// <param name="id">The ID for the extension, or 0 to leave it out.</param>
+        private void AddMidHeaderExtension(SDPMediaAnnouncement ann, int id)
+        {
+            if (id == 0 || ann.HeaderExtensions.Values.Any(x => x is SdesMidExtension))
+            {
+                return;
+            }
+
+            if (ann.HeaderExtensions.TryGetValue(id, out var other))
+            {
+                logger.LogWarning("The MID header extension was left out of m= section {MediaID}: its ID {Id} is used by {Uri}.", ann.MediaID, id, other.Uri);
+                return;
+            }
+
+            ann.HeaderExtensions.Add(id, new SdesMidExtension(id));
+        }
 
         /// <summary>
         /// Whether ICE credentials from a remote description differ from the ones already set, which
@@ -1424,6 +1496,7 @@ namespace SIPSorcery.Net
             int indexVideoStream = 0;
             var offerDtlsRole = OfferDtlsRole;
             _rtpExtensionsUsed ??= new Dictionary<string, int>();
+            int midExtensionId = GetMidHeaderExtensionIdForOffer();
             foreach (var ann in offerSdp.Media)
             {
                 // Audio - Add RTP Extension we want or can support
@@ -1472,6 +1545,7 @@ namespace SIPSorcery.Net
                             }
                         }
                     }
+                    AddMidHeaderExtension(ann, midExtensionId);
                     indexAudioStream++;
                 }
                 // Video - Add RTP Extension we want or can support
@@ -1519,6 +1593,7 @@ namespace SIPSorcery.Net
                             }
                         }
                     }
+                    AddMidHeaderExtension(ann, midExtensionId);
                     indexVideoStream++;
                 }
                 ann.IceRole = offerDtlsRole;
@@ -1647,6 +1722,7 @@ namespace SIPSorcery.Net
                                 }
                             }
                         }
+                        AddMidHeaderExtension(ann, AudioStreamList[indexAudioStream].RemoteMidHeaderExtensionId);
                         indexAudioStream++;
                     }
                     // Video - RTP Extension must be same on Local and Remote Track
@@ -1672,6 +1748,7 @@ namespace SIPSorcery.Net
                                 }
                             }
                         }
+                        AddMidHeaderExtension(ann, VideoStreamList[indexVideoStream].RemoteMidHeaderExtensionId);
                         indexVideoStream++;
                     }
                 }

@@ -1263,6 +1263,7 @@ namespace SIPSorcery.Net
                     var remoteTrack = new MediaStreamTrack(announcement.Media, true, announcement.MediaFormats.Values.ToList(), mediaStreamStatus, announcement.SsrcAttributes, announcement.HeaderExtensions);
 
                     currentMediaStream.RemoteTrack = remoteTrack;
+                    currentMediaStream.MediaID = announcement.MediaID;
 
                     // RFC 3264 section 6: a port of zero declines this one stream and the rest of
                     // the session goes ahead, e.g. a phone without real-time text answering
@@ -3105,7 +3106,9 @@ namespace SIPSorcery.Net
                 {
                     foreach (var receptionReport in (rtcpPkt.SenderReport?.ReceptionReports ?? []).Concat(rtcpPkt.ReceiverReport?.ReceptionReports ?? []))
                     {
-                        GetMediaStream(receptionReport.SSRC)?.RtcpSession?.UpdateRoundTripTime(receptionReport);
+                        var reportedStream = GetMediaStream(receptionReport.SSRC);
+                        reportedStream?.RtcpSession?.UpdateRoundTripTime(receptionReport);
+                        reportedStream?.OnReceptionReport(receptionReport.SSRC);
                     }
 
                     foreach (var feedback in rtcpPkt.FeedbackMessages)
@@ -3198,6 +3201,17 @@ namespace SIPSorcery.Net
 
                 MediaStream mediaStream = GetMediaStream(hdr.SyncSource);
 
+                if (mediaStream == null)
+                {
+                    // RFC 9143 Section 9.2: a stream whose MID matches no m= section isn't decoded.
+                    mediaStream = GetMediaStreamFromMid(hdr, out string mid);
+                    if (mediaStream == null && mid != null)
+                    {
+                        logger.LogDebug("An RTP packet with SSRC {SyncSource} has MID {Mid}, which doesn't match an m= section. Packet discarded.", hdr.SyncSource, mid);
+                        return;
+                    }
+                }
+
                 if ((mediaStream == null) && (AudioStreamList.Count < 2) && (VideoStreamList.Count < 2) && (TextStreamList.Count < 2))
                 {
                     mediaStream = GetMediaStreamFromPayloadType(hdr.PayloadType);
@@ -3217,6 +3231,64 @@ namespace SIPSorcery.Net
                 hdr.ReceivedTime = DateTime.Now;
                 mediaStream.OnReceiveRTPPacket(hdr, localPort, remoteEndPoint, buffer);
             }
+        }
+
+        /// <summary>
+        /// Gets the media stream whose m= section has the MID in an RTP packet's MID header extension
+        /// (RFC 9143 Section 15.2). Only m= sections whose remote description has the extension are matched.
+        /// </summary>
+        /// <param name="hdr">The header of the received RTP packet.</param>
+        /// <param name="mid">The MID in the packet, or null if it has none.</param>
+        /// <returns>The media stream for the MID, or null if the packet has no MID or no m= section has it.</returns>
+        private MediaStream GetMediaStreamFromMid(RTPHeader hdr, out string mid)
+        {
+            mid = null;
+
+            if (hdr.HeaderExtensionFlag != 1 || hdr.ExtensionPayload == null)
+            {
+                return null;
+            }
+
+            List<RTPHeaderExtensionData> extensions = null;
+
+            return FindMediaStreamForMid(AudioStreamList, hdr, ref extensions, ref mid) ??
+                FindMediaStreamForMid(VideoStreamList, hdr, ref extensions, ref mid);
+        }
+
+        private static MediaStream FindMediaStreamForMid<T>(List<T> mediaStreams, RTPHeader hdr,
+            ref List<RTPHeaderExtensionData> extensions, ref string mid) where T : MediaStream
+        {
+            foreach (var mediaStream in mediaStreams)
+            {
+                int midId = mediaStream.RemoteMidHeaderExtensionId;
+                if (midId == 0)
+                {
+                    continue;
+                }
+
+                extensions ??= hdr.GetHeaderExtensions();
+
+                foreach (var extension in extensions)
+                {
+                    if (extension.Id == midId)
+                    {
+                        var packetMid = SdesMidExtension.GetMid(extension.Data);
+                        if (packetMid != null)
+                        {
+                            mid ??= packetMid;
+
+                            if (packetMid == mediaStream.MediaID)
+                            {
+                                return mediaStream;
+                            }
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            return null;
         }
 
         private MediaStream GetMediaStreamFromPayloadType(int payloadId)
