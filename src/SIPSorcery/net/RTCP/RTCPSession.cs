@@ -48,7 +48,8 @@ namespace SIPSorcery.Net
     /// - Randomisation factor to apply to report intervals to attempt to ensure RTCP reports amongst participants don't become synchronised
     ///   [0.5 * interval, 1.5 * interval] as per RFC3550: 6.2 RTCP Transmission Interval (page 26).
     /// - Timeout period during which if no RTP or RTCP packets received a participant is assumed to have dropped
-    ///   5 x minimum report period as per RFC3550: 6.2.1 (page 27) and 6.3.5 (page 31).
+    ///   defaults to 6 x minimum report period (30s), RFC3550: 6.2.1 (page 27) and 6.3.5 (page 31) suggest 5 x.
+    ///   See <see cref="NoActivityTimeoutMilliseconds"/>.
     /// - All RTCP composite reports must satisfy (this includes when a BYE is sent):
     ///   - First RTCP packet must be a SR or RR,
     ///   - Must contain an SDES packet.
@@ -107,9 +108,11 @@ namespace SIPSorcery.Net
         public DateTime LastActivityAt { get; private set; } = DateTime.MinValue;
 
         /// <summary>
-        /// Sets the timeout threshold for this session. If no RTP or RTCP packets are received
-        /// in this time period, a hangup is invoked.  It's checked every 5 seconds so the timeout
-        /// is best set to an integer multiple of that.
+        /// How long the session can go without receiving an RTP or RTCP packet before it times out
+        /// and raises <see cref="OnTimeout"/> (a SIPUserAgent hangs up the call then, unless its
+        /// HangupOnRtpTimeout is false). Defaults to 30 seconds. It's checked each time an RTCP
+        /// report is due, every 2.5 to 7.5 seconds, so a timeout can be noticed up to that much
+        /// later. Zero or less means the session never times out.
         /// </summary>
         public int NoActivityTimeoutMilliseconds { get; set; } = NO_ACTIVITY_TIMEOUT_FACTOR * RTCP_MINIMUM_REPORT_PERIOD_MILLISECONDS;
 
@@ -547,6 +550,30 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Raises <see cref="OnTimeout"/>, once, if nothing has been received for longer than
+        /// <see cref="NoActivityTimeoutMilliseconds"/>: since the last RTP or RTCP packet or, if
+        /// there hasn't been one, since the session started.
+        /// </summary>
+        /// <param name="now">The time to check at.</param>
+        internal void CheckNoActivityTimeout(DateTime now)
+        {
+            if (NoActivityTimeoutMilliseconds <= 0 || IsTimedOut)
+            {
+                return;
+            }
+
+            var quietSince = LastActivityAt != DateTime.MinValue ? LastActivityAt : StartedAt;
+
+            if (now.Subtract(quietSince).TotalMilliseconds > NoActivityTimeoutMilliseconds)
+            {
+                logger.LogWarning("RTCP session for local ssrc {Ssrc} has not had any activity for over {NoActivityTimeoutSeconds} seconds.", Ssrc, NoActivityTimeoutMilliseconds / 1000);
+                IsTimedOut = true;
+
+                OnTimeout?.Invoke(MediaType);
+            }
+        }
+
+        /// <summary>
         /// Callback function for the RTCP report timer.
         /// </summary>
         /// <param name="stateInfo">Not used.</param>
@@ -558,17 +585,7 @@ namespace SIPSorcery.Net
                 {
                     lock (m_rtcpReportTimer)
                     {
-                        if ((LastActivityAt != DateTime.MinValue && DateTime.Now.Subtract(LastActivityAt).TotalMilliseconds > NoActivityTimeoutMilliseconds) ||
-                            (LastActivityAt == DateTime.MinValue && DateTime.Now.Subtract(StartedAt).TotalMilliseconds > NoActivityTimeoutMilliseconds))
-                        {
-                            if (!IsTimedOut)
-                            {
-                                logger.LogWarning("RTCP session for local ssrc {Ssrc} has not had any activity for over {NoActivityTimeoutSeconds} seconds.", Ssrc, NoActivityTimeoutMilliseconds / 1000);
-                                IsTimedOut = true;
-
-                                OnTimeout?.Invoke(MediaType);
-                            }
-                        }
+                        CheckNoActivityTimeout(DateTime.Now);
 
                         //logger.LogDebug("SendRtcpSenderReport ssrc {Ssrc}, last seqnum {LastSeqNum}, pkts {PacketsSentCount}, bytes {OctetsSentCount}", Ssrc, LastSeqNum, PacketsSentCount, OctetsSentCount);
 
