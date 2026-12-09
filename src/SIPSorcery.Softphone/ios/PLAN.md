@@ -1,0 +1,672 @@
+# Softphone v2 on iOS – plan
+
+How to bring the softphone ([../desktop](../desktop/README.md), [../web](../web/README.md)) to the
+iPhone, and later the iPad. A plan only: nothing here is built yet. It was written on 7 December
+2026 from the desktop and web code, an analysis of the SIPSorcery library run on this PC, and
+Apple's and Microsoft's documentation (linked where used). Where a fact couldn't be confirmed it
+says so.
+
+## Summary
+
+- **Recommendation: a .NET for iOS app (`net11.0-ios`, plain UIKit, no MAUI) that shows the same
+  `wwwroot` page in a WKWebView, with SIPSorcery doing SIP in C#, as the desktop does with
+  WebView2.** It reuses the whole page and most of the desktop's C# host. CallKit, PushKit and the
+  audio session are C# against Apple's APIs, which .NET for iOS binds.
+- **What changes from the desktop is media.** On the desktop the page does all of it. On an iPhone,
+  incoming calls arrive by VoIP push, every VoIP push must be reported to CallKit, and CallKit's
+  audio session interrupts WebKit's, which runs in a separate process; Apple's developer support
+  calls WKWebView and CallKit "architecturally incompatible". So **audio has to be native**: C#,
+  with Apple's voice-processing I/O unit for echo cancellation, and a jitter buffer SIPSorcery
+  doesn't have yet. **Video** can stay with the page through the desktop's relay (WebKit encodes and
+  decodes H.264 in hardware) only if a spike on a real iPhone shows the page's camera and decoding
+  survive a CallKit call and cost little; otherwise it's native too (VideoToolbox, which also gives
+  Picture in Picture). The spike decides before the UI host is built on.
+- **The library is in good shape for iOS.** No `Reflection.Emit`, no P/Invoke, and an AOT compile
+  of all of it (with BouncyCastle, DnsClient and Concentus) gave one warning, in a server-side
+  WebSocket logger the phone doesn't use. What needs work is networking: DNS through the system
+  resolver, IPv6-only (NAT64) networks, and restarting sockets after the app was suspended.
+- **Incoming calls need a server.** A suspended app can't hold a registration, so the SIP server
+  has to keep it and wake the phone with a VoIP push. sipsorcery-servers2 has the pieces (the
+  registrar, the application server, the registration agent for other providers); it needs
+  RFC 8599 push parameters on bindings, a wait for the phone to wake, and a small APNs sender.
+- **Building needs macOS, though not necessarily a Mac of your own.** This PC compiles the C# of an
+  iOS app, but packaging, AOT and signing need Xcode. GitHub's macOS runners (free for this public
+  repository) can build, sign and upload to TestFlight. What only a Mac at hand gives is installing
+  over a cable with a debugger, Instruments (for CPU and battery) and Apple's NAT64 test network,
+  which make the first two phases much quicker. Current Xcode needs an Apple-silicon Mac (M1 or
+  later).
+- **First phase:** an audio call from an iPhone to the desktop softphone, from a bare app with one
+  button, built in Release on a real phone, with native audio under CallKit. **Second:** the video
+  spike, relayed into a WKWebView and native, measured side by side, and the decision on where
+  video lives.
+- **Biggest risks:** native audio is new code (a jitter buffer, loss concealment, the page's audio
+  features moved to C#); video in WKWebView alongside CallKit is unproven; slow test rounds with
+  no Mac at hand; the push
+  server; calls over mobile networks (carrier NAT with no TURN or media relay, and IPv6-only
+  networks).
+
+## What there is to build on
+
+**The page** (`desktop/wwwroot`, about 10,400 lines of JS plus `styles.css`) is the whole UI, and
+it already has a phone layout: at 500 px and under, the web softphone's "On a phone" layout (see
+[../web/README.md](../web/README.md#what-works-and-what-doesnt-yet)), with 44 px buttons, 16 px
+text fields so iOS doesn't zoom, `100dvh`, and a ⋯ More menu for the controls that don't fit. It
+talks to its host through `chrome.webview.postMessage` and a `message` event, in four places
+(`util.js`, `app.js`, `golive.js`, `netinput.js`); the web build already proves a stand-in for that
+object works (`web/host.js`).
+
+**The C# host** (`desktop/*.cs`, about 6,400 lines):
+
+| Part | Lines | On iOS |
+|---|---|---|
+| `Phone.cs`, `MediaRelay.cs`, `StreamLog.cs`, `TextPeerConnection.cs`, `Contacts.cs`, `History.cs`, `Settings.cs`, `LiveStream.cs`, `LibraryLog.cs` | ~4,500 | No Windows APIs: shared as they are, in a common project. |
+| `Accounts.cs` | 343 | Shared, with its DPAPI calls behind a password store (Keychain on iOS). |
+| `MainForm.cs` | 817 | Its message switch (~550 lines, the page ↔ `Phone` bridge) moves to the shared project; the WinForms and WebView2 setup stays desktop-only. |
+| `NetInput.cs` | 406 | Desktop only (a WHIP listener for OBS or ffmpeg). |
+| `Program.cs`, `SingleInstance.cs`, `TrayIcon.cs`, `WindowPlacement.cs` | ~290 | Desktop only. |
+
+**The library** targets `netstandard2.0` up to `net10.0`; an iOS app built on `net11.0-ios` takes
+its `net10.0` assembly. See [Library readiness](#4-library-readiness-for-ios) for what was checked.
+
+## 1. App architecture
+
+Three ways to build it:
+
+| | A. .NET for iOS + WKWebView + C# | B. Native Swift UI, SIPSorcery as the engine | C. The page alone, SIP.js in WKWebView |
+|---|---|---|---|
+| UI | The shared page, in a WKWebView | Written again in SwiftUI | The shared page |
+| SIP | SIPSorcery in C# (UDP, TCP, TLS, WS) | SIPSorcery in C#, called from Swift | SIP.js, over WSS only |
+| Media | Native audio; video by the relay into the page, or native (see [Media](#2-media-on-ios)) | Native | WebKit's WebRTC only, whose audio CallKit interrupts |
+| CallKit, PushKit | C#, through .NET for iOS's bindings | Swift | Not without native code |
+| Reuse of the page | Nearly all; a messaging shim and some iOS-only CSS | None | All |
+| Reuse of the C# host | Most (the table above) | The SIP and call logic, behind a C ABI | None |
+| Calls plain SIP phones and PBXs | Yes, as the desktop does | Yes | Only through a server that converts WebRTC media (the web softphone turns RTP/AVP offers down) |
+| Incoming calls when closed | Yes, with push | Yes, with push | No |
+| Languages and toolchains | C# (+ the page's JS) | Swift and C#, and a C boundary between them | JS (+ a native shell anyway) |
+
+**A** is the desktop's design moved over: the page is the UI, C# is the phone. Its cost is the
+iOS host itself (CallKit, PushKit, the audio session, the Keychain) and whatever media the page
+can't keep (next section). Everything SIP the desktop has learned, its transfer handling, SRTP
+fallbacks, diagnostics, history and contacts, comes along.
+
+**B** gives the most native feel (system controls, Dynamic Type, VoiceOver as iOS users expect it)
+and puts media in native views with no WebKit in the way. But it means writing the UI again in
+SwiftUI, and keeping two UIs in step from then on. SIPSorcery would have to be compiled with
+NativeAOT into a static library with `[UnmanagedCallersOnly]` exports for Swift to call, which is
+possible but makes every call, event and string cross a hand-written C boundary. A variant, a
+native UIKit UI written in C#, avoids the boundary but still rewrites the UI. Neither is worth it
+while the page works; B is the fallback if WKWebView turns out unusable for the UI itself, which
+nothing suggests.
+
+**C** is the web softphone in an app. It's what a phone's browser already gives (see the web
+README's "On a phone": calls out work from a page kept open). Wrapped in an app, with the `audio`
+background mode, a call it placed could carry on locked. But it can't receive calls when the app
+isn't open: that takes PushKit, which takes CallKit, which interrupts WebKit's audio (next section).
+It only speaks SIP over WSS with WebRTC media, and Apple rejects apps that are little more than a
+website (guideline 4.2, minimum functionality). It's useful for demos, not as the app.
+
+**MAUI or plain .NET for iOS.** The UI is one web view, so MAUI's layouts and controls would go
+unused, while adding start-up time and size, and a layer between us and the WKWebView settings that
+matter here (the media capture permission delegate, the URL scheme handler, the message handler).
+A plain `net11.0-ios` UIKit app with one `WKWebView` is less code: the bridge is a
+`WKScriptMessageHandler` and `EvaluateJavaScript`, about what `MainForm` does with WebView2. MAUI's
+`HybridWebView` would do the same job with less control: on iOS it serves the page through a
+`WKURLSchemeHandler` at `app://0.0.0.1/` and passes messages through a script message handler
+([its iOS handler](https://github.com/dotnet/maui/blob/main/src/Core/src/Handlers/HybridWebView/HybridWebViewHandler.iOS.cs)),
+which a plain app can do with the same two WebKit APIs. Nobody has published MAUI's start-up or size
+cost against a plain app; it would have to be measured, and there's no reason to. An Android app
+later would be its own small host (`net11.0-android` and Android's WebView) over the same shared
+C#, so MAUI doesn't buy that either. Every API needed is bound in .NET for iOS: CallKit, PushKit,
+`AVAudioSession`, `AVAudioEngine.SetVoiceProcessingEnabled`, the VoiceProcessingIO audio unit,
+VideoToolbox, the WebKit message and scheme handlers and the media capture permission delegate,
+and the Keychain (`SecRecord`). Only Swift-only APIs aren't.
+
+**Recommendation: A, as a plain `net11.0-ios` app.** Not `net10.0-ios`, although .NET 10 is the
+LTS release, for two reasons:
+
+- **The runtime.** From .NET 11 (released 10 November 2026), iOS apps run on CoreCLR: ahead-of-time
+  compiled (ReadyToRun) in Release, with an interpreter always there for anything that wasn't. On
+  `net10.0-ios` they run on Mono's full AOT, which has no interpreter by default and fails at run
+  time on code it didn't precompile. Microsoft says CoreCLR is generally faster than Mono, without
+  numbers ([.NET 11 release notes](https://github.com/dotnet/macios/wiki/.NET-11-release-notes),
+  [MAUI moves to CoreCLR](https://devblogs.microsoft.com/dotnet/dotnet-maui-moves-to-coreclr-in-dotnet-11/)).
+- **Support.** The Apple workloads follow MAUI's support policy, not the runtime's: support for 10
+  ends 11 May 2027, for 11 on 9 May 2028 ([MAUI support policy](https://dotnet.microsoft.com/platform/support/policy/maui)).
+  Each workload release binds one Xcode, and Apple requires a new Xcode for uploads every spring,
+  so the app moves up a .NET version about once a year regardless.
+
+`net11.0-ios` apps need iOS 15 or later (net10's minimum is 12.2). NativeAOT (`PublishAot`) is a
+supported option for a plain iOS app too, smaller and quicker to start, but has no managed debugger
+and no interpreter; the library's clean AOT analysis (below) keeps it open for later.
+
+## 2. Media on iOS
+
+### The desktop's relay in WKWebView
+
+On the desktop, `MediaRelay` makes a local `RTCPeerConnection` to the page and passes encoded RTP
+between it and the SIP call; the page captures, cancels echo, encodes, decodes and renders. What
+carries over to WKWebView:
+
+Some of this comes from WebKit's source (its main branch, December 2026), which can be ahead of
+what iOS ships.
+
+- **WebRTC is there.** `RTCPeerConnection` and `getUserMedia` work in an app's WKWebView (capture
+  since iOS 14.3). The app still needs the Info.plist strings and gets the OS prompt once; WebKit
+  then asks again per site unless the app's `WKUIDelegate` grants capture itself (iOS 15+). Set
+  `allowsInlineMediaPlayback` and no `mediaTypesRequiringUserActionForPlayback`, or WebRTC media may
+  not play ([media capture permission](https://developer.apple.com/documentation/webkit/wkuidelegate/webview(_:requestmediacapturepermissionfor:initiatedbyframe:type:decisionhandler:))).
+- **A secure origin.** A page served by a `WKURLSchemeHandler` counts as secure for `getUserMedia`
+  (fixed in WebKit in 2021), if its URL has a host and no port: `app://localhost/`, not
+  `app://localhost:8080/` ([WebKit bug 220184](https://bugs.webkit.org/show_bug.cgi?id=220184),
+  [bug 259304](https://bugs.webkit.org/show_bug.cgi?id=259304)). `https` can't be used: WKWebView keeps
+  that scheme to itself. The desktop serves the page as `https://softphone.app/`; the iOS host
+  serves the same files from the app bundle as `app://localhost/`.
+- **ICE between the app and its own web view.** WebKit's WebRTC ignores loopback interfaces, so the
+  page never offers 127.0.0.1, and until capture is granted its host candidates are mDNS names. Once
+  the page has the camera or microphone, it offers its real addresses. The relay works if the page's
+  checks reach our side's host candidates (the phone's own Wi-Fi or cellular address) and SIPSorcery
+  takes the page as a peer-reflexive candidate (`RtpIceChannel`, RFC 8445 7.2.5.3.1), as it does with
+  browsers now. One developer reports such a link working; nobody documents it. With no network
+  interface up at all (airplane mode, no Wi-Fi), the page has no candidates and there's no relay.
+  SIPSorcery's own mDNS resolver must not be used on iOS: multicast needs a restricted entitlement.
+  ([WebKit network.h](https://github.com/WebKit/WebKit/blob/main/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/network.h))
+- **Local network privacy.** Loopback is exempt and so is traffic WebKit originates. Whether our
+  replies to the page's own Wi-Fi address count as local network traffic isn't documented; if they
+  do, a user who refuses the local network prompt loses the relay on Wi-Fi.
+- **Codecs.** H.264 and H.265 are encoded and decoded in hardware (VideoToolbox, in WebKit's GPU
+  process); VP8 is software both ways; VP9 is decoded in hardware where the chip can; AV1 decoding
+  is hardware on iPhone 15 Pro and later. H.264 first, as on the desktop, keeps the work in hardware.
+- **Four processes.** RTP from the app goes over loopback to WebKit's networking process (which
+  owns WebRTC's sockets), then its web content process (JavaScript, libwebrtc, SRTP), then its GPU
+  process (capture, the hardware codecs, audio output).
+- **In the background**, WebKit mutes the page's microphone unless the app has the `audio`
+  background mode; with it, capture carries on with the screen off (seen working on iOS 17.5; WebKit
+  closed the bug in October 2024; nobody has published a test on iOS 26 or 27). The camera always
+  pauses while the page is hidden ([WebKit commit](https://github.com/WebKit/WebKit/commit/b3e3f37253),
+  [bug 233419](https://bugs.webkit.org/show_bug.cgi?id=233419)).
+- **CallKit is the problem.** WebKit plays and captures audio in its GPU process, with its own
+  audio session, which the app's `AVAudioSession` doesn't control. When CallKit activates the
+  call's audio session, it interrupts WebKit's: developers report `NotReadableError`, no audio and
+  grey video. Apple's developer support (November 2024): WKWebView and CallKit are
+  "architecturally incompatible", and an app that must receive calls in the background, which
+  means CallKit, "can't/shouldn't really use WKWebView" for its media
+  ([forum 767949](https://developer.apple.com/forums/thread/767949)).
+
+So **audio can't stay in the page.** Every VoIP push must be reported to CallKit, so every incoming
+call when the app is closed is a CallKit call, and CallKit's audio session interrupts the page's.
+Apple's other suggestion, ringing with ordinary alert notifications and keeping CallKit out, loses
+what makes it a phone call: the lock-screen call screen, hold when a cellular call is answered,
+headset buttons, and the system knowing a call is up. (Element X rings with CallKit and ends the
+CallKit call before its web media starts; Apple called that "potentially viable". It leaves the
+call outside CallKit once answered, with the same losses.)
+
+**Video in the page is still possible, but now has to prove itself**: whether the page's camera
+and video decoding keep working while the app holds an active voice-chat session under CallKit (the
+"grey video" reports suggest they may not), on top of the cost of four processes, the loopback
+uncertainty, and no Picture in Picture.
+
+### Audio: native, in C#
+
+- **Session.** `AVAudioSession` category `PlayAndRecord`, mode `VoiceChat` (or `VideoChat` on a
+  video call), with Bluetooth HFP allowed (`allowBluetoothHFP`, the iOS 26 name for
+  `allowBluetooth`). With CallKit the app configures the session but never activates it: CallKit
+  does, and calls `provider(_:didActivate:)`, where audio starts; `didDeactivate` stops it. Some
+  developers have seen `didActivate` not arrive at all (iOS 18.4.1, iOS 27 betas; Apple says
+  fixed in 27 beta 5), so the app needs a fallback after a timeout.
+- **Echo cancellation.** The voice-processing I/O unit (`kAudioUnitSubType_VoiceProcessingIO`), or
+  `AVAudioEngine` with voice processing enabled on its input node, which gives echo cancellation,
+  noise suppression and gain control, as the browser's does on the desktop.
+- **Codecs.** SIPSorcery has G.711, G.722 and G.729, and Opus through Concentus (a managed port of
+  libopus). Opus is what the desktop and browsers send first. AudioToolbox has Opus too
+  (`kAudioFormatOpus`, iOS 11+), but no documented way to tell its decoder a packet was lost, so it
+  can't conceal loss, which RTP needs ([forum 699929](https://developer.apple.com/forums/thread/699929),
+  unanswered since 2022). So Concentus, measured under AOT on the phone; G.711 and G.722 first.
+- **What the browser gave for free.** The page's WebRTC stack has a jitter buffer, packet-loss
+  concealment and clock drift correction (NetEQ). SIPSorcery has none: a native audio path needs
+  an adaptive jitter buffer with concealment (Opus has its own; G.711 needs one) and resampling
+  between the codec's rate and the hardware's. This is the largest new piece of media code.
+- **Routing.** The earpiece by default for an audio call, the speaker by default for video;
+  `overrideOutputAudioPort(.speaker)`; Bluetooth headsets and AirPods through HFP; the system's
+  route picker (`AVRoutePickerView`) in place of the page's speaker and microphone menus, since the
+  page can't pick an iOS route (`setSinkId` isn't in WebKit). CallKit's own call screen has the same
+  speaker button and they must agree.
+- **Interruptions.** A cellular call, Siri or an alarm interrupt the session; CallKit holds our
+  call when the user answers a cellular one, and our hold has to follow (`CXSetHeldCallAction`).
+- **What moves from the page to C# with it.** Mute and privacy mode (the host closes or silences
+  the microphone), the level bars (the host sends levels a few times a second), music on hold (the
+  library has a music file built in, `Macroform_-_Simplicity.raw`), the keypad's local tones (DTMF
+  to the far end is already C#, `MediaRelay.SendDtmfAsync`), Test mic and Play a sound, the
+  Audio bars test source, and Go live's mix (left out on the phone at first). The page keeps
+  drawing all of them; only where the sound comes from changes.
+
+### Video: a spike between the relay and native
+
+- **Through the page.** If the spike is good, video works as on the desktop: the page captures the
+  camera and encodes H.264 in hardware, decodes in hardware and renders the stage, the grid and the
+  self view, and `MediaRelay` passes frames as it does now, minus the audio. No new codec code. The
+  page's `<video>` elements are muted and it never opens the microphone, so WebKit has no audio
+  of its own to lose.
+- **Native.** If WKWebView is too slow, too hot, or loses video under CallKit: receive with SIPSorcery's frames
+  (`OnVideoFrameReceived` already gives whole H.264 access units) turned into `CMSampleBuffer`s
+  (Annex B to length-prefixed NALs, the format description from SPS and PPS) and shown with an
+  `AVSampleBufferDisplayLayer`, which decodes them in hardware; send with `AVCaptureSession` into a
+  `VTCompressionSession` (H.264 Constrained Baseline, real time) and `SendVideo`. The native views
+  sit under a transparent web view, placed where the page says its stage, tiles and self view are.
+  VP8 peers would need vp8.net's software decoder (and encoder), which costs far more battery
+  than hardware H.264: offer H.264 only from the phone at first. The repo's managed OpenH264 port
+  must not ship; SIPSorcery.VP9 is too heavy to encode on a phone.
+- **Picture in Picture** during a video call needs native video:
+  `AVPictureInPictureVideoCallViewController` (iOS 15+) shows the far end on an
+  `AVSampleBufferDisplayLayer` ([adopting PiP for video calls](https://developer.apple.com/documentation/avkit/adopting-picture-in-picture-for-video-calls)).
+  In PiP the camera can keep running (`isMultitaskingCameraAccessEnabled`, iOS 16+), and an app built
+  with the iOS 18 SDK or later with the `voip` background mode has that on iPhone and iPad without
+  a special entitlement ([isMultitaskingCameraAccessSupported](https://developer.apple.com/documentation/avfoundation/avcapturesession/ismultitaskingcameraaccesssupported)).
+  Video through the page can't do either: leaving the app during a video call stops our camera (the
+  far end sees our last frame) and hides theirs until we're back. Whether that's acceptable for the
+  first release is one of the questions phase 2 answers.
+- **Lip sync.** With audio native and video in the page, the two have separate jitter buffers and
+  nothing ties them: lips can run 100 ms or more ahead of or behind the sound. The spike measures it
+  with the test pattern's clock and the audio bars source. Native video would make it fixable (delay
+  video to match the audio buffer).
+
+### CPU and battery
+
+Things that cost more on a phone than on the desktop:
+
+- **The relay** crosses four processes (our app, then WebKit's networking, web content and GPU
+  processes), each with copies; and the loopback leg is DTLS-SRTP, so each video packet is
+  encrypted and decrypted twice more than it would be. Nobody has published what WebRTC in a
+  WKWebView costs on an iPhone; WebKit's only figure (2019) is that H.264 at 720p gave up to an hour
+  more battery than VP8 on an iPhone 7 Plus.
+- **Managed crypto.** SIPSorcery's SRTP uses BouncyCastle's AES. BouncyCastle's fast AES uses x86
+  AES-NI only; on ARM64 it's its table-based managed engine. Cheap for audio, worth measuring for
+  video at 1–2 Mbit/s each way. If it shows, SRTP's AES-CM could use `System.Security.Cryptography`
+  (Apple's CommonCrypto, hardware AES).
+- **Managed codecs** under AOT (Concentus, and vp8.net if VP8 is ever needed).
+- **What isn't precompiled.** On `net11.0-ios` a method ReadyToRun didn't compile runs in the
+  interpreter, much more slowly. That's a slow path rather than a crash, so the profiles must show
+  the hot paths (SRTP, codecs, the relay) compiled. CoreCLR uses the ARM64 SIMD and AES instructions
+  where code asks for them; BouncyCastle doesn't on ARM.
+
+How it's measured: Instruments on the Mac (Time Profiler, Energy Log, the thermal state), and on
+the phone a 30-minute call at fixed brightness noting battery, `ProcessInfo.ThermalState` and
+frame rates, with the same call in FaceTime as a reference. On the oldest iPhone to be supported.
+With no Mac at hand (section 6), the app measures itself: its own CPU time (`getrusage`) and the
+thermal state logged every second, alongside the frame rates and the battery over the same call.
+
+## 3. Incoming calls and the background
+
+### The rules
+
+- **Every VoIP push must ring.** A VoIP push (PushKit) wakes or launches the app. An app built
+  with the iOS 13 SDK or later must report a new incoming call to CallKit (`reportNewIncomingCall`)
+  before its push handler returns. If it doesn't, iOS kills it (crash code `0xbaadca11`, checked
+  about 7 s after delivery), and after repeated failures (about 5 in 24 h, per Apple's developer
+  support; undocumented) stops delivering its VoIP pushes. The rule still holds in iOS 26 and 27:
+  the iOS 26 SDK removed the last exemption. iOS 26.4 added a push callback with
+  `PKVoIPPushMetadata.mustReport`, but Apple hasn't said when that's false, so the app reports every
+  push. A push for a call the caller has already given up on is still reported, then ended at once
+  ("Your app must report the call; it does not have to answer it"). A cancel goes over the app's
+  own connection, never as a second VoIP push. The `unrestricted-voip` entitlement that once
+  avoided this has had no new grants since iOS 16.
+  ([PKPushType.voip](https://developer.apple.com/documentation/pushkit/pkpushtype/voip),
+  [forum 817976](https://developer.apple.com/forums/thread/817976),
+  [mustReport](https://developer.apple.com/documentation/pushkit/pkvoippushmetadata/mustreport))
+- **A suspended app holds nothing open.** It can't keep a SIP registration or a socket alive: the
+  VoIP keep-alive (`setKeepAliveTimeout`) worked on iOS 4 to 9 only. Idle in the background, the
+  app is suspended within seconds. ([forum 767949](https://developer.apple.com/forums/thread/767949))
+- **During a call** the app keeps running, locked or not, because of the active audio session
+  (background mode `audio`); `voip` is the mode PushKit needs. ([forum 798090](https://developer.apple.com/forums/thread/798090))
+- **The lock screen** shows the system's call screen. An audio call answered there stays on it;
+  the user unlocks and taps to reach the app, which can't bring itself forward. A call reported
+  with video asks for Face ID and then opens the app.
+- **Not needed here:** `reportNewIncomingVoIPPushPayload` (iOS 14.5) is for end-to-end encrypted
+  services whose server can't tell a call from a message; a SIP server knows. Local Push
+  Connectivity (`NEAppPushProvider`) is for Wi-Fi networks with no internet, named by SSID.
+
+### What the phone does
+
+1. While the app runs, it registers each account over TLS (or TCP), and adds RFC 8599 push
+   parameters to its Contact: `pn-provider=apns`, `pn-param=<team id>.<bundle id>.voip`,
+   `pn-prid=<the PushKit device token>`.
+2. When it's suspended its connection drops, but the server keeps the binding (its expiry, not the
+   connection, decides).
+3. A call comes in at the server: it sends a VoIP push to the device with who's calling and whether
+   it's video, then waits for the phone to register again.
+4. The phone wakes, reports the call to CallKit at once from the push (the lock screen rings), and
+   starts SIP: transport up, REGISTER.
+5. The server sees the new registration and forks the INVITE to it. The app matches it to the
+   CallKit call. If the user already pressed Answer, it answers as soon as the INVITE is there;
+   if the INVITE never comes (the caller gave up first) it ends the CallKit call as missed after a
+   few seconds.
+
+### What the server needs
+
+The server side is sipsorcery-servers2, its own repository (proxy, registrar, application server,
+registration agent, web portal; .NET, on Kubernetes). It has no push support yet:
+
+- **Registrar**: keep the `pn-*` parameters with a binding (the contact URI is stored already),
+  allow push bindings a long expiry, and treat a push binding whose connection has gone as alive.
+- **Application server**: when a call is for an account with a push binding whose connection has
+  gone, ask for a push, wait (up to ~10 s) for that device's new registration from the registrar's
+  shared store, then ring it alongside any other bindings. A binding whose connection is still up
+  (the app is open) is rung directly, with no push. RFC 8599 describes this as the proxy's job; here
+  the application server already routes calls to bindings, so it fits there.
+- **A push sender**: a small service holding the APNs key, kept apart from the SIP servers as the
+  password key is. APNs is HTTP/2 over TLS 1.2+ to `api.push.apple.com` (or
+  `api.sandbox.push.apple.com` for development-signed builds; TestFlight and App Store builds use
+  production), `POST /3/device/<token>`, with `apns-push-type: voip`, `apns-topic: <bundle id>.voip`,
+  priority 10 and `apns-expiration: 0`; payload up to 5,120 bytes. Token auth: an ES256 JWT signed
+  with the `.p8` key, carrying its key ID and the team ID, renewed every 20 to 60 minutes
+  ([token-based connection](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns)).
+  The same service could later send Android's FCM pushes.
+- **Other SIP providers**: a phone can only be woken by a server that knows its push token. For an
+  account at another provider, sipsorcery.com's registration agent can hold the registration with
+  that provider (it does this already for providers configured on an account) and the call is
+  then pushed like any other. Without that, an account at another provider can only take calls
+  while the app is open.
+
+### Backgrounded or locked
+
+| Situation | What happens |
+|---|---|
+| App open, idle | Registered, takes calls directly (CallKit still shows them, so the system knows a call is up). |
+| App in the background, idle | Suspended within seconds; the server keeps the push binding; calls arrive by push. |
+| A call, then home button or lock | The call goes on (CallKit, audio session). With video in the page, our camera pauses and theirs isn't shown until we're back; with native video, Picture in Picture keeps both going while unlocked. The green call indicator returns to the app. |
+| Locked, a call comes in | CallKit's full-screen incoming call; answering an audio call starts audio without unlocking, and the app's UI needs an unlock and a tap. A video call asks for Face ID, then opens the app. |
+| After a reboot, before the first unlock | iOS may or may not launch the app for a push (undocumented, inconsistent). If it does, the Keychain can't be read yet, so the app reports the call and fails it ("unlock your phone"). |
+| Wi-Fi to cellular mid-call | The SIP connection and RTP addresses change; the call needs a re-INVITE with the new address (or an ICE restart on a WebRTC leg). Not in the library yet. |
+
+## 4. Library readiness for iOS
+
+Checked on this PC:
+
+- **No dynamic code.** SIPSorcery has no `Reflection.Emit`, `DynamicMethod`, `Expression.Compile`,
+  `Activator.CreateInstance`, `XmlSerializer`, `BinaryFormatter` or P/Invoke.
+- **Trim and AOT analyzers** (the library built for `net10.0` with `IsAotCompatible=true`): one
+  warning, IL3050 for `Enum.GetValues(Type)` in `net/SDP/SDPAudioVideoMediaFormat.cs:54` (use
+  `Enum.GetValues<T>`).
+- **A NativeAOT compile of the whole library** (a probe app with SIPSorcery and
+  SIPSorceryMedia.Abstractions rooted, so every method is compiled, and warnings shown per call site
+  for the dependencies too): one warning, IL2026 in SIPSorcery.WebSocketSharp's `LogData.ToString`
+  (`StackFrame.GetMethod`), which only the WebSocket server channel uses; the phone doesn't listen
+  for WebSockets (`SIPClientWebSocketChannel` uses .NET's `ClientWebSocket`). BouncyCastle 2.7,
+  DnsClient 1.8, Concentus 2.2.2 and CommunityToolkit.HighPerformance gave none.
+- **Built for iOS on Windows.** A `net10.0-ios` and `net11.0-ios` library referencing SIPSorcery and
+  using CallKit, PushKit, AVFoundation and WebKit built with no warnings; a minimal `net10.0-ios` app
+  compiled its C# but, with no Mac, made no `.app` (no AOT, no packaging).
+
+What that doesn't show, and what needs work:
+
+- **The runtime on the phone.** The analysis was NativeAOT's. `net11.0-ios` runs CoreCLR with
+  ReadyToRun and an interpreter, so code that wasn't precompiled still runs, slowly (above). (On
+  `net10.0-ios`, Mono's full AOT would instead throw "Attempting to JIT compile method ... while
+  running in aot-only mode" for a generic instantiation it missed.) Phase 1 runs a Release build on
+  a device from its first day either way. BouncyCastle 2.7 isn't marked trimmable, so default
+  trimming keeps it whole, and its post-quantum resources add about 3 MB that can't be trimmed
+  ([bc-csharp #422](https://github.com/bcgit/bc-csharp/issues/422)).
+- **DNS.** `SIPDns` and `STUNDns` use DnsClient with the name servers from
+  `NameServer.ResolveNameServers`. On an iPhone that finds none (.NET reads `/etc/resolv.conf`,
+  which an app can't, and gets an empty list:
+  [DnsClient #143](https://github.com/MichaCo/DnsClient.NET/issues/143)), so `SIPDns` falls back to
+  Google's public DNS, and `RtpIceChannel`'s `new LookupClient()`, which has no fallback, would throw
+  ("List of configured name servers must not be empty") when a STUN or TURN server is given by name.
+  Even with the right servers, asking them directly bypasses the system resolver, and with it DNS64
+  (IPv6-only networks), VPN and split DNS. Needed: a resolver seam in the library, so on iOS A and
+  AAAA lookups go through the system (`Dns.GetHostAddressesAsync`, which uses `getaddrinfo`), and SRV
+  and NAPTR through Apple's DNS service API (`DNSServiceQueryRecord`, called from the app).
+- **IPv6-only networks (NAT64).** App Review guideline 2.5.5 still requires apps to work on an
+  IPv6-only network, and the review network is DNS64/NAT64. Apple's networking APIs map IPv4
+  literals for you; BSD sockets, which .NET's `Socket` is, don't. An IPv4 address in an SDP `c=`
+  line, a Via or a Contact has to be passed through `getaddrinfo` (`AF_UNSPEC`, `AI_DEFAULT`) to get
+  the network's synthesised IPv6 address; Apple says never to build `64:ff9b::` addresses by hand.
+  iOS may run a CLAT (464XLAT) on cellular and some Wi-Fi, which would hide the problem, but Apple
+  doesn't document it, so it can't be relied on
+  ([Apple: IPv6](https://developer.apple.com/support/ipv6/), [forum 745506](https://developer.apple.com/forums/thread/745506)).
+  .NET doesn't help here: `Dns.GetHostAddresses("192.0.2.1")` parses the literal and returns it
+  without calling `getaddrinfo` ([Dns.cs](https://github.com/dotnet/runtime/blob/main/src/libraries/System.Net.NameResolution/src/System/Net/Dns.cs)).
+  Needed: an address mapping hook in the SIP channels and RTP sends, which on iOS calls
+  `getaddrinfo` itself (a P/Invoke in the app) and caches the answer per network.
+- **Sockets.** The SIP channels are IPv4 unless made with `IPAddress.IPv6Any` and `useDualMode`
+  (the desktop uses `IPAddress.Any`); the iOS host uses dual mode. RTP sockets are dual mode by
+  default. UDP, TCP and dual-mode sockets, and `NetworkInterface.GetAllNetworkInterfaces` (for host
+  candidates), work on iOS as elsewhere.
+- **Suspension.** SIPSorcery's receive threads and timers freeze while the app is suspended, and
+  iOS may close its sockets. The app shuts the transport down when it goes idle into the background
+  and starts it again on a push or on coming forward; the library should notice a dead socket and
+  say so rather than spin.
+- **NAT on mobile networks.** Plain SIP calls have no ICE in SIPSorcery, and the desktop and web
+  offer host candidates only (no STUN or TURN yet). A phone on cellular is behind carrier NAT, so a
+  call to another NATted phone has no media path unless something relays it: TURN for WebRTC legs,
+  or an RTP relay on the server for plain SIP. Today sipsorcery.com relays no media.
+- **BouncyCastle DTLS and SRTP**: managed, analyser-clean. Speed on ARM64 (above) and the DTLS
+  handshake's key generation time on call set-up are for the spike to measure.
+- **TLS**: SIP over TLS uses `SslStream`, which on iOS by default uses Apple's older Secure
+  Transport and stops at TLS 1.2. .NET 10 added a Network.framework backend (TLS 1.3) behind the
+  switch `System.Net.Security.UseNetworkFramework`, described for macOS and built for iOS too but
+  untried on a phone. TLS 1.2 is enough for SIP today. (DTLS is BouncyCastle's, not `SslStream`.)
+
+## 5. Platform work
+
+- **Info.plist**:
+  - `NSMicrophoneUsageDescription`, and `NSCameraUsageDescription` for video.
+  - `NSLocalNetworkUsageDescription`: sending UDP or opening TCP to an address on the Wi-Fi's own
+    subnet (a PBX, or the desktop softphone on the same Wi-Fi) brings up the local network prompt.
+    Routed addresses, cellular, VPN, receiving and accepting don't; nor, by Apple's definition,
+    does loopback, so the page relay doesn't. A background app whose permission isn't decided yet
+    is refused silently, so the app asks in the foreground first
+    ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
+  - `NSContactsUsageDescription` only if the app reads the phone's contacts (its own contacts don't
+    need it; importing is later).
+  - `UIBackgroundModes`: `voip` (PushKit) and `audio` (keeps a call running).
+  - Entitlements: Push Notifications (`aps-environment`). Not multicast
+    (`com.apple.developer.networking.multicast`, which Apple grants on request): nothing here needs
+    mDNS or broadcast.
+- **Passwords in the Keychain.** The desktop keeps them DPAPI-encrypted in its JSON. On iOS each
+  account's password is a Keychain generic-password item, readable after the first unlock
+  (`kSecAttrAccessibleAfterFirstUnlock`, or its `ThisDeviceOnly` form so it doesn't move to a new
+  phone in a backup), which is Apple's advice for something a background launch needs
+  ([restricting keychain item accessibility](https://developer.apple.com/documentation/security/restricting-keychain-item-accessibility)).
+  `Accounts.cs` gets a password-store interface; the page still never sees a password.
+- **Where data goes.** The desktop's `%LOCALAPPDATA%\SIPSorcery\Softphonev2` JSON files (accounts,
+  contacts, history, settings, saved diagnostics, the log) go under the app's `Library/Application
+  Support/Softphonev2`. Not where the desktop code would put them: on iOS
+  `SpecialFolder.LocalApplicationData` is the app's `Documents` folder, the same as `Personal`
+  ([Environment.iOS.cs](https://github.com/dotnet/runtime/blob/release/10.0/src/libraries/System.Private.CoreLib/src/System/Environment.iOS.cs)),
+  which is meant for the user's own files. So the shared code takes its data folder from the host,
+  which on iOS asks `NSFileManager` for Application Support. The log and saved diagnostics are
+  excluded from iCloud backup (or kept in `Library/Caches`). The page's own settings stay in
+  WKWebView's `localStorage`. There are no profiles on iOS: one copy runs.
+- **iOS integration** beyond CallKit, later: calls in the Phone app's Recents (CallKit's
+  `includesCallsInRecents`, and handling `INStartCallIntent` when one is tapped), `sip:` and `tel:`
+  links, Siri, importing contacts.
+- **App Store review** ([guidelines](https://developer.apple.com/app-store/review/guidelines/),
+  last updated 16 October 2026). No guideline names CallKit: PushKit's rule is what forces it. What
+  applies:
+  - 2.1: a working demo account for the reviewers, with the servers up, and something to call (an
+    echo or music test address on sipsorcery.com), with notes on how to make a call;
+  - 2.5.4: background modes only for what they're for (VoIP is one); 2.5.5: IPv6-only networks;
+  - 4.2: more than a repackaged website; CallKit, push and SIP to any phone make that plain;
+  - 5.1.1(i): a privacy policy, linked in App Store Connect and inside the app
+    (`store/PRIVACY.md`, extended for the push token), and the App Privacy answers;
+  - 5.1.1(v): if the app creates accounts (sipsorcery.com guest accounts, as the web softphone
+    does), the user can delete the account from inside the app. Signing in with an existing SIP
+    account arguably doesn't count;
+  - 3.1.3(f): a free app for a VoIP service needs no in-app purchase as long as nothing is sold in it.
+- **China.** In 2018 China's telecoms ministry made Apple ask CallKit apps to leave the China
+  storefront or drop CallKit. Nothing shows that lifted (reports from 2025 say it still applies),
+  but Apple publishes no current statement. LiveCommunicationKit (iOS 17.4+) is the other API Apple
+  names for reporting calls, and some vendors use it for China builds, reportedly without a full
+  lock-screen call screen. Simplest: leave China out of the first release.
+- **Export compliance.** The app carries its own encryption (BouncyCastle for DTLS and SRTP, and
+  TLS) as well as Apple's. App Store Connect asks; the answers are yours.
+- **TestFlight**: up to 100 internal testers (App Store Connect users) with no review; up to 10,000
+  external testers after a Beta App Review of the first build. A build lasts 90 days
+  ([TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview)).
+- **Build requirements**: since 28 April 2026 uploads must be built with Xcode 26 and the iOS 26
+  SDK ([upcoming requirements](https://developer.apple.com/news/upcoming-requirements/)). Apple
+  moves this every spring; an Xcode 27 deadline around April 2027 is likely but not announced.
+
+## 6. Build and tooling
+
+- **What Windows can do**: write and compile all the C#, build the shared projects and the
+  `net-ios` libraries (checked above), run the shared C# under unit tests, and work on the page in
+  the desktop app or the web build at phone width.
+- **What needs macOS and Xcode**, on a Mac or on a GitHub runner: building the `.app` (AOT,
+  linking, packaging), for a device or the simulator; signing; uploading to TestFlight. **What
+  needs a Mac at hand**, with the iPhone on its cable: installing on the phone and debugging on it;
+  Instruments; and the NAT64 test network (macOS Internet Sharing can make an IPv6-only NAT64
+  network for testing).
+- **Which Mac.** It must run the Xcode the workload binds: the installed `ios` workload (27.2.11039
+  for `net11.0-ios`) wants Xcode 27.2, which needs macOS Tahoe 26.6 or later and Apple silicon
+  ([Xcode versions](https://developer.apple.com/support/Xcode/),
+  [Xcode 27 on Intel](https://developer.apple.com/forums/thread/829619)): a Mac mini with M1 (2020)
+  or later. An Intel Mac mini (2018) stops at macOS Sequoia
+  ([Tahoe's Macs](https://support.apple.com/en-mz/122867)), so an Xcode 26 and `net10.0-ios` only,
+  with a .NET 10 iOS workload pinned to match that Xcode
+  ([.NET for iOS releases](https://github.com/dotnet/macios/releases)); older Intel Macs can't run
+  an Xcode that builds for current iOS. Apps built with Xcode 27 must use the UIScene life cycle.
+- **From Visual Studio**: Pair to Mac is still the way in Visual Studio 2026: Visual Studio on
+  Windows drives the build on the Mac over SSH, and it works from the command line too
+  (`dotnet build -p:ServerAddress=…`) ([Pair to Mac](https://learn.microsoft.com/dotnet/maui/ios/pair-to-mac)).
+  Hot Restart (deploying to a cabled iPhone from Windows with no Mac) isn't in Visual Studio 2026,
+  only 2022 17.14, which is also installed here; it's Debug-only and interpreted, with no asset
+  catalogs or static libraries, and may not support .NET 11 at all. It could help with UI work but
+  can't measure media, so the plan doesn't rely on it ([Hot Restart](https://learn.microsoft.com/dotnet/maui/ios/hot-restart)).
+- **Ways to build**:
+  - **A Mac at hand**, on the LAN: paired from Visual Studio, Screen Sharing for Xcode and
+    Instruments, the iPhone on its cable. A change gets from Visual Studio to the phone in a few
+    minutes with a debugger attached, which matters most in phases 1 and 2. With Xcode signed in to
+    a free Apple ID (a "Personal Team") it can put the app on your own iPhone before you join the
+    Developer Program: such builds expire after seven days and can't have push notifications
+    ([Apple forums](https://developer.apple.com/forums/thread/768748)), but phases 1 to 4 need
+    neither.
+  - **GitHub's macOS runners, with no Mac at all.** The `xcode-27` runners have Xcode 27.2 and
+    .NET 11.0.100 ([runner images](https://github.com/actions/runner-images)), and are free for a
+    public repository like this one (US$0.062 a minute for a private one). A workflow installs the
+    `ios` workload, builds in Release, signs with a distribution certificate and profile kept as
+    repository secrets (which pull requests from forks don't get), and uploads with
+    `xcrun altool --upload-package` and an App Store Connect API key; internal testers get the
+    build through TestFlight with no review. It's worth having in any case, for releases. What it
+    can't do, and what does instead:
+    - *Installing over the cable*: TestFlight. Or a development build installed from Windows over
+      USB with an unofficial tool such as pymobiledevice3 (not tried).
+    - *A debugger on the phone*: the app's own log, shown in the app or sent to the desktop, and
+      TestFlight's crash reports.
+    - *Instruments*: the app measures itself (section 2, CPU and battery). Coarser, but enough to
+      compare the relay with native video.
+    - *The NAT64 test network*: a carrier whose mobile network is IPv6-only, or a Linux box running
+      NAT64 and DNS64 (Jool or Tayga, with Unbound or BIND) as a Wi-Fi network.
+
+    It costs two things. The Developer Program from the first day: signing for a device outside
+    Xcode needs a real certificate and profile (both can be made in a browser on
+    developer.apple.com, the certificate request with `openssl` on Windows). And time: a test round
+    is a runner build, the upload and Apple's processing, probably 15–40 minutes against a few
+    minutes with a cabled Mac (an estimate, not measured). Azure Pipelines' free macOS images only
+    have Xcode 26.
+  - **Both, with an Intel Mac.** The runner builds with .NET 11; the Intel Mac only installs the
+    signed build over the cable (`xcrun devicectl device install app`) and shows the phone's log
+    (Console). Whether Xcode 26's tools can install on, and run Instruments against, an iPhone on
+    iOS 27 hasn't been checked.
+  - **A rented Mac**: Scaleway's Mac mini M4 at about €0.22 an hour, AWS EC2 Mac, both with a
+    24-hour minimum; MacinCloud (a dedicated plan, for admin rights). A phone can't be cabled to a
+    cloud Mac, so it gives nothing a runner doesn't, at a higher price, except Xcode on a screen when
+    one is needed (setting up signing, looking into a build failure).
+- **Signing** needs the Apple Developer Program account (US$99 a year): the team ID, an App ID
+  (bundle ID) with Push Notifications, development and distribution certificates, provisioning
+  profiles (Xcode on the Mac can manage them once signed in), test iPhones registered by UDID, and
+  the APNs key for the push server. App Store Connect: the app record, TestFlight groups, the
+  listing. All of that is yours to create; this plan names what's needed.
+- **Test hardware**: an iPhone (ideally the oldest model to be supported, for the performance
+  numbers), later an iPad, and a Bluetooth headset.
+
+## 7. Phases
+
+Rough sizes are focused working weeks for one developer with a Mac at hand, after the Apple
+account is there.
+
+| # | Phase | What it proves | Size |
+|---|---|---|---|
+| 0 | **Set-up** (yours, with help): a build machine (a Mac at hand, a GitHub workflow that builds, signs and uploads to TestFlight, or both; section 6), the Developer Program (with a Mac and a free Apple ID it can wait until phase 5), an iPhone registered (not needed for TestFlight), the bundle ID. Started on the GitHub route: a bare app and the `softphone-ios` workflow, with the account steps in [README.md](README.md). | That a signed app can be put on the phone. | Days |
+| 1 | **An audio call from an iPhone to the desktop softphone.** A bare UIKit app (an address field, Call, End; no page yet), SIPSorcery over dual-mode UDP straight to the desktop on the same Wi-Fi, native audio with voice processing, G.711 then G.722, a first jitter buffer, the call reported to CallKit so its audio session is the real one. Release build on the phone. | The toolchain, signing and the Release runtime on a device; SIPSorcery's SIP, RTP and SDES-SRTP on iOS; the local network prompt; echo cancellation on the speaker; audio quality and CPU over a 10-minute call, locked half of it. | 1–1.5 weeks |
+| 2 | **The video spike** (the decision gate). On the same app, with the call's audio native under CallKit: **2a** a cut-down test page in WKWebView (`app://localhost/`), video only, fed by `MediaRelay` with the desktop's test pattern (720p30 H.264) and sending the phone's camera. Does the page's camera and decoding keep going while CallKit holds the audio session, through locking and unlocking and a cellular call? Does the loopback ICE link form on Wi-Fi, on cellular alone, and with the local network permission refused? **2b** native video: `AVSampleBufferDisplayLayer` for theirs, `AVCaptureSession` and VideoToolbox for ours, and Picture in Picture. Both measured the same way (frame rate, glass-to-glass delay from the pattern's clock, lip sync against the native audio, CPU, battery over 30 minutes, thermal state) on the oldest iPhone to be supported, next to FaceTime. | Where video lives, with numbers: the relay or native. Whether a WKWebView UI sits happily over native media. | 2–3 weeks |
+| 3 | **The real UI.** The shared page in WKWebView, a `chrome.webview` shim, the host split into a shared project (desktop and iOS both use it, `MainForm`'s message switch moved into it), the page's audio features answered by C# (mute, privacy mode, levels, music on hold, tones, the route picker), passwords in the Keychain, data in Application Support, the phone layout's iOS details (safe areas, no F12, things that don't apply on a phone hidden). Calls out, in the foreground, with the full UI; video as phase 2 decided (native video views placed under the page, if so). | The page works as the iOS UI; the desktop keeps working on the shared host. | 3–4 weeks |
+| 4 | **CallKit and audio routing.** Every call through CallKit (out and in, while the app is open); mute, hold and DTMF from CallKit's screen kept in step with the page; speaker, earpiece, Bluetooth, AirPods; a cellular call interrupting ours. | Calls behave like phone calls: lock the phone mid-call, take a cellular call, switch to AirPods. | 1–2 weeks |
+| 5 | **Incoming calls by push.** The phone: PushKit, report from the push, register on waking, answer before the INVITE arrives, the caller giving up first. sipsorcery-servers2: push parameters on bindings, the application server's wait, the APNs sender. | A locked iPhone rings for a call from the desktop through sipsorcery.com, and answers with audio. | 2–3 weeks (about half server) |
+| 6 | **Networks and hardening.** IPv6-only (the Mac's NAT64 network, or an IPv6-only carrier or Linux NAT64 box), the DNS seam, Wi-Fi to cellular mid-call, coming back from suspension, STUN and TURN or a media relay for cellular, the log shared from the app, crash reports. TestFlight to internal testers. | It works away from home Wi-Fi; App Review's network test passes. | 2–3 weeks |
+| 7 | **The App Store.** Listing, screenshots, privacy answers, the reviewers' notes and demo account; then iPad. | Approved. | ~1 week plus review |
+
+About 13–18 weeks of work to a TestFlight build that rings when locked; native video adds a couple
+of weeks to phase 3. Phases 1 and 2 can start as soon as there's a build machine and an iPhone:
+nothing in them depends on the UI. With only a GitHub runner, expect them to take perhaps half as
+long again, since every test round goes through TestFlight and nothing can be debugged on the
+phone; the later phases suffer less. The server half of phase 5 can be done any time, on Windows,
+against the APNs sandbox.
+
+### What the iPad adds
+
+- **The desktop layouts.** At iPad widths the page lays itself out as on the desktop: the Active
+  calls panel, the grid, the dock for keypad and text, the Diagnostics panel. Split View, Slide
+  Over and Stage Manager resize the window, which the page already handles down to 360 px.
+- **A keyboard and pointer.** The page's shortcuts (M, H, G, T, V, the number keys, Esc) work with a
+  hardware keyboard, since WKWebView passes key events to the page (to be checked against iPadOS's
+  own shortcuts), and hover states with a trackpad.
+- **The camera while multitasking** (Split View, Slide Over, Stage Manager): allowed for an app built
+  with the iOS 18 SDK and the `voip` background mode, as for PiP on the iPhone; with video in the
+  page it's WebKit's call, so it's one more thing for phase 2 to check. "Requires full screen" must
+  be off for Split View.
+- **CallKit and PushKit** are both on iPadOS. Apple's documents don't exclude Wi-Fi-only iPads and
+  nothing suggests they're different, but nothing says so outright either. No cellular calls to
+  share the audio with, and no earpiece: calls start on the speaker.
+- Landscape, and larger self view and grid defaults. About a week once the iPhone app is done.
+
+## 8. Risks and open questions
+
+**Risks**, most serious first:
+
+1. **Native audio is new code.** A jitter buffer with loss concealment and clock drift handling,
+   resampling, music on hold, and the page's audio features answered from C#. The browser's WebRTC
+   did all of it on the desktop; ours will sound worse than it at first. Phase 1 starts it.
+2. **Video in WKWebView alongside CallKit is unproven.** The "grey video" reports, the loopback ICE
+   link and the cost of four processes are all unknowns until phase 2. If it fails, video is
+   native, under the page, which is more work but brings Picture in Picture.
+3. **No Mac at hand yet.** A GitHub runner can build, sign and upload, so one isn't strictly
+   needed, but without it each test round goes through TestFlight, with no debugger or
+   Instruments, which slows the media spike most. An Intel Mac stops at Xcode 26 and .NET 10.
+4. **Push needs the server.** Incoming calls when the app is closed need sipsorcery-servers2 work
+   and the APNs key on the server. Accounts at other providers only ring a closed app through
+   sipsorcery.com's registration agent.
+5. **Mobile networks.** Carrier NAT with no TURN or media relay, IPv6-only networks with the
+   library's own DNS, and network changes mid-call. These won't show on home Wi-Fi.
+6. **A new runtime, and speed.** CoreCLR on iOS is a month old (.NET 11); Mono on `net10.0-ios` is
+   the fallback until its support ends in May 2027. Code left to the interpreter, and managed AES,
+   Opus and DTLS on a phone CPU, may be slow. Phase 1 runs Release on a device from the start.
+7. **Lip sync** if audio is native and video stays in the page.
+8. **Yearly churn.** Apple requires a new Xcode and SDK for uploads every spring, which brings a
+   .NET for iOS update with it, and WebKit's WebRTC changes with each iOS release.
+9. **App Review.** A calling app needs a working demo account and something to call; an HTML UI is
+   fine as long as the app is clearly more than a website (CallKit, push, native audio).
+
+**Open questions** for the spikes: does the page's video keep going while CallKit holds the audio
+session; does the loopback link form on cellular alone and without local network permission; is
+720p30 smooth and cool on an older iPhone, relayed or native; how much do managed SRTP, Opus and the
+DTLS handshake cost; what does the interpreter end up running.
+
+**Decisions that are yours:**
+
+- How to build: a Mac at hand (an existing Mac mini if it's M1 or later, or buy one; an Intel one
+  only as an install-and-log bench), GitHub's runners alone, or both. And so when to join the
+  Developer Program: a runner needs it from the start, a Mac with a free Apple ID not until push.
+- The Apple Developer account: as an individual or as SIP Sorcery PTY LTD (an organisation account
+  needs a D-U-N-S number, and its name is the seller shown on the store).
+- The app's name and bundle ID, and the lowest iOS version to support (`net11.0-ios` allows 15;
+  17 or 18 is reasonable, and it decides the oldest iPhone that has to perform).
+- Which accounts the first release supports: sipsorcery.com only (push works), or any provider
+  (calls when closed only through the registration agent).
+- Running the push sender on sipsorcery.com, and holding the APNs key there.
+- Whether to build a TURN server or media relay for calls over mobile data.
+- Audio-only first release, or video from the start.
+- Guest accounts created in the app (needs in-app account deletion and a captcha in the app), or
+  sign-in only.
+- Price (free?), the markets (China excluded if CallKit), export compliance answers, iPad in the
+  first release or after.

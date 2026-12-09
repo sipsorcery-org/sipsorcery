@@ -1,0 +1,168 @@
+# Softphone v2 – iOS
+
+The softphone for the iPhone, at phase 0 of [PLAN.md](PLAN.md): a bare app with one screen, built,
+signed and put on TestFlight by a GitHub workflow, with no Mac. It doesn't make calls yet; phase 1
+does.
+
+The screen shows what the build proves: the version and build number (the workflow run), the
+SIPSorcery version, a SIP address parsed by the library, the .NET runtime, whether dynamic code is
+compiled or interpreted, and the iOS version.
+
+| File | What it is |
+|---|---|
+| [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
+| `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
+| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires. The bundle ID and versions come from the `.csproj` and the workflow. |
+| `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs`, `MainViewController.cs` | The app's start, its one window and its one screen. |
+| `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
+| `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |
+| [`../../../.github/workflows/softphone-ios.yml`](../../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
+
+## Building
+
+- **On Windows**, `dotnet build -c Release -r ios-arm64` in this folder compiles the C#, which
+  catches most mistakes, but makes no app: that needs Xcode.
+- **On GitHub**, the `softphone-ios` workflow runs on every push that changes this folder (and, once
+  it's on master, from the Actions tab: *Run workflow*). It runs on GitHub's `xcode-27` macOS
+  runner, free for this public repository. With the secrets below it builds in Release for the
+  phone, signs for the App Store and uploads to TestFlight. Without them it builds for the
+  simulator, which still checks that the app and SIPSorcery compile and link for iOS.
+
+The build number is the run number and attempt (`42.1`), since App Store Connect takes each number
+once. The version, `0.0.1`, is `ApplicationDisplayVersion` in the `.csproj`.
+
+## Setting up TestFlight
+
+Each step needs your Apple account or the repository's settings, so they're yours. All of them can
+be done on Windows, in a browser and PowerShell. Git for Windows has the OpenSSL they use:
+
+```powershell
+$openssl = "C:\Program Files\Git\mingw64\bin\openssl.exe"
+```
+
+1. **Join the Apple Developer Program** (US$99 a year) at
+   [developer.apple.com/programs/enroll](https://developer.apple.com/programs/enroll/), as an
+   individual or as the company (which needs a D-U-N-S number; the name becomes the seller on the
+   App Store). Approval can take a day or two.
+
+2. **Register the App ID.** In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/identifiers/list),
+   *Identifiers*, **+**, *App IDs*, *App*. Give it a description and an explicit bundle ID, such as
+   `com.sipsorcery.softphone`: it's yours to choose, and it can't change once the app is in App
+   Store Connect. Tick **Push Notifications** now; phase 5 needs it, and adding it later means a new
+   profile.
+
+3. **Make the distribution certificate.** Make a private key and a certificate request (put your
+   own email and name in; Apple doesn't check them):
+
+   ```powershell
+   & $openssl req -new -newkey rsa:2048 -nodes -keyout distribution.key -out distribution.csr -subj "/emailAddress=you@example.com/CN=Your Name/C=IE"
+   ```
+
+   then *Certificates*, **+**, **Apple Distribution**, upload `distribution.csr`, and download
+   `distribution.cer`. Put the certificate and key together in a `.p12` with a password of your
+   choosing (the older encryption options are the ones macOS's keychain reads):
+
+   ```powershell
+   & $openssl x509 -inform DER -in distribution.cer -out distribution.pem
+   ```
+
+   ```powershell
+   & $openssl pkcs12 -export -inkey distribution.key -in distribution.pem -out distribution.p12 -name "Apple Distribution" -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+   ```
+
+   `distribution.key` and `distribution.p12` are the signing identity: keep them somewhere safe
+   and out of the repository.
+
+4. **Make the provisioning profile.** *Profiles*, **+**, *Distribution*, **App Store Connect**, the
+   App ID, the certificate, a name (say *Softphone App Store*), and download the
+   `.mobileprovision`. The workflow builds the app with this profile's bundle ID, so the one in
+   the `.csproj` doesn't matter.
+
+5. **Add the app to App Store Connect.** In [App Store Connect](https://appstoreconnect.apple.com/apps),
+   **+**, *New App*: iOS, the app's name (it must be unique on the App Store, and it can be changed
+   until the app is first released), a language, the bundle ID, and an SKU (any string, say
+   `softphone-ios`). Then *App Information*: its **Apple ID** is a number the upload needs.
+
+6. **Make an App Store Connect API key** for the workflow to upload with. *Users and Access*,
+   *Integrations*, *App Store Connect API*, *Team Keys* (the first time, request access), **+**: a
+   name (say *GitHub softphone-ios*) and the **Developer** role, which is enough to upload
+   ([roles](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)).
+   Download the `AuthKey_<key ID>.p8` (it can be downloaded only once), and note the **Key ID** and
+   the **Issuer ID** shown above the list.
+
+7. **Give the workflow the secrets.** In the repository's *Settings*, *Secrets and variables*,
+   *Actions*, or with the GitHub CLI in the folder holding the files (each `gh` command asks for or
+   reads the value; nothing is typed into the command line except where shown):
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\distribution.p12")) | gh secret set IOS_DISTRIBUTION_P12_BASE64 --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set IOS_DISTRIBUTION_P12_PASSWORD --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\Softphone_App_Store.mobileprovision")) | gh secret set IOS_PROVISIONING_PROFILE_BASE64 --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   Get-Content -Raw "AuthKey_<key ID>.p8" | gh secret set APPSTORE_CONNECT_API_KEY_P8 --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set APPSTORE_CONNECT_API_KEY_ID --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set APPSTORE_CONNECT_API_ISSUER_ID --repo sipsorcery-org/sipsorcery
+   ```
+
+   and the app's Apple ID from step 5, which isn't secret, as a variable:
+
+   ```powershell
+   gh variable set IOS_APP_APPLE_ID --repo sipsorcery-org/sipsorcery --body "<the app's Apple ID>"
+   ```
+
+   | Name | Kind | What |
+   |---|---|---|
+   | `IOS_DISTRIBUTION_P12_BASE64` | secret | `distribution.p12`, base64. |
+   | `IOS_DISTRIBUTION_P12_PASSWORD` | secret | Its password. |
+   | `IOS_PROVISIONING_PROFILE_BASE64` | secret | The `.mobileprovision`, base64. |
+   | `APPSTORE_CONNECT_API_KEY_P8` | secret | The `.p8` file's text. |
+   | `APPSTORE_CONNECT_API_KEY_ID` | secret | The key's ID. |
+   | `APPSTORE_CONNECT_API_ISSUER_ID` | secret | The Issuer ID. |
+   | `IOS_APP_APPLE_ID` | variable | The app's Apple ID, a number. |
+
+   The signing secrets alone make the workflow sign the app; with the other four it uploads too.
+   Workflows started from forks' pull requests don't get secrets, and this one doesn't run on pull
+   requests at all, but anyone who can push to the repository can run a workflow that reads them.
+   To limit that, put them in a GitHub *environment* with protection rules instead and add
+   `environment:` to the job.
+
+8. **Set up TestFlight.** In App Store Connect, the app, *TestFlight*, *Internal Testing*, **+**: a
+   group with yourself in it. Install TestFlight from the App Store on the iPhone, signed in with
+   the same Apple account (or accept the email invitation).
+
+9. **Run it.** Push a change to this folder, or *Run workflow* from the Actions tab once the
+   workflow is on master. When it's uploaded, Apple processes the build (usually minutes, sometimes
+   longer), then App Store Connect shows it as *Missing Compliance*: answer the encryption
+   question. The app will use encryption (TLS for SIP, SRTP and DTLS for media), and whether it's
+   exempt is your answer (PLAN.md section 5); setting `ITSAppUsesNonExemptEncryption` in
+   `Info.plist` afterwards stops it asking for every build. Then the build shows in TestFlight on
+   the phone.
+
+Phase 0 is done when the iPhone shows the app's screen with the run's build number.
+
+## When the workflow fails
+
+- **"The iOS workload (...) wants Xcode X, which this runner image doesn't have"**: the iOS
+  workload moved on to an Xcode the `xcode-27` image hasn't got yet (or has dropped). A newer
+  image label, once GitHub adds one, or pinning the workload, fixes it.
+- **"No Apple Distribution identity"**: the `.p12` lacks its private key, or the password secret
+  is wrong.
+- **Signing or profile errors from `dotnet publish`**: the profile must be an *App Store Connect*
+  one, for the same App ID, made with the same certificate as the `.p12`. If the certificate was
+  remade, the profile has to be too.
+- **Upload errors** name what's wrong: an API key without access, `IOS_APP_APPLE_ID` not the app's,
+  or a bundle ID that doesn't match the app in App Store Connect.
