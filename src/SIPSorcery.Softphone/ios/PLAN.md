@@ -499,7 +499,9 @@ What that doesn't show, and what needs work:
   names for reporting calls, and some vendors use it for China builds, reportedly without a full
   lock-screen call screen. Simplest: leave China out of the first release.
 - **Export compliance.** The app carries its own encryption (BouncyCastle for DTLS and SRTP, and
-  TLS) as well as Apple's. App Store Connect asks; the answers are yours.
+  TLS) as well as Apple's. For phase 0 the answer was *standard encryption algorithms*, with no
+  documents asked for, so `Info.plist` sets `ITSAppUsesNonExemptEncryption` to `NO` and builds
+  skip the questions. Selling in France, or new kinds of encryption, reopens it.
 - **TestFlight**: up to 100 internal testers (App Store Connect users) with no review; up to 10,000
   external testers after a Beta App Review of the first build. A build lasts 90 days
   ([TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview)).
@@ -668,5 +670,5 @@ DTLS handshake cost; what does the interpreter end up running.
 - Audio-only first release, or video from the start.
 - Guest accounts created in the app (needs in-app account deletion and a captcha in the app), or
   sign-in only.
-- Price (free?), the markets (China excluded if CallKit), export compliance answers, iPad in the
-  first release or after.
+- Price (free?), the markets (China excluded if CallKit; France reopens export compliance), iPad
+  in the first release or after.

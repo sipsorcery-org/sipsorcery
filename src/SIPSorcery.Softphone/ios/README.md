@@ -141,16 +141,22 @@ $openssl = "C:\Program Files\Git\mingw64\bin\openssl.exe"
    `environment:` to the job.
 
 8. **Set up TestFlight.** In App Store Connect, the app, *TestFlight*, *Internal Testing*, **+**: a
-   group with yourself in it. Install TestFlight from the App Store on the iPhone, signed in with
-   the same Apple account (or accept the email invitation).
+   group with *Enable automatic distribution* ticked. A group like that gets every build uploaded
+   after it was made, but builds from before can't be added to it; upload a new one. Internal
+   testers have to be users on the team (*Users and Access*, with the Developer or Marketing role
+   and access to this app), so an Apple account other than the developer one needs that invitation
+   accepted first. Install TestFlight from the App Store on the iPhone, signed in with that account,
+   and accept the TestFlight invitation there.
 
 9. **Run it.** Push a change to this folder, or *Run workflow* from the Actions tab once the
    workflow is on master. When it's uploaded, Apple processes the build (usually minutes, sometimes
-   longer), then App Store Connect shows it as *Missing Compliance*: answer the encryption
-   question. The app will use encryption (TLS for SIP, SRTP and DTLS for media), and whether it's
-   exempt is your answer (PLAN.md section 5); setting `ITSAppUsesNonExemptEncryption` in
-   `Info.plist` afterwards stops it asking for every build. Then the build shows in TestFlight on
-   the phone.
+   longer), and then it shows in TestFlight on the phone. `Info.plist` answers the encryption
+   questions with `ITSAppUsesNonExemptEncryption` set to `NO`. The answer given in App Store
+   Connect was *standard encryption algorithms*, and it asked for no documents, so the encryption
+   is exempt from export documentation, which is Apple's rule for `NO`. If the encryption changes
+   or the app goes on sale in France, the questions need answering again; Apple says an app using
+   exempt encryption might need a year-end self-classification report to the US government
+   ([export regulations](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations)).
 
 Phase 0 is done when the iPhone shows the app's screen with the run's build number.
 
@@ -161,8 +167,16 @@ Phase 0 is done when the iPhone shows the app's screen with the run's build numb
   image label, once GitHub adds one, or pinning the workload, fixes it.
 - **"No Apple Distribution identity"**: the `.p12` lacks its private key, or the password secret
   is wrong.
+- **"SecKeychainItemImport: The user name or passphrase you entered is not correct"**: the
+  password secret doesn't match the `.p12`. In the step's log a set secret shows as `***`, so a
+  blank `P12_PASSWORD` means the secret is empty. macOS can't import a `.p12` openssl made with
+  an empty password either: export it again with one.
 - **Signing or profile errors from `dotnet publish`**: the profile must be an *App Store Connect*
   one, for the same App ID, made with the same certificate as the `.p12`. If the certificate was
   remade, the profile has to be too.
 - **Upload errors** name what's wrong: an API key without access, `IOS_APP_APPLE_ID` not the app's,
   or a bundle ID that doesn't match the app in App Store Connect.
+- **Uploaded, but nothing in TestFlight on the phone**: the build isn't in a group the tester is in.
+  *Ready to Submit* means no group has it; a group with automatic distribution doesn't take builds
+  uploaded before it existed, so upload a new one. *Waiting for Review* means it went to an
+  external group or tester, which waits for Apple's Beta App Review; internal testers don't.

@@ -15,6 +15,12 @@
 	<!-- A plain launch screen in the system background colour, with no storyboard. -->
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- Export compliance, so builds skip App Store Connect's encryption questions. The app has
+	     its own standard encryption (TLS, DTLS and SRTP) as well as Apple's. App Store Connect
+	     asked for no documents for that answer, which makes it exempt from export documentation:
+	     Apple's rule for NO. Revisit if the encryption changes or the app goes on sale in France. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- Apps built with Xcode 27 must use the scene life cycle. -->
 	<key>UIApplicationSceneManifest</key>
 	<dict>
