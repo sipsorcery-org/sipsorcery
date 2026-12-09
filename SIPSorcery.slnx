@@ -117,6 +117,9 @@
     <Project Path="examples/SIPScenarios/OnHoldScenario/Callee/Callee.csproj" />
     <Project Path="examples/SIPScenarios/OnHoldScenario/Caller/Caller.csproj" />
   </Folder>
+  <Folder Name="/examples/SoftphonePlugins/">
+    <Project Path="examples/SoftphonePlugins/AnsweringMachine/AnsweringMachine.csproj" />
+  </Folder>
   <Folder Name="/examples/WebRTCExamples/">
     <Project Path="examples/WebRTCExamples/CloudflareSfu/CloudflareSfu.csproj" />
     <Project Path="examples/WebRTCExamples/CloudflareTurn/CloudflareTurn.csproj" />
@@ -163,6 +166,7 @@
   <Folder Name="/src/">
     <Project Path="src/SIPSorcery.Cli/SIPSorcery.Cli.csproj" />
     <Project Path="src/SIPSorcery.Softphone/desktop/SIPSorcery.Softphone.csproj" />
+    <Project Path="src/SIPSorcery.Softphone/plugins/SIPSorcery.Softphone.Plugins/SIPSorcery.Softphone.Plugins.csproj" />
     <Project Path="src/SIPSorcery/SIPSorcery.csproj" />
     <Project Path="src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj" />
     <Project Path="src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj" />

@@ -113,6 +113,21 @@ export function initSettings(app) {
           <div class="settings-field"><span>Try it with ffmpeg: a test pattern and a tune</span><span class="net-copy-row"><textarea readonly id="setNetCmd" rows="4" spellcheck="false"></textarea><button type="button" class="btn btn-small" data-net-copy="setNetCmd">Copy</button></span></div>
         </div>
       </section>
+      <section class="settings-section" aria-labelledby="setPlugHead" id="setPlug" hidden>
+        <h3 id="setPlugHead">Plugins</h3>
+        <label class="check-row"><input type="checkbox" data-plug="on">Let plugins answer calls for me</label>
+        <p class="settings-note">A plugin is a program on this PC, such as an answering machine or an AI receptionist, that answers the calls you don't. Only programs you run, signed in as you, can connect, and you're asked here about each one the first time. While a plugin has a call, it's in your calls: take it over whenever you like.</p>
+        <div class="net-details" id="setPlugDetails" hidden>
+          <p class="net-status" id="setPlugStatus" role="status"></p>
+          <div class="plug-asks" id="setPlugAsks"></div>
+          <label class="settings-field"><span>Calls I don't answer go to a plugin</span><select data-plug="ring">
+            ${[0, 10, 15, 20, 30, 45, 60].map((s) => `<option value="${s}">${s ? `After ${s} seconds` : "Never (only calls I send to it)"}</option>`).join("")}
+          </select></label>
+          <label class="check-row"><input type="checkbox" data-plug="busy">And calls while Do not disturb is on (they don't ring here)</label>
+          <ul class="plug-list" id="setPlugList" aria-label="Plugins allowed"></ul>
+          <p class="settings-note" id="setPlugPipe"></p>
+        </div>
+      </section>
       <section class="settings-section" aria-labelledby="setThemeHead">
         <h3 id="setThemeHead">Appearance</h3>
         <div class="settings-seg" role="radiogroup" aria-labelledby="setThemeHead">
@@ -172,8 +187,60 @@ export function initSettings(app) {
     q("#setNetCmd").value = ffmpegExample();
   }
 
+  // Plugins (PLUGINS.md): shown only where the host has them (the desktop's). Plugins asking to
+  // answer calls first, with Allow and Don't allow; then the rules, and the plugins allowed, with
+  // whether each is running, and Remove.
+  function fillPlugins() {
+    const p = app.plugins?.();
+    q("#setPlug").hidden = !p;
+    if (!p) return;
+    q('[data-plug="on"]').checked = !!p.on;
+    q("#setPlugDetails").hidden = !p.on;
+    const running = (p.connected ?? []).filter((c) => c.state === "allowed");
+    q("#setPlugStatus").textContent = p.error ? p.error
+      : p.answerer ? `${p.answerer} answers calls${running.length > 1 ? ` (then ${running.slice(1).map((c) => c.name).join(", ")})` : ""}.`
+      : "No plugin is running. Start one: it connects to the softphone by itself.";
+    q("#setPlugStatus").dataset.tone = p.error ? "bad" : p.answerer ? "ok" : "";
+    const asks = (p.connected ?? []).filter((c) => c.state === "waiting");
+    const asksSig = JSON.stringify(asks);
+    if (q("#setPlugAsks").dataset.sig !== asksSig) {
+      q("#setPlugAsks").dataset.sig = asksSig;
+      q("#setPlugAsks").replaceChildren(...asks.map((c) => {
+        const box = Object.assign(document.createElement("div"), { className: "plug-ask" });
+        const what = Object.assign(document.createElement("p"), { textContent: `${c.name} wants to answer your calls. It will hear the callers it answers, and talk to them.` });
+        if (c.description) what.append(Object.assign(document.createElement("small"), { textContent: c.description }));
+        const row = Object.assign(document.createElement("div"), { className: "plug-ask-row" });
+        const btn = (cls, text, allow) => Object.assign(document.createElement("button"), { type: "button", className: `btn btn-small ${cls}`, textContent: text, onclick: () => app.post({ type: "plugin-decide", link: c.id, allow }) });
+        row.append(btn("btn-primary", "Allow", true), btn("", "Don't allow", false));
+        box.append(what, row);
+        return box;
+      }));
+    }
+    // (A time not in the list, set by hand in the plugins file, gets an entry of its own, so changing the other setting keeps it.)
+    const ring = q('[data-plug="ring"]');
+    if (![...ring.options].some((o) => Number(o.value) === p.ringSeconds))
+      ring.append(Object.assign(document.createElement("option"), { value: String(p.ringSeconds), textContent: `After ${p.ringSeconds} seconds` }));
+    ring.value = String(p.ringSeconds);
+    q('[data-plug="busy"]').checked = !!p.whenBusy;
+    const listSig = JSON.stringify([p.allowed, running.map((c) => c.name)]);
+    if (q("#setPlugList").dataset.sig !== listSig) {
+      q("#setPlugList").dataset.sig = listSig;
+      q("#setPlugList").replaceChildren(...(p.allowed ?? []).map((name) => {
+        const li = document.createElement("li");
+        const on = running.some((c) => c.name.toLowerCase() === name.toLowerCase());
+        li.append(Object.assign(document.createElement("span"), { textContent: name }),
+          Object.assign(document.createElement("small"), { textContent: on ? "Running" : "Not running" }),
+          Object.assign(document.createElement("button"), { type: "button", className: "btn btn-small", textContent: "Remove", title: `Stop ${name} answering calls (it's asked about again when it next connects)`, onclick: () => app.post({ type: "plugin-forget", name }) }));
+        li.classList.toggle("on", on);
+        return li;
+      }));
+    }
+    q("#setPlugPipe").textContent = `Plugins connect to \\\\.\\pipe\\${p.pipe}. Writing one: see PLUGINS.md in the softphone's source.`;
+  }
+
   function fill() {
     fillNet();
+    fillPlugins();
     q('[data-pref="gravatar"]').checked = prefs.gravatar !== false;
     for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === (prefs.theme || "system");
     q("#setDiag").textContent = app.diagnostics() ? "Close diagnostics" : "Open diagnostics";
@@ -209,6 +276,11 @@ export function initSettings(app) {
     } else if (t.dataset.net === "on") {
       app.post({ type: "net-input", on: t.checked });
       app.log(`settings: network input ${t.checked ? "on" : "off"}`);
+    } else if (t.dataset.plug === "on") {
+      app.post({ type: "plugins", on: t.checked });
+      app.log(`settings: plugins ${t.checked ? "on" : "off"}`);
+    } else if (t.dataset.plug === "ring" || t.dataset.plug === "busy") {
+      app.post({ type: "plugin-rules", ringSeconds: Number(q('[data-plug="ring"]').value), whenBusy: q('[data-plug="busy"]').checked });
     } else if (t.name === "theme") {
       savePref("theme", t.value);
       applyTheme();

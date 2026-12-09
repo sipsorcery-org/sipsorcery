@@ -1,0 +1,312 @@
+//-----------------------------------------------------------------------------
+// Filename: SoftphonePluginClient.cs
+//
+// Description: The plugin's end of the pipe: connect to a softphone, be offered
+// its calls, and handle the ones taken.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 09 Dec 2026  Aaron Clauson   Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Text.Json.Nodes;
+using M = SIPSorcery.Softphone.Plugins.PluginProtocol.Messages;
+
+namespace SIPSorcery.Softphone.Plugins;
+
+/// <summary>A call the softphone offers, still ringing.</summary>
+/// <param name="Id">The call's id, for the rest of its messages.</param>
+/// <param name="From">The caller's SIP address.</param>
+/// <param name="Name">The caller's display name, if they sent one.</param>
+/// <param name="To">Who they called: the account's address, if it came in on one.</param>
+/// <param name="Reason">Why it's offered: see <see cref="PluginProtocol.OfferReasons"/>.</param>
+public sealed record PluginCallOffer(int Id, string From, string? Name, string? To, string Reason);
+
+/// <summary>
+/// Connects a plugin to the softphone and runs its side of the pipe.
+/// <code>
+/// await using var plugin = new SoftphonePluginClient("Answering machine", "Takes a message when you don't answer.");
+/// plugin.CallStarted += call => _ = HandleAsync(call);
+/// await plugin.ConnectAsync(TimeSpan.FromSeconds(10));
+/// await plugin.RunAsync();   // until the softphone goes
+/// </code>
+/// Events are raised on the pipe's reader, one at a time and in order: handle them quickly, and
+/// do anything slow (a whole conversation) on a task of its own.
+/// </summary>
+public sealed class SoftphonePluginClient : IAsyncDisposable
+{
+    private readonly ConcurrentDictionary<int, PluginCall> _calls = new();
+    private NamedPipeClientStream? _pipe;
+    private PluginFrameStream? _frames;
+
+    /// <param name="name">What the user sees, and approves, in the softphone's Settings. Keep it the same between runs.</param>
+    /// <param name="description">A line saying what it does, under its name.</param>
+    public SoftphonePluginClient(string name, string? description = null)
+    {
+        Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("A plugin needs a name.", nameof(name)) : name.Trim();
+        Description = description;
+    }
+
+    public string Name { get; }
+    public string? Description { get; }
+
+    /// <summary>The softphone profile to connect to: <c>default</c> unless it was started with <c>--profile</c>.</summary>
+    public string Profile { get; init; } = PluginProtocol.DefaultProfile;
+
+    /// <summary>The user has let this plugin answer calls. Until then it's offered none.</summary>
+    public bool Approved { get; private set; }
+
+    /// <summary>
+    /// Whether to take a call offered. Called on the reader; answer within
+    /// <see cref="PluginProtocol.OfferTimeout"/>. Takes every call by default.
+    /// </summary>
+    public Func<PluginCallOffer, bool> AcceptCall { get; set; } = _ => true;
+
+    /// <summary>The user has let this plugin answer calls (after it connected and waited).</summary>
+    public event Action? ApprovedChanged;
+
+    /// <summary>A call it took is answered: its audio starts flowing.</summary>
+    public event Action<PluginCall>? CallStarted;
+
+    /// <summary>The softphone turned the plugin down (the user said no, or turned plugins off): why.</summary>
+    public event Action<string>? Denied;
+
+    /// <summary>
+    /// Connects to the softphone, says hello, and waits for its welcome: then
+    /// <see cref="Approved"/> says whether the user has let it answer calls yet. Throws
+    /// <see cref="TimeoutException"/> if no softphone is listening (not running, or plugins are
+    /// off in its Settings), and <see cref="UnauthorizedAccessException"/> if it turns the plugin
+    /// down (the user said no).
+    /// </summary>
+    public async Task ConnectAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if (_frames != null) throw new InvalidOperationException("Already connected.");
+        // CurrentUserOnly: the pipe must belong to this user, so nothing else can pose as the softphone.
+        var pipe = new NamedPipeClientStream(".", PluginProtocol.PipeName(Profile), PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            await pipe.ConnectAsync((int)timeout.TotalMilliseconds, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        _pipe = pipe;
+        _frames = new PluginFrameStream(pipe);
+        _frames.Send(new { type = M.Hello, protocol = PluginProtocol.Version, name = Name, description = Description });
+        // Its answer: welcome (approved or not yet), or denied.
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        wait.CancelAfter(timeout);
+        PluginFrame? first;
+        try { first = await _frames.ReadAsync(wait.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new TimeoutException("The softphone didn't answer the plugin's hello."); }
+        if (first?.Json is not { } msg || ((string?)msg["type"] != M.Welcome && (string?)msg["type"] != M.Denied))
+            throw new IOException("The softphone closed the pipe, or answered with something other than welcome.");
+        if ((string?)msg["type"] == M.Denied) throw new UnauthorizedAccessException((string?)msg["reason"] ?? "The softphone turned this plugin down.");
+        OnMessage(msg);
+    }
+
+    /// <summary>Reads from the softphone until it goes (or turns the plugin down), raising the events. Calls still going end.</summary>
+    public async Task RunAsync(CancellationToken cancellationToken = default)
+    {
+        var frames = _frames ?? throw new InvalidOperationException("Connect first.");
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var frame = await frames.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if (frame is not { } f) break;
+                if (f.Kind == PluginProtocol.AudioFrame)
+                {
+                    if (PluginProtocol.TryReadAudio(f.Body, out int id, out int rate, out var pcm) && _calls.TryGetValue(id, out var call)) call.RaiseAudio(pcm, rate);
+                }
+                else if (f.Json is { } msg && !OnMessage(msg))
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (IOException) { }
+        finally
+        {
+            foreach (var call in _calls.Values) call.EndWith(PluginProtocol.EndReasons.Ended);
+            _calls.Clear();
+        }
+    }
+
+    /// <summary>A line for the softphone's log (its Diagnostics), to see what the plugin is doing.</summary>
+    public void Log(string text) => _frames?.Send(new { type = M.Log, text });
+
+    /// <summary>Handles one message; false once the softphone has turned the plugin down.</summary>
+    private bool OnMessage(JsonObject msg)
+    {
+        string? type = (string?)msg["type"];
+        int id = msg["id"] is JsonValue v && v.TryGetValue(out int n) ? n : 0;
+        switch (type)
+        {
+            case M.Welcome:
+            case M.Approved:
+                bool approved = type == M.Approved || ((bool?)msg["approved"] ?? false);
+                if (approved && !Approved)
+                {
+                    Approved = true;
+                    ApprovedChanged?.Invoke();
+                }
+                return true;
+            case M.Denied:
+                Approved = false;
+                Denied?.Invoke((string?)msg["reason"] ?? "The softphone turned this plugin down.");
+                return false;
+            case M.CallOffer:
+                var offer = new PluginCallOffer(id, (string?)msg["from"] ?? "", (string?)msg["name"], (string?)msg["to"], (string?)msg["reason"] ?? "");
+                bool take;
+                try { take = AcceptCall(offer); }
+                catch { take = false; }
+                if (take) _calls[id] = new PluginCall(this, offer);
+                _frames!.Send(new { type = take ? M.CallAccept : M.CallPass, id });
+                return true;
+            case M.CallStart:
+                if (_calls.TryGetValue(id, out var started))
+                {
+                    started.Start((int?)msg["sampleRate"] ?? 8000, (string?)msg["codec"]);
+                    CallStarted?.Invoke(started);
+                }
+                return true;
+            case M.CallDtmf:
+                if (_calls.TryGetValue(id, out var keyed) && ((string?)msg["digit"]) is { Length: > 0 } d) keyed.RaiseDtmf(d[0]);
+                return true;
+            case M.CallEnd:
+                if (_calls.TryRemove(id, out var ended)) ended.EndWith((string?)msg["reason"] ?? PluginProtocol.EndReasons.Ended);
+                return true;
+            default:
+                return true;   // a newer softphone's message: ignored
+        }
+    }
+
+    internal void Send(object message) => _frames?.Send(message);
+    internal bool SendAudio(int id, int rate, ReadOnlySpan<short> pcm) => _frames?.SendAudio(id, rate, pcm) ?? false;
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var call in _calls.Values) call.EndWith(PluginProtocol.EndReasons.Ended);
+        _calls.Clear();
+        if (_frames != null) await _frames.DisposeAsync().ConfigureAwait(false);
+        else if (_pipe != null) await _pipe.DisposeAsync().ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// A call the plugin took. Audio arrives in <see cref="AudioReceived"/> at
+/// <see cref="SampleRate"/>; send yours with <see cref="SendAudio"/> (paced by you) or
+/// <see cref="PlayAsync"/> (paced for you). <see cref="Ended"/> fires when it's over, whoever
+/// ended it.
+/// </summary>
+public sealed class PluginCall
+{
+    private readonly SoftphonePluginClient _client;
+    private readonly CancellationTokenSource _ended = new();
+    private int _endedOnce;
+
+    internal PluginCall(SoftphonePluginClient client, PluginCallOffer offer)
+    {
+        _client = client;
+        Offer = offer;
+    }
+
+    public PluginCallOffer Offer { get; }
+    public int Id => Offer.Id;
+    /// <summary>The caller's SIP address.</summary>
+    public string From => Offer.From;
+    /// <summary>The caller's name if they sent one, else null.</summary>
+    public string? Name => Offer.Name;
+
+    /// <summary>The rate of the audio both ways: the call's codec's (8000 for G.711, 16000 for G.722, 48000 for Opus).</summary>
+    public int SampleRate { get; private set; } = 8000;
+    /// <summary>The call's codec, for information: "PCMU", "G722", "OPUS"…</summary>
+    public string? Codec { get; private set; }
+
+    /// <summary>Cancelled when the call ends.</summary>
+    public CancellationToken EndedToken => _ended.Token;
+    /// <summary>Why it ended (see <see cref="PluginProtocol.EndReasons"/>), once it has.</summary>
+    public string? EndReason { get; private set; }
+
+    /// <summary>The caller's audio: 16-bit mono PCM and its rate, 20 ms at a time. The array is the handler's to keep.</summary>
+    public event Action<short[], int>? AudioReceived;
+    /// <summary>A key the caller pressed.</summary>
+    public event Action<char>? DtmfReceived;
+    /// <summary>The call is over: why (see <see cref="PluginProtocol.EndReasons"/>).</summary>
+    public event Action<string>? Ended;
+
+    /// <summary>Sends audio at <see cref="SampleRate"/>. Send it in real time: the softphone keeps at most 200 ms.</summary>
+    public void SendAudio(ReadOnlySpan<short> pcm)
+    {
+        if (EndReason != null || pcm.IsEmpty) return;
+        _client.SendAudio(Id, SampleRate, pcm);
+    }
+
+    /// <summary>
+    /// Plays audio at <see cref="SampleRate"/> in real time, 20 ms at a time and a little ahead,
+    /// and returns when it's all gone (or the call ends, or <paramref name="cancellationToken"/>
+    /// fires: then the rest isn't sent).
+    /// </summary>
+    public async Task PlayAsync(short[] pcm, CancellationToken cancellationToken = default)
+    {
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _ended.Token);
+        int frame = SampleRate / 50;
+        const int aheadMs = 60;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            for (int offset = 0, n = 0; offset < pcm.Length; offset += frame, n++)
+            {
+                long dueMs = n * 20L - aheadMs;
+                long waitMs = dueMs - clock.ElapsedMilliseconds;
+                if (waitMs > 0) await Task.Delay((int)waitMs, both.Token).ConfigureAwait(false);
+                SendAudio(pcm.AsSpan(offset, Math.Min(frame, pcm.Length - offset)));
+            }
+            // Until the last of it has been heard.
+            long leftMs = (pcm.Length * 1000L / SampleRate) - clock.ElapsedMilliseconds;
+            if (leftMs > 0) await Task.Delay((int)leftMs, both.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>What's happening on the call, in a few words, for the softphone's call card.</summary>
+    public void SetStatus(string text) => _client.Send(new { type = M.CallStatus, id = Id, text });
+
+    /// <summary>A line of the conversation for the call card: what the caller (<paramref name="caller"/> true) or the plugin said.</summary>
+    public void AddTranscript(bool caller, string text) => _client.Send(new { type = M.CallTranscript, id = Id, speaker = caller ? "caller" : "agent", text });
+
+    /// <summary>What the call came to, kept with its call history entry ("Left a 12 s message").</summary>
+    public void SetNotes(string text) => _client.Send(new { type = M.CallNotes, id = Id, text });
+
+    /// <summary>Hangs up on the caller. <see cref="Ended"/> follows, when the softphone has.</summary>
+    public void Hangup() => _client.Send(new { type = M.CallHangup, id = Id });
+
+    internal void Start(int sampleRate, string? codec)
+    {
+        SampleRate = sampleRate > 0 ? sampleRate : 8000;
+        Codec = codec;
+    }
+
+    internal void RaiseAudio(short[] pcm, int rate) => AudioReceived?.Invoke(pcm, rate);
+    internal void RaiseDtmf(char digit) => DtmfReceived?.Invoke(digit);
+
+    internal void EndWith(string reason)
+    {
+        if (Interlocked.Exchange(ref _endedOnce, 1) == 1) return;
+        EndReason = reason;
+        _ended.Cancel();
+        Ended?.Invoke(reason);
+    }
+}

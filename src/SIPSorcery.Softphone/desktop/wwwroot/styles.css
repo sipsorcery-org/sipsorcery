@@ -2183,3 +2183,23 @@ body:has(#incoming.mid:not([hidden])) #heldNote.busy { top: auto; bottom: 16px; 
 }
 .net-copy-row textarea { resize: vertical; line-height: 1.4; }
 .net-copy-row .btn { flex: none; }
+
+/* Plugins (PLUGINS.md). A call a plugin has: the last few lines said, under what it says is
+   happening, on the call card. */
+.agent-lines { list-style: none; margin: 10px auto 0; padding: 0; max-width: 420px; text-align: left; font-size: 12.5px; color: var(--muted); display: grid; gap: 4px; }
+.agent-lines[hidden] { display: none; }
+.agent-lines li { overflow-wrap: anywhere; }
+.agent-lines b { color: var(--text); font-weight: 600; margin-right: 4px; }
+.call-badge.agent { background: var(--accent); color: var(--accent-ink); }
+/* In Settings: a plugin asking to answer calls, and the plugins allowed. */
+.plug-ask { border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; font-size: 12.5px; }
+.plug-ask p { margin: 0 0 8px; }
+.plug-ask small { display: block; color: var(--muted); margin-top: 4px; }
+.plug-ask-row { display: flex; gap: 6px; }
+.plug-list { list-style: none; margin: 6px 0 10px; padding: 0; display: grid; gap: 6px; font-size: 12.5px; }
+.plug-list li { display: flex; align-items: center; gap: 8px; }
+.plug-list li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plug-list li small { color: var(--muted); }
+.plug-list li.on small { color: var(--ok, var(--accent)); }
+/* The gear, while a plugin is waiting for your answer in Settings. */
+.settings-btn.attn { box-shadow: 0 0 0 2px var(--accent); }

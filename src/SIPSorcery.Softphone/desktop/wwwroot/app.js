@@ -86,7 +86,9 @@ export let selectedId = null;     // the call on the stage
 let detailsShown = "";     // the selected call and its state Call details were last drawn for
 export let audioId = null;        // the call with the microphone and speaker
 export const sel = () => entries.get(selectedId) ?? null;
-export const isLive = (e) => ["calling", "ringing", "connected"].includes(e?.h.call);
+// ("agent": a plugin has the call, answering it for you; see PLUGINS.md. It counts as a call, but
+// none of your media is on it until you take it over.)
+export const isLive = (e) => ["calling", "ringing", "connected", "agent"].includes(e?.h.call);
 export const liveEntries = () => [...entries.values()].filter(isLive);
 // Newest first, as the Active calls list shows them (and 1–8 pick them).
 // Oldest first: a call keeps its place in the list while others come and go, and new ones go at
@@ -194,11 +196,11 @@ const otherLive = () => listed().findLast((e) => e.id !== selectedId && isLive(e
 export let view = prefs.view === "grid" ? "grid" : "focus";
 // The calls in the grid, oldest first like the list: the live ones but those ringing in, and the
 // selected one even while it's ending, so it doesn't vanish.
-export const gridCalls = () => [...entries.values()].filter((e) => (!e.gone && !e.pending && isLive(e) && e.h.call !== "ringing") || e.id === selectedId)
+export const gridCalls = () => [...entries.values()].filter((e) => (!e.gone && !e.pending && isLive(e) && e.h.call !== "ringing" && e.h.call !== "agent") || e.id === selectedId)
   .sort((a, b) => Number(a.id) - Number(b.id));
 export function inGrid() {
   const e = sel();
-  return view === "grid" && !!e && e.h.call !== "ringing" && gridCalls().length + goneTiles().length > 1;
+  return view === "grid" && !!e && e.h.call !== "ringing" && e.h.call !== "agent" && gridCalls().length + goneTiles().length > 1;
 }
 // Tiles of calls that have just ended on you, staying a few seconds (renderGrid):
 // the outcomes for their rows whose call had a tile. (Before those are set up at start-up: none.)
@@ -815,6 +817,7 @@ export function render() {
   actions.replaceChildren();
   const title = $("cardTitle"), sub = $("cardSub");
   const button = (cls, text, onclick) => Object.assign(document.createElement("button"), { className: `btn ${cls}`, textContent: text, onclick });
+  renderAgentLines(phase === "agent" ? e : null);
   switch (phase) {
     case "idle":
       title.textContent = "Ready";
@@ -854,7 +857,27 @@ export function render() {
         answerVideoBtn.title = privacy ? `Answer with video${holdTail}: privacy mode is on, so they'll see your camera-off card` : `Answer with your camera on${holdTail}`;
         actions.append(answerVideoBtn);
       }
+      // A plugin that answers calls (Settings, Plugins): send this one to it now.
+      const answerer = hostState.plugins?.on ? hostState.plugins.answerer : null;
+      if (answerer) {
+        const send = button("", `Send to ${answerer}`, () => post({ type: "plugin-send", id: selectedId }));
+        send.title = `${answerer} answers it for you; you can take the call over from it`;
+        actions.append(send);
+      }
       if (lastPhase !== "ringing" || lastSelected !== selectedId) answerBtn.focus();
+      break;
+    }
+    case "agent": {
+      // A plugin has the call (answering it, or talking to them): what it says is happening, the
+      // last few lines said, and Take over (the call is yours: it holds the one you're on) or End.
+      const h = e.h;
+      title.textContent = shown;
+      markContact(title, remote);
+      sub.textContent = `${h.agent}: ${h.agentStatus || "Answering…"}`;
+      const live = liveCall();
+      const take = button("btn-primary", "Take over", () => takeOver(selectedId));
+      take.title = `Talk to them yourself: ${h.agent} hangs up${live ? `, and ${nameOf(live)} goes on hold` : ""}`;
+      actions.append(button("btn-danger", "End", () => post({ type: "hangup", id: selectedId })), take);
       break;
     }
     case "connected":
@@ -1031,6 +1054,12 @@ function onState(msg) {
   if (!live) closeMic();
   if (hadLive && !live) resetDevices();
   hadLive = live;
+  // A plugin asking to answer your calls (PLUGINS.md) waits for your answer in Settings: the
+  // gear says so. Settings, if it's open, shows the plugins as they are now.
+  const asking = (msg.plugins?.connected ?? []).filter((c) => c.state === "waiting");
+  $("settingsBtn").classList.toggle("attn", asking.length > 0);
+  $("settingsBtn").title = asking.length ? `Settings: ${asking[0].name} is asking to answer your calls` : "Settings";
+  settings?.refresh();
 }
 let hadLive = false;   // a call was going at the last state message
 
@@ -1058,7 +1087,7 @@ function closeEnded(e) {
 function onNewCall(e) {
   const s = sel();
   // A call ringing in is seen whatever you're doing: anything modal closes.
-  if (!e.h.outgoing) for (const d of document.querySelectorAll("dialog[open]")) if (d.matches(":modal")) { log(`closing ${d.id || "a dialog"}: call ${e.id} ringing`); d.close(); }
+  if (!e.h.outgoing && e.h.call !== "agent") for (const d of document.querySelectorAll("dialog[open]")) if (d.matches(":modal")) { log(`closing ${d.id || "a dialog"}: call ${e.id} ringing`); d.close(); }
   if (e.h.outgoing) e.placedVideo = placedVideo;
   // A call you place while on another (now on hold) goes on the stage, as the first
   // one does (Calling…, with its own card), and into the list. Unanswered, the stage goes back to
@@ -1147,6 +1176,38 @@ export function answerCall(id, video = false) {
 }
 
 function declineCall(id) { post({ type: "decline", id }); }
+
+// Takes a call over from the plugin on it, as answering one: the call you're on goes on hold,
+// the microphone opens, and it's on the stage. (The host then offers its media, as on answering.)
+export function takeOver(id) {
+  const e = entries.get(id);
+  if (e?.h.call !== "agent") return;
+  closeMenu();
+  answerCamera = false;
+  closeDevices();
+  holdOthers(e);
+  openMic();
+  post({ type: "take-over", id });
+  if (selectedId !== id) selectCall(id);
+  setView("focus");
+}
+
+// The plugin's last few lines on the call (the call card's, under what it says is happening).
+function renderAgentLines(e) {
+  const list = $("cardLines");
+  const lines = e?.h.agentLines ?? [];
+  list.hidden = !lines.length;
+  const sig = JSON.stringify(lines);
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.replaceChildren(...lines.map((l) => {
+    const li = document.createElement("li");
+    li.className = l.speaker === "agent" ? "agent" : "caller";
+    const who = Object.assign(document.createElement("b"), { textContent: l.speaker === "agent" ? e.h.agent : nameOf(e) });
+    li.append(who, document.createTextNode(` ${l.text}`));
+    return li;
+  }));
+}
 
 // Holds or resumes a call. Compared with what was last asked for, not what the host has done
 // yet, so a quick switch back and forth still ends where you left it (the host sends the
@@ -2093,6 +2154,7 @@ export const settings = initSettings({
   diagnostics: () => !$("devPanel").hidden,
   setDiagnostics,
   netInput: netState,   // network input's state from the host (null in the web build)
+  plugins: () => hostState.plugins ?? null,   // plugins (PLUGINS.md), likewise
   post,
 });
 initYourDevices();

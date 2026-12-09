@@ -55,6 +55,7 @@ export function callStatus(e) {
   const c = { status: h.call, statusText: "", since: 0, muted: false, held: false, long: false, audioOff: false, sends: null, typing: false, unread: false };
   if (h.call === "calling") c.statusText = "Calling…";
   else if (h.call === "ringing") c.statusText = h.incomingVideo ? "Incoming video call" : "Incoming call";
+  else if (h.call === "agent") c.statusText = `${h.agent}: ${h.agentStatus || "Answering…"}`;
   else if (h.call === "ended") c.statusText = h.reason || "Call ended";
   else if (!m) c.statusText = "Connecting media…";
   else {
@@ -246,6 +247,7 @@ function callRow(e, i, collapsed = false) {
 // the stage (it hears you while you look at another); a message you haven't read.
 function callBadge(e, c) {
   if (c.status === "ringing") return { kind: "ring", icon: ICON.phone, label: "Ringing" };
+  if (c.status === "agent") return { kind: "agent", icon: ICON.phone, label: `${e.h.agent} has this call` };
   if (!c.sends) return null;
   if (c.held || e.h.heldByThem) return { kind: `held${c.long ? " long" : ""}`, icon: ICON.pause, label: c.held ? "On hold" : "They've put you on hold" };
   if (c.muted) return { kind: "muted", icon: ICON.micOff, label: "Muted" };

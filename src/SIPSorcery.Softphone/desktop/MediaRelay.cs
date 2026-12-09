@@ -131,10 +131,15 @@ public sealed class MediaRelay : IDisposable
     /// failed for audio, result -4") until the new numbers catch up with the old, up to minutes
     /// later. So the next relay carries on from where the last one stopped. It's also the relays'
     /// lock on our audio out, so an old relay's last packet and the new one's first can't cross.
+    /// A plugin's audio on the call (<see cref="PluginMedia"/>) goes on the same numbering, so
+    /// taking the call over from a plugin carries on from its last packet too.
     /// </summary>
-    private sealed class SipAudioOut { public ushort Seq; public uint Ts, TsStep; public bool Sent; }
+    internal sealed class SipAudioOut { public ushort Seq; public uint Ts, TsStep; public bool Sent; }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RTPSession, SipAudioOut> SipAudioOuts = new();
     private readonly SipAudioOut _sipAudioOut;
+
+    /// <summary>The call's audio out on its SIP leg (see <see cref="SipAudioOut"/>); lock it while using it.</summary>
+    internal static SipAudioOut SipAudioOutOf(RTPSession sip) => SipAudioOuts.GetOrCreateValue(sip);
 
     /// <summary>
     /// Sends a DTMF digit (0–15: 0–9, * is 10, # is 11) as an RFC 4733 telephone-event on the

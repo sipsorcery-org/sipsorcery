@@ -1,16 +1,17 @@
-# Softphone v2 desktop – plugins (proposal)
+# Softphone v2 desktop – plugins
 
-**Status: agreed direction, nothing built yet.** How the desktop softphone takes plugins, and
-the first one: an AI receptionist on `SIPSorcery.RealtimeAgents` that answers calls and acts on
-them through tools that run in the softphone (answer, transfer, hold, take a message).
+**Status: version 1 built.** A plugin is a program on the same PC that answers calls for you:
+an answering machine now ([the sample](../../../examples/SoftphonePlugins/AnsweringMachine)),
+an AI receptionist on `SIPSorcery.RealtimeAgents` next. Version 1 gives a plugin the calls you
+don't answer and their audio; the commands a receptionist needs (hold, transfer, ring you with
+who's calling) come with it.
 
 What it has to be:
 
-- **Self-contained.** Someone who installs no plugin gets the softphone as it is: no AI
-  packages, no speech or LLM engines, no new references in its build. The plugin host does
-  nothing when there's no plugin.
-- **General in shape, built for one.** A recorder, a transcriber or a CRM lookup could use the
-  same seam, but only what the receptionist needs is built.
+- **Self-contained.** Someone who runs no plugin gets the softphone as it is: no AI packages, no
+  speech or LLM engines in its build. With plugins off (the default) nothing listens.
+- **Works with the Store build.** The softphone is going to the Microsoft Store as an MSIX
+  package. Users install it from there, then run their own plugins next to it.
 
 ## Decisions
 
@@ -21,179 +22,147 @@ What it has to be:
    - A native engine that crashes takes its process down (the RealtimeAgents README warns of
      it). Out of process, that's the plugin, not every call.
    - The plugin picks its own .NET version and dependencies, and updates on its own.
-   - The cost is a local channel. Commands are rare, and the audio is about 50 packets a
-     second, so it adds well under a millisecond against the recogniser, model and voice.
-2. **The agent joins the call as a second local WebRTC leg on `MediaRelay`**, the way the page
-   does, and the plugin answers it with `PeerConnectionMediaStream`. The softphone still
-   decodes nothing, and RealtimeAgents needs no new adapter.
-3. **The softphone owns routing; the plugin owns the conversation.** When a call goes to a
-   plugin is a softphone setting. What the agent says and which tools it calls is the plugin's.
-4. **Plugins describe UI, they don't script the page.** The page draws a fixed set of things
-   (a strip on the call, a screening card, notes in Recent) from the plugin's messages.
+2. **The plugin connects to the softphone; the softphone doesn't start it.** (The proposal had
+   the softphone start plugins installed in a folder of its own. The Store build changed that.)
+   - A Store app shouldn't run programs it didn't ship, and a packaged app's writes under
+     `%LOCALAPPDATA%` are virtualised, so a plugins folder the user drops files into isn't one
+     the app would see.
+   - Someone writing a plugin runs it from their IDE or a terminal, under a debugger, and
+     restarts it at will. Nothing to install.
+   - The plugin's lifetime is its own: it reconnects when the softphone restarts.
+3. **The call's audio goes over the pipe as PCM**, and the softphone decodes and encodes it.
+   (The proposal had a second local WebRTC leg on `MediaRelay`, answered by the plugin's
+   `PeerConnectionMediaStream`. Changed because:)
+   - SIPSorcery's own codecs do it in managed code (`AudioEncoder`: Opus, G.722, G.711), so it
+     costs the softphone no new dependency, and a call's audio is about 50 frames a second.
+   - A plugin needs nothing but the pipe: any language that can open a named pipe and read
+     16-bit samples can be one. No WebRTC stack, no ICE or DTLS on loopback.
+   - There's one media path to test, not a relay with two legs and a talker switch.
+   - A RealtimeAgents plugin adapts PCM in a few lines (an `IAgentMediaStream` over the pipe).
+4. **The softphone owns routing; the plugin owns the conversation.** When a call goes to a
+   plugin is a softphone setting. What happens on the call is the plugin's.
+5. **Plugins describe, they don't script the page.** The page draws a fixed set of things from
+   the plugin's messages: its status, the conversation's last lines, a note in Recent.
 
 ## The shape
 
 ```
-Softphone (as today, plus a plugin host)        Receptionist plugin (own exe, own dependencies)
- Phone ── MainForm ── page                        AgentSession + engines + tools
-   │                                                 │
- PluginHost ◀── control: JSON over a named pipe ───▶ pipe client (message types)
+Softphone (Store app, plus a plugin host)                 A plugin (own exe, own dependencies)
+ Phone ── MainForm ── page                                 its conversation
+   │                                                         │
+ PluginHost ◀── named pipe: JSON messages + PCM audio ──▶ SoftphonePluginClient (or any client)
    │
- MediaRelay ◀── media: a second local WebRTC leg ──▶ PeerConnectionMediaStream
+ PluginMedia: the call's SIP audio ⇄ PCM
 ```
 
-## The control channel
-
-A named pipe per plugin. The host starts the plugin with `--pipe <name> --token <token>
---profile <profile>`; the plugin connects and sends `hello` with the token, and the host
-answers `welcome` with what the user granted it. Messages are JSON, camelCase, in the style of
-MainForm's messages to the page, and every message about a call carries its `id`.
-
-Host → plugin:
-
-| Message | When |
+| Where | What |
 |---|---|
-| `welcome {granted, transferTargets}` | After `hello`: its permissions, and where it may transfer to. |
-| `call-offered {id, from, to, account, reason}` | The routing rule gives it a call (`reason`: unanswered, declined, dnd, always). It answers `call-accept` or `call-pass`. |
-| `media-offer {id, sdp}` | The relay's offer for the agent's leg, once the host has answered the call. |
-| `call-state {id, state, reason?}` | Held, resumed, taken over, ended (and why). |
-| `dtmf {id, tone}` | Each tone the caller presses, RFC 4733 or SIP INFO (`Phone` already sees both). |
-| `transfer-progress {id, frag}` | The sipfrags of a transfer the plugin asked for. |
-| `take-over {id}` | You pressed Take over: detach now. |
-| `reply {replyTo, ok, error?}` | To each command below. |
+| `plugins/SIPSorcery.Softphone.Plugins` | The pipe's frames and messages (`PluginProtocol.cs`, the reference for other languages), and the client a .NET plugin uses (`SoftphonePluginClient`, `PluginCall`). No dependencies. |
+| `desktop/PluginHost.cs` | The pipe server, the user's answers about plugins, the rules for which calls go to one, and offering calls. |
+| `desktop/PluginMedia.cs` | A plugin's call: its SIP audio decoded for the plugin, the plugin's audio encoded and sent on a 20 ms clock. |
+| `desktop/Phone.cs` | Answering a call for a plugin, taking it over, and ending it. |
+| `examples/SoftphonePlugins/AnsweringMachine` | The sample: a spoken greeting, a beep, and a message saved as a WAV file. |
 
-Plugin → host:
+## The pipe
 
-| Message | What it does |
+`\\.\pipe\SIPSorcery.Softphonev2.<session>.<profile>.plugins`: one per profile, open while
+plugins are on in Settings, for the same Windows user only (`PipeOptions.CurrentUserOnly`, both
+ends). `<session>` is the Windows session, as for the app's single-instance pipe.
+
+Frames are a 4-byte little-endian length, a kind byte, and the body: kind 1 is a UTF-8 JSON
+object with a `type`; kind 2 is audio, a 4-byte call id, a 4-byte sample rate, then 16-bit mono
+PCM, all little-endian.
+
+| Plugin → softphone | |
 |---|---|
-| `hello {token, name, version, protocol}` | Opens the channel. |
-| `call-accept {id}` / `call-pass {id}` | Takes a call offered to it, or lets it carry on as if there were no plugin. |
-| `media-answer {id, sdp}` | Its answer for the agent's leg. |
-| `status {id, state}` | Listening, thinking, speaking, paused (`AgentState`), for the call's strip. |
-| `transcript {id, speaker, text, interrupted}` | A line of the conversation, for the strip. |
-| `hold {id, on}` | Holds the caller (re-INVITE, the page's music on hold), or takes them off. |
-| `transfer {id, target, attended}` | Blind or attended transfer, to a granted target only. |
-| `offer-to-user {id, summary}` | Screening: rings you with who it is and why (see below). |
-| `hangup {id}` | Ends the call. |
-| `call-notes {id, summary, message?, transcript}` | After the call: kept with its history entry. |
-| `notify {text, id?}` | A notice in the page. |
+| `hello {protocol, name, description}` | First. The name is what you see, and allow, in Settings. |
+| `call-accept {id}` / `call-pass {id}` | Takes a call offered, or lets it carry on as if there were no plugin. Within 3 s. |
+| `call-status {id, text}` | What's happening, in a few words, for the call's card ("Recording a message"). |
+| `call-transcript {id, speaker, text}` | A line said (`caller` or `agent`), for the card. |
+| `call-notes {id, text}` | What the call came to, for its Recent entry ("left a 12 s message"). Counts for a few seconds after the call ends. |
+| `call-hangup {id}` | Hangs up on the caller. |
+| `log {text}` | A line in the softphone's log. |
 
-A command the host refuses gets `reply {ok: false, error}`, and the plugin's tool returns that
-error, so it reaches the model as the tool's result (which `AgentSession` already does with a
-policy's refusals) and the agent can tell the caller.
+| Softphone → plugin | |
+|---|---|
+| `welcome {protocol, profile, approved}` | The answer to hello. Not approved: you haven't decided yet. |
+| `approved {}` / `denied {reason}` | Your answer in Settings. Denied, the pipe closes. |
+| `call-offer {id, from, name, to, account, reason}` | A ringing call for it. `reason`: `unanswered`, `busy` (Do not disturb), `sent` (you sent it). |
+| `call-start {id, sampleRate, codec}` | Answered: audio flows both ways at the call's codec's rate (8, 16 or 48 kHz). |
+| `call-dtmf {id, digit}` | A key the caller pressed (RFC 4733 or SIP INFO). |
+| `call-end {id, reason}` | Over for the plugin: `hung-up` (the caller), `taken-over` (you), `ended`. |
 
-## Media: a second local leg
+The softphone sends the caller's audio 20 ms at a time. The plugin sends its audio in real time
+(a little ahead is fine): the softphone keeps at most 200 ms, plays silence when there's none,
+and drops audio for a plugin that stops reading rather than let it hold up the call.
 
-Today each call has one `MediaRelay`: the SIP `RTPSession` on one side, the page's local
-`RTCPeerConnection` on the other, offered exactly the codecs the SIP side negotiated, packets
-passed through without decoding.
+## Asking you
 
-With a plugin on the call, the relay gets a second local peer connection, to the plugin,
-offered the same way but over the pipe (`media-offer`, `media-answer`) instead of WebView2. The
-plugin answers with a `PeerConnectionMediaStream` (audio only) and starts an `AgentSession` on
-it.
-
-- **The caller's audio goes to both legs**: the agent always hears it, and the page plays it
-  only when you listen in.
-- **One talker at a time.** The SIP side gets the agent's audio or the page's, never both. The
-  relay already carries a new source on with its own sequence and timestamp offsets (for a
-  transfer, or a call taken over in place), so switching talker reuses that.
-- **Hold.** On hold the page is the talker, for its music on hold as today, and the agent is
-  paused (`Pause`, then `Resume`).
+- Plugins are off until you turn them on (Settings, Plugins).
+- The first time a plugin of a name connects, it waits, and Settings asks: *Answering machine
+  wants to answer your calls*, with what it says it does, **Allow** and **Don't allow**. The
+  gear is ringed meanwhile. The answer is kept per profile (`plugins-<profile>.json`, with the
+  rules), and Remove in the list forgets it.
+- The name is a label for asking you, not proof of who's connecting: anything running as you can
+  claim it. That's no weaker than the rest of the app, whose files anything running as you can
+  read. The pipe keeps out other Windows users.
 
 ## Routing: when a plugin gets a call
 
-A setting beside Do not disturb, kept per profile: send calls to the receptionist **when I
-don't answer** (after N seconds), **when I decline**, **when Do not disturb is on** (instead of
-`486 Busy Here`), or **every call, first** (your phone rings only when the agent offers you the
-call).
+Kept per profile, in Settings:
 
-- If the plugin isn't running, passes, or doesn't answer `call-offered` within a couple of
-  seconds, the call does what it would have done without it: rings on, is missed, or gets 486.
-- The host answers the SIP call only after `call-accept`, so a call is never picked up by a
-  plugin that can't take it.
-- A call the agent holds is one of the 8 calls.
+- **Calls I don't answer**, after 10 to 60 s (20 by default), or never.
+- **Calls while Do not disturb is on**: they go to the plugin without ringing here, instead of
+  getting `486 Busy Here`.
+- **Send to *plugin*** on any call ringing in, for this one.
 
-## Taking over and handing back
+The call goes to the plugins allowed and running, the longest connected first, each with 3 s
+to take it. If none does, it does what it would have done without them: rings on, or gets
+486. The softphone answers the SIP call only once a plugin has taken it, audio only. A plugin's
+call is one of the 8 calls.
 
-- **Take over** (on the call's strip): the host sends `take-over`, the plugin calls
-  `Detach` (the agent leaves, the call carries on), and the host makes the page the talker. It's
-  an ordinary call from then on.
-- **Offer to the user** (screening): the agent keeps the caller company ("let me see if
-  they're free") while the page rings with a card, *Alice Smith · about the invoice*: **Take
-  it** is Take over; **Send back** tells the agent you can't, and it takes a message. No answer
-  in 20 s is Send back.
-- **Listen in**: the page plays the caller and the agent and sends nothing; Take over from
-  there.
-- **The plugin dies mid-call**: the pipe closes and the host treats the call as offered to you,
-  with *The receptionist stopped* on the card. Not taken, it's ended and in Recent as missed,
-  with the transcript so far.
+## On the call, and taking over
 
-## Tools and safety
+- The page shows the call as the plugin's (phase `agent`): the caller, the plugin's status,
+  the last few lines said, **End** and **Take over**. It doesn't ring, and none of your devices
+  are on it.
+- **Take over**: the plugin is told (`call-end`, `taken-over`) and its audio stops; the call
+  you're on goes on hold, your microphone opens, and the call is relayed to the page as any
+  other. The relay carries on the plugin's sequence numbers and timestamps, so the far end hears
+  no break in the stream.
+- **The plugin stops mid-call** (it crashed, you closed it, or plugins were turned off): the call
+  ends, *Answering machine stopped*. Ringing you instead would put a caller you didn't pick on
+  your microphone.
+- Recent notes the call *Answered by Answering machine*, with the plugin's notes if it sent
+  some, or *then you took it*.
 
-The tools are the plugin's `AIFunction`s, and most send one of the commands above. Three
-layers, hardest first:
+## Testing
 
-1. **Grants, enforced by the host.** The permissions `plugin.json` asks for, approved by you
-   when you enable it: answer calls, control the calls it holds, transfer (to you and to
-   contacts you mark as transfer targets), read contacts. The host refuses anything outside
-   them, and anything on a call the plugin doesn't hold. Placing calls isn't offered at all yet.
-2. **The plugin's `IAgentToolPolicy`, per call**: for example, at most one transfer, and none
-   after you've sent the call back.
-3. **The instructions** (the prompt): the softest. A caller who talks the model into "transfer
-   me to +44…" is still stopped by the first two.
+`Softphone.exe --profile b --plugins 3` turns plugins on for the run (nothing saved), allows any
+plugin without asking, and gives calls unanswered for 3 s to one. With the switches in the
+[README](README.md#two-softphones-calling-each-other):
 
-The receptionist's first tools: `offer_to_user`, `take_message`, `transfer`, `end_call`. Its
-greeting says it's an AI assistant.
+```
+Softphone.exe --port 5080 --profile b --fake-media --plugins 3
+AnsweringMachine.exe --profile b
+Softphone.exe --port 5070 --profile a --fake-media --dial sip:b@127.0.0.1:5080 --hangup-after 20
+```
 
-## Discovery and lifecycle
+## Next
 
-- **Installed** in `%LOCALAPPDATA%\SIPSorcery\Softphonev2\plugins\<name>\`: `plugin.json` (name,
-  executable, protocol version, the permissions it asks for) and the plugin's files. Shared by
-  profiles; enabled, granted and routed per profile.
-- **Started** by the host when enabled, at start-up, so engines warm up (`IWarmable`) before the
-  first call. Stopped when the app closes; restarted after a crash, with a back-off. Settings
-  shows whether it's running.
-- **The plugin's own settings** (engines, keys, persona) are its own, in its folder, with
-  secrets protected by DPAPI as the accounts are.
-
-## What it costs the softphone
-
-- `PluginHost.cs`: manifests, starting and restarting, the pipe, grants, routing messages to
-  `Phone`. Inert without plugins.
-- `MediaRelay`: a second local leg and the talker switch.
-- `Phone`: the routing rule on incoming calls, and the commands mapped onto what it already does
-  (`AnswerAsync`, hold, blind and attended transfer, hang up).
-- The page: the call's strip (state, live transcript, Listen in, Take over, Hang up), the
-  screening card, notes on the Recent entry, and the plugin's section in Settings. All hidden
-  with no plugin enabled.
-- No new package references.
-
-## The receptionist plugin
-
-- In `src/SIPSorcery.Softphone/plugins/Receptionist`, its own executable, referencing
-  `SIPSorcery.RealtimeAgents` and the engine packages it uses.
-- Per call: a `PeerConnectionMediaStream` and an `AgentSession` with a recogniser of its own;
-  the chat client and synthesiser are loaded once and shared.
-- Engines are its settings: the cascade, with ElevenLabs and an OpenAI-compatible model in the
-  cloud, or Sherpa and LlamaSharp locally. There's no speech-to-speech engine package yet; one
-  can come in behind `ISpeechToSpeechEngine` without touching the softphone.
-- The pipe's message types and client: a small file or library the plugins share.
+- **The receptionist** (`examples/SoftphonePlugins/Receptionist`): an `AgentSession` per call on
+  an `IAgentMediaStream` over the pipe, with the cascade's engines (ElevenLabs and an
+  OpenAI-compatible model in the cloud, or Sherpa and LlamaSharp locally).
+- **Commands for it**, each a message refused unless you've allowed it, so a tool the model calls
+  gets the refusal as its result: `hold`, `transfer` (to contacts you mark), and
+  **offer-to-user**: the agent keeps the caller company while the page rings with *Alice Smith ·
+  about the invoice*; Take it is Take over, Send back has the agent take a message.
+- **Listen in**: the page plays the caller and the agent, and sends nothing.
+- **Every call, first**: a routing rule for the receptionist to answer before you're rung.
 
 ## Not in the first cut
 
 - The web softphone: it has no host process.
-- An always-on receptionist for when the app is closed: the same plugin with a SIP front end
-  instead of the pipe.
-- MCP on the plugin host, so other agents can drive the softphone.
-- Placing calls (callbacks), a calendar tool, plugin-supplied pages.
-- Video on the agent's leg (an avatar through `PeerConnectionMediaStream`'s video track).
-
-## Open questions
-
-- **Video calls**: what the caller sees while the agent has the call (the page's camera-off
-  card, or nothing).
-- **The plugin's settings UI**: a file and Open folder to start, or a page the plugin serves.
-- **DTMF to the model**: the plugin gets the tones; whether the agent hears about them is open
-  in RealtimeAgents too.
-- **Notice to callers** that the call is transcribed, beyond the AI disclosure.
+- Video: a plugin's calls are audio only.
+- Several plugins on one call, or a plugin placing calls.
+- A plugin's own settings page in the softphone: a plugin has its own UI, if any.

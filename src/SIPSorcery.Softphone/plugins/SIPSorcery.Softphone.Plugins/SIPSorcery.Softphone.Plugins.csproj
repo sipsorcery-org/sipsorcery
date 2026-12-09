@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;</NoWarn>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>SIPSorcery.Softphone.Plugins</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Authors>Aaron Clauson</Authors>
+    <Copyright>Copyright © 2026 Aaron Clauson</Copyright>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <Title>SIPSorcery.Softphone.Plugins</Title>
+    <Summary>Write plugins for the SIPSorcery Softphone: programs on the same PC that answer its calls.</Summary>
+    <Description>The SIPSorcery Softphone (Windows, Microsoft Store) takes plugins: programs on the same PC that connect to it over a named pipe and answer the calls it gives them, as an answering machine or an AI receptionist would. This package is the pipe's wire format and a client: connect, be offered calls, get the caller's audio as 16-bit PCM and send yours back, and tell the softphone what's happening on the call. No dependencies.</Description>
+    <Company>SIP Sorcery PTY LTD</Company>
+    <Product>SIPSorcery.Softphone.Plugins</Product>
+    <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>SIP softphone plugin voice agent</PackageTags>
+    <Version>0.0.1-preview</Version>
+  </PropertyGroup>
+
+</Project>

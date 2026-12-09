@@ -82,6 +82,8 @@ public sealed class Settings
     /// <summary>Testing: network input on for this run, on this port (nothing saved), with <see cref="WhipToken"/> as its key.</summary>
     public int? WhipInputPort { get; set; }
     public string? WhipToken { get; set; }
+    /// <summary>Testing: plugins on for this run (nothing saved), every plugin allowed, and calls unanswered this many seconds go to one.</summary>
+    public int? PluginRingSeconds { get; set; }
 
     /// <summary>Testing: calls and answers start with the camera off.</summary>
     public bool CameraOff { get; set; }
@@ -143,6 +145,7 @@ public sealed class Settings
                 case "--live-token" when i + 1 < args.Length: settings.LiveToken = args[++i]; break;
                 case "--whip-input" when i + 1 < args.Length: settings.WhipInputPort = int.Parse(args[++i]); break;
                 case "--whip-token" when i + 1 < args.Length: settings.WhipToken = args[++i]; break;
+                case "--plugins" when i + 1 < args.Length: settings.PluginRingSeconds = int.Parse(args[++i]); break;
                 case "--camera-off": settings.CameraOff = true; break;
                 case "--video": settings.VideoCall = true; break;
                 case "--test-pattern": settings.TestPattern = true; break;

@@ -3,6 +3,7 @@ using SIPSorcery.Media;
 using SIPSorcery.Net;
 using SIPSorcery.SIP;
 using SIPSorcery.SIP.App;
+using SIPSorcery.Softphone.Plugins;
 using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.Softphone;
@@ -133,7 +134,39 @@ public sealed class Phone : IDisposable
         public string? TransferNote { get; internal set; }
         /// <summary>Our transfer you cancelled, to whom: if their phone goes ahead anyway and hangs up on us, that's why.</summary>
         internal string? CancelledTransferTo;
+
+        // ---- Plugins (PluginHost.cs): a call a plugin answers for you ----
+        /// <summary>The plugin that has the call (answering it, or on it), by name; null otherwise. The page shows such a call as "agent".</summary>
+        public string? Agent { get; internal set; }
+        /// <summary>What the plugin says is happening on the call ("Taking a message").</summary>
+        public string? AgentStatus { get; internal set; }
+        /// <summary>The plugin that answered the call, if one did: kept after you take it over, for the history.</summary>
+        public string? AnsweredBy { get; internal set; }
+        /// <summary>What the plugin says the call came to ("Left a 12 s message"), for the history.</summary>
+        public string? AgentNotes { get; internal set; }
+        /// <summary>You took the call over from the plugin that answered it.</summary>
+        public bool TakenOver { get; internal set; }
+        /// <summary>The conversation so far, as the plugin tells it: (speaker "caller" or "agent", text), the last few lines.</summary>
+        public IReadOnlyList<(string Speaker, string Text)> AgentLines { get { lock (AgentTranscript) return AgentTranscript.ToList(); } }
+        internal readonly List<(string Speaker, string Text)> AgentTranscript = new();
+        internal PluginCallLink? PluginLink;
+        /// <summary>The plugin has said what the call came to (<see cref="AgentNotes"/>): the history waits a moment for it.</summary>
+        internal readonly TaskCompletionSource NotesArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal PluginMedia? PluginMedia;
+        /// <summary>Offers the call to a plugin once it's rung unanswered for the plugins' RingSeconds.</summary>
+        internal System.Threading.Timer? PluginTimer;
+        /// <summary>Being offered to a plugin now (it has a few seconds to take it).</summary>
+        internal bool Offering;
+        /// <summary>It came in under Do not disturb and went straight to a plugin: it never rings here, and gets busy if no plugin takes it.</summary>
+        internal bool Quiet;
+        /// <summary>An incoming call's caller, as their From had it: the address and the display name.</summary>
+        internal string? CallerUri, CallerName;
     }
+
+    /// <summary>Plugins that answer calls (PluginHost.cs), or null for none.</summary>
+    public PluginHost? Plugins { get; set; }
+    /// <summary>The most lines of a plugin's transcript kept on a call.</summary>
+    private const int AgentLinesKept = 20;
 
     /// <summary>
     /// A transfer on a call. Role: "out" is ours (blind, or attended to <see cref="PartnerId"/>);
@@ -992,7 +1025,7 @@ public sealed class Phone : IDisposable
         End(c, "Declined");
     }
 
-    public void Hangup(string id)
+    public void Hangup(string id, string reason = "You hung up")
     {
         var c = Find(id);
         if (c == null) return;
@@ -1014,7 +1047,7 @@ public sealed class Phone : IDisposable
             }
             else c.Ua?.Hangup();
         }
-        End(c, "You hung up");
+        End(c, reason);
     }
 
     /// <summary>
@@ -2282,6 +2315,7 @@ public sealed class Phone : IDisposable
     {
         Log?.Invoke($"call {c.Id}: DTMF '{digit}' received ({via})");
         ToneLogged(c, false, digit, via);
+        c.PluginLink?.Dtmf(digit);
         DtmfReceived?.Invoke(c, digit, via);
     }
 
@@ -2465,7 +2499,10 @@ public sealed class Phone : IDisposable
         // Do not disturb: a new call is answered 486 Busy Here without ringing; the calls you're
         // on carry on. It's still recorded, as an incoming call noted "Do not disturb" (not a
         // missed call: you chose not to be disturbed, so no badge), so you can see who called.
-        if (DoNotDisturb)
+        // Unless a plugin answers calls while you're busy: then it goes to the plugin, without
+        // ringing here, and gets busy only if no plugin takes it.
+        bool toPlugin = DoNotDisturb && Plugins?.Takes(PluginProtocol.OfferReasons.Busy) == true;
+        if (DoNotDisturb && !toPlugin)
         {
             await _transport.SendResponseAsync(SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.BusyHere, null));
             var from = req.Header.From.FromURI.ToString();
@@ -2512,11 +2549,172 @@ public sealed class Phone : IDisposable
             // one whose offer is WebRTC's (it came through a server, so over UDP, TCP or TLS).
             c.WebRtc = remote.Protocol is SIPProtocolsEnum.ws or SIPProtocolsEnum.wss || IsWebRtcOffer(req.Body);
             var name = req.Header.From.FromName;
+            c.CallerUri = c.Remote;
+            c.CallerName = string.IsNullOrWhiteSpace(name) ? null : name;
             if (!string.IsNullOrWhiteSpace(name)) c.Remote = $"{name} <{c.Remote}>";
             c.IncomingVideo = _settings.OfferVideo && OffersVideo(req.Body);
+            if (toPlugin)
+            {
+                // Shown as the plugin's from the start, so it never rings here.
+                c.Quiet = true;
+                // (A plugin that's just gone still shows here until the offer finds none, and it gets busy.)
+                c.Agent = Plugins!.Answerer ?? "A plugin";
+                c.AgentStatus = "Answering…";
+            }
             SetState(c, CallState.Ringing);
         }
         c.Incoming!.Progress(SIPResponseStatusCodesEnum.Ringing, null, null, null, null);
+        if (toPlugin) _ = SendToPluginAsync(c.Id, PluginProtocol.OfferReasons.Busy);
+        else if (Plugins is { } plugins && plugins.Takes(PluginProtocol.OfferReasons.Unanswered))
+        {
+            // Not answered in time: offered to a plugin (if one's there by then).
+            var id = c.Id;
+            c.PluginTimer = new System.Threading.Timer(_ => _ = SendToPluginAsync(id, PluginProtocol.OfferReasons.Unanswered), null, plugins.RingSeconds * 1000, Timeout.Infinite);
+        }
+    }
+
+    // ---- Plugins: a call a plugin answers for you (PluginHost.cs, PluginMedia.cs) ----
+
+    /// <summary>
+    /// Gives a ringing call to a plugin: offered to those allowed, and answered with the first
+    /// that takes it, audio only, its audio to and from the plugin. <paramref name="reason"/>
+    /// is why (see <see cref="PluginProtocol.OfferReasons"/>): unanswered (it rang long enough),
+    /// busy (Do not disturb) or sent (you sent it, from its card). If none takes it, it rings on,
+    /// or a call under Do not disturb gets busy as it would have.
+    /// </summary>
+    public async Task SendToPluginAsync(string id, string reason)
+    {
+        var c = Find(id);
+        var host = Plugins;
+        if (c == null || host == null) return;
+        lock (_lock)
+        {
+            Interlocked.Exchange(ref c.PluginTimer, null)?.Dispose();
+            if (c.State != CallState.Ringing || c.Answering || c.Offering || c.Incoming == null) return;
+            c.Offering = true;
+        }
+        var link = int.TryParse(c.Id, out int n)
+            ? await host.OfferAsync(n, c.CallerUri ?? c.Remote, c.CallerName, c.CalledAor, c.Account?.Label, reason)
+            : null;
+        SIPUserAgent? ua = null;
+        SIPServerUserAgent? uas = null;
+        RTPSession? rtp = null;
+        bool busy = false;
+        lock (_lock)
+        {
+            c.Offering = false;
+            if (link == null || c.State != CallState.Ringing || c.Answering || c.Incoming == null)
+            {
+                link?.End(PluginProtocol.EndReasons.Ended);
+                link = null;
+                if (c.State == CallState.Ringing && c.Quiet)
+                {
+                    c.Incoming?.Reject(SIPResponseStatusCodesEnum.BusyHere, null);
+                    busy = true;
+                }
+                else c.Agent = null;
+            }
+            else
+            {
+                c.Answering = true;
+                (ua, uas) = (c.Ua, c.Incoming);
+                // Audio only: a plugin has nothing to do with video.
+                rtp = NewSession(c, false, c.IncomingOffer);
+                c.Rtp = rtp;
+                c.PluginLink = link;
+                c.Agent = c.AnsweredBy = link.Name;
+                c.AgentStatus = "Answering…";
+            }
+        }
+        if (link == null || rtp == null)
+        {
+            if (busy)
+            {
+                Log?.Invoke($"do not disturb: no plugin took the call from {c.Remote} (486 Busy Here)");
+                End(c, DoNotDisturbReason);
+            }
+            else Changed?.Invoke();
+            return;
+        }
+        WireLink(c, link);
+        Changed?.Invoke();
+        if (ua != null && uas != null && await ua.Answer(uas, rtp)) PluginConnected(c, rtp, link);
+        else End(c, "Couldn't answer");
+    }
+
+    private void PluginConnected(Call c, RTPSession rtp, PluginCallLink link)
+    {
+        rtp.OnRemoteDescriptionChanged += _ => OnRemoteDescriptionChanged(c, rtp);
+        PluginMedia media;
+        lock (_lock)
+        {
+            // They may have hung up while it was being answered.
+            if (c.State != CallState.Ringing || c.PluginLink != link) return;
+            c.ConnectedAt ??= DateTime.Now;
+            media = new PluginMedia(rtp, link, s => Log?.Invoke(s));
+            c.PluginMedia = media;
+            SetState(c, CallState.Connected);
+        }
+        media.Start();
+        link.Start(media.SampleRate, media.Codec);
+        Log?.Invoke($"call {c.Id}: {link.Name} has it ({media.Codec}, {media.SampleRate} Hz)");
+    }
+
+    /// <summary>What a plugin does on a call: hang up, say how it's going, what's been said, and what it came to.</summary>
+    private void WireLink(Call c, PluginCallLink link)
+    {
+        link.HangupAsked += () => { if (c.PluginLink == link) Hangup(c.Id, $"{link.Name} hung up"); };
+        link.Status += text => { if (c.PluginLink != link) return; c.AgentStatus = text; Changed?.Invoke(); };
+        link.Transcript += (speaker, text) =>
+        {
+            if (c.PluginLink != link) return;
+            lock (c.AgentTranscript)
+            {
+                c.AgentTranscript.Add((speaker, text));
+                if (c.AgentTranscript.Count > AgentLinesKept) c.AgentTranscript.RemoveAt(0);
+            }
+            Changed?.Invoke();
+        };
+        // (Also once the call's over: a plugin often says what it came to as it finishes.)
+        link.Notes += text => { c.AgentNotes = text; c.NotesArrived.TrySetResult(); Changed?.Invoke(); };
+        // The plugin went (it stopped, or plugins were turned off): its call ends. (Ringing you
+        // instead would put a caller you didn't pick on your microphone.)
+        link.Gone += () =>
+        {
+            if (c.PluginLink != link) return;
+            Log?.Invoke($"call {c.Id}: {link.Name} went away");
+            if (c.State == CallState.Connected) Hangup(c.Id, $"{link.Name} stopped");
+            else End(c, "Couldn't answer");
+        };
+    }
+
+    /// <summary>
+    /// You take a call over from the plugin on it: the plugin's told and its audio stops, and the
+    /// call is yours as any other, its media relayed to the page (which then answers the relay's
+    /// offer, and puts the call you were on on hold).
+    /// </summary>
+    public async Task TakeOverAsync(string id)
+    {
+        var c = Find(id);
+        if (c == null) return;
+        PluginCallLink link;
+        PluginMedia? media;
+        RTPSession rtp;
+        lock (_lock)
+        {
+            if (c.State != CallState.Connected || c.PluginLink is not { } l || c.Rtp is not { } r) return;
+            (link, media, rtp) = (l, c.PluginMedia, r);
+            c.PluginLink = null;
+            c.PluginMedia = null;
+            c.Agent = null;
+            c.TakenOver = true;
+        }
+        media?.Dispose();
+        link.End(PluginProtocol.EndReasons.TakenOver);
+        Log?.Invoke($"call {c.Id}: you took it over from {link.Name}");
+        Changed?.Invoke();
+        await StartTextIfAgreed(c, rtp);
+        await StartRelayAsync(c, rtp);
     }
 
     /// <summary>
@@ -2625,6 +2823,13 @@ public sealed class Phone : IDisposable
             Interlocked.Exchange(ref c.AddVideoTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.AddTextTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.HoldTimer, null)?.Dispose();
+            Interlocked.Exchange(ref c.PluginTimer, null)?.Dispose();
+            // A plugin on the call: its audio stops, and it's told the call's over, and why.
+            c.PluginMedia?.Dispose();
+            c.PluginMedia = null;
+            c.PluginLink?.End(reason == "They hung up" ? PluginProtocol.EndReasons.HungUp : PluginProtocol.EndReasons.Ended);
+            c.PluginLink = null;
+            c.Agent = null;
             c.Rtt?.Dispose();
             c.Rtt = null;
             c.Relay?.Dispose();
@@ -2647,7 +2852,11 @@ public sealed class Phone : IDisposable
             }
             SetState(c, CallState.Ended);
         }
-        try { Ended?.Invoke(c); } catch (Exception ex) { Log?.Invoke($"recording call {c.Id} in history failed: {ex.Message}"); }
+        // A plugin that had the call says what it came to as it finishes ("left a 12 s message"),
+        // once it's been told the call's over: the history waits a moment for that.
+        if (c.AnsweredBy != null && !c.TakenOver && c.AgentNotes == null)
+            _ = Task.WhenAny(c.NotesArrived.Task, Task.Delay(PluginNotesWaitMs)).ContinueWith(_ => RecordEnded(c));
+        else RecordEnded(c);
         // Kept for a moment, so the page can say how it ended, then dropped from the list.
         _ = Task.Delay(EndedKeepMs).ContinueWith(_ =>
         {
@@ -2662,6 +2871,8 @@ public sealed class Phone : IDisposable
             if (c.Streams.WireCount > wireAtEnd) LateWire?.Invoke(c, c.Streams.Build().Wire);
         });
     }
+
+    private const int PluginNotesWaitMs = 2000;
 
     private void SetState(Call c, CallState state)
     {
