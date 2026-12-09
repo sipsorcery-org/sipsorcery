@@ -49,6 +49,10 @@ namespace SIPSorcery.Net
                 //case TransportWideCCExtension.RTP_HEADER_EXTENSION_URI_ALT:
                     result = new TransportWideCCExtension(id);
                     break;
+
+                case SdesMidExtension.RTP_HEADER_EXTENSION_URI:
+                    result = new SdesMidExtension(id);
+                    break;
             }
 
             if ( (result != null) &&  result.IsMediaSupported(media) )
