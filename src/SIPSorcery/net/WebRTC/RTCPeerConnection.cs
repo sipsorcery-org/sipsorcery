@@ -1048,7 +1048,7 @@ namespace SIPSorcery.Net
                 {
                     if (remoteCandidatesAdded.Add(iceCandidate?.Trim() ?? string.Empty))
                     {
-                        addIceCandidate(new RTCIceCandidateInit { candidate = iceCandidate });
+                        AddRemoteIceCandidate(new RTCIceCandidateInit { candidate = iceCandidate }, true);
                     }
                 }
 
@@ -1072,6 +1072,15 @@ namespace SIPSorcery.Net
                     }
 
                     AddRemoteSDPSsrcAttributes(media.Media, media.SsrcAttributes);
+                }
+
+                if (remoteSdp.Media.FirstOrDefault()?.IceEndOfCandidates == true)
+                {
+                    // RFC 9429 Section 5.10: the remote peer has no candidates beyond those in the
+                    // description. The first m= section is the transport that is used, as for
+                    // trickled end-of-candidates indications.
+                    logger.LogDebug("Remote description has an end-of-candidates indication.");
+                    _rtpIceChannel.SetRemoteEndOfCandidates(null);
                 }
 
                 LogRemoteSDPSsrcAttributes();
@@ -2036,8 +2045,23 @@ namespace SIPSorcery.Net
         /// Used to add remote ICE candidates to the peer connection's checklist.
         /// </summary>
         /// <param name="candidateInit">The remote ICE candidate to add. A null or empty candidate is an
-        /// end-of-candidates indication (RFC 9429 Section 4.1.19), not an error.</param>
+        /// end-of-candidates indication (RFC 9429 Section 4.1.19), not an error. Candidates that arrive
+        /// after it are ignored until an ICE restart (RFC 8838 Section 14).</param>
         public void addIceCandidate(RTCIceCandidateInit candidateInit)
+        {
+            AddRemoteIceCandidate(candidateInit, false);
+        }
+
+        /// <summary>
+        /// Adds a remote ICE candidate, trickled or from a remote description, or records an
+        /// end-of-candidates indication.
+        /// </summary>
+        /// <param name="candidateInit">The remote ICE candidate, or a null or empty one for
+        /// end-of-candidates.</param>
+        /// <param name="isFromDescription">Whether the candidate is from a remote description. Those
+        /// are part of the description, so an end-of-candidates indication received ahead of it
+        /// doesn't stop them being added. Ones repeated in a later description are already known.</param>
+        private void AddRemoteIceCandidate(RTCIceCandidateInit candidateInit, bool isFromDescription)
         {
             if (_rtpIceChannel.IsPreviousRemoteIceUser(candidateInit?.usernameFragment))
             {
@@ -2051,7 +2075,27 @@ namespace SIPSorcery.Net
 
             if (string.IsNullOrWhiteSpace(candidateInit?.candidate))
             {
-                logger.LogDebug("Remote ICE end-of-candidates indication received.");
+                if (candidateInit != null && candidateInit.sdpMLineIndex != 0)
+                {
+                    // Only the first m= section's transport is used, all media being bundled on it, so
+                    // as with its candidates (RtpIceChannel.AddRemoteCandidate) another one's
+                    // end-of-candidates is not this transport's.
+                    logger.LogDebug("Remote ICE end-of-candidates indication for m= section {MLineIndex} ignored.", candidateInit.sdpMLineIndex);
+                }
+                else
+                {
+                    logger.LogDebug("Remote ICE end-of-candidates indication received.");
+                    _rtpIceChannel.SetRemoteEndOfCandidates(candidateInit?.usernameFragment);
+                }
+
+                return;
+            }
+
+            if (!isFromDescription && _rtpIceChannel.RemoteEndOfCandidates)
+            {
+                // RFC 8838 Section 14: candidates received after an end-of-candidates indication are
+                // ignored. An ICE restart allows new ones.
+                logger.LogDebug("Remote ICE candidate ignored, it arrived after the end-of-candidates indication: {Candidate}.", candidateInit.candidate);
                 return;
             }
 

@@ -353,6 +353,12 @@ namespace SIPSorcery.Net
         /// </summary>
         private readonly ConcurrentDictionary<string, bool> _previousRemoteIceUsers = new ConcurrentDictionary<string, bool>();
 
+        /// <summary>
+        /// Set once the remote peer has indicated end-of-candidates for the current ICE generation
+        /// (RFC 8838 Section 14). An ICE restart clears it.
+        /// </summary>
+        private volatile bool _remoteEndOfCandidates;
+
         private bool _closed = false;
         private Timer _connectivityChecksTimer;
         private Timer _processIceServersTimer;
@@ -675,6 +681,12 @@ namespace SIPSorcery.Net
                 _previousRemoteIceUsers.TryAdd(RemoteIceUser, true);
             }
 
+            if (isChange)
+            {
+                // New remote credentials are a new ICE generation, with candidates of its own.
+                _remoteEndOfCandidates = false;
+            }
+
             RemoteIceUser = username;
             RemoteIcePassword = password;
 
@@ -973,8 +985,8 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Discards the checklist, and any remote candidates still waiting to be added to it, for
-        /// an ICE restart.
+        /// Discards the checklist, any remote candidates still waiting to be added to it, and the
+        /// remote peer's end-of-candidates indication, for an ICE restart.
         /// </summary>
         private void ResetChecklist()
         {
@@ -985,6 +997,44 @@ namespace SIPSorcery.Net
             }
 
             while (_pendingRemoteCandidates.TryDequeue(out _)) { }
+
+            _remoteEndOfCandidates = false;
+        }
+
+        /// <summary>
+        /// Whether the remote peer has indicated end-of-candidates for the current ICE generation
+        /// (RFC 8838 Section 14). Candidates it trickles after that are ignored. An ICE restart
+        /// clears it.
+        /// </summary>
+        internal bool RemoteEndOfCandidates => _remoteEndOfCandidates;
+
+        /// <summary>
+        /// Records the remote peer's end-of-candidates indication (RFC 8838 Section 14).
+        /// </summary>
+        /// <remarks>
+        /// The checklist isn't failed early on it. A checklist with entries already fails once they
+        /// have all failed and local gathering is complete. An empty one is given the failed timeout,
+        /// as a remote peer whose candidates can't be used, mDNS host names say, can still connect
+        /// with a peer reflexive candidate learnt from its checks, which arrive after its
+        /// end-of-candidates when it gathered quickly.
+        /// </remarks>
+        /// <param name="usernameFragment">The username fragment the indication is for, null if it
+        /// doesn't say. An indication for credentials other than the current remote ones is
+        /// ignored: it is for an ICE generation still to come.</param>
+        internal void SetRemoteEndOfCandidates(string usernameFragment)
+        {
+            if (usernameFragment != null && RemoteIceUser != null && usernameFragment != RemoteIceUser)
+            {
+                logger.LogDebug("RTP ICE Channel end-of-candidates indication for username fragment {UsernameFragment} ignored, the remote one is {RemoteIceUser}.",
+                    usernameFragment, RemoteIceUser);
+                return;
+            }
+
+            if (!_remoteEndOfCandidates)
+            {
+                logger.LogDebug("RTP ICE Channel remote end-of-candidates indication received, later remote candidates will be ignored.");
+                _remoteEndOfCandidates = true;
+            }
         }
 
         /// <summary>
