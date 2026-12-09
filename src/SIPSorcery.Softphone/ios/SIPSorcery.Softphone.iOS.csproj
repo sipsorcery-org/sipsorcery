@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The iOS softphone. Phase 0 of PLAN.md: a bare app that proves the build, signing and
+       TestFlight route (README.md), with SIPSorcery referenced so the library goes through the
+       iOS compile and link from the start. Builds on Windows compile the C# only; the .app and
+       .ipa need macOS and Xcode (a Mac, or the softphone-ios GitHub workflow). -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- .NET 11 runs CoreCLR on iOS (ReadyToRun plus an interpreter); PLAN.md section 1 says why. -->
+    <TargetFramework>net11.0-ios</TargetFramework>
+    <!-- The lowest iOS to support is still to be decided (PLAN.md section 8); 17 for now. -->
+    <SupportedOSPlatformVersion>17.0</SupportedOSPlatformVersion>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Softphone</AssemblyName>
+    <RootNamespace>SIPSorcery.Softphone.iOS</RootNamespace>
+
+    <!-- The name under the icon on the home screen. -->
+    <ApplicationTitle>Softphone</ApplicationTitle>
+    <!-- A placeholder: the workflow builds with the bundle ID of the provisioning profile it's
+         given, so the real one is chosen in the Apple Developer account, not here. -->
+    <ApplicationId>com.sipsorcery.softphone</ApplicationId>
+    <!-- CFBundleShortVersionString. The build number (CFBundleVersion) comes from the workflow
+         run, since every upload to App Store Connect needs a new one. -->
+    <ApplicationDisplayVersion>0.0.1</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <!-- Assets.xcassets/AppIcon.appiconset, made from ../desktop/softphone.svg by make-icon.py. -->
+    <AppIcon>AppIcon</AppIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="*.md;make-icon.py" />
+  </ItemGroup>
+
+</Project>

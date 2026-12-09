@@ -1,0 +1,174 @@
+name: softphone-ios
+
+# Builds the iOS softphone (src/SIPSorcery.Softphone/ios) on GitHub's Xcode 27 macOS runner.
+#
+# With the signing secrets set it signs the app for the App Store and, with the App Store Connect
+# secrets too, uploads it to TestFlight, where it reaches internal testers without review. Without
+# them (before they're set up, or in a fork) it builds for the simulator instead, which still
+# checks that the app and SIPSorcery compile and link for iOS. Setting the secrets up is in
+# src/SIPSorcery.Softphone/ios/README.md.
+#
+# Every push that changes the app uploads a build: at this stage each change is something to try
+# on the phone.
+
+on:
+  push:
+    paths:
+      - 'src/SIPSorcery.Softphone/ios/**'
+      - '.github/workflows/softphone-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: softphone-ios-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      PROJECT: src/SIPSorcery.Softphone/ios/SIPSorcery.Softphone.iOS.csproj
+      TFM: net11.0-ios
+      # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run).
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+      CAN_SIGN: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
+      CAN_UPLOAD: ${{ secrets.APPSTORE_CONNECT_API_KEY_P8 != '' && secrets.APPSTORE_CONNECT_API_KEY_ID != '' && secrets.APPSTORE_CONNECT_API_ISSUER_ID != '' && vars.IOS_APP_APPLE_ID != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      # The ios workload is tied to one Xcode release, named in its SDK pack
+      # (Microsoft.iOS.Sdk.net11.0_27.2 wants Xcode 27.2), so pick that one from the runner's.
+      - name: Install the iOS workload and pick its Xcode
+        run: |
+          dotnet workload install ios
+          root=${DOTNET_ROOT:-$(dirname "$(readlink -f "$(command -v dotnet)")")}
+          pack=$(ls -d "$root"/packs/Microsoft.iOS.Sdk."${TFM%-ios}"_* | sort -V | tail -1)
+          xcode="/Applications/Xcode_${pack##*_}.app"
+          if [ ! -d "$xcode" ]; then
+            echo "::error::The iOS workload ($(basename "$pack")) wants $xcode, which this runner image doesn't have."
+            ls -d /Applications/Xcode*
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode"
+          dotnet --version
+          dotnet workload list
+          xcodebuild -version
+
+      - name: Build for the simulator (no signing secrets)
+        if: env.CAN_SIGN != 'true'
+        run: dotnet build "$PROJECT" -c Release -f "$TFM" -r iossimulator-arm64 -p:ApplicationVersion="$BUILD_NUMBER"
+
+      # A keychain of its own for the distribution certificate, deleted at the end. The
+      # provisioning profile decides the bundle ID the app is built with.
+      - name: Install the certificate and provisioning profile
+        if: env.CAN_SIGN == 'true'
+        env:
+          P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -base64 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          security import "$RUNNER_TEMP/distribution.p12" -k "$keychain" -P "$P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security
+          rm "$RUNNER_TEMP/distribution.p12"
+          # Apple's intermediate certificate, so codesign can complete the chain.
+          curl -fsSL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$keychain" || true
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -nE 's/.*"((Apple|iPhone) Distribution: [^"]*)".*/\1/p' | head -1)
+          if [ -z "$identity" ]; then
+            echo "::error::No Apple Distribution identity in IOS_DISTRIBUTION_P12_BASE64 (it needs the certificate and its private key)."
+            security find-identity -v "$keychain"
+            exit 1
+          fi
+
+          profile="$RUNNER_TEMP/app.mobileprovision"
+          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$profile"
+          security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$RUNNER_TEMP/profile.plist"; }
+          uuid=$(plist UUID)
+          name=$(plist Name)
+          team=$(plist TeamIdentifier:0)
+          prefix=$(plist ApplicationIdentifierPrefix:0)
+          bundle_id=$(plist Entitlements:application-identifier)
+          bundle_id=${bundle_id#"$prefix".}
+          if [ "$(plist Entitlements:get-task-allow 2>/dev/null)" = "true" ]; then
+            echo "::error::'$name' is a development profile; TestFlight needs an App Store Connect (distribution) profile."
+            exit 1
+          fi
+          case "$bundle_id" in *'*'*)
+            echo "::error::'$name' is for a wildcard App ID ($bundle_id); it needs an explicit one."
+            exit 1;;
+          esac
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$profile" "$dir/$uuid.mobileprovision"
+          done
+
+          echo "Signing as '$identity' with profile '$name' ($uuid) for $bundle_id, team $team"
+          {
+            echo "KEYCHAIN=$keychain"
+            echo "CODESIGN_KEY=$identity"
+            echo "PROFILE_NAME=$name"
+            echo "BUNDLE_ID=$bundle_id"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and sign the .ipa
+        if: env.CAN_SIGN == 'true'
+        run: |
+          dotnet publish "$PROJECT" -c Release -f "$TFM" -r ios-arm64 \
+            -p:ApplicationId="$BUNDLE_ID" \
+            -p:ApplicationVersion="$BUILD_NUMBER" \
+            -p:CodesignKey="$CODESIGN_KEY" \
+            -p:CodesignKeychain="$KEYCHAIN" \
+            -p:CodesignProvision="$PROFILE_NAME" \
+            -p:BuildIpa=true \
+            -p:IpaPackageDir="$RUNNER_TEMP/ipa/"
+          ipa=$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -1)
+          unzip -p "$ipa" 'Payload/*.app/Info.plist' > "$RUNNER_TEMP/Info.plist"
+          short_version=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/Info.plist")
+          echo "Built $(basename "$ipa"): $(plutil -extract CFBundleIdentifier raw "$RUNNER_TEMP/Info.plist") $short_version ($(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/Info.plist")), $(du -h "$ipa" | cut -f1)"
+          {
+            echo "IPA=$ipa"
+            echo "SHORT_VERSION=$short_version"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload to TestFlight
+        if: env.CAN_SIGN == 'true' && env.CAN_UPLOAD == 'true'
+        env:
+          API_KEY_ID: ${{ secrets.APPSTORE_CONNECT_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPSTORE_CONNECT_API_ISSUER_ID }}
+          API_KEY_P8: ${{ secrets.APPSTORE_CONNECT_API_KEY_P8 }}
+          APP_APPLE_ID: ${{ vars.IOS_APP_APPLE_ID }}
+        run: |
+          # altool looks for AuthKey_<key ID>.p8 here.
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$API_KEY_P8" > "$HOME/.appstoreconnect/private_keys/AuthKey_$API_KEY_ID.p8"
+          xcrun altool --upload-package "$IPA" --type ios \
+            --apple-id "$APP_APPLE_ID" \
+            --bundle-id "$BUNDLE_ID" \
+            --bundle-version "$BUILD_NUMBER" \
+            --bundle-short-version-string "$SHORT_VERSION" \
+            --apiKey "$API_KEY_ID" --apiIssuer "$API_ISSUER_ID"
+          echo "Uploaded $SHORT_VERSION ($BUILD_NUMBER). It shows in App Store Connect's TestFlight tab once Apple has processed it."
+
+      - name: Remove the keychain, profile and API key
+        if: always()
+        run: |
+          [ -n "${KEYCHAIN:-}" ] && security delete-keychain "$KEYCHAIN" || true
+          rm -f "$HOME"/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision "$HOME"/Library/Developer/Xcode/UserData/Provisioning\ Profiles/*.mobileprovision
+          rm -rf "$HOME/.appstoreconnect/private_keys"
