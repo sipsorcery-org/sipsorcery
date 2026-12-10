@@ -2064,6 +2064,13 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Has the next send pick its format again, from what the latest offer/answer exchange
+        /// agreed (RFC 3264 section 7). Each stream type keeps the format it picks on its first send.
+        /// </summary>
+        internal virtual void ResetSendingFormat()
+        { }
+
+        /// <summary>
         /// Attempts to get the highest priority sending format for the remote call party.
         /// </summary>
         /// <returns>The first compatible media format found for the specified media type.</returns>

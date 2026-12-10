@@ -125,6 +125,13 @@ namespace SIPSorcery.Net
             }
         }
 
+        internal override void ResetSendingFormat()
+        {
+            // NegotiatedFormat keeps its value until the next send replaces it, so a send already under
+            // way on another thread doesn't pick up an empty format.
+            sendingFormatFound = false;
+        }
+
         /// <summary>
         /// Sends an audio sample to the remote peer.
         /// </summary>

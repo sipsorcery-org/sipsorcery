@@ -118,9 +118,20 @@ namespace SIPSorcery.Net
         public bool NoDtmfSupport { get; set; }
 
         /// <summary>
-        /// The media capabilities supported by this track.
+        /// The media capabilities supported by this track. Once an offer/answer exchange has completed,
+        /// the formats it agreed.
         /// </summary>
         public List<SDPAudioVideoMediaFormat> Capabilities { get; internal set; }
+
+        /// <summary>
+        /// The formats this track supports, which a remote offer is negotiated against. Negotiation
+        /// replaces <see cref="Capabilities"/> with the formats it agreed and never changes this list, so
+        /// what one exchange left out can come back in the next (RFC 4585 section 4.2, RFC 3264 section 8).
+        /// It starts as the same list as <see cref="Capabilities"/>, so changes an application makes to that
+        /// list before the first negotiation count, and <see cref="RestrictCapabilities(SDPAudioVideoMediaFormat)"/>
+        /// sets both.
+        /// </summary>
+        internal List<SDPAudioVideoMediaFormat> SupportedCapabilities { get; private set; }
 
         /// <summary>
         ///  a=extmap - Mapping for RTP header extensions
@@ -272,6 +283,7 @@ namespace SIPSorcery.Net
             Kind = kind;
             IsRemote = isRemote;
             Capabilities = capabilities;
+            SupportedCapabilities = capabilities;
             StreamStatus = streamStatus;
             DefaultStreamStatus = streamStatus;
             HeaderExtensions = headerExtensions ?? new Dictionary<int, RTPHeaderExtension>();
@@ -435,6 +447,9 @@ namespace SIPSorcery.Net
             if(result)
             {
                 Capabilities = new List<SDPAudioVideoMediaFormat> { sdpAudioVideoMediaFormat };
+
+                // Later offers are negotiated against this format alone too.
+                SupportedCapabilities = Capabilities;
             }
             return true;
         }

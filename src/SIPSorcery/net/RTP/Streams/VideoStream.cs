@@ -752,7 +752,7 @@ namespace SIPSorcery.Net
             }
         }
 
-        internal void ResetSendingFormat()
+        internal override void ResetSendingFormat()
         {
             sendingFormat = VideoFormat.Empty;
             sendingFormatFound = false;
