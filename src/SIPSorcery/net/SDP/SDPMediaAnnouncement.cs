@@ -281,8 +281,12 @@ namespace SIPSorcery.Net
 
                 if (Media == SDPMediaTypesEnum.application)
                 {
+                    // A format listed twice is kept once, as the audio and video ones are.
                     var formatID = formatIDSpan.ToString();
-                    ApplicationMediaFormats.Add(formatID, new SDPApplicationMediaFormat(formatID));
+                    if (!ApplicationMediaFormats.ContainsKey(formatID))
+                    {
+                        ApplicationMediaFormats.Add(formatID, new SDPApplicationMediaFormat(formatID));
+                    }
                 }
                 else if (Media == SDPMediaTypesEnum.message)
                 {

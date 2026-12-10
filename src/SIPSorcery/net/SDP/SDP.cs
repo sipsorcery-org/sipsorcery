@@ -710,6 +710,14 @@ namespace SIPSorcery.Net
                                                     break;
                                                 }
 
+                                                if (formatId < 0 || formatId > SDPAudioVideoMediaFormat.DYNAMIC_ID_MAX)
+                                                {
+                                                    // An RTP payload type has 7 bits (RFC 3550 5.1), so the format can't be used. It is
+                                                    // skipped like a non-numeric one, rather than failing the whole description.
+                                                    logger.LogSdpMediaFormatIdOutOfRange(line);
+                                                    break;
+                                                }
+
                                                 if (activeAnnouncement.MediaFormats.TryGetValue(formatId, out var mediaFormat))
                                                 {
                                                     activeAnnouncement.MediaFormats[formatId] = mediaFormat.WithUpdatedRtpmap(GetRtpmapString(attrValue[rtpmap]));

@@ -942,8 +942,7 @@ namespace SIPSorcery.SIP.App
                 if (!string.IsNullOrEmpty(sipRequest.Body))
                 {
                     // The SDP offer was included in the INVITE request.
-                    SDP remoteSdp = SDP.ParseSDPDescription(sipRequest.Body);
-                    var setRemoteResult = MediaSession.SetRemoteDescription(SdpType.offer, remoteSdp);
+                    var setRemoteResult = SetRemoteSdp(SdpType.offer, sipRequest.Body);
 
                     if (setRemoteResult != SetDescriptionResultEnum.OK)
                     {
@@ -989,15 +988,20 @@ namespace SIPSorcery.SIP.App
                     if (MediaSession.RemoteDescription == null)
                     {
                         // If the initial INVITE did not contain an offer then the remote description will not yet be set.
-                        var remoteSDP = SDP.ParseSDPDescription(m_sipDialogue.RemoteSDP);
-                        var setRemoteResult = MediaSession.SetRemoteDescription(SdpType.offer, remoteSDP);
+                        var setRemoteResult = SetRemoteSdp(SdpType.offer, m_sipDialogue.RemoteSDP);
 
                         if (setRemoteResult != SetDescriptionResultEnum.OK)
                         {
                             // Failed to set the remote SDP from the ACK request. Only option is to hangup.
                             logger.LogWarning("Error setting remote description from ACK {SetRemoteResult}.", setRemoteResult);
                             MediaSession.Close(setRemoteResult.ToString());
-                            Hangup();
+
+                            // Hangup() does nothing for a dialog that was never confirmed, so it would send no BYE
+                            // and leave the dialog as this user agent's call, turning away every call after it as
+                            // busy. Nor can it be called here: CallEnded waits on the semaphore Answer holds.
+                            m_uas.Hangup(false);
+                            m_uas = null;
+                            m_sipDialogue = null;
 
                             return false;
                         }
@@ -1976,7 +1980,7 @@ namespace SIPSorcery.SIP.App
                 {
                     // Update the remote party's SDP.
                     m_sipDialogue.RemoteSDP = sipResponse.Body;
-                    var setDescriptionResult = MediaSession.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(sipResponse.Body));
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
                     {
                         // When we receive OK for re-INVITE request, we need to start media streams that are not yet started
@@ -2164,7 +2168,9 @@ namespace SIPSorcery.SIP.App
                 }
                 else
                 {
-                    var setDescriptionResult = MediaSession.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(sipResponse.Body));
+                    // This handler is async void: an exception thrown here would end the process. An answer the
+                    // remote party sent that can't be used comes back as a result and fails the call instead.
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
 
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
                     {
@@ -2208,6 +2214,38 @@ namespace SIPSorcery.SIP.App
                 ClientCallFailed?.Invoke(uac, errorMessage, sipResponse);
                 uac.SIPDialogue?.Hangup(this.m_transport, this.m_outboundProxy);
                 CallEnded(sipResponse.Header.CallId);
+            }
+        }
+
+        /// <summary>
+        /// Parses an SDP the remote party sent and sets it as the media session's remote description. An SDP
+        /// that is missing, can't be parsed or that the media session throws on is a failed negotiation, like
+        /// any other description that can't be used, and is never thrown. Its callers handle SIP messages
+        /// from anyone who can reach us, some of them in async void handlers, where an exception ends the
+        /// process.
+        /// </summary>
+        /// <param name="sdpType">Whether the SDP is an offer or an answer.</param>
+        /// <param name="sdpBody">The SDP from the remote party's request or response.</param>
+        /// <returns>The result of setting the remote description, NoRemoteMedia if there was no SDP, or
+        /// Error if it couldn't be parsed or set.</returns>
+        private SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody)
+        {
+            try
+            {
+                var remoteSdp = SDP.ParseSDPDescription(sdpBody ?? string.Empty);
+
+                if (remoteSdp == null)
+                {
+                    logger.LogWarning("The remote party did not provide an SDP {SdpType}.", sdpType);
+                    return SetDescriptionResultEnum.NoRemoteMedia;
+                }
+
+                return MediaSession.SetRemoteDescription(sdpType, remoteSdp);
+            }
+            catch (Exception excp)
+            {
+                logger.LogWarning(excp, "The SDP {SdpType} from the remote party could not be used. {ErrorMessage}", sdpType, excp.Message);
+                return SetDescriptionResultEnum.Error;
             }
         }
 

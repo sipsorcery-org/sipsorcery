@@ -73,7 +73,8 @@ namespace SIPSorcery.SIP.App
         public UASInviteTransaction ClientTransaction => m_uasTransaction;
 
         /// <summary>
-        /// The Session Description Protocol offer from the remote call party.
+        /// The Session Description Protocol offer from the remote call party, or null if the INVITE had
+        /// none or it could not be parsed.
         /// </summary>
         public SDP OfferSDP
         {
@@ -81,7 +82,17 @@ namespace SIPSorcery.SIP.App
             {
                 if (!string.IsNullOrEmpty(m_uasTransaction.TransactionRequest.Body))
                 {
-                    return SDP.ParseSDPDescription(m_uasTransaction.TransactionRequest.Body);
+                    try
+                    {
+                        return SDP.ParseSDPDescription(m_uasTransaction.TransactionRequest.Body);
+                    }
+                    catch (Exception excp)
+                    {
+                        // The caller sent it, so a getter throwing on it would leave every application that
+                        // reads it from an incoming call handler open to the caller.
+                        logger.LogWarning(excp, "The SDP offer from the remote call party could not be parsed. {ErrorMessage}", excp.Message);
+                        return null;
+                    }
                 }
                 else
                 {
@@ -292,7 +303,11 @@ namespace SIPSorcery.SIP.App
                         }
                     }
 
-                    if (OfferSDP == null)
+                    // Whether the INVITE had an offer goes by its body, not by OfferSDP, which is also null for an
+                    // offer that can't be parsed. The caller answering one of those has made its own decision.
+                    bool hasOffer = !string.IsNullOrWhiteSpace(m_uasTransaction.TransactionRequest.Body);
+
+                    if (!hasOffer)
                     {
                         // The INVITE request did not contain an SDP offer. We need to send the offer in the response and
                         // then get the answer from the ACK.
@@ -301,7 +316,7 @@ namespace SIPSorcery.SIP.App
 
                     m_uasTransaction.SendFinalResponse(okResponse);
 
-                    if (OfferSDP != null)
+                    if (hasOffer)
                     {
                         SIPDialogue = new SIPDialogue(m_uasTransaction);
                         SIPDialogue.TransferMode = transferMode;

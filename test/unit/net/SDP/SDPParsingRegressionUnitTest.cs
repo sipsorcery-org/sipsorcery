@@ -883,5 +883,84 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Contains("m=video 5002 RTP/AVPF 97 96" + CRLF, sdp.ToString());
             Assert.Equal(sdp.ToString(), reparsed.ToString());
         }
+
+        /// <summary>
+        /// Tests that an rtpmap whose payload type doesn't fit in the 7 bits RTP has for it (RFC 3550 5.1) is
+        /// skipped rather than failing the whole description. It used to throw out of the parser, and from
+        /// the SIP user agent's handlers that end the process.
+        /// </summary>
+        [Theory]
+        [InlineData("128")]
+        [InlineData("-1")]
+        [InlineData("2147483647")]
+        public void RtpmapPayloadTypeOutOfRangeIsSkipped(string payloadType)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                "m=audio 40002 RTP/AVP 0 101" + CRLF +
+                $"a=rtpmap:{payloadType} opus/48000/2" + CRLF +
+                "a=rtpmap:0 PCMU/8000" + CRLF +
+                "a=rtpmap:101 telephone-event/8000" + CRLF +
+                "a=fmtp:101 0-16" + CRLF +
+                "a=sendrecv" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            Assert.Equal(new[] { 0, 101 }, sdp.Media[0].MediaFormats.Keys);
+            Assert.Equal("0-16", sdp.Media[0].MediaFormats[101].Fmtp);
+        }
+
+        /// <summary>
+        /// Tests that an application media line listing the same format twice keeps it once instead of
+        /// throwing on the duplicate dictionary key.
+        /// </summary>
+        [Fact]
+        public void ApplicationFormatListedTwiceIsKeptOnce()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                "m=application 9 UDP/DTLS/SCTP webrtc-datachannel webrtc-datachannel" + CRLF +
+                "a=sctp-port:5000" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            Assert.Equal(new[] { "webrtc-datachannel" }, sdp.Media[0].ApplicationMediaFormats.Keys);
+        }
+
+        /// <summary>
+        /// Tests that a crypto attribute with a value its setters reject (a tag of 0 or over 9 digits, a KDR
+        /// over 24 or a WSH under 64) is skipped like any other crypto attribute that can't be parsed. The
+        /// setters' exceptions used to come out of TryParse, and out of the SDP parser.
+        /// </summary>
+        [Theory]
+        [InlineData("0 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz")]
+        [InlineData("1000000000 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz")]
+        [InlineData("1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz KDR=25")]
+        [InlineData("1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz WSH=63")]
+        public void CryptoAttributeOutOfRangeIsSkipped(string cryptoValue)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            Assert.False(SDPSecurityDescription.TryParse($"a=crypto:{cryptoValue}", out _));
+            Assert.False(SDPSecurityDescription.TryParse($"a=crypto:{cryptoValue}".AsSpan(), out _));
+
+            var sdpText = SessionHeader +
+                "m=audio 40002 RTP/SAVP 0" + CRLF +
+                $"a=crypto:{cryptoValue}" + CRLF +
+                "a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            var securityDescription = Assert.Single(sdp.Media[0].SecurityDescriptions);
+            Assert.Equal(2u, securityDescription.Tag);
+        }
     }
 }
