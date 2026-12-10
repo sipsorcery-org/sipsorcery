@@ -304,7 +304,74 @@ namespace SIPSorcery.Sys.UnitTests
         }
 
         /// <summary>
-        /// Runs the check to determine whether the underlying OS supports dual mode 
+        /// Tests that RTP and control socket pairs can be created from many threads at the same moment,
+        /// as an application placing or answering several calls at once does. Windows hands out ephemeral
+        /// UDP ports from a sequential counter, so each caller's control port (RTP port + 1) is the next
+        /// port the OS gives to whichever caller binds next. Before RTP socket pair creation was serialised,
+        /// two callers could keep taking each other's control port until one ran out of bind attempts and
+        /// threw "Failed to create and bind RTP socket".
+        /// </summary>
+        [Fact]
+        public void CreateRtpAndControlSocketsConcurrentlyUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            const int THREAD_COUNT = 20;
+            const int ROUNDS = 100;
+
+            for (int round = 0; round < ROUNDS; round++)
+            {
+                var rtpSockets = new Socket[THREAD_COUNT];
+                var controlSockets = new Socket[THREAD_COUNT];
+                var errors = new Exception[THREAD_COUNT];
+
+                using (var barrier = new Barrier(THREAD_COUNT))
+                {
+                    var threads = Enumerable.Range(0, THREAD_COUNT).Select(i => new Thread(() =>
+                    {
+                        barrier.SignalAndWait();
+
+                        try
+                        {
+                            NetServices.CreateRtpSocket(true, IPAddress.Loopback, 0, null, out rtpSockets[i], out controlSockets[i]);
+                        }
+                        catch (Exception excp)
+                        {
+                            errors[i] = excp;
+                        }
+                    })).ToList();
+
+                    threads.ForEach(t => t.Start());
+                    threads.ForEach(t => t.Join());
+                }
+
+                try
+                {
+                    var firstError = errors.FirstOrDefault(e => e != null);
+                    Assert.True(firstError == null, $"Round {round}: {errors.Count(e => e != null)} of {THREAD_COUNT} concurrent RTP socket creations failed. {firstError?.Message}");
+
+                    for (int i = 0; i < THREAD_COUNT; i++)
+                    {
+                        int rtpPort = (rtpSockets[i].LocalEndPoint as IPEndPoint).Port;
+                        int controlPort = (controlSockets[i].LocalEndPoint as IPEndPoint).Port;
+
+                        Assert.True(rtpPort % 2 == 0, $"RTP port {rtpPort} was not even.");
+                        Assert.Equal(rtpPort + 1, controlPort);
+                    }
+                }
+                finally
+                {
+                    foreach (var socket in rtpSockets.Concat(controlSockets))
+                    {
+                        socket?.Close();
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Runs the check to determine whether the underlying OS supports dual mode
         /// sockets WITH packet info (needed to get remote end point). The only OS currently
         /// known not to is Mac OSX.
         /// </summary>
