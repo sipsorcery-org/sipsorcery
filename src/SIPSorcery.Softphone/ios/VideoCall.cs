@@ -65,6 +65,7 @@ public sealed class VideoCall : IDisposable
         Path = mode switch
         {
             VideoMode.Page => new PageVideo(() => new RelayLink(call), Frames),
+            VideoMode.Native => new NativeVideo(call, Frames),
             _ => throw new ArgumentException($"no video path for {mode}"),
         };
         AppLog.Write($"video: {Describe(mode)}");
@@ -74,7 +75,7 @@ public sealed class VideoCall : IDisposable
     public static string Describe(VideoMode mode) => mode switch
     {
         VideoMode.Page => "through the relay to a page in a WKWebView (2a)",
-        VideoMode.Native => "native (2b)",
+        VideoMode.Native => "native: VideoToolbox, a display layer and Picture in Picture (2b)",
         _ => "none",
     };
 

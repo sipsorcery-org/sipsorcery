@@ -112,7 +112,8 @@ public class MainViewController : UIViewController
         // Video on the next call, and which way (PLAN.md phase 2).
         _videoMode = new UISegmentedControl();
         _videoMode.InsertSegment("Audio only", 0, false);
-        _videoMode.InsertSegment("Video: page", 1, false);
+        _videoMode.InsertSegment("Page", 1, false);
+        _videoMode.InsertSegment("Native", 2, false);
         _videoMode.SelectedSegment = (int)Phone.Shared.VideoMode;
         _videoMode.ValueChanged += (_, _) =>
         {

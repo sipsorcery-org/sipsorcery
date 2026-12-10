@@ -264,7 +264,8 @@ public sealed class PageVideo : NSObject, IVideoPath, IWKScriptMessageHandler, I
             write(w);
             w.WriteEndObject();
         }
-        var js = $"onHost({Encoding.UTF8.GetString(buffer.ToArray())})";
+        // void: onHost is async, and WebKit can't hand a promise back.
+        var js = $"void onHost({Encoding.UTF8.GetString(buffer.ToArray())})";
         _web.EvaluateJavaScript(js, (_, error) =>
         {
             if (error != null) AppLog.Write($"page: couldn't send it a message: {error.LocalizedDescription}");

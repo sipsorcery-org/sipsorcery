@@ -51,7 +51,7 @@ public sealed class Phone
     /// <summary>Video on calls and which way it's done (phase 2's spike). Kept across launches.</summary>
     public VideoMode VideoMode
     {
-        get => Enum.TryParse<VideoMode>(NSUserDefaults.StandardUserDefaults.StringForKey(VideoKey), out var m) && m != VideoMode.Native ? m : VideoMode.Off;
+        get => Enum.TryParse<VideoMode>(NSUserDefaults.StandardUserDefaults.StringForKey(VideoKey), out var m) ? m : VideoMode.Off;
         set => NSUserDefaults.StandardUserDefaults.SetString(value.ToString(), VideoKey);
     }
 
