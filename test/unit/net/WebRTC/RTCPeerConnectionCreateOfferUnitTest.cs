@@ -303,5 +303,32 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.DoesNotContain("a=candidate:", offerInit.sdp);
             }
         }
+
+        /// <summary>
+        /// The version in the offer's origin (o=) line goes up by one when
+        /// the offer changes and stays the same when it doesn't (RFC 3264
+        /// section 8). (An RTCPeerConnection's offers and answers used to be
+        /// version 0 however they changed.)
+        /// </summary>
+        [Fact]
+        public void ReOffer_VersionIncrementsOnlyWhenTheOfferChanges()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU).Build())
+            {
+                var options = new RTCOfferOptions { X_ExcludeIceCandidates = true };
+
+                SDP first = SdpAssert.Parse(pc.createOffer(options).sdp);
+                SDP unchanged = SdpAssert.Parse(pc.createOffer(options).sdp);
+                Assert.Equal(first.AnnouncementVersion, unchanged.AnnouncementVersion);
+
+                pc.addTrack(new MediaStreamTrack(
+                    SDPMediaTypesEnum.video, false,
+                    new System.Collections.Generic.List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000) }));
+
+                SDP changed = SdpAssert.Parse(pc.createOffer(options).sdp);
+                Assert.Equal(2, changed.Media.Count);
+                Assert.Equal(first.AnnouncementVersion + 1, changed.AnnouncementVersion);
+            }
+        }
     }
 }

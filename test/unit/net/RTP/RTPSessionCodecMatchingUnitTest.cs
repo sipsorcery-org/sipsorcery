@@ -88,11 +88,12 @@ a=sendrecv");
         }
 
         /// <summary>
-        /// Sister-fact to the above: when local has no telephone-event in
-        /// its capabilities and the remote offer doesn't either,
-        /// SetRemoteDescription still injects a DefaultRTPEventFormat
-        /// entry into the local track. This is documented behaviour worth
-        /// locking down so a refactor doesn't quietly drop the default.
+        /// Sister-fact to the above: when the remote offer has no
+        /// telephone-event, SetRemoteDescription still keeps our
+        /// DefaultRTPEventFormat on the local track, so the stream is ready
+        /// to send DTMF and offers it again on a re-offer. The answer lists
+        /// it (RFC 3264 section 6.1 lets an answer list formats the offer
+        /// didn't). A deliberate choice, from issue 1630.
         /// </summary>
         [Fact]
         public void NoTelephoneEventOnEitherSide_StillInjectsDefault()
@@ -109,6 +110,152 @@ a=sendrecv");
                     .Any(c => string.Equals(c.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
                 Assert.True(hasTelephoneEvent,
                     "Expected DefaultRTPEventFormat to be injected when neither side advertises telephone-event.");
+                Assert.Equal(RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID, session.AudioStream.NegotiatedRtpEventPayloadID);
+
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+                Assert.Contains(answer.Media.Single().MediaFormats.Values, IsTelephoneEvent);
+            }
+        }
+
+        /// <summary>
+        /// A track that opted out of DTMF gets no telephone-event from
+        /// negotiation, even when the offer has one: the answer doesn't list
+        /// it and the stream has no RTP event payload ID. (It used to be
+        /// added back by SetRemoteDescription.)
+        /// </summary>
+        [Fact]
+        public void NoDtmfSupport_OfferWithTelephoneEvent_AnswerHasNone()
+        {
+            var localTrack = new MediaStreamTrack(
+                SDPMediaTypesEnum.audio, false,
+                new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU) })
+            {
+                NoDtmfSupport = true
+            };
+
+            using (var session = new RtpSessionBuilder().WithTrack(localTrack).Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(SdpFixtures.AudioOfferPcmuWithDtmf);
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, offer));
+
+                Assert.DoesNotContain(session.AudioStream.LocalTrack.Capabilities, IsTelephoneEvent);
+                Assert.Equal(0, session.AudioStream.NegotiatedRtpEventPayloadID);
+
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+                var answerFormats = answer.Media.Single().MediaFormats.Values;
+                Assert.Contains(answerFormats, f => f.ID == 0);
+                Assert.DoesNotContain(answerFormats, IsTelephoneEvent);
+            }
+        }
+
+        /// <summary>
+        /// A track that opted out of DTMF doesn't have the default
+        /// telephone-event added when the offer has none either.
+        /// </summary>
+        [Fact]
+        public void NoDtmfSupport_OfferWithoutTelephoneEvent_NoneInjected()
+        {
+            var localTrack = new MediaStreamTrack(
+                SDPMediaTypesEnum.audio, false,
+                new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU) })
+            {
+                NoDtmfSupport = true
+            };
+
+            using (var session = new RtpSessionBuilder().WithTrack(localTrack).Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(SdpFixtures.AudioOnlyOfferPcmu);
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, offer));
+
+                Assert.DoesNotContain(session.AudioStream.LocalTrack.Capabilities, IsTelephoneEvent);
+                Assert.DoesNotContain(session.CreateAnswer(IPAddress.Loopback).Media.Single().MediaFormats.Values, IsTelephoneEvent);
+            }
+        }
+
+        /// <summary>
+        /// The remote party uses payload ID 101, our default telephone-event's,
+        /// for a codec and offers no telephone-event. The default isn't kept,
+        /// as it would share the codec's ID, and the stream has no RTP event
+        /// payload ID, so the codec's packets aren't taken for RTP events and
+        /// the codec can still be sent. (The stream used to keep the default
+        /// 101 for RTP events.)
+        /// </summary>
+        [Fact]
+        public void DefaultTelephoneEventIdUsedByRemoteCodec_NotKept()
+        {
+            var localTrack = new MediaStreamTrack(
+                SDPMediaTypesEnum.audio, false,
+                new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 101, "opus", 48000, 2),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+                });
+
+            using (var session = new RtpSessionBuilder().WithTrack(localTrack).Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(
+@"v=0
+o=- 1000 0 IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+m=audio 20000 RTP/AVP 101 0
+a=rtpmap:101 opus/48000/2
+a=rtpmap:0 PCMU/8000
+a=sendrecv");
+
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, offer));
+
+                var format101 = Assert.Single(session.AudioStream.LocalTrack.Capabilities, f => f.ID == 101);
+                Assert.Equal("opus", format101.Name(), ignoreCase: true);
+                Assert.DoesNotContain(session.AudioStream.LocalTrack.Capabilities, IsTelephoneEvent);
+                Assert.Equal(0, session.AudioStream.NegotiatedRtpEventPayloadID);
+                Assert.Equal("opus", session.AudioStream.GetSendingFormat().Name(), ignoreCase: true);
+
+                var received = new List<int>();
+                session.OnRtpEvent += (ep, ev, hdr) => received.Add(hdr.PayloadType);
+                ReceiveRtpEvent(session.AudioStream, 101, 5, 100, 8000);
+                Assert.Empty(received);
+
+                var answerFormat101 = Assert.Single(session.CreateAnswer(IPAddress.Loopback).Media.Single().MediaFormats.Values, f => f.ID == 101);
+                Assert.Equal("opus", answerFormat101.Name(), ignoreCase: true);
+            }
+        }
+
+        /// <summary>
+        /// The telephone-event payload ID from an earlier negotiation doesn't
+        /// outlive it: after a re-offer without telephone-event, RTP events go
+        /// on the telephone-event the stream keeps, our default, rather than
+        /// the earlier offer's ID that the local track no longer lists.
+        /// </summary>
+        [Fact]
+        public void ReOfferWithoutTelephoneEvent_EventPayloadIdFollowsKeptFormat()
+        {
+            using (var session = new RtpSessionBuilder().WithTrack(PcmuAndTelephoneEvent101Track()).Build())
+            {
+                SDP Offer(int version, string formats, string extra) => SDP.ParseSDPDescription(
+$@"v=0
+o=- 1000 {version} IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+m=audio 20000 RTP/AVP {formats}
+a=rtpmap:0 PCMU/8000{extra}
+a=sendrecv");
+
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, Offer(0, "0 100", "\r\na=rtpmap:100 telephone-event/8000")));
+                Assert.Equal(100, session.AudioStream.NegotiatedRtpEventPayloadID);
+
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, Offer(1, "0", string.Empty)));
+
+                var telephoneEvent = Assert.Single(session.AudioStream.LocalTrack.Capabilities, IsTelephoneEvent);
+                Assert.Equal(RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID, telephoneEvent.ID);
+                Assert.Equal(RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID, session.AudioStream.NegotiatedRtpEventPayloadID);
             }
         }
 
@@ -417,6 +564,9 @@ a=sendrecv");
                 Assert.Equal(SetDescriptionResultEnum.OK, result);
             }
         }
+
+        private static bool IsTelephoneEvent(SDPAudioVideoMediaFormat format) =>
+            string.Equals(format.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase);
 
         private static MediaStreamTrack PcmuAndTelephoneEvent101Track() =>
             new MediaStreamTrack(

@@ -120,12 +120,11 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>
         /// The answer's c= line is always populated. The exact address
         /// comes from GetSdpConnectionAddress, which prefers (in order):
-        /// relay endpoint, STUN srflx endpoint, OS-routed local address
-        /// to the offer's c= line, then the supplied fallback. Asserting
-        /// the literal value is environment-dependent (the OS routes to
-        /// whatever interface can reach the offer's address), so this
-        /// test only verifies non-null. The offer-with-0.0.0.0 fallback
-        /// path is covered separately below.
+        /// relay endpoint, STUN srflx endpoint, the supplied address, then
+        /// the OS-routed local address to the offer's c= line. With no
+        /// address supplied the literal value is environment-dependent (the
+        /// OS routes to whatever interface can reach the offer's address),
+        /// so this test only verifies non-null.
         /// </summary>
         [Fact]
         public void Answer_AlwaysHasPopulatedConnectionAddress()
@@ -143,11 +142,33 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// An address the application supplies is the answer's c= address,
+        /// rather than the local address the OS would route to the offer's
+        /// c= address by. It's how SIPUserAgent.Answer's publicIpAddress
+        /// reaches the SDP. (From #1460 the OS-routed address won, so a
+        /// server behind NAT answered with its private address.)
+        /// </summary>
+        [Fact]
+        public void Answer_SuppliedAddress_UsedOverOsRoutedAddress()
+        {
+            var publicAddress = IPAddress.Parse("203.0.113.5");
+
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(SdpFixtures.AudioOnlyOfferPcmu);
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, offer));
+
+                SDP answer = session.CreateAnswer(publicAddress);
+
+                Assert.Equal(publicAddress.ToString(), answer.Connection.ConnectionAddress);
+            }
+        }
+
+        /// <summary>
         /// When the offer's connection address is 0.0.0.0 (the classic
-        /// "hold" form, IPAddress.Any), GetSdpConnectionAddress skips the
-        /// OS-routing lookup and falls through to the supplied
-        /// connectionAddress. The supplied loopback then appears on the
-        /// answer's c= line verbatim.
+        /// "hold" form, IPAddress.Any) the supplied connectionAddress is
+        /// used, as it is for any other offer. The supplied loopback then
+        /// appears on the answer's c= line verbatim.
         /// </summary>
         [Fact]
         public void Answer_OfferConnectionIsAny_UsesSuppliedFallbackAddress()

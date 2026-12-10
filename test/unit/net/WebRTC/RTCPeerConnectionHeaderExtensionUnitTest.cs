@@ -114,12 +114,14 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// When the remote offer carries an unknown extension URI (one
-        /// not in the static registry), the SDP parser silently drops it.
-        /// It does NOT appear in the announcement's HeaderExtensions and
-        /// does NOT appear in the answer.
+        /// not in the static registry), the SDP parser keeps it like any
+        /// other attribute it doesn't recognise, in ExtraMediaAttributes, so
+        /// the application can see it and the SDP round trips. It does NOT
+        /// appear in the announcement's HeaderExtensions and does NOT appear
+        /// in the answer. (It used to be dropped without a trace.)
         /// </summary>
         [Fact]
-        public void SetRemoteDescription_UnknownExtensionUri_SilentlyDropped()
+        public void SetRemoteDescription_UnknownExtensionUri_KeptAsExtraAttribute()
         {
             using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
             {
@@ -145,6 +147,8 @@ a=extmap:7 urn:ietf:params:rtp-hdrext:toffset";
 
                 SDP parsed = SDP.ParseSDPDescription(offerSdp);
                 Assert.Empty(parsed.Media[0].HeaderExtensions);
+                Assert.Contains("a=extmap:7 urn:ietf:params:rtp-hdrext:toffset", parsed.Media[0].ExtraMediaAttributes);
+                Assert.Contains("a=extmap:7 urn:ietf:params:rtp-hdrext:toffset", parsed.ToString());
 
                 pc.setRemoteDescription(new RTCSessionDescriptionInit
                 {
@@ -159,11 +163,13 @@ a=extmap:7 urn:ietf:params:rtp-hdrext:toffset";
 
         /// <summary>
         /// AudioLevel is registered as audio-only. If a remote offer lists
-        /// it on a VIDEO m-line, the parser drops it (IsMediaSupported
-        /// check). The answer for that video m-line does not carry it.
+        /// it on a VIDEO m-line, the parser doesn't take it as a header
+        /// extension (IsMediaSupported check), and keeps the line in
+        /// ExtraMediaAttributes. The answer for that video m-line does not
+        /// carry it.
         /// </summary>
         [Fact]
-        public void SetRemoteDescription_AudioOnlyExtensionOnVideoMline_Dropped()
+        public void SetRemoteDescription_AudioOnlyExtensionOnVideoMline_NotAHeaderExtension()
         {
             string offerSdp =
 @"v=0
@@ -185,6 +191,29 @@ a=rtpmap:96 VP8/90000
 a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level";
 
             SDP parsed = SDP.ParseSDPDescription(offerSdp);
+            Assert.Empty(parsed.Media[0].HeaderExtensions);
+            Assert.Contains("a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level", parsed.Media[0].ExtraMediaAttributes);
+        }
+
+        /// <summary>
+        /// A session level extmap (RFC 8285 section 5 allows one) is kept in
+        /// the session's ExtraSessionAttributes rather than dropped.
+        /// </summary>
+        [Fact]
+        public void Parse_SessionLevelExtmap_KeptAsExtraSessionAttribute()
+        {
+            string offerSdp =
+@"v=0
+o=- 4002 0 IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+a=extmap:3 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time
+m=audio 20000 RTP/AVP 0
+a=rtpmap:0 PCMU/8000";
+
+            SDP parsed = SDP.ParseSDPDescription(offerSdp);
+            Assert.Contains("a=extmap:3 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time", parsed.ExtraSessionAttributes);
             Assert.Empty(parsed.Media[0].HeaderExtensions);
         }
 
