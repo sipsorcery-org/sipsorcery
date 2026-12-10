@@ -9,7 +9,8 @@ little, and where it changes what's described here, the plan says so. Where some
 by reading the code and not by running it, it says so.
 
 **Where it's got to** (10 December 2026): step 0 done (bugs 1 and 3, and the audio and text send
-format). Step 1 (golden tests) is next.
+format). Step 1 (golden tests) done: test/unit/net/SDP/Golden, with three conflicts it found
+added to 1.6 (S14 to S16). Step 2 (shadow mode) is next.
 
 ## Summary
 
@@ -22,7 +23,7 @@ format). Step 1 (golden tests) is next.
   apart ([section 1.3](#13-the-two-sdp-builders-have-drifted)).
 - **The rule.** Where today's behaviour conflicts with the SIP, SDP or WebRTC standards, the
   standard wins, even where something may depend on the old behaviour.
-  [Section 1.6](#16-where-todays-behaviour-breaks-the-standards) lists thirteen conflicts, with
+  [Section 1.6](#16-where-todays-behaviour-breaks-the-standards) lists sixteen conflicts, with
   the clause and the step that fixes each.
 - **What.** Three pieces, all internal:
   1. a **negotiator** that decides, with no side effects: remote SDP plus a snapshot of our
@@ -218,6 +219,9 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S11 | A remote WebRTC answer is not checked against the offer: its m-line count, media types, and feedback the offer didn't have (to check in step 1). | RFC 9429 §5.8.3: count, media type and protocol "MUST exactly match", else "processing MUST stop and an error MUST be returned"; §5.11: unoffered RTCP feedback "MUST result in an error". | 5 |
 | S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 |
 | S13 | Nothing checks that a payload type number keeps one codec through a session. | RFC 3264 §8.3.2: the mapping "MUST NOT change for the duration of a session". | 1 (checked by the golden sequences), 4 |
+| S14 | A session without SDES answers an `RTP/SAVP` offer with `a=crypto` as `RTP/AVP` with no crypto, rather than rejecting the stream (found in step 1). | RFC 4568 §7.1.2: the answerer "MUST either accept one (and only one) of the crypto lines for that media stream, or it MUST reject the media stream"; §5.1.2 the same. | 5 |
+| S15 | A DTLS fingerprint that isn't hex bytes is accepted; only the hash name is checked (`RTCDtlsFingerprint.TryParse`; found in step 1). | RFC 8122 §5: `fingerprint = 2UHEX *(":" 2UHEX)`. RFC 9429 §5.8: SDP that isn't well formed is rejected. | 6 |
+| S16 | When an offer lists `telephone-event/48000` before `telephone-event/8000` (Chrome, Safari, FreeSWITCH), the answer agrees on the 48 kHz one beside 8 kHz codecs (found in step 1). | RFC 4733 §2.1: events "MUST use the same sequence number and timestamp base as the regular audio channel". The RFC has no rule on the rate itself; a 48 kHz event clock can't share an 8 kHz audio stream's timestamps. | 5 |
 
 Two places where the standards differ, and which one wins:
 
@@ -517,7 +521,11 @@ SDP that can't be used: `test/unit/app/SIPUserAgents/SIPUserAgentRemoteSdpUnitTe
 check specific lines and results; none snapshots a whole SDP.
 
 - **Golden corpus** (step 1), one data-driven test per offer and per sequence, run for both
-  classes. Each step after 1 runs it; a change to a golden file is a reviewed change.
+  classes. Each step after 1 runs it; a change to a golden file is a reviewed change. It's in
+  `test/unit/net/SDP/Golden`: the corpus in `SdpCorpus.cs` (with `SdpFixtures`), the
+  transcripts in `Expected/`, written from the code with `SIPSORCERY_UPDATE_SDP_GOLDEN=1`. Each
+  transcript marks the conflicts it shows with their S-number, so a step that fixes one changes
+  those lines on purpose.
 - **Properties over the corpus**: an answer has as many m-lines as the offer, in the same
   order, with the same media types; a failed `SetRemoteDescription` leaves a snapshot of the
   session equal to the one before; negotiating the same offer twice gives the same answer.
@@ -547,7 +555,7 @@ check specific lines and results; none snapshots a whole SDP.
   fixes onto them rather than the other way round.
 - **Applications and peers that rely on non-conforming behaviour.** By the rule in 1.6 the
   standard wins, so this is a matter of telling people, not of keeping the old behaviour. Each of
-  S1–S13 goes in the release notes of the version that changes it, with the clause and what to
+  S1–S16 goes in the release notes of the version that changes it, with the clause and what to
   do instead: make a new offer to add a stream, expect 488 rather than 406, call rollback
   rather than handling `WrongSdpTypeOfferAfterOffer`, send well-formed SDP. Peers that sent
   malformed SDP or mismatched answers and got away with it will now fail; the golden corpus
@@ -579,9 +587,10 @@ nothing (S1), rejecting a re-INVITE or re-offer leaves the call as it was.
 
 Fixed in this code since June 2026. The golden corpus (step 1) needs a case for each before
 step 2 starts; most already have targeted tests (section 4). They're kept as they are unless one
-conflicts with a standard (1.6). None is known to; the one to check is the telephone-event format
-kept in an answer to an offer that had none (RTPSession.cs:1484–1490), which relies on an answer
-being allowed to list a format the offer didn't.
+conflicts with a standard (1.6). None does. The one that needed checking, the telephone-event
+format kept in an answer to an offer that had none (RTPSession.cs:1484–1490), is allowed: an
+answer "MAY indicate additional media formats, not listed in the corresponding stream in the
+offer" (RFC 3264 §6.1; RFC 9429 §5.3.1 the same, as long as one offered format is in it).
 
 **SIP and RTP offer/answer**
 - Answer direction follows RFC 3264 6.1, and the narrowed direction is remembered for the next

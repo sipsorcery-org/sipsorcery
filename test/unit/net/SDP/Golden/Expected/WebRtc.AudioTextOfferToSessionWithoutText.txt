@@ -1,0 +1,109 @@
+# AudioTextOfferToSessionWithoutText (RTCPeerConnection)
+
+## start
+remote description: none, renegotiation needed: yes
+signalling state: closed, local description: none, remote description: none
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: S10 W3C WebRTC section 4.4.1.1: signalingState starts closed, not stable.
+
+## their offer
+result: OK
+remote description event: raised
+remote description: version 1, renegotiation needed: no
+signalling state: have_remote_offer, local description: none, remote description: offer
+audio[0] mid 0, local SendRecv, remote SendRecv
+  agreed: 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+text[0] mid 1, local Inactive, remote SendRecv
+  agreed: 98 t140/1000; 99 red/1000 fmtp 98/98/98
+  send: 98 t140/1000
+  security: waiting for keys, fec: off, rtcp: none
+  destination: none, control: none
+standards: no conflict found
+
+## our answer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+t=0 0
+a=group:BUNDLE 0 0 2
+m=audio <PORT> UDP/TLS/RTP/SAVP 0 101
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:0
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+m=text <PORT> UDP/TLS/RTP/SAVP 98 99
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:0
+a=rtpmap:98 t140/1000
+a=rtpmap:99 red/1000
+a=fmtp:99 98/98/98
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=inactive
+m=text 0 UDP/TLS/RTP/SAVPF 98 99
+c=IN IP4 <IP>
+a=mid:1
+m=video <PORT> UDP/TLS/RTP/SAVP 96 100
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:2
+a=rtpmap:96 VP8/90000
+a=rtcp-fb:96 nack
+a=rtcp-fb:96 nack pli
+a=rtcp-fb:96 ccm fir
+a=rtcp-fb:96 transport-cc
+a=rtpmap:100 H264/90000
+a=rtcp-fb:100 nack
+a=rtcp-fb:100 nack pli
+a=rtcp-fb:100 ccm fir
+a=rtcp-fb:100 transport-cc
+a=fmtp:100 packetization-mode=1;profile-level-id=42e01f
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: S2 RFC 3264 section 6: the answer has 4 m= lines, the offer 2.
+standards: S4 RFC 9429 section 5.3.1: m= line 0 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+standards: S4 RFC 9429 section 5.3.1: m= line 1 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+standards: S5 RFC 9429 section 5.3.1: m= line 1 has a=mid '0' in the answer, '1' in the offer.
+standards: S5 RFC 5888 section 4: the answer has a=mid '0' on 2 m= lines; it MUST be unique.
