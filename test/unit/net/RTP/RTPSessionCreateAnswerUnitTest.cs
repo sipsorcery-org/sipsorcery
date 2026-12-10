@@ -261,5 +261,46 @@ namespace SIPSorcery.Net.UnitTests
                 SdpAssert.HasDirection(SdpAssert.Video(answer), MediaStreamStatusEnum.Inactive);
             }
         }
+
+        /// <summary>
+        /// RFC 3264 section 6: the answer has an m= line for every one in the offer. One for media there's no
+        /// stream for here, of a type this library doesn't know or T.38's image, is rejected with port zero
+        /// rather than left out, so the remote party matches the lines after it to the right ones.
+        /// </summary>
+        [Fact]
+        public void OfferWithMediaThereIsNoStreamFor_AnswerRejectsIt()
+        {
+            using (var session = new RtpSessionBuilder()
+                .WithAudioTrack(SDPWellKnownMediaFormatsEnum.PCMU)
+                .Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(
+                    "v=0\r\n" +
+                    "o=- 1000 0 IN IP4 192.0.2.10\r\n" +
+                    "s=-\r\n" +
+                    "c=IN IP4 192.0.2.10\r\n" +
+                    "t=0 0\r\n" +
+                    "m=foo 20004 RTP/AVP 0\r\n" +
+                    "m=audio 20000 RTP/AVP 0\r\n" +
+                    "a=rtpmap:0 PCMU/8000\r\n" +
+                    "m=image 20002 udptl t38\r\n" +
+                    "a=T38FaxVersion:0\r\n");
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.offer, offer));
+
+                // The answer as the remote party reads it, its m= lines in the order of the text.
+                string answerText = session.CreateAnswer(IPAddress.Loopback).ToString();
+                SDP answer = SDP.ParseSDPDescription(answerText);
+                logger.LogDebug("Answer SDP:\n{Sdp}", answerText);
+
+                Assert.Equal(3, answer.Media.Count);
+                Assert.Contains("m=foo 0 RTP/AVP 0\r\n", answerText);
+                Assert.Equal(SDPMediaTypesEnum.audio, answer.Media[1].Media);
+                Assert.NotEqual(0, answer.Media[1].Port);
+                SdpAssert.HasCodec(answer.Media[1], "PCMU", 0);
+                Assert.Contains("m=image 0 udptl t38\r\n", answerText);
+                Assert.Equal(0, answer.Media[2].Port);
+            }
+        }
     }
 }

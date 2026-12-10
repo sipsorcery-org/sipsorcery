@@ -1814,6 +1814,10 @@ namespace SIPSorcery.Net
                     ann.IceRole = answerRole;
                 }
 
+                // After the ICE role, which a rejected m= line has no use for, and outside the BUNDLE group, which a
+                // rejected one mustn't be in (RFC 8843).
+                answerSdp.AddRejectedMedia(remoteDescription.sdp);
+
                 SetSdpAnnouncementVersion(answerSdp);
 
                 RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit

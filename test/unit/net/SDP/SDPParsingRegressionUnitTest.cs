@@ -962,5 +962,81 @@ namespace SIPSorcery.Net.UnitTests
             var securityDescription = Assert.Single(sdp.Media[0].SecurityDescriptions);
             Assert.Equal(2u, securityDescription.Tag);
         }
+
+        /// <summary>
+        /// Tests that an m= line whose media type isn't one this library knows is kept, as an invalid one that is
+        /// written back with its type, and that the m= lines after it keep their places. The parser used to throw
+        /// on one, and to take a number, or a list of names, as one of the types it knows.
+        /// </summary>
+        [Theory]
+        [InlineData("audio-1")]
+        [InlineData("4294967296")]
+        [InlineData("7")]
+        [InlineData("audio,video")]
+        [InlineData("foo")]
+        public void UnknownMediaTypeIsKept(string mediaType)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m={mediaType} 49170 RTP/AVP 0" + CRLF +
+                "m=audio 49172 RTP/AVP 0" + CRLF +
+                "a=rtpmap:0 PCMU/8000" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Equal(2, sdp.Media.Count);
+            Assert.Equal(SDPMediaTypesEnum.invalid, sdp.Media[0].Media);
+            Assert.Equal(SDPMediaTypesEnum.audio, sdp.Media[1].Media);
+            Assert.Equal(1, sdp.Media[1].MLineIndex);
+            Assert.Contains($"m={mediaType} 49170 RTP/AVP 0" + CRLF, sdp.ToString());
+            Assert.False(SDPMediaTypes.TryGetSDPMediaType(mediaType.AsSpan(), out _));
+        }
+
+        /// <summary>
+        /// Tests that an msrp: path that isn't in the "//&lt;ip&gt;:&lt;port&gt;/&lt;endpoint&gt;" form is kept as an
+        /// extra attribute, as one with another scheme is. The parser used to throw on one.
+        /// </summary>
+        [Theory]
+        [InlineData("a=path:msrp:")]
+        [InlineData("a=path:msrp://x")]
+        [InlineData("a=path:msrp://x:")]
+        [InlineData("a=path:msrp:x:7654/jshA7weztas;tcp")]
+        public void MalformedMsrpPathIsKeptAsExtraAttribute(string attribute)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m=message 7654 TCP/MSRP *{CRLF}" +
+                attribute + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Null(sdp.Media[0].MessageMediaFormat.Endpoint);
+            Assert.Equal(new[] { attribute }, sdp.Media[0].ExtraMediaAttributes);
+            Assert.Contains(attribute + CRLF, sdp.ToString());
+        }
+
+        /// <summary>
+        /// Tests that a received msrp: path on an m= line with no connection of its own, using the session's, is
+        /// written with the host it gave. Writing it used to throw.
+        /// </summary>
+        [Fact]
+        public void MsrpPathWithoutMediaConnectionIsWritten()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m=message 7654 TCP/MSRP *{CRLF}" +
+                $"a=path:msrp://192.168.0.105:7654/jshA7weztas;tcp{CRLF}";
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Null(sdp.Media[0].Connection);
+            Assert.Contains($"a=path:msrp://192.168.0.105:7654/jshA7weztas;tcp{CRLF}", sdp.ToString());
+        }
     }
 }

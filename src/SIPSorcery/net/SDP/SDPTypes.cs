@@ -36,37 +36,9 @@ public class SDPMediaTypes
 
     public static SDPMediaTypesEnum GetSDPMediaType(ReadOnlySpan<char> mediaType)
     {
-        if (mediaType.Equals(nameof(SDPMediaTypesEnum.audio).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        if (TryGetSDPMediaType(mediaType, out var sdpMediaType))
         {
-            return SDPMediaTypesEnum.audio;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.video).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.video;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.application).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.application;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.data).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.data;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.control).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.control;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.image).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.image;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.message).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.message;
-        }
-        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.text).AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return SDPMediaTypesEnum.text;
+            return sdpMediaType;
         }
         else if (mediaType.Equals(nameof(SDPMediaTypesEnum.invalid).AsSpan(), StringComparison.OrdinalIgnoreCase))
         {
@@ -74,6 +46,57 @@ public class SDPMediaTypes
         }
 
         return (SDPMediaTypesEnum)Enum.Parse(typeof(SDPMediaTypesEnum), mediaType.ToString(), true);
+    }
+
+    /// <summary>
+    /// Gets the media type an SDP media line names, e.g. "audio" in "m=audio 49170 RTP/AVP 0". Only the names
+    /// of the media types match, in any case: not a number, which Enum.Parse would take as one of the values,
+    /// and not "invalid", which no SDP should send.
+    /// </summary>
+    /// <param name="mediaType">The media type from the media line.</param>
+    /// <param name="sdpMediaType">The media type, or invalid if it is not one this library knows.</param>
+    /// <returns>True if the media type is one this library knows.</returns>
+    public static bool TryGetSDPMediaType(ReadOnlySpan<char> mediaType, out SDPMediaTypesEnum sdpMediaType)
+    {
+        if (mediaType.Equals(nameof(SDPMediaTypesEnum.audio).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.audio;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.video).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.video;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.application).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.application;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.data).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.data;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.control).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.control;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.image).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.image;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.message).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.message;
+        }
+        else if (mediaType.Equals(nameof(SDPMediaTypesEnum.text).AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            sdpMediaType = SDPMediaTypesEnum.text;
+        }
+        else
+        {
+            sdpMediaType = SDPMediaTypesEnum.invalid;
+            return false;
+        }
+
+        return true;
     }
 
     public static SDPMediaTypesEnum GetSDPMediaType(int mediaType)

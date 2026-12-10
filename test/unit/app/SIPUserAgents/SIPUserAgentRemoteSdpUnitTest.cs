@@ -28,6 +28,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
 using SIPSorcery.Sys;
+using SIPSorceryMedia.Abstractions;
 using SIPSorcery.UnitTests;
 using Xunit;
 using Xunit.Abstractions;
@@ -56,10 +57,11 @@ namespace SIPSorcery.SIP.App.UnitTests
             "a=sendrecv\r\n";
 
         /// <summary>
-        /// An SDP the parser throws on: its media type isn't one it knows. Any SDP that fails to parse would do.
-        /// If the parser comes to accept this one, these tests need another.
+        /// An SDP whose only m= line is of a media type this library doesn't know. It parses, the line kept as an
+        /// invalid one, but there's no media in it for a session with an audio stream. The parser used to throw on
+        /// it.
         /// </summary>
-        private const string UNPARSEABLE_SDP =
+        private const string UNKNOWN_MEDIA_SDP =
             "v=0\r\n" +
             "o=- 0 0 IN IP4 127.0.0.1\r\n" +
             "s=-\r\n" +
@@ -96,14 +98,28 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that the SDP used here really is one the parser throws on.
+        /// A media session that, like one with only an audio stream, can't use a remote description with no audio
+        /// in it.
+        /// </summary>
+        private class AudioMediaSession : MockMediaSession, IMediaSession
+        {
+            public new SetDescriptionResultEnum SetRemoteDescription(SdpType type, SDP sessionDescription) =>
+                sessionDescription.Media.Any(x => x.Media == SDPMediaTypesEnum.audio) ?
+                    base.SetRemoteDescription(type, sessionDescription) :
+                    SetDescriptionResultEnum.NoMatchingMediaType;
+        }
+
+        /// <summary>
+        /// Verifies that the SDP used here parses, with no audio in it.
         /// </summary>
         [Fact]
-        public void UnparseableSdpThrows()
+        public void UnknownMediaSdpParses()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            Assert.ThrowsAny<Exception>(() => SDP.ParseSDPDescription(UNPARSEABLE_SDP));
+            var sdp = SDP.ParseSDPDescription(UNKNOWN_MEDIA_SDP);
+
+            Assert.Equal(SDPMediaTypesEnum.invalid, sdp.Media.Single().Media);
         }
 
         /// <summary>
@@ -136,11 +152,11 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that a call we place that's answered with an SDP that can't be parsed fails and is hung up,
-        /// as one answered without an SDP is. It's the remote party's to fix, so it's no exception here.
+        /// Verifies that a call we place that's answered with an SDP the media session can't use fails and is hung
+        /// up, as one answered without an SDP is. It's the remote party's to fix, so it's no exception here.
         /// </summary>
         [Fact]
-        public async Task CallAnsweredWithUnparseableSdpFails()
+        public async Task CallAnsweredWithUnusableSdpFails()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -152,9 +168,9 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             try
             {
-                var callTask = agent.Call("sip:127.0.0.1:6213", null, null, new MockMediaSession());
+                var callTask = agent.Call("sip:127.0.0.1:6213", null, null, new AudioMediaSession());
 
-                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, UNPARSEABLE_SDP);
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, UNKNOWN_MEDIA_SDP);
 
                 Assert.True(await WaitAsync(callTask), "Call() did not return.");
                 Assert.False(await callTask, "The call should have failed.");
@@ -270,22 +286,22 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that a 183 whose early media SDP can't be parsed leaves the call ringing: the answer can
-        /// still have a usable SDP.
+        /// Verifies that a 183 whose early media SDP the media session can't use leaves the call ringing: the
+        /// answer can still have a usable SDP.
         /// </summary>
         [Fact]
-        public async Task CallRingingWithUnparseableSdpGoesOn()
+        public async Task CallRingingWithUnusableSdpGoesOn()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var (agent, channel, channelEndPoint, transport) = CreateAgent(6220);
-            var mediaSession = new MockMediaSession();
+            var mediaSession = new AudioMediaSession();
 
             try
             {
                 var callTask = agent.Call("sip:127.0.0.1:6221", null, null, mediaSession);
 
-                var invite = await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.SessionProgress, UNPARSEABLE_SDP);
+                var invite = await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.SessionProgress, UNKNOWN_MEDIA_SDP);
                 await Task.Delay(200);
                 Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("CANCEL "));
 
@@ -329,20 +345,20 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that an incoming call whose offer can't be parsed is rejected with 406 Not Acceptable and
-        /// Answer() returns false, as its documentation says, instead of throwing.
+        /// Verifies that an incoming call whose offer has nothing the media session can use is rejected with 406
+        /// Not Acceptable and Answer() returns false, as its documentation says, instead of throwing.
         /// </summary>
         [Fact]
-        public async Task AnswerOfferThatCannotBeParsedIsRejected()
+        public async Task AnswerOfferWithNothingUsableIsRejected()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var (agent, channel, channelEndPoint, transport) = CreateAgent(6223);
-            var mediaSession = new MockMediaSession();
+            var mediaSession = new AudioMediaSession();
 
             try
             {
-                var request = await InjectInviteAsync(agent, channel, channelEndPoint, UNPARSEABLE_SDP);
+                var request = await InjectInviteAsync(agent, channel, channelEndPoint, UNKNOWN_MEDIA_SDP);
                 var uas = agent.AcceptCall(request);
 
                 Assert.False(await agent.Answer(uas, mediaSession), "The call should not have been answered.");
@@ -352,6 +368,46 @@ namespace SIPSorcery.SIP.App.UnitTests
             finally
             {
                 agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that an incoming call whose offer has an m= line of a media type this library doesn't know is
+        /// answered, and that the answer rejects that line with port zero, so the remote party matches the lines
+        /// to its offer. Answer() used to throw on the offer.
+        /// </summary>
+        [Fact]
+        public async Task AnswerOfferWithUnknownMediaTypeRejectsThatLine()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6227);
+            var mediaSession = new RTPSession(false, false, false);
+            mediaSession.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false,
+                new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU) }));
+
+            try
+            {
+                var request = await InjectInviteAsync(agent, channel, channelEndPoint,
+                    PCMU_SDP + "m=audio-1 49172 RTP/AVP 0\r\n");
+                var uas = agent.AcceptCall(request);
+
+                Assert.True(await agent.Answer(uas, mediaSession), "The call was not answered.");
+
+                var answer = SDP.ParseSDPDescription(uas.ClientTransaction.TransactionFinalResponse.Body);
+                Assert.Equal(2, answer.Media.Count);
+                Assert.Equal(SDPMediaTypesEnum.audio, answer.Media[0].Media);
+                Assert.NotEqual(0, answer.Media[0].Port);
+                Assert.Equal(SDPMediaTypesEnum.invalid, answer.Media[1].Media);
+                Assert.Equal(0, answer.Media[1].Port);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 200") && x.Contains("m=audio-1 0 RTP/AVP 0\r\n")),
+                    "The 200 OK did not reject the m=audio-1 line.");
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close("test done");
                 transport.Shutdown();
             }
         }

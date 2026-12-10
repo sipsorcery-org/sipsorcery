@@ -1084,7 +1084,7 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress);
+                return GetSessionDescription(mediaStreams, sdpConnectionAddress, offer);
             }
         }
 
@@ -2375,8 +2375,10 @@ namespace SIPSorcery.Net
         /// the SDP Connection address. If not specified the Internet facing address will
         /// be used. IPAddress.Any and IPAddress. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used.</param>
+        /// <param name="offer">For an answer, the offer it answers. Each of its m= lines that none of the media
+        /// streams is for is rejected in the answer.</param>
         /// <returns>A session description payload.</returns>
-        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress)
+        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
         {
             IPAddress localAddress = connectionAddress;
 
@@ -2645,6 +2647,11 @@ namespace SIPSorcery.Net
                 }
 
                 sdp.Media.Add(announcement);
+            }
+
+            if (offer != null)
+            {
+                sdp.AddRejectedMedia(offer);
             }
 
             SetSdpAnnouncementVersion(sdp);

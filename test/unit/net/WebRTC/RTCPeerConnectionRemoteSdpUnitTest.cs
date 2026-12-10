@@ -84,6 +84,45 @@ namespace SIPSorcery.Net.UnitTests
             answerer.close();
         }
 
+        /// <summary>
+        /// Verifies that an offer with an m= line of a media type this library doesn't know is set, and that the
+        /// answer rejects that line with port zero and leaves it out of the BUNDLE group, rather than leaving the
+        /// line out. Parsing the offer used to throw.
+        /// </summary>
+        [Fact]
+        public void OfferWithUnknownMediaTypeIsAnsweredWithThatLineRejected()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            var answerer = CreateAudioPeerConnection();
+
+            var offer = offerer.createOffer(new RTCOfferOptions());
+            var sdp = Regex.Replace(offer.sdp, @"(a=group:BUNDLE [^\r\n]*)", "$1 foo") +
+                "m=foo 9 UDP/TLS/RTP/SAVPF 0\r\n" +
+                "c=IN IP4 0.0.0.0\r\n" +
+                "a=mid:foo\r\n";
+            Assert.Contains(" foo\r\n", sdp);
+
+            var result = answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = sdp });
+            Assert.Equal(SetDescriptionResultEnum.OK, result);
+
+            var answer = answerer.createAnswer(new RTCAnswerOptions());
+            logger.LogDebug("Answer SDP:\n{Sdp}", answer.sdp);
+            var answerSdp = SDP.ParseSDPDescription(answer.sdp);
+
+            Assert.Equal(2, answerSdp.Media.Count);
+            Assert.Equal(SDPMediaTypesEnum.audio, answerSdp.Media[0].Media);
+            Assert.NotEqual(0, answerSdp.Media[0].Port);
+            Assert.Contains("m=foo 0 UDP/TLS/RTP/SAVPF 0\r\n", answer.sdp);
+            Assert.Equal("foo", answerSdp.Media[1].MediaID);
+            Assert.DoesNotContain("foo", answerSdp.Group);
+
+            offerer.close();
+            answerer.close();
+        }
+
         private static RTCPeerConnection CreateAudioPeerConnection()
         {
             var pc = new RTCPeerConnection(null);
