@@ -4,10 +4,9 @@ namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
 /// The whole phone's CPU, every process together, from Mach (<c>host_processor_info</c>): each
-/// core's ticks busy and idle. The app's own CPU (<c>getrusage</c>) leaves out WebKit, whose
-/// networking, web content and GPU processes do all of the page's video (phase 2a, PLAN.md
-/// section 2), and Apple's media daemons, which capture and decode for both ways of doing video;
-/// this counts them, along with anything else the phone happens to be doing.
+/// core's ticks busy and idle. The app's own CPU (<c>getrusage</c>) leaves out Apple's media
+/// daemons, which capture, encode and decode a call's video (PLAN.md section 2); this counts
+/// them, along with anything else the phone happens to be doing.
 /// </summary>
 public sealed unsafe class SystemCpu
 {

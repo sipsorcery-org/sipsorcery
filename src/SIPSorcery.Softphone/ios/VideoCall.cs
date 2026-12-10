@@ -6,13 +6,13 @@ using SIPSorceryMedia.Abstractions;
 namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
-/// Where a call's video goes, phase 2's spike (PLAN.md section 7): none; through the desktop's
-/// relay to a page in a WKWebView (2a), which captures, encodes, decodes and shows it; or native
-/// (2b). The call's audio is native under CallKit whichever it is.
+/// Whether a call has video. Video is native: phase 2's spike decided it (PLAN.md section 2), since
+/// a page in a WKWebView can't link to the app on cellular alone. The page path, 2a, is in the
+/// history of PR 2001. The call's audio is native under CallKit either way.
 /// </summary>
-public enum VideoMode { Off, Page, Native }
+public enum VideoMode { Off, Native }
 
-/// <summary>One way of doing a call's video.</summary>
+/// <summary>A call's video as it's done (now only <see cref="NativeVideo"/>).</summary>
 public interface IVideoPath : IDisposable
 {
     /// <summary>Their video, with ours in a corner.</summary>
@@ -29,7 +29,7 @@ public interface IVideoPath : IDisposable
 }
 
 /// <summary>
-/// A call's video, whichever way it's done, and what's measured the same way for both: their
+/// A call's video, and what's measured of it: their
 /// frames arriving, each one's time from arriving to being shown, the audio's from arriving to
 /// being heard (<see cref="FrameTimes"/>), and the desktop's clock (<see cref="DesktopClock"/>),
 /// shown beside their video for the glass-to-glass delay. All of it goes to the log every 5 s
@@ -53,7 +53,7 @@ public sealed class VideoCall : IDisposable
     {
         _call = call;
         Mode = mode;
-        // Before the path's own handlers, so a frame's arrival is noted before the relay passes it on.
+        // Before the path's own handlers, so a frame's arrival is noted before it's decoded.
         _onFrame = (_, ts, _, _) => Frames.Arrived(ts);
         _onReport = (_, _, report) =>
         {
@@ -64,7 +64,6 @@ public sealed class VideoCall : IDisposable
 
         Path = mode switch
         {
-            VideoMode.Page => new PageVideo(() => new RelayLink(call), Frames),
             VideoMode.Native => new NativeVideo(call, Frames),
             _ => throw new ArgumentException($"no video path for {mode}"),
         };
@@ -74,8 +73,7 @@ public sealed class VideoCall : IDisposable
 
     public static string Describe(VideoMode mode) => mode switch
     {
-        VideoMode.Page => "through the relay to a page in a WKWebView (2a)",
-        VideoMode.Native => "native: VideoToolbox, a display layer and Picture in Picture (2b)",
+        VideoMode.Native => "native: VideoToolbox, a display layer and Picture in Picture",
         _ => "none",
     };
 

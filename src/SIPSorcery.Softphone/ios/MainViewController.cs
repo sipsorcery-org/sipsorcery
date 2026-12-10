@@ -20,14 +20,13 @@ public class MainViewController : UIViewController
     private UIButton _call = null!, _end = null!, _share = null!, _mute = null!, _speaker = null!;
     private UISegmentedControl _codec = null!, _videoMode = null!;
     private UISwitch _tone = null!, _clockSwitch = null!;
-    // Phase 2's video: their picture (the page or native views), our camera's button, and the
+    // Phase 2's video: their picture, our camera's button, and the
     // desktop's clock beside it for screenshots (DesktopClock).
     private UIView _videoPanel = null!, _videoRow = null!;
-    private UIButton _camera = null!, _linkButton = null!;
+    private UIButton _camera = null!;
     private UILabel _clock = null!;
     private IVideoPath? _shownPath;
     private DesktopClock? _shownClock;
-    private LinkTest? _linkTest;
     private CoreAnimation.CADisplayLink? _clockLink;
     private bool? _shownMuted, _shownSpeaker;
     private bool _atEar;
@@ -112,19 +111,13 @@ public class MainViewController : UIViewController
         // Video on the next call, and which way (PLAN.md phase 2).
         _videoMode = new UISegmentedControl();
         _videoMode.InsertSegment("Audio only", 0, false);
-        _videoMode.InsertSegment("Page", 1, false);
-        _videoMode.InsertSegment("Native", 2, false);
+        _videoMode.InsertSegment("Video", 1, false);
         _videoMode.SelectedSegment = (int)Phone.Shared.VideoMode;
         _videoMode.ValueChanged += (_, _) =>
         {
             Phone.Shared.VideoMode = (VideoMode)(int)_videoMode.SelectedSegment;
             AppLog.Write($"next call: {(Phone.Shared.VideoMode == VideoMode.Off ? "audio only" : $"video {VideoCall.Describe(Phone.Shared.VideoMode)}")}");
         };
-
-        // The link between the app and its page, with no call (EchoLink).
-        _linkButton = Button("Test link", UIColor.SystemBlue, filled: false);
-        _linkButton.TouchUpInside += (_, _) => ToggleLinkTest();
-        var videoOptions = new UIStackView([_videoMode, _linkButton]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
 
         _videoPanel = new UIView { BackgroundColor = UIColor.Black, ClipsToBounds = true, Hidden = true };
         _videoPanel.Layer.CornerRadius = 8;
@@ -173,7 +166,7 @@ public class MainViewController : UIViewController
         _log.LayoutManager.AllowsNonContiguousLayout = true;
         _log.Layer.CornerRadius = 8;
 
-        var stack = new UIStackView([header, _address, buttons, callButtons, options, videoOptions, _status, _readings, _videoPanel, _videoRow, _log])
+        var stack = new UIStackView([header, _address, buttons, callButtons, options, _videoMode, _status, _readings, _videoPanel, _videoRow, _log])
         {
             Axis = UILayoutConstraintAxis.Vertical,
             Spacing = 10,
@@ -242,10 +235,8 @@ public class MainViewController : UIViewController
         _address.Enabled = !inCall;
         _codec.Enabled = !inCall;
         _videoMode.Enabled = !inCall;
-        _linkButton.Enabled = !inCall;
-        if (inCall && _linkTest != null) ToggleLinkTest();
         var video = Phone.Shared.Video;
-        ShowVideo(video?.Path ?? _linkTest?.Page, video?.Clock);
+        ShowVideo(video?.Path, video?.Clock);
         bool live = call is { State: not CallState.Ended };
         _mute.Enabled = live;
         _speaker.Enabled = live;
@@ -281,31 +272,7 @@ public class MainViewController : UIViewController
         };
     }
 
-    // The link test on or off: the page with its camera sent back to it through the app.
-    private void ToggleLinkTest()
-    {
-        if (_linkTest is { } test)
-        {
-            _linkTest = null;
-            test.Dispose();
-        }
-        else if (!Phone.Shared.InCall)
-        {
-            try
-            {
-                _linkTest = new LinkTest();
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write($"link test: couldn't start it: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
-        _linkButton.Configuration = _linkTest == null ? ButtonConfig("Test link", UIColor.SystemBlue, filled: false) : ButtonConfig("Stop test", UIColor.SystemRed, filled: false);
-        var video = Phone.Shared.Video;
-        ShowVideo(video?.Path ?? _linkTest?.Page, video?.Clock);
-    }
-
-    // Puts a call's video (or the link test) in the panel, or takes it away.
+    // Puts a call's video in the panel, or takes it away.
     private void ShowVideo(IVideoPath? path, DesktopClock? clock)
     {
         if (path == _shownPath) return;

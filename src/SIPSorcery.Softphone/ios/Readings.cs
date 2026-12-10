@@ -34,7 +34,7 @@ public sealed class Readings : IDisposable
 
     private readonly Timer _timer;
     private readonly ThreadCpu? _threads;
-    // Every process's CPU: WebKit's, for the page's video, and Apple's media daemons (phase 2).
+    // Every process's CPU: with video, Apple's media daemons do some of the work (phase 2).
     private readonly SystemCpu? _system;
     private double _lastCallbacks;
     private Window _window = new();

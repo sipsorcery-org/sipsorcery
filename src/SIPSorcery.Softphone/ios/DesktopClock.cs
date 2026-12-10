@@ -55,6 +55,6 @@ public sealed class DesktopClock
         }
     }
 
-    /// <summary>Now, in ms since 1970, as the page's <c>performance.timeOrigin + performance.now()</c> has it.</summary>
+    /// <summary>Now, in ms since 1970.</summary>
     public static double UnixMs() => (DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds;
 }

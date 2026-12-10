@@ -1,7 +1,7 @@
 namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
-/// What's measured the same way for both ways of doing video (phase 2, PLAN.md section 7): their
+/// What's measured of a call's video (phase 2, PLAN.md section 7): their
 /// frames arriving from the desktop (whole, as SIPSorcery hands them over), each one's time from
 /// arriving to being shown, and the audio's time from arriving to being heard, so the two can be
 /// compared for lip sync. Shown frames are matched to their arrival by RTP timestamp.
@@ -10,7 +10,7 @@ namespace SIPSorcery.Softphone.iOS;
 /// Lip sync here is the phone's part of it: how much later a frame is shown than the sound that
 /// arrived with it is heard. The desktop sends the two about together (its page captures and
 /// encodes both), so this is most of the difference the far end would see. Thread-safe: frames
-/// arrive on SIPSorcery's threads, the page's reports on the main thread.
+/// arrive on SIPSorcery's threads and are shown on VideoToolbox's.
 /// </remarks>
 public sealed class FrameTimes
 {
@@ -62,15 +62,6 @@ public sealed class FrameTimes
         }
     }
 
-    /// <summary>One frame's time from arriving in the app to the next stage (the page receiving it from the relay), for the log.</summary>
-    public void Hop(uint rtpTimestamp, double unixMs)
-    {
-        lock (_lock)
-        {
-            if (Find(rtpTimestamp) is { } at && unixMs - at is var d and >= -5 and < 5000) Add(d, w => w.Hops);
-        }
-    }
-
     /// <summary>The audio's time from arriving to being heard just now (the jitter buffer and the output's latency).</summary>
     public void AudioDelay(double ms)
     {
@@ -116,7 +107,7 @@ public sealed class FrameTimes
     {
         public readonly DateTime Start = DateTime.UtcNow;
         public long Arrived, Shown;
-        public readonly List<double> VideoDelays = new(), AudioDelays = new(), Hops = new();
+        public readonly List<double> VideoDelays = new(), AudioDelays = new();
 
         public string Describe()
         {
@@ -124,8 +115,6 @@ public sealed class FrameTimes
             var parts = new List<string> { $"their frames arriving {Arrived / secs:0.0} fps, shown {Shown / secs:0.0} fps" };
             if (VideoDelays.Count > 0)
                 parts.Add($"arrival to shown {Median(VideoDelays):0} ms (95% within {Percentile(VideoDelays, 0.95):0})");
-            if (Hops.Count > 0)
-                parts.Add($"to the page {Median(Hops):0} ms");
             if (AudioDelays.Count > 0)
                 parts.Add($"audio arrival to heard {Median(AudioDelays):0} ms");
             if (VideoDelays.Count > 0 && AudioDelays.Count > 0)

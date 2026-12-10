@@ -362,18 +362,19 @@ public sealed class NativeSend : IDisposable
     /// <summary>The last few seconds, for the log, and starts the next window.</summary>
     public string Describe(double seconds)
     {
-        // Whether it's in hardware is known once it's encoding.
-        if (_hardware == null && _encoder is { } encoder && HardwareKey != null)
+        // Whether it's in hardware is known once it's encoding, if the encoder says at all.
+        if (_hardware == null && _encoder is { } encoder && _encoded > 0)
         {
             try
             {
-                if (encoder.GetProperty(HardwareKey) is NSNumber hw)
-                {
-                    _hardware = hw.BoolValue ? "yes" : "no";
-                    AppLog.Write($"native video: encoder in hardware {_hardware}");
-                }
+                var value = HardwareKey != null ? encoder.GetProperty(HardwareKey) : null;
+                _hardware = value is NSNumber hw ? hw.BoolValue ? "yes" : "no" : $"not reported ({value?.GetType().Name ?? "nothing"})";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _hardware = $"not reported ({ex.GetType().Name})";
+            }
+            AppLog.Write($"native video: encoder in hardware {_hardware}");
         }
         lock (_lock)
         {

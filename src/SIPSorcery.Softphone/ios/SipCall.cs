@@ -59,7 +59,7 @@ public sealed class SipCall : IDisposable
     /// <summary>Sends silence in place of the microphone.</summary>
     public bool Muted { get; set; }
 
-    /// <summary>Video was offered (H.264 only: the phone's comes from VideoToolbox or WebKit).</summary>
+    /// <summary>Video was offered (H.264 only: the phone's comes from VideoToolbox).</summary>
     public bool VideoOffered { get; }
     /// <summary>Both ends agreed on video (set once answered).</summary>
     public bool VideoAgreed { get; private set; }
@@ -68,6 +68,18 @@ public sealed class SipCall : IDisposable
 
     /// <summary>The H.264 the phone offers: Constrained Baseline, level 3.1 (720p30), as the desktop offers it.</summary>
     public static VideoFormat H264 => new(VideoCodecsEnum.H264, 102, 90000, "packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1");
+
+    // Whether they took video and it can go both ways, as the desktop's MediaRelay decides it.
+    private bool HasNegotiatedVideo()
+    {
+        if (!_rtp.HasVideo || _rtp.VideoLocalTrack is not { StreamStatus: not MediaStreamStatusEnum.Inactive } ||
+            !_rtp.VideoStream.HasRtpChannel() ||
+            _rtp.RemoteDescription?.Media.Any(m => m.Media == SDPMediaTypesEnum.video && m.Port != 0) != true ||
+            _rtp.VideoStream.RemoteTrack is not { StreamStatus: not MediaStreamStatusEnum.Inactive })
+            return false;
+        try { _rtp.VideoStream.GetSendingFormat(); return true; }
+        catch { return false; }
+    }
 
     /// <summary>The state changed, or something worth showing about the call. Raised on library threads.</summary>
     public event Action<SipCall>? Changed;
@@ -166,7 +178,7 @@ public sealed class SipCall : IDisposable
             $"{(Srtp ? "SRTP (SDES)" : "plain RTP, not encrypted")}, RTP to {_rtp.AudioStream.DestinationEndPoint}");
         if (VideoOffered)
         {
-            VideoAgreed = MediaRelay.HasNegotiatedVideo(_rtp);
+            VideoAgreed = HasNegotiatedVideo();
             AppLog.Write(VideoAgreed
                 ? $"call: video agreed: {_rtp.VideoStream.GetSendingFormat().Name()}, {(_rtp.VideoStream.IsSecurityContextReady() ? "SRTP" : "not encrypted")}, " +
                   $"RTP to {_rtp.VideoStream.DestinationEndPoint}"

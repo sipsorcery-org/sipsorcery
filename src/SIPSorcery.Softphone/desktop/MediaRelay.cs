@@ -247,16 +247,12 @@ public sealed class MediaRelay : IDisposable
         rtp.RemoteDescription?.Media.Any(m => m.Media == SDPMediaTypesEnum.video && m.Port != 0) == true &&
         Negotiated(rtp.VideoStream).HasValue;
 
-    /// <param name="sip">The call's SIP media session.</param>
-    /// <param name="log">Where the relay's lines go.</param>
-    /// <param name="relayAudio">False to relay video alone, the call's audio being done
-    /// elsewhere: on iOS it's native, under CallKit (ios/PLAN.md section 2).</param>
-    public MediaRelay(RTPSession sip, Action<string> log, bool relayAudio = true)
+    public MediaRelay(RTPSession sip, Action<string> log)
     {
         _sip = sip;
         _log = log;
         _audioOutLock = _sipAudioOut = SipAudioOuts.GetOrCreateValue(sip);
-        Audio = relayAudio ? Negotiated(sip.HasAudio ? sip.AudioStream : null) : null;
+        Audio = Negotiated(sip.HasAudio ? sip.AudioStream : null);
         Video = HasNegotiatedVideo(sip) ? Negotiated(sip.VideoStream) : null;
         if (Audio.HasValue)
         {
@@ -318,7 +314,7 @@ public sealed class MediaRelay : IDisposable
                     RequestKeyframe(_sip, _sipVideoSsrc);
                 }
             }
-            if (_up && kind == SDPMediaTypesEnum.audio && Audio.HasValue) SipAudioToPage(pc, pkt);
+            if (_up && kind == SDPMediaTypesEnum.audio) SipAudioToPage(pc, pkt);
         };
         _sipFrame = (_, ts, frame, _) =>
         {
@@ -428,7 +424,7 @@ public sealed class MediaRelay : IDisposable
     /// </summary>
     private void CheckAudioReachingThem(ReceptionReportSample? ours)
     {
-        if (_sip.AudioLocalTrack == null || !_up || !Audio.HasValue) return;
+        if (_sip.AudioLocalTrack == null || !_up) return;
         bool lost;
         if (ours == null)
         {
