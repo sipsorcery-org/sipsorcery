@@ -72,8 +72,9 @@ carries on, and the lock screen's call screen has mute, the speaker and End.
 
 - **On Windows**, `dotnet build -c Release -r ios-arm64` in this folder compiles the C#, which
   catches most mistakes, but makes no app: that needs Xcode.
-- **On GitHub**, the `softphone-ios` workflow runs on every push that changes this folder (and, once
-  it's on master, from the Actions tab: *Run workflow*). It runs on GitHub's `xcode-27` macOS
+- **On GitHub**, the `softphone-ios` workflow runs on every push to a branch that changes this
+  folder, except master (a merge there would upload over the branch being tried) and tags, and from
+  the Actions tab: *Run workflow*, for any branch. It runs on GitHub's `xcode-27` macOS
   runner, free for this public repository. With the secrets below it builds in Release for the
   phone, signs for the App Store and uploads to TestFlight. Without them it builds for the
   simulator, which still checks that the app and SIPSorcery compile and link for iOS.
