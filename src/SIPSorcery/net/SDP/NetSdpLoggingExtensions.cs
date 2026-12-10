@@ -286,6 +286,26 @@ internal static partial class NetSdpLoggingExtensions
 
     [LoggerMessage(
         EventId = 0,
+        EventName = "SdpMediaFormatIdOutOfRange",
+        Level = LogLevel.Warning,
+        Message = "Audio/video media format attribute in SDP has an ID outside 0 to 127: {SdpLine}",
+        SkipEnabledCheck = true)]
+    private static partial void LogSdpMediaFormatIdOutOfRangeUnchecked(
+        this ILogger logger,
+        string sdpLine);
+
+    public static void LogSdpMediaFormatIdOutOfRange(
+        this ILogger logger,
+        ReadOnlySpan<char> sdpLine)
+    {
+        if (logger.IsEnabled(LogLevel.Warning))
+        {
+            LogSdpMediaFormatIdOutOfRangeUnchecked(logger, sdpLine.ToString());
+        }
+    }
+
+    [LoggerMessage(
+        EventId = 0,
         EventName = "SdpInvalidMediaFormatParameterAttribute",
         Level = LogLevel.Warning,
         Message = "Invalid media format parameter attribute in SDP: {SdpLine}",

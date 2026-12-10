@@ -391,7 +391,14 @@ namespace SIPSorcery.Net
                         {
                             var announcement = new SDPMediaAnnouncement();
                             announcement.MLineIndex = mLineIndex;
-                            announcement.Media = SDPMediaTypes.GetSDPMediaType(type);
+                            // A media type this library doesn't know, or a number, is still an m= line: kept as invalid,
+                            // so that an answer can reject it and the lines after it keep their places (RFC 3264 section 6).
+                            if (!SDPMediaTypes.TryGetSDPMediaType(type, out var mediaType))
+                            {
+                                announcement.UnknownMediaType = type.ToString();
+                            }
+
+                            announcement.Media = mediaType;
                             announcement.Port = port;
 
                             if (portCount is { } portCountValue)
@@ -400,6 +407,7 @@ namespace SIPSorcery.Net
                             }
 
                             announcement.Transport = transport;
+                            announcement.ReceivedFormatList = formats.ToString();
                             announcement.ParseMediaFormats(formats);
                             if (announcement.Media is SDPMediaTypesEnum.audio or SDPMediaTypesEnum.video or SDPMediaTypesEnum.text)
                             {
@@ -707,6 +715,14 @@ namespace SIPSorcery.Net
                                                 if (!int.TryParse(attrValue[formatIdRange], out var formatId))
                                                 {
                                                     logger.LogSdpNonNumericMediaFormatAttribute(line);
+                                                    break;
+                                                }
+
+                                                if (formatId < 0 || formatId > SDPAudioVideoMediaFormat.DYNAMIC_ID_MAX)
+                                                {
+                                                    // An RTP payload type has 7 bits (RFC 3550 5.1), so the format can't be used. It is
+                                                    // skipped like a non-numeric one, rather than failing the whole description.
+                                                    logger.LogSdpMediaFormatIdOutOfRange(line);
                                                     break;
                                                 }
 
@@ -1025,15 +1041,19 @@ namespace SIPSorcery.Net
                                 {
                                     if (activeAnnouncement is { })
                                     {
-                                        // Skip the "msrp:" scheme and the two characters after it ("//"), then split "<ip>:<port>/<endpoint>".
-                                        var path = attrValue.Slice(SDPMediaAnnouncement.MEDIA_FORMAT_PATH_MSRP_SCHEME.Length + 3);
-                                        activeAnnouncement.MessageMediaFormat.IP = path.Slice(0, path.IndexOf(':')).ToString();
-
-                                        path = path.Slice(path.IndexOf(':') + 1);
-                                        activeAnnouncement.MessageMediaFormat.Port = path.Slice(0, path.IndexOf('/')).ToString();
-
-                                        path = path.Slice(path.IndexOf('/') + 1);
-                                        activeAnnouncement.MessageMediaFormat.Endpoint = path.ToString();
+                                        // Skip the "msrp:" scheme, then split "//<ip>:<port>/<endpoint>". A path not in that
+                                        // form is kept as an extra attribute, as one with another scheme is.
+                                        if (TryParseMsrpPath(attrValue.Slice(SDPMediaAnnouncement.MEDIA_FORMAT_PATH_MSRP_SCHEME.Length + 1),
+                                            out var msrpIP, out var msrpPort, out var msrpEndpoint))
+                                        {
+                                            activeAnnouncement.MessageMediaFormat.IP = msrpIP;
+                                            activeAnnouncement.MessageMediaFormat.Port = msrpPort;
+                                            activeAnnouncement.MessageMediaFormat.Endpoint = msrpEndpoint;
+                                        }
+                                        else
+                                        {
+                                            activeAnnouncement.AddExtra(line.ToString());
+                                        }
                                     }
                                     else
                                     {
@@ -1280,6 +1300,73 @@ namespace SIPSorcery.Net
                 return this.ToString();
             }
             return this.m_rawSdp;
+        }
+
+#nullable enable
+        /// <summary>
+        /// Splits the part of an msrp: path after the scheme, "//&lt;ip&gt;:&lt;port&gt;/&lt;endpoint&gt;".
+        /// </summary>
+        private static bool TryParseMsrpPath(
+            ReadOnlySpan<char> path,
+            [NotNullWhen(true)] out string? ip,
+            [NotNullWhen(true)] out string? port,
+            [NotNullWhen(true)] out string? endpoint)
+        {
+            ip = default;
+            port = default;
+            endpoint = default;
+
+            if (!path.StartsWith("//".AsSpan(), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            path = path.Slice(2);
+            var colonIndex = path.IndexOf(':');
+            if (colonIndex == -1)
+            {
+                return false;
+            }
+
+            var ipSpan = path.Slice(0, colonIndex);
+            path = path.Slice(colonIndex + 1);
+            var slashIndex = path.IndexOf('/');
+            if (slashIndex == -1)
+            {
+                return false;
+            }
+
+            ip = ipSpan.ToString();
+            port = path.Slice(0, slashIndex).ToString();
+            endpoint = path.Slice(slashIndex + 1).ToString();
+            return true;
+        }
+#nullable restore
+
+        /// <summary>
+        /// Adds an m= line rejecting each of an offer's m= lines that this answer has none for, so that it has one
+        /// for every m= line in the offer, as RFC 3264 section 6 requires. One with no stream here to take it, for a
+        /// media type this library doesn't know or T.38's image, would otherwise be missing, and the remote party
+        /// would match every m= line after it to the wrong one in its offer.
+        /// </summary>
+        /// <param name="offer">The offer this SDP answers.</param>
+        internal void AddRejectedMedia(SDP offer)
+        {
+            foreach (var offered in offer.Media)
+            {
+                if (!Media.Any(x => x.MLineIndex == offered.MLineIndex))
+                {
+                    var rejected = SDPMediaAnnouncement.CreateRejected(offered);
+
+                    if (Connection == null)
+                    {
+                        // An m= line needs a connection, from the session or its own (RFC 8866 section 5.7).
+                        rejected.Connection = new SDPConnectionInformation(IPAddress.Any);
+                    }
+
+                    Media.Add(rejected);
+                }
+            }
         }
 
         public override string ToString()

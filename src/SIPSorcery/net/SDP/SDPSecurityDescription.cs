@@ -739,7 +739,8 @@ namespace SIPSorcery.Net
                 var p = sessionParam.Trim();
                 if (p.StartsWith(KDR_PREFIX, StringComparison.Ordinal))
                 {
-                    if (uint.TryParse(p.Slice(KDR_PREFIX.Length), out var kdr))
+                    // The Kdr and Wsh setters throw outside their ranges, so those are checked first.
+                    if (uint.TryParse(p.Slice(KDR_PREFIX.Length), out var kdr) && kdr <= 24)
                     {
                         result = new SessionParameter(SrtpSessionParams.kdr) { Kdr = kdr };
                         return true;
@@ -747,7 +748,7 @@ namespace SIPSorcery.Net
                 }
                 else if (p.StartsWith(WSH_PREFIX, StringComparison.Ordinal))
                 {
-                    if (uint.TryParse(p.Slice(WSH_PREFIX.Length), out var wsh))
+                    if (uint.TryParse(p.Slice(WSH_PREFIX.Length), out var wsh) && wsh >= 64)
                     {
                         result = new SessionParameter(SrtpSessionParams.wsh) { Wsh = wsh };
                         return true;
@@ -966,7 +967,10 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            if (!uint.TryParse(sCryptoValue[sCryptoPartRanges[0]], out var tag))
+            // The tag is 1 to 9 digits (RFC 4568 9.1). The Tag setter throws for anything else.
+            if (!uint.TryParse(sCryptoValue[sCryptoPartRanges[0]], out var tag)
+                || tag == 0
+                || tag >= 1000000000)
             {
                 return false;
             }

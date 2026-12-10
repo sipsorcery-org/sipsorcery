@@ -306,6 +306,16 @@ namespace SIPSorcery.SIP.App
         public event SIPCallFailedDelegate ClientCallFailed;
 
         /// <summary>
+        /// Handling a response to the in progress call attempt threw: the media session did, or an application
+        /// handler for <see cref="ClientCallRinging"/>, <see cref="ClientCallAnswered"/> or
+        /// <see cref="ClientCallFailed"/>. The attempt is ended, cancelled before an answer and hungup after one,
+        /// and <see cref="ClientCallFailed"/> follows. A call placed with Call() also throws the exception from
+        /// its task. An SDP from the remote party that can't be parsed is not an exception here: it fails the
+        /// call attempt like any other description that can't be used.
+        /// </summary>
+        public event Action<ISIPClientUserAgent, Exception> ClientCallException;
+
+        /// <summary>
         /// For calls accepted by this user agent this event will be fired if the call
         /// is cancelled before it gets answered.
         /// </summary>
@@ -568,6 +578,8 @@ namespace SIPSorcery.SIP.App
         /// ring for before giving up and cancelling.</param>
         /// <returns>True if the call was answered. False if it failed, including the case where this user
         /// agent already has a call in place.</returns>
+        /// <exception cref="Exception">Whatever handling a response to the call threw, from the media session
+        /// or an application's event handler. The call attempt has been ended; see <see cref="ClientCallException"/>.</exception>
         public Task<bool> Call(string dst, string username, string password, IMediaSession mediaSession, int ringTimeout = 0)
         {
             if (mediaSession == null)
@@ -617,6 +629,8 @@ namespace SIPSorcery.SIP.App
         /// ring for before giving up and cancelling.</param>
         /// <returns>True if the call was answered. False if it failed, including the case where this user
         /// agent already has a call in place.</returns>
+        /// <exception cref="Exception">Whatever handling a response to the call threw, from the media session
+        /// or an application's event handler. The call attempt has been ended; see <see cref="ClientCallException"/>.</exception>
         public Task<bool> Call(SIPCallDescriptor callDescriptor, IMediaSession mediaSession, int ringTimeout = 0)
         {
             return Call(callDescriptor, mediaSession, ringTimeout, false);
@@ -639,6 +653,8 @@ namespace SIPSorcery.SIP.App
 
             ClientCallAnswered += (uac, resp) => callResult.TrySetResult(true);
             ClientCallFailed += (uac, errorMessage, result) => callResult.TrySetResult(false);
+            // Raised before ClientCallFailed, so the exception is what this call's task ends with.
+            ClientCallException += (uac, excp) => callResult.TrySetException(excp);
 
             await InitiateCallAsync(callDescriptor, mediaSession, ringTimeout, isTransfer).ConfigureAwait(false);
 
@@ -942,8 +958,7 @@ namespace SIPSorcery.SIP.App
                 if (!string.IsNullOrEmpty(sipRequest.Body))
                 {
                     // The SDP offer was included in the INVITE request.
-                    SDP remoteSdp = SDP.ParseSDPDescription(sipRequest.Body);
-                    var setRemoteResult = MediaSession.SetRemoteDescription(SdpType.offer, remoteSdp);
+                    var setRemoteResult = SetRemoteSdp(SdpType.offer, sipRequest.Body);
 
                     if (setRemoteResult != SetDescriptionResultEnum.OK)
                     {
@@ -989,15 +1004,25 @@ namespace SIPSorcery.SIP.App
                     if (MediaSession.RemoteDescription == null)
                     {
                         // If the initial INVITE did not contain an offer then the remote description will not yet be set.
-                        var remoteSDP = SDP.ParseSDPDescription(m_sipDialogue.RemoteSDP);
-                        var setRemoteResult = MediaSession.SetRemoteDescription(SdpType.offer, remoteSDP);
+                        SetDescriptionResultEnum setRemoteResult;
+
+                        try
+                        {
+                            setRemoteResult = SetRemoteSdp(SdpType.offer, m_sipDialogue.RemoteSDP);
+                        }
+                        catch
+                        {
+                            // The media session threw on the SDP from the ACK request. The exception goes to the
+                            // application, from Answer, and the call is hungup as for an SDP that can't be used.
+                            EndUnconfirmedCall("remote description could not be set");
+                            throw;
+                        }
 
                         if (setRemoteResult != SetDescriptionResultEnum.OK)
                         {
                             // Failed to set the remote SDP from the ACK request. Only option is to hangup.
                             logger.LogWarning("Error setting remote description from ACK {SetRemoteResult}.", setRemoteResult);
-                            MediaSession.Close(setRemoteResult.ToString());
-                            Hangup();
+                            EndUnconfirmedCall(setRemoteResult.ToString());
 
                             return false;
                         }
@@ -1027,6 +1052,25 @@ namespace SIPSorcery.SIP.App
 
                     return false;
                 }
+            }
+
+            // Ends a call that was answered but whose dialog was never confirmed. Hangup() does nothing for one of
+            // those, so it would send no BYE and leave the dialog as this user agent's call, turning away every call
+            // after it as busy. Nor can it be called here: CallEnded waits on the semaphore Answer holds.
+            void EndUnconfirmedCall(string reason)
+            {
+                try
+                {
+                    MediaSession.Close(reason);
+                }
+                catch (Exception closeExcp)
+                {
+                    logger.LogWarning(closeExcp, "Exception closing the media session of a call that couldn't be set up. {ErrorMessage}", closeExcp.Message);
+                }
+
+                m_uas.Hangup(false);
+                m_uas = null;
+                m_sipDialogue = null;
             }
         }
 
@@ -1976,7 +2020,7 @@ namespace SIPSorcery.SIP.App
                 {
                     // Update the remote party's SDP.
                     m_sipDialogue.RemoteSDP = sipResponse.Body;
-                    var setDescriptionResult = MediaSession.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(sipResponse.Body));
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
                     {
                         // When we receive OK for re-INVITE request, we need to start media streams that are not yet started
@@ -2069,13 +2113,16 @@ namespace SIPSorcery.SIP.App
         /// <param name="sipResponse">The INVITE ringing response.</param>
         private async void ClientCallRingingHandler(ISIPClientUserAgent uac, SIPResponse sipResponse)
         {
+            // This handler is async void, so nothing above it can catch an exception: every one is caught here
+            // and passed to the application.
             try
             {
                 if (sipResponse.StatusCode > 100 &&
                     sipResponse.StatusCode < 200 &&
                     sipResponse.Body != null)
                 {
-                    var setDescriptionResult = MediaSession.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(sipResponse.Body));
+                    // Early media that can't be used leaves the call ringing: the answer can still have an SDP.
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
                     logger.LogDebug("Set remote description for early media result {SetDescriptionResult}.", setDescriptionResult);
 
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
@@ -2094,17 +2141,20 @@ namespace SIPSorcery.SIP.App
                     logger.LogInformation("Call attempt to {Uri} received a ringing response {ShortDescription}.", uac.CallDescriptor.Uri, sipResponse.ShortDescription);
                 }
             }
-            catch (Exception ex)
+            catch (Exception excp)
             {
-                logger.Log(LogLevel.Error, ex, "ClientCallRingingHandler failed, call will be cancelled.");
+                logger.LogError(excp, "Exception handling the {ShortDescription} response to the call attempt, the call will be cancelled. {ErrorMessage}", sipResponse.ShortDescription, excp.Message);
+
+                // Before the cancel, whose ClientCallFailed would otherwise be what Call() returns.
+                RaiseClientCallException(uac, excp);
 
                 try
                 {
                     Cancel();
                 }
-                catch
+                catch (Exception cancelExcp)
                 {
-                    logger.Log(LogLevel.Error, ex, "ClientCallRingingHandler call could not be cancelled.");
+                    logger.LogError(cancelExcp, "The call attempt could not be cancelled. {ErrorMessage}", cancelExcp.Message);
                 }
             }
         }
@@ -2133,8 +2183,55 @@ namespace SIPSorcery.SIP.App
         /// Event handler for a client call (one initiated by us) being answered.
         /// </summary>
         /// <param name="uac">The client user agent used to initiate the call.</param>
-        /// <param name="sipResponse">The INVITE success response.</param>
+        /// <param name="sipResponse">The INVITE final response.</param>
         private async void ClientCallAnsweredHandler(ISIPClientUserAgent uac, SIPResponse sipResponse)
+        {
+            // This handler is async void, so nothing above it can catch an exception: every one is caught here
+            // and passed to the application, and the call attempt is ended.
+            try
+            {
+                await HandleClientCallAnswered(uac, sipResponse).ConfigureAwait(false);
+            }
+            catch (Exception excp)
+            {
+                logger.LogError(excp, "Exception handling the {ShortDescription} response to the call attempt, the call will be ended. {ErrorMessage}", sipResponse.ShortDescription, excp.Message);
+
+                // Before ClientCallFailed, which would otherwise be what Call() returns.
+                RaiseClientCallException(uac, excp);
+
+                try
+                {
+                    ClientCallFailed?.Invoke(uac, $"Handling the {sipResponse.ShortDescription} response to the call attempt failed: {excp.Message}", sipResponse);
+                }
+                catch (Exception failedExcp)
+                {
+                    logger.LogError(failedExcp, "Exception in a ClientCallFailed handler. {ErrorMessage}", failedExcp.Message);
+                }
+
+                try
+                {
+                    // The answer may already have been turned down and hungup before the exception.
+                    if (uac.SIPDialogue != null && uac.SIPDialogue.DialogueState != SIPDialogueStateEnum.Terminated)
+                    {
+                        uac.SIPDialogue.Hangup(m_transport, m_outboundProxy);
+                    }
+
+                    CallEnded(sipResponse.Header.CallId);
+                }
+                catch (Exception endExcp)
+                {
+                    logger.LogError(endExcp, "The call attempt could not be ended. {ErrorMessage}", endExcp.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Handles the final response to a client call (one initiated by us), setting the call up for a success
+        /// response that has a usable SDP answer and ending it otherwise.
+        /// </summary>
+        /// <param name="uac">The client user agent used to initiate the call.</param>
+        /// <param name="sipResponse">The INVITE final response.</param>
+        private async Task HandleClientCallAnswered(ISIPClientUserAgent uac, SIPResponse sipResponse)
         {
             _ringTimeout?.Dispose();
 
@@ -2164,21 +2261,14 @@ namespace SIPSorcery.SIP.App
                 }
                 else
                 {
-                    var setDescriptionResult = MediaSession.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(sipResponse.Body));
+                    // An answer that can't be parsed comes back as a result and fails the call. An exception, from
+                    // the media session here or when it's started, goes to the application from the caller.
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
 
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
                     {
-                        try
-                        {
-                            await MediaSession.Start()
-                                              .ConfigureAwait(false);
-                        }
-                        catch (Exception ex)
-                        {
-                            logger.Log(LogLevel.Error, ex, "error occurred whilst starting the MediaSession");
-                            HandleErrorDuringAnswer(setDescriptionResult, "error occurred whilst starting the MediaSession");
-                            return;
-                        }
+                        await MediaSession.Start()
+                                          .ConfigureAwait(false);
 
                         m_sipDialogue = uac.SIPDialogue;
                         m_sipDialogue.DialogueState = SIPDialogueStateEnum.Confirmed;
@@ -2208,6 +2298,57 @@ namespace SIPSorcery.SIP.App
                 ClientCallFailed?.Invoke(uac, errorMessage, sipResponse);
                 uac.SIPDialogue?.Hangup(this.m_transport, this.m_outboundProxy);
                 CallEnded(sipResponse.Header.CallId);
+            }
+        }
+
+        /// <summary>
+        /// Parses an SDP the remote party sent and sets it as the media session's remote description. An SDP
+        /// that is missing or can't be parsed is the remote party's to fix, not an error here: it is a failed
+        /// negotiation, returned as a result like any other description that can't be used. Anyone who can
+        /// reach us can send one. An exception from the media session is not caught.
+        /// </summary>
+        /// <param name="sdpType">Whether the SDP is an offer or an answer.</param>
+        /// <param name="sdpBody">The SDP from the remote party's request or response.</param>
+        /// <returns>The result of setting the remote description, NoRemoteMedia if there was no SDP, or
+        /// Error if it couldn't be parsed.</returns>
+        private SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody)
+        {
+            SDP remoteSdp;
+
+            try
+            {
+                remoteSdp = SDP.ParseSDPDescription(sdpBody ?? string.Empty);
+            }
+            catch (Exception excp)
+            {
+                logger.LogWarning(excp, "The SDP {SdpType} from the remote party could not be parsed. {ErrorMessage}", sdpType, excp.Message);
+                return SetDescriptionResultEnum.Error;
+            }
+
+            if (remoteSdp == null)
+            {
+                logger.LogWarning("The remote party did not provide an SDP {SdpType}.", sdpType);
+                return SetDescriptionResultEnum.NoRemoteMedia;
+            }
+
+            return MediaSession.SetRemoteDescription(sdpType, remoteSdp);
+        }
+
+        /// <summary>
+        /// Passes an exception from handling a response to our call attempt to the application. The response
+        /// handlers are async void, so there's nothing above them to catch it: let out, it would end the
+        /// process, and only logged, the application would never see it.
+        /// </summary>
+        private void RaiseClientCallException(ISIPClientUserAgent uac, Exception excp)
+        {
+            try
+            {
+                ClientCallException?.Invoke(uac, excp);
+            }
+            catch (Exception handlerExcp)
+            {
+                // The application's handler for the exception threw in turn. There is nowhere left to pass it.
+                logger.LogError(handlerExcp, "Exception in a ClientCallException handler. {ErrorMessage}", handlerExcp.Message);
             }
         }
 
