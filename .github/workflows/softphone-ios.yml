@@ -8,11 +8,15 @@ name: softphone-ios
 # checks that the app and SIPSorcery compile and link for iOS. Setting the secrets up is in
 # src/SIPSorcery.Softphone/ios/README.md.
 #
-# Every push that changes the app uploads a build: at this stage each change is something to try
-# on the phone.
+# Every push to a branch other than master that changes the app uploads a build: at this stage
+# each change is something to try on the phone, and TestFlight offers the newest build. Not master,
+# where a merge would upload over the branch being tried. Nor tags: GitHub doesn't apply path
+# filters to a tag push, so with no branch filter every release tag uploaded its commit's app over
+# the build being tried (v10.0.22's three pushes did). Run workflow still builds any branch.
 
 on:
   push:
+    branches: ['**', '!master']
     paths:
       - 'src/SIPSorcery.Softphone/ios/**'
       - '.github/workflows/softphone-ios.yml'
