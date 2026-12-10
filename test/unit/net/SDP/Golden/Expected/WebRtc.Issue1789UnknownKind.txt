@@ -1,0 +1,79 @@
+# Issue1789UnknownKind (RTCPeerConnection)
+
+## start
+remote description: none, renegotiation needed: yes
+signalling state: closed, local description: none, remote description: none
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: S10 W3C WebRTC section 4.4.1.1: signalingState starts closed, not stable.
+
+## their offer
+result: OK
+remote description event: raised
+remote description: version 1, renegotiation needed: no
+signalling state: have_remote_offer, local description: none, remote description: offer
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid 1, local SendRecv, remote SendRecv
+  agreed: 97 VP8/90000 fb []
+  send: 97 VP8/90000 fb []
+  security: waiting for keys, fec: off, rtcp: open
+  destination: 127.0.0.1:40002, control: 127.0.0.1:40002
+standards: no conflict found
+
+## our answer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+t=0 0
+a=group:BUNDLE 1 2
+m=control 0 UDP/TLS/RTP/SAVPF 96
+c=IN IP4 <IP>
+a=mid:0
+m=video <PORT> UDP/TLS/RTP/SAVP 97
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:1
+a=rtpmap:97 VP8/90000
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+m=audio <PORT> UDP/TLS/RTP/SAVP 0 8 9 101
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:2
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:9 G722/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: S2 RFC 3264 section 6: the answer has 3 m= lines, the offer 2.
+standards: S4 RFC 9429 section 5.3.1: m= line 1 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.

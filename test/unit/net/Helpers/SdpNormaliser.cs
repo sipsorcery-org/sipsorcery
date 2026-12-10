@@ -5,10 +5,9 @@
 // with stable placeholders so two SDP strings produced by different runs
 // of the same code path can be compared character-for-character.
 //
-// Use this for "golden master" characterization tests:
-//
-//   string actual = SdpNormaliser.Normalise(pc.createOffer().sdp);
-//   Assert.Equal(GoldenOffers.AudioOnly_Normalised, actual);
+// The SDP negotiation golden tests (net/SDP/Golden) use it through
+// SdpGolden.NormaliseSdp, which keeps a port of zero (a rejected m= line)
+// and leaves out ICE candidates.
 //
 // The placeholders are deliberately short and human-readable so a
 // mismatch diff is easy to read.

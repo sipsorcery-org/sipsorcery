@@ -1,0 +1,611 @@
+//-----------------------------------------------------------------------------
+// Filename: SdpGolden.cs
+//
+// Description: The pieces of the SDP negotiation golden tests: a transcript of
+// each step (the result, the SDP we generate and the state the session is left
+// in), the standards checks that mark a result that breaks a SIP, SDP or WebRTC
+// standard, and the comparison with the expected transcript on disk.
+//
+// The expected transcripts are in Expected/, one per test. They pin today's
+// behaviour, including what's wrong with it: each standards conflict is marked
+// with its number from section 1.6 of docs/sdp-negotiation-refactor.md and the
+// clause, so the change that fixes one updates its transcript on purpose.
+//
+// To write the transcripts from the current code (a new test, or a deliberate
+// change), set SIPSORCERY_UPDATE_SDP_GOLDEN=1 and run the tests; then review the
+// diff of Expected/ like any other change. Build again before running without
+// it: the tests read the copies in the output folder.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 10 Dec 2026  Aaron Clauson   Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using SIPSorcery.Net.UnitTests.Helpers;
+using Xunit;
+
+namespace SIPSorcery.Net.UnitTests.Golden
+{
+    /// <summary>
+    /// Compares a transcript with its expected file, normalises generated SDP, captures the
+    /// negotiated state of a session and checks an answer against the standards.
+    /// </summary>
+    internal static class SdpGolden
+    {
+        public const string UPDATE_ENVIRONMENT_VARIABLE = "SIPSORCERY_UPDATE_SDP_GOLDEN";
+
+        private const string EXPECTED_FOLDER = "Expected";
+
+        /// <summary>
+        /// Checks a transcript against Expected/{name}.txt. With the update environment variable
+        /// set, writes it there instead (in the source tree, beside this file).
+        /// </summary>
+        public static void AssertMatches(string name, string actual)
+        {
+            actual = actual.Replace("\r\n", "\n");
+
+            if (Environment.GetEnvironmentVariable(UPDATE_ENVIRONMENT_VARIABLE) == "1")
+            {
+                var sourcePath = Path.Combine(GetSourceFolder(), EXPECTED_FOLDER, name + ".txt");
+                Directory.CreateDirectory(Path.GetDirectoryName(sourcePath));
+                File.WriteAllText(sourcePath, actual, new UTF8Encoding(false));
+                return;
+            }
+
+            var path = Path.Combine(AppContext.BaseDirectory, "net", "SDP", "Golden", EXPECTED_FOLDER, name + ".txt");
+            Assert.True(File.Exists(path),
+                $"No expected transcript {path}. Set {UPDATE_ENVIRONMENT_VARIABLE}=1 to write it. This run gave:\n{actual}");
+
+            var expected = File.ReadAllText(path).Replace("\r\n", "\n");
+            Assert.Equal(expected, actual);
+        }
+
+        private static string GetSourceFolder([CallerFilePath] string thisFile = null)
+            => Path.GetDirectoryName(thisFile);
+
+        /// <summary>
+        /// Normalises an SDP we generated for a transcript: the volatile fields as
+        /// <see cref="SdpNormaliser"/> does, except a port of zero, which rejects an m= line and
+        /// stays. ICE candidate lines are left out, since how many there are depends on the
+        /// machine's network interfaces and how far gathering has got.
+        /// </summary>
+        public static string NormaliseSdp(string sdp)
+        {
+            var lines = sdp.Replace("\r\n", "\n").Split('\n');
+            var rejected = new HashSet<int>();
+            int mLine = 0;
+
+            foreach (var line in lines)
+            {
+                if (line.StartsWith("m=", StringComparison.Ordinal))
+                {
+                    var fields = line.Split(' ');
+                    if (fields.Length > 1 && fields[1] == "0")
+                    {
+                        rejected.Add(mLine);
+                    }
+                    mLine++;
+                }
+            }
+
+            var normalised = SdpNormaliser.NormaliseCompact(sdp).TrimEnd('\n').Split('\n');
+            var builder = new StringBuilder();
+            mLine = 0;
+
+            foreach (var line in normalised)
+            {
+                if (line.StartsWith("a=candidate:", StringComparison.Ordinal) || line == "a=end-of-candidates")
+                {
+                    continue;
+                }
+
+                if (line.StartsWith("m=", StringComparison.Ordinal))
+                {
+                    builder.AppendLine(rejected.Contains(mLine) ? line.Replace("<PORT>", "0") : line);
+                    mLine++;
+                }
+                else
+                {
+                    builder.AppendLine(line);
+                }
+            }
+
+            return builder.ToString().Replace("\r\n", "\n");
+        }
+
+        /// <summary>
+        /// The negotiated state of a session's streams, one block per stream.
+        /// </summary>
+        public static string Snapshot(RTPSession session)
+        {
+            var builder = new StringBuilder();
+
+            builder.Append("remote description: ")
+                .Append(session.RemoteDescription == null ? "none" : $"version {session.RemoteDescription.AnnouncementVersion}")
+                .Append(", renegotiation needed: ").Append(session.RequireRenegotiation ? "yes" : "no").Append('\n');
+
+            if (session is RTCPeerConnection pc)
+            {
+                builder.Append("signalling state: ").Append(pc.signalingState)
+                    .Append(", local description: ").Append(pc.localDescription?.type.ToString() ?? "none")
+                    .Append(", remote description: ").Append(pc.remoteDescription?.type.ToString() ?? "none").Append('\n');
+            }
+
+            AppendStreams(builder, "audio", session.AudioStreamList);
+            AppendStreams(builder, "video", session.VideoStreamList);
+            AppendStreams(builder, "text", session.TextStreamList);
+
+            return builder.ToString();
+        }
+
+        private static void AppendStreams<T>(StringBuilder builder, string kind, List<T> streams) where T : MediaStream
+        {
+            for (int i = 0; i < streams.Count; i++)
+            {
+                var stream = streams[i];
+
+                builder.Append(kind).Append('[').Append(i).Append("] mid ").Append(stream.MediaID ?? "none")
+                    .Append(", local ").Append(stream.LocalTrack?.StreamStatus.ToString() ?? "none")
+                    .Append(", remote ").Append(stream.RemoteTrack?.StreamStatus.ToString() ?? "none").Append('\n');
+
+                builder.Append("  agreed: ").Append(FormatList(stream.LocalTrack?.Capabilities)).Append('\n');
+
+                if (stream is AudioStream)
+                {
+                    builder.Append("  telephone-event: negotiated ").Append(stream.NegotiatedRtpEventPayloadID)
+                        .Append(", offered ").Append(stream.OfferedRtpEventPayloadID).Append('\n');
+                }
+
+                builder.Append("  send: ").Append(GetSendingFormat(stream)).Append('\n');
+
+                builder.Append("  security: ").Append(GetSecurity(stream))
+                    .Append(", fec: ").Append(stream.FecEncoder == null ? "off" : $"red {stream.FecEncoder.RedPayloadType} ulpfec {stream.FecEncoder.UlpfecPayloadType}")
+                    .Append(", rtcp: ").Append(stream.RtcpSession == null ? "none" : stream.RtcpSession.IsClosed ? "closed" : "open").Append('\n');
+
+                builder.Append("  destination: ").Append(stream.DestinationEndPoint?.ToString() ?? "none")
+                    .Append(", control: ").Append(stream.ControlDestinationEndPoint?.ToString() ?? "none").Append('\n');
+            }
+        }
+
+        private static string GetSendingFormat(MediaStream stream)
+        {
+            try
+            {
+                return FormatOne(stream.GetSendingFormat());
+            }
+            catch (ApplicationException)
+            {
+                return "none";
+            }
+        }
+
+        private static string GetSecurity(MediaStream stream)
+        {
+            if (!stream.RequiresSecureContext)
+            {
+                return "plain";
+            }
+            else if (stream.IsSecurityContextReady())
+            {
+                return "srtp";
+            }
+            else
+            {
+                return stream.IsPlainRtpAgreed ? "plain (agreed)" : "waiting for keys";
+            }
+        }
+
+        public static string FormatList(IEnumerable<SDPAudioVideoMediaFormat> formats)
+            => formats == null ? "none" : formats.Any() ? string.Join("; ", formats.Select(FormatOne)) : "empty";
+
+        private static string FormatOne(SDPAudioVideoMediaFormat format)
+        {
+            var text = $"{format.ID} {format.Rtpmap}";
+
+            if (!string.IsNullOrEmpty(format.Fmtp))
+            {
+                text += $" fmtp {format.Fmtp}";
+            }
+
+            if (format.Kind == SDPMediaTypesEnum.video && format.IsVideoMediaCodec)
+            {
+                text += $" fb [{string.Join(", ", format.SupportedRtcpFeedbackMessages)}]";
+            }
+
+            return text;
+        }
+
+        /// <summary>
+        /// Checks an answer we generated against the offer it answers, for the conflicts listed in
+        /// section 1.6 of the refactor plan that can be seen in the two SDPs.
+        /// </summary>
+        public static List<string> CheckAnswer(SDP offer, string answerText, bool webRtc)
+        {
+            var marks = new List<string>();
+            var answer = SDP.ParseSDPDescription(answerText);
+            var answerLines = MediaLines(answerText);
+
+            if (answer.Media.Count != offer.Media.Count)
+            {
+                marks.Add($"S2 RFC 3264 section 6: the answer has {answer.Media.Count} m= lines, the offer {offer.Media.Count}.");
+            }
+
+            for (int i = 0; i < Math.Min(answer.Media.Count, offer.Media.Count); i++)
+            {
+                var offered = offer.Media[i];
+                var answered = answer.Media[i];
+
+                if (MediaType(answered) != MediaType(offered))
+                {
+                    marks.Add($"S2 RFC 3264 section 6.1: m= line {i} is {MediaType(answered)} in the answer, {MediaType(offered)} in the offer.");
+                    continue;
+                }
+
+                if (webRtc && answered.Transport != offered.Transport)
+                {
+                    marks.Add($"S4 RFC 9429 section 5.3.1: m= line {i} has protocol {answered.Transport}, the offer {offered.Transport}.");
+                }
+
+                if (answered.Port == 0 && i < answerLines.Count && answerLines[i].Length < 4)
+                {
+                    marks.Add($"S3 RFC 3264 section 6: rejected m= line {i} has no format.");
+                }
+
+                if (answered.Port != 0 && offered.Port != 0 &&
+                    (offered.Transport == "RTP/SAVP" || offered.Transport == "RTP/SAVPF") &&
+                    offered.SecurityDescriptions.Count > 0 && answered.SecurityDescriptions.Count == 0)
+                {
+                    marks.Add($"S14 RFC 4568 section 7.1.2: m= line {i} is offered {offered.Transport} with a=crypto and accepted ({answered.Transport}) with none, rather than rejected.");
+                }
+
+                if (answered.Port != 0 && answered.Media == SDPMediaTypesEnum.audio)
+                {
+                    var formats = answered.MediaFormats.Values.ToList();
+                    var events = formats.Where(x => IsCodec(x, "telephone-event")).ToList();
+                    var audio = formats.FirstOrDefault(x => !IsCodec(x, "telephone-event") && !IsCodec(x, "CN") && !IsCodec(x, "red"));
+
+                    foreach (var ev in events.Where(x => audio.Rtpmap != null && ClockRate(x) != ClockRate(audio)))
+                    {
+                        marks.Add($"S16 RFC 4733 section 2.1: m= line {i} answers {ev.Rtpmap} with {audio.Rtpmap} first; events 'MUST use the same ... timestamp base as the regular audio channel'.");
+                    }
+                }
+
+                if (answered.Port != 0 && offered.Port != 0 && IsRtp(offered))
+                {
+                    var common = answered.MediaFormats.Values.Where(a => offered.MediaFormats.Values.Any(o => SameCodec(o, a))).ToList();
+
+                    if (common.Count == 0)
+                    {
+                        marks.Add($"S3 RFC 3264 section 6.1, RFC 9429 section 5.3.1: m= line {i} is accepted with no format in common with the offer.");
+                    }
+
+                    foreach (var format in common)
+                    {
+                        var offeredFormat = offered.MediaFormats.Values.First(o => SameCodec(o, format));
+                        if (!offered.MediaFormats.ContainsKey(format.ID) || !SameCodec(offered.MediaFormats[format.ID], format))
+                        {
+                            marks.Add($"new RFC 3264 section 6.1 (SHOULD): m= line {i} answers {format.Rtpmap} as {format.ID}, the offer has it as {offeredFormat.ID}.");
+                        }
+                    }
+                }
+
+                if (string.IsNullOrEmpty(offered.MediaID) != string.IsNullOrEmpty(answered.MediaID) ||
+                    (!string.IsNullOrEmpty(offered.MediaID) && offered.MediaID != answered.MediaID))
+                {
+                    marks.Add($"S5 RFC 9429 section 5.3.1: m= line {i} has a=mid '{answered.MediaID}' in the answer, '{offered.MediaID}' in the offer.");
+                }
+            }
+
+            foreach (var duplicate in answer.Media.Where(x => !string.IsNullOrEmpty(x.MediaID)).GroupBy(x => x.MediaID).Where(x => x.Count() > 1))
+            {
+                marks.Add($"S5 RFC 5888 section 4: the answer has a=mid '{duplicate.Key}' on {duplicate.Count()} m= lines; it MUST be unique.");
+            }
+
+            if (!string.IsNullOrEmpty(answer.Group))
+            {
+                if (offer.Media.Any(x => string.IsNullOrEmpty(x.MediaID)))
+                {
+                    marks.Add($"S5 RFC 5888 section 6: the answer groups m= lines ('{answer.Group}') though an offer m= line has no a=mid.");
+                }
+
+                var tags = answer.Group.Split(' ').Skip(1).ToList();
+
+                if (tags.Any(string.IsNullOrEmpty))
+                {
+                    marks.Add($"S5 RFC 5888 section 5: the answer's group '{answer.Group}' has an empty identification tag.");
+                }
+
+                foreach (var tag in tags.Where(x => !string.IsNullOrEmpty(x)))
+                {
+                    if (answer.Media.Any(x => x.MediaID == tag && x.Port == 0))
+                    {
+                        marks.Add($"S5 RFC 9143 section 7.3.3: the answer's BUNDLE group has '{tag}', an m= line it rejects.");
+                    }
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// Checks a new offer of ours against our last SDP in the session: RFC 3264 section 8 keeps every
+        /// m= line, in its place and of its type, rejected ones with port 0 (S12).
+        /// </summary>
+        public static List<string> CheckReoffer(SDP previous, SDP offer)
+        {
+            var marks = new List<string>();
+
+            if (offer.Media.Count < previous.Media.Count)
+            {
+                marks.Add($"S12 RFC 3264 section 8: our offer has {offer.Media.Count} m= lines, our last SDP {previous.Media.Count}; deleted streams MUST NOT be removed.");
+            }
+
+            for (int i = 0; i < Math.Min(offer.Media.Count, previous.Media.Count); i++)
+            {
+                if (MediaType(offer.Media[i]) != MediaType(previous.Media[i]))
+                {
+                    marks.Add($"S12 RFC 3264 section 8: m= line {i} is {MediaType(offer.Media[i])} in our offer, {MediaType(previous.Media[i])} in our last SDP.");
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// Checks a remote answer we accepted against our offer (S11, RFC 9429 section 5.8.3 and 5.11).
+        /// </summary>
+        public static List<string> CheckRemoteAnswer(SDP offer, SDP answer)
+        {
+            var marks = new List<string>();
+
+            if (answer.Media.Count != offer.Media.Count)
+            {
+                marks.Add($"S11 RFC 9429 section 5.8.3: the answer has {answer.Media.Count} m= lines, our offer {offer.Media.Count}, and it was accepted.");
+            }
+
+            for (int i = 0; i < Math.Min(answer.Media.Count, offer.Media.Count); i++)
+            {
+                var offered = offer.Media[i];
+                var answered = answer.Media[i];
+
+                if (MediaType(answered) != MediaType(offered))
+                {
+                    marks.Add($"S11 RFC 9429 section 5.8.3: m= line {i} is {MediaType(answered)} in the answer, {MediaType(offered)} in our offer, and it was accepted.");
+                    continue;
+                }
+
+                if (answered.Transport != offered.Transport)
+                {
+                    marks.Add($"S11 RFC 9429 section 5.8.3: m= line {i} has protocol {answered.Transport} in the answer, {offered.Transport} in our offer, and it was accepted.");
+                }
+
+                foreach (var format in answered.MediaFormats.Values.Where(x => x.Kind == SDPMediaTypesEnum.video))
+                {
+                    var ours = offered.MediaFormats.Values.Where(o => SameCodec(o, format)).ToList();
+                    var extra = format.SupportedRtcpFeedbackMessages.Where(fb => !ours.Any(o => o.SupportedRtcpFeedbackMessages.Contains(fb))).ToList();
+
+                    if (ours.Count > 0 && extra.Count > 0)
+                    {
+                        marks.Add($"S11 RFC 9429 section 5.11: m= line {i} answers {format.Rtpmap} with feedback our offer didn't have ({string.Join(", ", extra)}), and it was accepted.");
+                    }
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// The m= lines in an SDP's text the parser didn't keep (S6, RFC 9429 section 5.8).
+        /// </summary>
+        public static List<string> CheckParsed(string sdpText, SDP parsed)
+        {
+            var marks = new List<string>();
+            var lines = sdpText.Replace("\r\n", "\n").Split('\n').Count(x => x.StartsWith("m=", StringComparison.Ordinal));
+
+            if (parsed != null && lines != parsed.Media.Count)
+            {
+                marks.Add($"S6 RFC 9429 section 5.8: the description has {lines} m= lines, the parser kept {parsed.Media.Count}, and it was accepted.");
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// The DTLS fingerprints of a description we accepted that aren't hex bytes separated by colons
+        /// (S15, RFC 8122 section 5, RFC 9429 section 5.8).
+        /// </summary>
+        public static List<string> CheckFingerprints(SDP sdp)
+        {
+            var marks = new List<string>();
+            var fingerprints = new[] { sdp.DtlsFingerprint }.Concat(sdp.Media.Select(x => x.DtlsFingerprint))
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct();
+
+            foreach (var fingerprint in fingerprints)
+            {
+                var fields = fingerprint.Trim().Split(' ');
+                if (fields.Length != 2 || !Regex.IsMatch(fields[1], "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2})*$"))
+                {
+                    marks.Add($"S15 RFC 8122 section 5, RFC 9429 section 5.8: the fingerprint '{fingerprint.Trim()}' isn't hex bytes separated by colons, and it was accepted.");
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// The fields of each m= line of an SDP's text, in order.
+        /// </summary>
+        public static List<string[]> MediaLines(string sdpText)
+            => sdpText.Replace("\r\n", "\n").Split('\n')
+                .Where(x => x.StartsWith("m=", StringComparison.Ordinal))
+                .Select(x => x.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                .ToList();
+
+        private static bool IsRtp(SDPMediaAnnouncement announcement)
+            => announcement.Media == SDPMediaTypesEnum.audio || announcement.Media == SDPMediaTypesEnum.video || announcement.Media == SDPMediaTypesEnum.text;
+
+        private static bool IsCodec(SDPAudioVideoMediaFormat format, string name)
+            => format.Rtpmap != null && format.Rtpmap.Split('/')[0].Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
+
+        private static string ClockRate(SDPAudioVideoMediaFormat format)
+        {
+            var fields = format.Rtpmap?.Split('/');
+            return fields != null && fields.Length > 1 ? fields[1].Trim() : null;
+        }
+
+        private static bool SameCodec(SDPAudioVideoMediaFormat a, SDPAudioVideoMediaFormat b)
+        {
+            if (a.Rtpmap == null || b.Rtpmap == null)
+            {
+                return a.ID == b.ID && a.Rtpmap == b.Rtpmap;
+            }
+
+            var x = a.Rtpmap.Split('/');
+            var y = b.Rtpmap.Split('/');
+
+            return string.Equals(x[0].Trim(), y[0].Trim(), StringComparison.OrdinalIgnoreCase) &&
+                (x.Length < 2 || y.Length < 2 || x[1].Trim() == y[1].Trim());
+        }
+
+        private static string MediaType(SDPMediaAnnouncement announcement)
+            => announcement.Media == SDPMediaTypesEnum.invalid && announcement.UnknownMediaType != null
+                ? announcement.UnknownMediaType
+                : announcement.Media.ToString();
+    }
+
+    /// <summary>
+    /// Keeps the codec each payload type number was given in the SDPs we generated in a session, to
+    /// check that none changes (S13, RFC 3264 section 8.3.2). Numbers are kept per m= line kind and
+    /// position, since each m= line has its own unless they're bundled.
+    /// </summary>
+    internal sealed class PayloadTypeTracker
+    {
+        private readonly Dictionary<string, string> _bindings = new Dictionary<string, string>();
+
+        public List<string> Add(SDP sdp)
+        {
+            var marks = new List<string>();
+            var counts = new Dictionary<SDPMediaTypesEnum, int>();
+
+            foreach (var announcement in sdp.Media.Where(x => x.Port != 0))
+            {
+                counts.TryGetValue(announcement.Media, out var index);
+                counts[announcement.Media] = index + 1;
+
+                foreach (var format in announcement.MediaFormats.Values)
+                {
+                    var key = $"{announcement.Media}[{index}] {format.ID}";
+                    var codec = format.Rtpmap?.Trim();
+
+                    if (codec == null)
+                    {
+                        continue;
+                    }
+
+                    if (_bindings.TryGetValue(key, out var earlier) && !string.Equals(earlier, codec, StringComparison.OrdinalIgnoreCase))
+                    {
+                        marks.Add($"S13 RFC 3264 section 8.3.2: payload type {format.ID} on {announcement.Media}[{index}] was {earlier}, now {codec}.");
+                    }
+
+                    _bindings[key] = codec;
+                }
+            }
+
+            return marks;
+        }
+    }
+
+    /// <summary>
+    /// Builds the transcript of a golden test: a heading per step, then what came of it.
+    /// </summary>
+    internal sealed class SdpGoldenTranscript
+    {
+        private readonly StringBuilder _builder = new StringBuilder();
+
+        public SdpGoldenTranscript(string title)
+        {
+            _builder.Append("# ").Append(title).Append('\n');
+        }
+
+        public void Step(string heading) => _builder.Append('\n').Append("## ").Append(heading).Append('\n');
+
+        public void Line(string text) => _builder.Append(text).Append('\n');
+
+        public void Block(string text) => _builder.Append(text.Replace("\r\n", "\n").TrimEnd('\n')).Append('\n');
+
+        public void Sdp(string label, string sdp)
+        {
+            _builder.Append(label).Append(":\n");
+            Block(SdpGolden.NormaliseSdp(sdp));
+        }
+
+        public void Marks(IEnumerable<string> marks)
+        {
+            var list = marks.ToList();
+
+            if (list.Count == 0)
+            {
+                Line("standards: no conflict found");
+            }
+            else
+            {
+                foreach (var mark in list)
+                {
+                    Line("standards: " + mark);
+                }
+            }
+        }
+
+        public override string ToString() => _builder.ToString();
+    }
+
+    /// <summary>
+    /// Diffs two snapshots line by line, for a failed description that changed the session (S1).
+    /// </summary>
+    internal static class SnapshotDiff
+    {
+        public static List<string> Changes(string before, string after)
+        {
+            var beforeLines = before.Split('\n');
+            var afterLines = after.Split('\n');
+            var changes = new List<string>();
+
+            for (int i = 0; i < Math.Max(beforeLines.Length, afterLines.Length); i++)
+            {
+                var was = i < beforeLines.Length ? beforeLines[i] : string.Empty;
+                var now = i < afterLines.Length ? afterLines[i] : string.Empty;
+
+                if (was != now)
+                {
+                    changes.Add($"  was: {was.Trim()}");
+                    changes.Add($"  now: {now.Trim()}");
+                }
+            }
+
+            return changes;
+        }
+    }
+
+    internal static class SdpText
+    {
+        /// <summary>
+        /// Sets the version on the o= line of an SDP, for a re-offer, with its lines ending in LF so a
+        /// test can change a line or two with string replacements whatever the checkout's line endings.
+        /// </summary>
+        public static string WithVersion(string sdp, long version)
+            => Regex.Replace(sdp.Replace("\r\n", "\n"), @"^(o=\S+ \S+ )\d+", m => m.Groups[1].Value + version, RegexOptions.Multiline);
+    }
+}
