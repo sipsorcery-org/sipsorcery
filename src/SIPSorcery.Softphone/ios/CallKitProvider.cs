@@ -27,7 +27,8 @@ public sealed class CallKitProvider : CXProviderDelegate
         _phone = phone;
         var config = new CXProviderConfiguration
         {
-            SupportsVideo = false,
+            // Phase 2's video calls (the spike): CallKit is told a call has video.
+            SupportsVideo = true,
             MaximumCallGroups = 1,
             MaximumCallsPerCallGroup = 1,
             IncludesCallsInRecents = false,
@@ -62,13 +63,13 @@ public sealed class CallKitProvider : CXProviderDelegate
     }
 
     /// <summary>Shows the call's name and what it can do (no hold, no keypad in phase 1).</summary>
-    public void Describe(NSUuid id, string name)
+    public void Describe(NSUuid id, string name, bool video = false)
     {
         var update = new CXCallUpdate
         {
             LocalizedCallerName = name,
             RemoteHandle = new CXHandle(CXHandleType.Generic, name),
-            HasVideo = false,
+            HasVideo = video,
             SupportsHolding = false,
             SupportsGrouping = false,
             SupportsUngrouping = false,

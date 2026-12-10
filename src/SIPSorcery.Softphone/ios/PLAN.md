@@ -12,7 +12,10 @@ media straight across the Wi-Fi) with two-way G.722 over SDES-SRTP under CallKit
 carries on with the phone locked. Over a 5½-minute call on screen and a 1½-minute one locked for
 40 s of it: about 12.5% of a core (11% locked or in the background, 29% in the busiest second),
 thermal state nominal, memory flat, nothing lost. See [README.md](README.md) for the app. Phase 2,
-the video spike, is next.
+the video spike, decided on 10 December that **video is native**: a page in a WKWebView can't
+link to the app on cellular alone ([Video: native](#video-native)). How native video behaves in
+Picture in Picture, locked and through a cellular call, and its battery against FaceTime, are
+still being measured.
 
 ## Summary
 
@@ -25,10 +28,9 @@ the video spike, is next.
   audio session interrupts WebKit's, which runs in a separate process; Apple's developer support
   calls WKWebView and CallKit "architecturally incompatible". So **audio has to be native**: C#,
   with Apple's voice-processing I/O unit for echo cancellation, and a jitter buffer SIPSorcery
-  doesn't have yet. **Video** can stay with the page through the desktop's relay (WebKit encodes and
-  decodes H.264 in hardware) only if a spike on a real iPhone shows the page's camera and decoding
-  survive a CallKit call and cost little; otherwise it's native too (VideoToolbox, which also gives
-  Picture in Picture). The spike decides before the UI host is built on.
+  doesn't have yet. **Video is native too** (VideoToolbox, which also gives Picture in Picture), as
+  phase 2's spike on an iPhone decided: the desktop's relay into the page needs a network link
+  between the app and its own web view, and on cellular alone iOS gives it none.
 - **The library is in good shape for iOS.** No `Reflection.Emit`, no P/Invoke, and an AOT compile
   of all of it (with BouncyCastle, DnsClient and Concentus) gave one warning, in a server-side
   WebSocket logger the phone doesn't use. What needs work is networking: DNS through the system
@@ -46,9 +48,9 @@ the video spike, is next.
 - **First phase:** an audio call from an iPhone to the desktop softphone, from a bare app with one
   button, built in Release on a real phone, with native audio under CallKit. **Second:** the video
   spike, relayed into a WKWebView and native, measured side by side, and the decision on where
-  video lives.
+  video lives: native.
 - **Biggest risks:** native audio is new code (a jitter buffer, loss concealment, the page's audio
-  features moved to C#); video in WKWebView alongside CallKit is unproven; slow test rounds with
+  features moved to C#); native video's views kept under the page's layout; slow test rounds with
   no Mac at hand; the push
   server; calls over mobile networks (carrier NAT with no TURN or media relay, and IPv6-only
   networks).
@@ -84,7 +86,7 @@ Three ways to build it:
 |---|---|---|---|
 | UI | The shared page, in a WKWebView | Written again in SwiftUI | The shared page |
 | SIP | SIPSorcery in C# (UDP, TCP, TLS, WS) | SIPSorcery in C#, called from Swift | SIP.js, over WSS only |
-| Media | Native audio; video by the relay into the page, or native (see [Media](#2-media-on-ios)) | Native | WebKit's WebRTC only, whose audio CallKit interrupts |
+| Media | Native audio and video (see [Media](#2-media-on-ios)) | Native | WebKit's WebRTC only, whose audio CallKit interrupts |
 | CallKit, PushKit | C#, through .NET for iOS's bindings | Swift | Not without native code |
 | Reuse of the page | Nearly all; a messaging shim and some iOS-only CSS | None | All |
 | Reuse of the C# host | Most (the table above) | The SIP and call logic, behind a C ABI | None |
@@ -153,7 +155,7 @@ and no interpreter; the library's clean AOT analysis (below) keeps it open for l
 
 On the desktop, `MediaRelay` makes a local `RTCPeerConnection` to the page and passes encoded RTP
 between it and the SIP call; the page captures, cancels echo, encodes, decodes and renders. What
-carries over to WKWebView:
+carries over to WKWebView (written before phase 2; what it found is at the end of this section):
 
 Some of this comes from WebKit's source (its main branch, December 2026), which can be ahead of
 what iOS ships.
@@ -174,7 +176,7 @@ what iOS ships.
   the page has the camera or microphone, it offers its real addresses. The relay works if the page's
   checks reach our side's host candidates (the phone's own Wi-Fi or cellular address) and SIPSorcery
   takes the page as a peer-reflexive candidate (`RtpIceChannel`, RFC 8445 7.2.5.3.1), as it does with
-  browsers now. One developer reports such a link working; nobody documents it. With no network
+  browsers now. Phase 2 found it works on Wi-Fi and not on cellular alone (below). With no network
   interface up at all (airplane mode, no Wi-Fi), the page has no candidates and there's no relay.
   SIPSorcery's own mDNS resolver must not be used on iOS: multicast needs a restricted entitlement.
   ([WebKit network.h](https://github.com/WebKit/WebKit/blob/main/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/network.h))
@@ -208,10 +210,14 @@ headset buttons, and the system knowing a call is up. (Element X rings with Call
 CallKit call before its web media starts; Apple called that "potentially viable". It leaves the
 call outside CallKit once answered, with the same losses.)
 
-**Video in the page is still possible, but now has to prove itself**: whether the page's camera
-and video decoding keep working while the app holds an active voice-chat session under CallKit (the
-"grey video" reports suggest they may not), on top of the cost of four processes, the loopback
-uncertainty, and no Picture in Picture.
+**Video in the page had to prove itself, and didn't.** In phase 2 the page's camera and decoding
+did keep going under CallKit, on screen, on Wi-Fi. But the link between the app and its page needs
+an address both ends can reach, and WebKit won't use loopback. With Wi-Fi off, the page and the
+app had only the phone's cellular address, and the page's checks never arrived: a UDP datagram the
+app sends to its own cellular address (`pdp_ip0`, `pdp_ip1`) doesn't come back, where one to its
+Wi-Fi address (IPv4 or IPv6) does. So away from Wi-Fi a video call through the page would have no
+video, and nothing in the app can change that. Feeding the page some other way (WebCodecs, fed
+through the scheme handler) would drop WebRTC from the page, and with it the reason for the relay.
 
 ### Audio: native, in C#
 
@@ -247,45 +253,71 @@ uncertainty, and no Picture in Picture.
   Audio bars test source, and Go live's mix (left out on the phone at first). The page keeps
   drawing all of them; only where the sound comes from changes.
 
-### Video: a spike between the relay and native
+### Video: native
 
-- **Through the page.** If the spike is good, video works as on the desktop: the page captures the
-  camera and encodes H.264 in hardware, decodes in hardware and renders the stage, the grid and the
-  self view, and `MediaRelay` passes frames as it does now, minus the audio. No new codec code. The
-  page's `<video>` elements are muted and it never opens the microphone, so WebKit has no audio
-  of its own to lose.
-- **Native.** If WKWebView is too slow, too hot, or loses video under CallKit: receive with SIPSorcery's frames
-  (`OnVideoFrameReceived` already gives whole H.264 access units) turned into `CMSampleBuffer`s
-  (Annex B to length-prefixed NALs, the format description from SPS and PPS) and shown with an
-  `AVSampleBufferDisplayLayer`, which decodes them in hardware; send with `AVCaptureSession` into a
-  `VTCompressionSession` (H.264 Constrained Baseline, real time) and `SendVideo`. The native views
-  sit under a transparent web view, placed where the page says its stage, tiles and self view are.
-  VP8 peers would need vp8.net's software decoder (and encoder), which costs far more battery
-  than hardware H.264: offer H.264 only from the phone at first. The repo's managed OpenH264 port
-  must not ship; SIPSorcery.VP9 is too heavy to encode on a phone.
-- **Picture in Picture** during a video call needs native video:
-  `AVPictureInPictureVideoCallViewController` (iOS 15+) shows the far end on an
-  `AVSampleBufferDisplayLayer` ([adopting PiP for video calls](https://developer.apple.com/documentation/avkit/adopting-picture-in-picture-for-video-calls)).
-  In PiP the camera can keep running (`isMultitaskingCameraAccessEnabled`, iOS 16+), and an app built
-  with the iOS 18 SDK or later with the `voip` background mode has that on iPhone and iPad without
-  a special entitlement ([isMultitaskingCameraAccessSupported](https://developer.apple.com/documentation/avfoundation/avcapturesession/ismultitaskingcameraaccesssupported)).
-  Video through the page can't do either: leaving the app during a video call stops our camera (the
-  far end sees our last frame) and hides theirs until we're back. Whether that's acceptable for the
-  first release is one of the questions phase 2 answers.
-- **Lip sync.** With audio native and video in the page, the two have separate jitter buffers and
-  nothing ties them: lips can run 100 ms or more ahead of or behind the sound. The spike measures it
-  with the test pattern's clock and the audio bars source. Native video would make it fixable (delay
-  video to match the audio buffer).
+**Decided in phase 2** (10 December 2026: an iPhone 14 on iOS 27.2 against the desktop softphone's
+test pattern on the same Wi-Fi, TestFlight builds 17.1 to 21.1). The spike built both ways: **2a**
+a cut-down page in a WKWebView at `app://localhost/`, fed by `MediaRelay` with video only, and
+**2b** native. The page can't link to the app on cellular alone (above), so video is native. 2a
+has been taken out of the app; it's in the history of
+[PR 2001](https://github.com/sipsorcery-org/sipsorcery/pull/2001).
+
+On Wi-Fi, on screen, under CallKit, both worked:
+
+| An iPhone 14, the desktop sending its test pattern | Page (2a) | Native (2b) |
+|---|---|---|
+| Calls measured | Three, of 1:01, 1:02 and 0:19 | One, of 0:11 |
+| Their video | 1280×720 at 30 fps; WebKit decodes in 4–5 ms, its jitter buffer 12–24 ms | 960×540 at 28.8 fps (the desktop still ramping up); decoded in hardware in 1.9 ms (95% within 3.3) |
+| Arriving in the app → on the screen | 24–31 ms median (95% within 27–43) | 20 ms (95% within 22) |
+| Audio arriving → heard | 71–91 ms | 91 ms |
+| The picture ahead of the sound | 41–65 ms | 71 ms |
+| Our camera | 720×1280 at 30 fps, 1.4 Mbit/s, WebKit encoding in 8.7 ms | 720×1280 at 30 fps, 1.48 Mbit/s, VideoToolbox encoding in 11.8 ms |
+| CPU: the app / the whole phone | 22–29% of a core / about 2.1 cores | 29.5% of a core / about 2.1 cores |
+| Thermal state | Nominal | Nominal |
+
+An audio call on the same phone takes the app 12–16% of a core and the whole phone about 1.1 cores.
+So video costs about one more core of the whole phone either way; what differs is where the work
+is done (WebKit's processes, or Apple's media services), not how much. The whole-phone figure
+includes whatever else the phone is doing (68–151% of a core idle on screen), so it's rough.
+
+- **How native is built** (`NativeReceive.cs`, `NativeSend.cs`, `NativeVideo.cs`). Theirs:
+  SIPSorcery's whole H.264 access units (`OnVideoFrameReceived`) become length-prefixed NALs in a
+  `CMBlockBuffer` that CoreMedia allocates (one built over a managed array without
+  `AssureMemoryNow` is never allocated, and every frame fails with -12707), with the format
+  description from SPS and PPS; a `VTDecompressionSession` decodes them in real time, and each
+  picture goes on an `AVSampleBufferDisplayLayer` (its `sampleBufferRenderer`) as soon as it's
+  decoded, with no jitter buffer. Ours: the front camera at 720p from `AVCaptureSession` (portrait,
+  not mirrored) into a `VTCompressionSession` (H.264 Constrained Baseline, low-latency rate control,
+  1.5 Mbit/s, no frame reordering), sent as Annex B with SPS and PPS before each keyframe, timed
+  from the camera's clock. Their PLI or FIR forces a keyframe. In phase 3 the views go under a
+  transparent web view, placed where the page says its stage, tiles and self view are.
+- **H.264 only, from the phone.** VP8 peers would need vp8.net's software decoder (and encoder),
+  which costs far more battery than hardware H.264: offer H.264 only from the phone at first. The
+  repo's managed OpenH264 port must not ship; SIPSorcery.VP9 is too heavy to encode on a phone.
+- **Picture in Picture**: `AVPictureInPictureVideoCallViewController` (iOS 15+) shows the far end on
+  the same display layer, and starts by itself on leaving the app
+  ([adopting PiP for video calls](https://developer.apple.com/documentation/avkit/adopting-picture-in-picture-for-video-calls)).
+  The camera keeps running (`isMultitaskingCameraAccessEnabled`, iOS 16+): an app built with the
+  iOS 18 SDK or later with the `voip` background mode has that on iPhone and iPad without a special
+  entitlement ([isMultitaskingCameraAccessSupported](https://developer.apple.com/documentation/avfoundation/avcapturesession/ismultitaskingcameraaccesssupported)).
+  The page could do neither: leaving the app stopped our camera and hid theirs.
+- **Lip sync.** Native shows a picture as soon as it's decoded, about 70 ms before the sound that
+  came with it is heard. That's within what goes unnoticed (sound up to about 125 ms behind the
+  picture, ITU-R BT.1359), and native can close it, which the page couldn't: hold each picture for
+  the audio's delay (the jitter buffer's level and the output latency), for example on the display
+  layer's timebase.
+- **Still to measure** on the phone: Picture in Picture on leaving the app, locking, a cellular
+  call, the camera off and on, whether the desktop shows the phone's camera upright, the
+  glass-to-glass delay from the pattern's clock, and 30 minutes on battery against FaceTime.
 
 ### CPU and battery
 
 Things that cost more on a phone than on the desktop:
 
-- **The relay** crosses four processes (our app, then WebKit's networking, web content and GPU
-  processes), each with copies; and the loopback leg is DTLS-SRTP, so each video packet is
-  encrypted and decrypted twice more than it would be. Nobody has published what WebRTC in a
-  WKWebView costs on an iPhone; WebKit's only figure (2019) is that H.264 at 720p gave up to an hour
-  more battery than VP8 on an iPhone 7 Plus.
+- **Video.** The phone's hardware codecs do the coding, in Apple's media services. In phase 2 a
+  video call took about one more core of the whole phone than an audio call, through the page and
+  natively alike ([Video: native](#video-native)); 30 minutes on battery against FaceTime is still
+  to measure.
 - **Managed crypto.** SIPSorcery's SRTP uses BouncyCastle's AES. BouncyCastle's fast AES uses x86
   AES-NI only; on ARM64 it's its table-based managed engine. Cheap for audio, worth measuring for
   video at 1–2 Mbit/s each way. If it shows, SRTP's AES-CM could use `System.Security.Cryptography`
@@ -380,7 +412,7 @@ registration agent, web portal; .NET, on Kubernetes). It has no push support yet
 |---|---|
 | App open, idle | Registered, takes calls directly (CallKit still shows them, so the system knows a call is up). |
 | App in the background, idle | Suspended within seconds; the server keeps the push binding; calls arrive by push. |
-| A call, then home button or lock | The call goes on (CallKit, audio session). With video in the page, our camera pauses and theirs isn't shown until we're back; with native video, Picture in Picture keeps both going while unlocked. The green call indicator returns to the app. |
+| A call, then home button or lock | The call goes on (CallKit, audio session). With video, Picture in Picture keeps both ways going while unlocked (native video; phase 2 checks it on the phone). The green call indicator returns to the app. |
 | Locked, a call comes in | CallKit's full-screen incoming call; answering an audio call starts audio without unlocking, and the app's UI needs an unlock and a tap. A video call asks for Face ID, then opens the app. |
 | After a reboot, before the first unlock | iOS may or may not launch the app for a push (undocumented, inconsistent). If it does, the Keychain can't be read yet, so the app reports the call and fails it ("unlock your phone"). |
 | Wi-Fi to cellular mid-call | The SIP connection and RTP addresses change; the call needs a re-INVITE with the new address (or an ICE restart on a WebRTC leg). Not in the library yet. |
@@ -461,7 +493,7 @@ What that doesn't show, and what needs work:
   - `NSLocalNetworkUsageDescription`: sending UDP or opening TCP to an address on the Wi-Fi's own
     subnet (a PBX, or the desktop softphone on the same Wi-Fi) brings up the local network prompt.
     Routed addresses, cellular, VPN, receiving and accepting don't; nor, by Apple's definition,
-    does loopback, so the page relay doesn't. A background app whose permission isn't decided yet
+    does loopback. A background app whose permission isn't decided yet
     is refused silently, so the app asks in the foreground first
     ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
   - `NSContactsUsageDescription` only if the app reads the phone's contacts (its own contacts don't
@@ -563,8 +595,8 @@ What that doesn't show, and what needs work:
       USB with an unofficial tool such as pymobiledevice3 (not tried).
     - *A debugger on the phone*: the app's own log, shown in the app or sent to the desktop, and
       TestFlight's crash reports.
-    - *Instruments*: the app measures itself (section 2, CPU and battery). Coarser, but enough to
-      compare the relay with native video.
+    - *Instruments*: the app measures itself (section 2, CPU and battery). Coarser, but it was
+      enough for phase 2 to compare the relay with native video.
     - *The NAT64 test network*: a carrier whose mobile network is IPv6-only, or a Linux box running
       NAT64 and DNS64 (Jool or Tayga, with Unbound or BIND) as a Wi-Fi network.
 
@@ -599,15 +631,15 @@ account is there.
 |---|---|---|---|
 | 0 | **Set-up** (yours, with help): a build machine (a Mac at hand, a GitHub workflow that builds, signs and uploads to TestFlight, or both; section 6), the Developer Program (with a Mac and a free Apple ID it can wait until phase 5), an iPhone registered (not needed for TestFlight), the bundle ID. **Done** on the GitHub route: a bare app and the `softphone-ios` workflow, with the account steps in [README.md](README.md); signed builds have reached the iPhone through TestFlight since 9 December 2026. | That a signed app can be put on the phone. | Days |
 | 1 | **An audio call from an iPhone to the desktop softphone.** A bare UIKit app (an address field, Call, End; no page yet), SIPSorcery over dual-mode UDP straight to the desktop on the same Wi-Fi, native audio with voice processing, G.711 then G.722, a first jitter buffer, the call reported to CallKit so its audio session is the real one. Release build on the phone. | The toolchain, signing and the Release runtime on a device; SIPSorcery's SIP, RTP and SDES-SRTP on iOS; the local network prompt; echo cancellation on the speaker; audio quality and CPU over a 10-minute call, locked half of it. | 1–1.5 weeks; 1.5–2.25 on the runner route |
-| 2 | **The video spike** (the decision gate). On the same app, with the call's audio native under CallKit: **2a** a cut-down test page in WKWebView (`app://localhost/`), video only, fed by `MediaRelay` with the desktop's test pattern (720p30 H.264) and sending the phone's camera. Does the page's camera and decoding keep going while CallKit holds the audio session, through locking and unlocking and a cellular call? Does the loopback ICE link form on Wi-Fi, on cellular alone, and with the local network permission refused? **2b** native video: `AVSampleBufferDisplayLayer` for theirs, `AVCaptureSession` and VideoToolbox for ours, and Picture in Picture. Both measured the same way (frame rate, glass-to-glass delay from the pattern's clock, lip sync against the native audio, CPU, battery over 30 minutes, thermal state) on the oldest iPhone to be supported, next to FaceTime. | Where video lives, with numbers: the relay or native. Whether a WKWebView UI sits happily over native media. | 2–3 weeks; 3–4.5 on the runner route |
-| 3 | **The real UI.** The shared page in WKWebView, a `chrome.webview` shim, the host split into a shared project (desktop and iOS both use it, `MainForm`'s message switch moved into it), the page's audio features answered by C# (mute, privacy mode, levels, music on hold, tones, the route picker), passwords in the Keychain, data in Application Support, the phone layout's iOS details (safe areas, no F12, things that don't apply on a phone hidden). Calls out, in the foreground, with the full UI; video as phase 2 decided (native video views placed under the page, if so). | The page works as the iOS UI; the desktop keeps working on the shared host. | 3–4 weeks |
+| 2 | **The video spike** (the decision gate). On the same app, with the call's audio native under CallKit: **2a** a cut-down test page in WKWebView (`app://localhost/`), video only, fed by `MediaRelay` with the desktop's test pattern (720p30 H.264) and sending the phone's camera. Does the page's camera and decoding keep going while CallKit holds the audio session, through locking and unlocking and a cellular call? Does the loopback ICE link form on Wi-Fi, on cellular alone, and with the local network permission refused? **2b** native video: `AVSampleBufferDisplayLayer` for theirs, `AVCaptureSession` and VideoToolbox for ours, and Picture in Picture. Both measured the same way (frame rate, glass-to-glass delay from the pattern's clock, lip sync against the native audio, CPU, battery over 30 minutes, thermal state) on the oldest iPhone to be supported, next to FaceTime. **Decided 10 December 2026: native**, since the page can't link to the app on cellular alone ([Video: native](#video-native)); native's behaviour away from the screen and its battery are still being measured. | Where video lives, with numbers: the relay or native. | 2–3 weeks; 3–4.5 on the runner route |
+| 3 | **The real UI.** The shared page in WKWebView, a `chrome.webview` shim, the host split into a shared project (desktop and iOS both use it, `MainForm`'s message switch moved into it), the page's audio features answered by C# (mute, privacy mode, levels, music on hold, tones, the route picker), passwords in the Keychain, data in Application Support, the phone layout's iOS details (safe areas, no F12, things that don't apply on a phone hidden). Calls out, in the foreground, with the full UI; native video views placed under the page, where it says its stage, tiles and self view are (phase 2). | The page works as the iOS UI over native video; the desktop keeps working on the shared host. | 4–6 weeks |
 | 4 | **CallKit and audio routing.** Every call through CallKit (out and in, while the app is open); mute, hold and DTMF from CallKit's screen kept in step with the page; speaker, earpiece, Bluetooth, AirPods; a cellular call interrupting ours. | Calls behave like phone calls: lock the phone mid-call, take a cellular call, switch to AirPods. | 1–2 weeks |
 | 5 | **Incoming calls by push.** The phone: PushKit, report from the push, register on waking, answer before the INVITE arrives, the caller giving up first. sipsorcery-servers2: push parameters on bindings, the application server's wait, the APNs sender. | A locked iPhone rings for a call from the desktop through sipsorcery.com, and answers with audio. | 2–3 weeks (about half server) |
 | 6 | **Networks and hardening.** IPv6-only (the Mac's NAT64 network, or an IPv6-only carrier or Linux NAT64 box), the DNS seam, Wi-Fi to cellular mid-call, coming back from suspension, STUN and TURN or a media relay for cellular, the log shared from the app, crash reports. TestFlight to internal testers. | It works away from home Wi-Fi; App Review's network test passes. | 2–3 weeks |
 | 7 | **The App Store.** Listing, screenshots, privacy answers, the reviewers' notes and demo account; then iPad. | Approved. | ~1 week plus review |
 
-About 13–18 weeks of work to a TestFlight build that rings when locked; native video adds a couple
-of weeks to phase 3. Phases 1 and 2 can start as soon as there's a build machine and an iPhone:
+About 15–20 weeks of work to a TestFlight build that rings when locked, with native video's couple
+of weeks in phase 3. Phases 1 and 2 can start as soon as there's a build machine and an iPhone:
 nothing in them depends on the UI. On GitHub's runners alone, the route chosen, they take about
 half as long again (the second figures in the table), since every test round goes through
 TestFlight (15–40 minutes from a push to the phone) and nothing can be debugged on the phone; the
@@ -623,8 +655,8 @@ against the APNs sandbox.
   hardware keyboard, since WKWebView passes key events to the page (to be checked against iPadOS's
   own shortcuts), and hover states with a trackpad.
 - **The camera while multitasking** (Split View, Slide Over, Stage Manager): allowed for an app built
-  with the iOS 18 SDK and the `voip` background mode, as for PiP on the iPhone; with video in the
-  page it's WebKit's call, so it's one more thing for phase 2 to check. "Requires full screen" must
+  with the iOS 18 SDK and the `voip` background mode, as for PiP on the iPhone; native video turns
+  it on itself (`isMultitaskingCameraAccessEnabled`). "Requires full screen" must
   be off for Split View.
 - **CallKit and PushKit** are both on iPadOS. Apple's documents don't exclude Wi-Fi-only iPads and
   nothing suggests they're different, but nothing says so outright either. No cellular calls to
@@ -638,9 +670,10 @@ against the APNs sandbox.
 1. **Native audio is new code.** A jitter buffer with loss concealment and clock drift handling,
    resampling, music on hold, and the page's audio features answered from C#. The browser's WebRTC
    did all of it on the desktop; ours will sound worse than it at first. Phase 1 starts it.
-2. **Video in WKWebView alongside CallKit is unproven.** The "grey video" reports, the loopback ICE
-   link and the cost of four processes are all unknowns until phase 2. If it fails, video is
-   native, under the page, which is more work but brings Picture in Picture.
+2. **Native video under the page.** Phase 2 chose native video, since the page can't link to the
+   app on cellular alone. Its views have to follow the page's layout (stage, tiles, self view)
+   from under a transparent web view, which phase 3 builds; nothing has shown yet how well a
+   WKWebView sits over them.
 3. **No Mac at hand.** The GitHub runner builds, signs and uploads (the route chosen; section 6),
    but each test round goes through TestFlight, with no debugger or Instruments, which slows the
    media work of phases 1 and 2 most. An Intel Mac stops at Xcode 26 and .NET 10.

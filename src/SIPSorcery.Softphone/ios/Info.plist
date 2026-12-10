@@ -21,6 +21,8 @@
 	<string>Softphone calls phones and computers on your network, such as the desktop softphone on the same Wi-Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Softphone uses the microphone for your calls.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Softphone uses the camera for your video calls.</string>
 	<!-- audio keeps a call going with the phone locked or the app in the background. CallKit
 	     refuses every call (Unentitled) without voip, as build 2 found; PushKit uses it too, for
 	     incoming calls (PLAN.md phase 5). -->
