@@ -20,6 +20,10 @@ namespace SIPSorcery.Softphone.iOS;
 /// seconds and it skips the excess, up to 40 ms; 10 ms under, and it inserts 10 ms. That follows the drift between
 /// their clock and ours, and brings the delay down after a burst. It waits for a quiet moment to
 /// do either, for up to 2 s.</item>
+/// <item>When the speaker side stops asking for audio for a while (a route change such as the
+/// speaker going on, or the engine starting again), what piled up meanwhile goes at once, down to
+/// the target plus a packet (<see cref="CatchUp"/>). The sound broke off anyway, and skipping 40 ms at a time
+/// took 10 s to lose the 250 ms a speaker switch left behind.</item>
 /// <item>After 30 s with nothing late, it lowers the target by 5 ms, down to 20 ms.</item>
 /// </list>
 /// <para>Not yet: time stretching (an insert repeats 10 ms, which can be heard in speech), or a
@@ -75,6 +79,8 @@ public sealed class JitterBuffer
     public long SkippedSamples { get; private set; }
     public long InsertedSamples { get; private set; }
     public long Resyncs { get; private set; }
+    public long CatchUps { get; private set; }
+    public long CatchUpSamples { get; private set; }
 
     public JitterBuffer(int sampleRate, int rtpClockRate, int startTargetMs = 40, int minTargetMs = 20, int maxTargetMs = 300)
     {
@@ -106,7 +112,36 @@ public sealed class JitterBuffer
             long ms(long samples) => samples / _ms;
             return $"jitter buffer: target {_target / _ms} ms, holding {Math.Max(0, _maxPos - _readPos) / _ms} ms; {Packets} packets, " +
                 $"{LatePackets} late, concealed {ms(ConcealedSamples)} ms, ran dry {Underruns}× ({ms(UnderrunSamples)} ms), " +
-                $"skipped {ms(SkippedSamples)} ms, inserted {ms(InsertedSamples)} ms, {Resyncs} restarts";
+                $"skipped {ms(SkippedSamples)} ms" +
+                (CatchUps > 0 ? $" ({ms(CatchUpSamples)} ms of it catching up after the speaker stopped {CatchUps}×)" : "") +
+                $", inserted {ms(InsertedSamples)} ms, {Resyncs} restarts";
+        }
+    }
+
+    /// <summary>
+    /// The speaker side stopped asking for audio for a while (a route change, the engine starting
+    /// again), so what arrived meanwhile has piled up: drop it now, down to the target. Called
+    /// from the render callback, before it reads; allocates nothing.
+    /// </summary>
+    public void CatchUp()
+    {
+        lock (_lock)
+        {
+            if (!_playing) return;
+            // Keep the target plus a packet, as when it starts playing: the target is the margin
+            // just before the next packet lands.
+            long excess = _maxPos - _readPos - (_target + 20 * _ms);
+            if (excess < 20 * _ms) return;
+            Clear(_readPos, _readPos + excess);
+            _readPos += excess;
+            SkippedSamples += excess;
+            CatchUpSamples += excess;
+            CatchUps++;
+            // Anything waiting to be skipped or inserted was measured before; start measuring again.
+            _pending = 0;
+            _insert = 0;
+            _windowMin = _lastWindowMin = long.MaxValue;
+            _windowRead = 0;
         }
     }
 

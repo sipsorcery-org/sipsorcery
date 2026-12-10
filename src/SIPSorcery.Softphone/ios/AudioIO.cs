@@ -39,6 +39,7 @@ public sealed unsafe class AudioIO
     private const int RingSize = 1 << 16;          // 1.4 s at 48 kHz.
     private const int RingMask = RingSize - 1;
     private const double IoBufferSeconds = 0.02;   // Asked for; iOS picks what it can.
+    private static readonly long StallTicks = Stopwatch.Frequency / 12;   // 80 ms beyond a callback's own audio.
 
     private AVAudioEngine? _engine;
     private AVAudioSourceNode? _source;
@@ -433,10 +434,14 @@ public sealed unsafe class AudioIO
     private int Render(IntPtr isSilence, IntPtr timestamp, uint frameCount, IntPtr outputData)
     {
         long now = Stopwatch.GetTimestamp();
-        if (_spkLast != 0 && now - _spkLast > _spkGapMax) _spkGapMax = now - _spkLast;
+        long gap = _spkLast != 0 ? now - _spkLast : 0;
+        if (gap > _spkGapMax) _spkGapMax = gap;
         _spkLast = now;
         _spkCallbacks++;
         _spkFrames += frameCount;
+        // Stopped for a while (a route change, the engine starting again): far longer than the
+        // audio a callback asks for, so the jitter buffer drops what piled up meanwhile.
+        bool stalled = gap > frameCount * Stopwatch.Frequency / PlayRate + StallTicks;
 
         var list = (byte*)outputData;
         if (list == null) return 0;
@@ -461,6 +466,7 @@ public sealed unsafe class AudioIO
                 if (isSilence != IntPtr.Zero) *(byte*)isSilence = 1;
                 continue;
             }
+            if (stalled) play.Playout.CatchUp();
             play.Fill(output);
             double squares = 0;
             float peak = _spkPeak;

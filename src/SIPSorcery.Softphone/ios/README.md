@@ -32,7 +32,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `ClockSender.cs` | When the microphone gives nothing for 250 ms (none allowed, the engine restarting or given up), the send thread sends silence or the test tone by the clock, so the far end always gets audio. |
 | `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
 | `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. |
-| `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. |
+| `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. When the speaker side stops for a while (a route change), it drops what piled up at once. |
 | `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
 | `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. Used when the audio engine won't start or there's no microphone. |

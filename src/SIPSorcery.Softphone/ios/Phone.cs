@@ -329,9 +329,12 @@ public sealed class Phone
 
     internal void ApplyMute(bool muted)
     {
+        // CallKit can perform the same action twice (build 3 logged each mute and unmute twice,
+        // a few ms apart), so only a change is logged.
+        bool changed = Muted != muted;
         Muted = muted;
         if (Call != null) Call.Muted = muted;
-        AppLog.Write(muted ? "call: muted" : "call: unmuted");
+        if (changed) AppLog.Write(muted ? "call: muted" : "call: unmuted");
         Changed?.Invoke();
     }
 
