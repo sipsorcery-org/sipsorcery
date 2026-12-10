@@ -15,6 +15,8 @@
 //                              separate class files.
 // 19 Aug 2020  Aaron Clauson   Renamed from RtpAudioSession to
 //                              AudioExtrasSource.
+// 10 Dec 2026  Claude Code     Paced frames against a clock rather than
+//                              one per timer tick (issue 1477).
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -25,7 +27,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
@@ -115,7 +116,7 @@ namespace SIPSorcery.Media
         private BinaryReader _musicStreamReader;
         private SignalGenerator _signalGenerator;
         private long _padSampleClock;                   // Running sample counter for the ambient pad source.
-        private Timer _sendSampleTimer;
+        private AudioFramePacer _sendSamplePacer;
         private AudioSourceOptions _audioOpts;
         private bool _isStarted;
         private bool _isPaused;
@@ -124,7 +125,7 @@ namespace SIPSorcery.Media
 
         // Fields for interrupting the main audio source with a different stream. For example playing
         // an announcement over music etc.
-        private Timer _streamSourceTimer;
+        private AudioFramePacer _streamSourcePacer;
         private BinaryReader _streamSourceReader;
         private bool _streamSendInProgress;             // When a send for stream is in progress it takes precedence over the existing audio source.
         private AudioSamplingRatesEnum _streamSourceRate = AudioSamplingRatesEnum.Rate8KHz;
@@ -204,7 +205,7 @@ namespace SIPSorcery.Media
             if (!_isClosed)
             {
                 _isClosed = true;
-                _sendSampleTimer?.Dispose();
+                _sendSamplePacer?.Dispose();
                 _musicStreamReader?.Close();
                 StopSendFromAudioStream();
             }
@@ -235,7 +236,7 @@ namespace SIPSorcery.Media
 
         /// <summary>
         /// Stops this source generating audio until <see cref="ResumeAudio"/> is called. The
-        /// timer keeps running; each tick simply produces nothing.
+        /// pacer keeps running; each frame period simply produces nothing.
         /// </summary>
         /// <remarks>
         /// Useful while the session is not able to send - held by the far end, or mid transfer -
@@ -278,9 +279,9 @@ namespace SIPSorcery.Media
                 };
                 OnSendFromAudioStreamComplete += handler;
 
-                InitialiseSendAudioFromStreamTimer(audioStream, streamSampleRate);
+                InitialiseSendAudioFromStream(audioStream, streamSampleRate);
 
-                _streamSourceTimer.Change(_audioSamplePeriodMilliseconds, _audioSamplePeriodMilliseconds);
+                _streamSourcePacer.Start();
 
                 return tcs.Task;
             }
@@ -325,7 +326,7 @@ namespace SIPSorcery.Media
                 // If required start the audio source.
                 if (sourceOptions != null)
                 {
-                    _sendSampleTimer?.Dispose();
+                    _sendSamplePacer?.Dispose();
                     _musicStreamReader?.Close();
                     StopSendFromAudioStream();
 
@@ -337,8 +338,7 @@ namespace SIPSorcery.Media
                     }
                     else if (_audioOpts.AudioSource == AudioSourcesEnum.Silence)
                     {
-                        _sendSampleTimer = new Timer(SendSilenceSample);
-                        _sendSampleTimer.Change(0, _audioSamplePeriodMilliseconds);
+                        StartSendSamplePacer(SendSilenceSample);
                     }
                     else if (_audioOpts.AudioSource == AudioSourcesEnum.PinkNoise ||
                          _audioOpts.AudioSource == AudioSourcesEnum.WhiteNoise ||
@@ -360,8 +360,7 @@ namespace SIPSorcery.Media
                                 break;
                         }
 
-                        _sendSampleTimer = new Timer(SendSignalGeneratorSample);
-                        _sendSampleTimer.Change(0, _audioSamplePeriodMilliseconds);
+                        StartSendSamplePacer(SendSignalGeneratorSample);
                     }
                     else if (_audioOpts.AudioSource == AudioSourcesEnum.Music)
                     {
@@ -382,16 +381,27 @@ namespace SIPSorcery.Media
                             _musicStreamReader = new BinaryReader(new FileStream(_audioOpts.MusicFile, FileMode.Open, FileAccess.Read));
                         }
 
-                        _sendSampleTimer = new Timer(SendMusicSample);
-                        _sendSampleTimer.Change(0, _audioSamplePeriodMilliseconds);
+                        StartSendSamplePacer(SendMusicSample);
                     }
                     else if (_audioOpts.AudioSource == AudioSourcesEnum.Pad)
                     {
-                        _sendSampleTimer = new Timer(SendPadSample);
-                        _sendSampleTimer.Change(0, _audioSamplePeriodMilliseconds);
+                        StartSendSamplePacer(SendPadSample);
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Starts sending a frame of the main audio source every sample period, the first one straight away.
+        /// </summary>
+        /// <remarks>
+        /// The send methods return without sending while the source is paused or a stream is being sent, and the
+        /// pacer counts those frames as sent, so the main source doesn't catch up with a burst afterwards.
+        /// </remarks>
+        private void StartSendSamplePacer(Action sendSample)
+        {
+            _sendSamplePacer = new AudioFramePacer(sendSample, _audioSamplePeriodMilliseconds);
+            _sendSamplePacer.Start();
         }
 
         /// <summary>
@@ -402,7 +412,7 @@ namespace SIPSorcery.Media
         /// to send to the remote party.</param>
         /// <param name="streamSampleRate">The sample rate of the supplied PCM samples. Supported rates are
         /// 8 or 16 KHz.</param>
-        private void InitialiseSendAudioFromStreamTimer(Stream audioStream, AudioSamplingRatesEnum streamSampleRate)
+        private void InitialiseSendAudioFromStream(Stream audioStream, AudioSamplingRatesEnum streamSampleRate)
         {
             if (!_isClosed && audioStream != null && audioStream.Length > 0)
             {
@@ -412,14 +422,15 @@ namespace SIPSorcery.Media
                 _streamSourceRate = streamSampleRate;
 
                 _streamSourceReader = new BinaryReader(audioStream);
-                _streamSourceTimer = new Timer(SendStreamSample, null, Timeout.Infinite, Timeout.Infinite);
+                // As before, the stream's first frame is due one sample period from now.
+                _streamSourcePacer = new AudioFramePacer(SendStreamSample, _audioSamplePeriodMilliseconds, _audioSamplePeriodMilliseconds);
             }
         }
 
         /// <summary>
         /// Sends audio samples read from a file.
         /// </summary>
-        private void SendMusicSample(object state)
+        private void SendMusicSample()
         {
             try
             {
@@ -450,13 +461,13 @@ namespace SIPSorcery.Media
         /// <summary>
         /// Sends the sounds of silence.
         /// </summary>
-        private void SendSilenceSample(object state)
+        private void SendSilenceSample()
         {
             try
             {
-                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSampleTimer != null)
+                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSamplePacer != null)
                 {
-                    lock (_sendSampleTimer)
+                    lock (_sendSamplePacer)
                     {
                         short[] silencePcm = new short[_audioFormatManager.SelectedFormat.ClockRate / 1000 * _audioSamplePeriodMilliseconds];
                         EncodeAndSend(silencePcm, _audioFormatManager.SelectedFormat.ClockRate);
@@ -472,13 +483,13 @@ namespace SIPSorcery.Media
         /// <summary>
         /// Sends a sample from a signal generator generated waveform.
         /// </summary>
-        private void SendSignalGeneratorSample(object state)
+        private void SendSignalGeneratorSample()
         {
             try
             {
-                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSampleTimer != null)
+                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSamplePacer != null)
                 {
-                    lock (_sendSampleTimer)
+                    lock (_sendSamplePacer)
                     {
                         // Get the signal generator to generate the samples and then convert from signed linear to PCM.
                         float[] linear = new float[_audioFormatManager.SelectedFormat.ClockRate / 1000 * _audioSamplePeriodMilliseconds];
@@ -500,13 +511,13 @@ namespace SIPSorcery.Media
         /// several detuned sine partials, each with its own slow amplitude swell, which gives a calm,
         /// continuously-evolving texture rather than a static (and rather electrical-sounding) drone.
         /// </summary>
-        private void SendPadSample(object state)
+        private void SendPadSample()
         {
             try
             {
-                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSampleTimer != null)
+                if (!_isClosed && !_isPaused && !_streamSendInProgress && _sendSamplePacer != null)
                 {
-                    lock (_sendSampleTimer)
+                    lock (_sendSamplePacer)
                     {
                         int rate = _audioFormatManager.SelectedFormat.ClockRate;
                         int count = rate / 1000 * _audioSamplePeriodMilliseconds;
@@ -564,7 +575,7 @@ namespace SIPSorcery.Media
         /// <summary>
         /// Sends audio samples read from a file containing 16 bit PCM samples.
         /// </summary>
-        private void SendStreamSample(object state)
+        private void SendStreamSample()
         {
             if (!_isClosed && _streamSourceReader != null)
             {
@@ -671,9 +682,9 @@ namespace SIPSorcery.Media
         {
             if (_streamSendInProgress)
             {
-                lock (_streamSourceTimer)
+                lock (_streamSourcePacer)
                 {
-                    _streamSourceTimer?.Dispose();
+                    _streamSourcePacer?.Dispose();
                     _streamSendInProgress = false;
 
                     OnSendFromAudioStreamComplete?.Invoke();
