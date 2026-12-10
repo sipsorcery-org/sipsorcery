@@ -18,8 +18,17 @@ public class MainViewController : UIViewController
     private readonly ConcurrentQueue<string> _pending = new();
     private UITextField _address = null!;
     private UIButton _call = null!, _end = null!, _share = null!, _mute = null!, _speaker = null!;
-    private UISegmentedControl _codec = null!;
-    private UISwitch _tone = null!;
+    private UISegmentedControl _codec = null!, _videoMode = null!;
+    private UISwitch _tone = null!, _clockSwitch = null!;
+    // Phase 2's video: their picture (the page or native views), our camera's button, and the
+    // desktop's clock beside it for screenshots (DesktopClock).
+    private UIView _videoPanel = null!, _videoRow = null!;
+    private UIButton _camera = null!, _linkButton = null!;
+    private UILabel _clock = null!;
+    private IVideoPath? _shownPath;
+    private DesktopClock? _shownClock;
+    private LinkTest? _linkTest;
+    private CoreAnimation.CADisplayLink? _clockLink;
     private bool? _shownMuted, _shownSpeaker;
     private bool _atEar;
     private UILabel _status = null!, _readings = null!;
@@ -100,6 +109,42 @@ public class MainViewController : UIViewController
         var toneRow = new UIStackView([toneLabel, _tone]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
         var options = new UIStackView([_codec, toneRow]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
 
+        // Video on the next call, and which way (PLAN.md phase 2).
+        _videoMode = new UISegmentedControl();
+        _videoMode.InsertSegment("Audio only", 0, false);
+        _videoMode.InsertSegment("Video: page", 1, false);
+        _videoMode.SelectedSegment = (int)Phone.Shared.VideoMode;
+        _videoMode.ValueChanged += (_, _) =>
+        {
+            Phone.Shared.VideoMode = (VideoMode)(int)_videoMode.SelectedSegment;
+            AppLog.Write($"next call: {(Phone.Shared.VideoMode == VideoMode.Off ? "audio only" : $"video {VideoCall.Describe(Phone.Shared.VideoMode)}")}");
+        };
+
+        // The link between the app and its page, with no call (EchoLink).
+        _linkButton = Button("Test link", UIColor.SystemBlue, filled: false);
+        _linkButton.TouchUpInside += (_, _) => ToggleLinkTest();
+        var videoOptions = new UIStackView([_videoMode, _linkButton]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
+
+        _videoPanel = new UIView { BackgroundColor = UIColor.Black, ClipsToBounds = true, Hidden = true };
+        _videoPanel.Layer.CornerRadius = 8;
+        _camera = UIButton.GetButton(Toggle("Camera", true), primaryAction: null);
+        _camera.TouchUpInside += (_, _) =>
+        {
+            if (_shownPath is not { } path) return;
+            path.CameraOn = !path.CameraOn;
+            AppLog.Write(path.CameraOn ? "video: camera on" : "video: camera off");
+            _camera.Configuration = Toggle("Camera", path.CameraOn);
+        };
+        _clockSwitch = new UISwitch { On = false };
+        _clockSwitch.ValueChanged += (_, _) => ShowClock(_clockSwitch.On);
+        _clock = new UILabel
+        {
+            Text = "Desktop clock",
+            Font = UIFont.MonospacedDigitSystemFontOfSize(17, UIFontWeight.Semibold)!,
+            AdjustsFontSizeToFitWidth = true,
+        };
+        _videoRow = new UIStackView([_camera, _clockSwitch, _clock]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 10, Alignment = UIStackViewAlignment.Center, Hidden = true };
+
         _status = new UILabel
         {
             Font = UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Headline)!,
@@ -127,7 +172,7 @@ public class MainViewController : UIViewController
         _log.LayoutManager.AllowsNonContiguousLayout = true;
         _log.Layer.CornerRadius = 8;
 
-        var stack = new UIStackView([header, _address, buttons, callButtons, options, _status, _readings, _log])
+        var stack = new UIStackView([header, _address, buttons, callButtons, options, videoOptions, _status, _readings, _videoPanel, _videoRow, _log])
         {
             Axis = UILayoutConstraintAxis.Vertical,
             Spacing = 10,
@@ -145,6 +190,10 @@ public class MainViewController : UIViewController
             stack.BottomAnchor.ConstraintEqualTo(View.KeyboardLayoutGuide.TopAnchor, -8),
             _call.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
         ]);
+        // The test pattern is 16:9. Not required, so the stack can fold the panel away when hidden.
+        var aspect = _videoPanel.HeightAnchor.ConstraintEqualTo(_videoPanel.WidthAnchor, 9f / 16f);
+        aspect.Priority = 999;
+        aspect.Active = true;
 
         AppLog.LineAdded += line =>
         {
@@ -191,6 +240,11 @@ public class MainViewController : UIViewController
         _end.Enabled = inCall;
         _address.Enabled = !inCall;
         _codec.Enabled = !inCall;
+        _videoMode.Enabled = !inCall;
+        _linkButton.Enabled = !inCall;
+        if (inCall && _linkTest != null) ToggleLinkTest();
+        var video = Phone.Shared.Video;
+        ShowVideo(video?.Path ?? _linkTest?.Page, video?.Clock);
         bool live = call is { State: not CallState.Ended };
         _mute.Enabled = live;
         _speaker.Enabled = live;
@@ -224,6 +278,72 @@ public class MainViewController : UIViewController
             CallState.Connected => $"Connected {Duration(call)} · {call.Format?.FormatName} · {(call.Srtp ? "SRTP" : "not encrypted")}",
             _ => $"Ended: {call.EndReason}",
         };
+    }
+
+    // The link test on or off: the page with its camera sent back to it through the app.
+    private void ToggleLinkTest()
+    {
+        if (_linkTest is { } test)
+        {
+            _linkTest = null;
+            test.Dispose();
+        }
+        else if (!Phone.Shared.InCall)
+        {
+            try
+            {
+                _linkTest = new LinkTest();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write($"link test: couldn't start it: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        _linkButton.Configuration = _linkTest == null ? ButtonConfig("Test link", UIColor.SystemBlue, filled: false) : ButtonConfig("Stop test", UIColor.SystemRed, filled: false);
+        var video = Phone.Shared.Video;
+        ShowVideo(video?.Path ?? _linkTest?.Page, video?.Clock);
+    }
+
+    // Puts a call's video (or the link test) in the panel, or takes it away.
+    private void ShowVideo(IVideoPath? path, DesktopClock? clock)
+    {
+        if (path == _shownPath) return;
+        _shownPath?.View.RemoveFromSuperview();
+        _shownPath = path;
+        _shownClock = clock;
+        _videoPanel.Hidden = _videoRow.Hidden = path == null;
+        if (path == null)
+        {
+            ShowClock(false);
+            return;
+        }
+        var view = path.View;
+        view.Frame = _videoPanel.Bounds;
+        view.AutoresizingMask = UIViewAutoresizing.FlexibleWidth | UIViewAutoresizing.FlexibleHeight;
+        _videoPanel.AddSubview(view);
+        _camera.Configuration = Toggle("Camera", path.CameraOn);
+        ShowClock(_clockSwitch.On);
+    }
+
+    // The desktop's clock, every screen refresh while it's switched on: a screenshot then shows
+    // it beside the test pattern's clock in their video, and the difference is the delay. Off,
+    // it costs nothing, so the CPU readings aren't taken with it on.
+    private void ShowClock(bool on)
+    {
+        _clockLink?.Invalidate();
+        _clockLink = null;
+        if (!on || _shownClock is not { } clock)
+        {
+            _clock.Text = "Desktop clock";
+            _clock.TextColor = UIColor.SecondaryLabel;
+            return;
+        }
+        _clock.TextColor = UIColor.Label;
+        _clockLink = CoreAnimation.CADisplayLink.Create(() =>
+        {
+            _clock.Text = clock.DesktopNow is { } now ? now.ToString("HH:mm:ss.fff") : "no RTCP from it yet";
+        });
+        _clockLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
     }
 
     private static string Duration(SipCall call) =>
@@ -302,14 +422,17 @@ public class MainViewController : UIViewController
         return config;
     }
 
-    private static UIButton Button(string title, UIColor colour, bool filled)
+    private static UIButton Button(string title, UIColor colour, bool filled) =>
+        UIButton.GetButton(ButtonConfig(title, colour, filled), primaryAction: null);
+
+    private static UIButtonConfiguration ButtonConfig(string title, UIColor colour, bool filled)
     {
         var config = filled ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.PlainButtonConfiguration;
         config.Title = title;
         if (filled) config.BaseBackgroundColor = colour;
         else config.BaseForegroundColor = colour;
         config.CornerStyle = UIButtonConfigurationCornerStyle.Large;
-        return UIButton.GetButton(config, primaryAction: null);
+        return config;
     }
 
     public static string Info(string key) => NSBundle.MainBundle.ObjectForInfoDictionary(key)?.ToString() ?? "?";

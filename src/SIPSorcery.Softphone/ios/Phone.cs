@@ -25,6 +25,7 @@ public sealed class Phone
 {
     private const string CodecKey = "codec";
     private const string TestToneKey = "testTone";
+    private const string VideoKey = "video";
 
     public static Phone Shared { get; } = new();
 
@@ -39,9 +40,20 @@ public sealed class Phone
     private SipCall? _endHandled;
     private ToneAudio? _tone;
     private NSTimer? _activationTimer;
+    private VideoMode _callVideo;       // The call's video, as it was asked for.
 
     /// <summary>The call, or the last one.</summary>
     public SipCall? Call { get; private set; }
+
+    /// <summary>The call's video while it has some (phase 2).</summary>
+    public VideoCall? Video { get; private set; }
+
+    /// <summary>Video on calls and which way it's done (phase 2's spike). Kept across launches.</summary>
+    public VideoMode VideoMode
+    {
+        get => Enum.TryParse<VideoMode>(NSUserDefaults.StandardUserDefaults.StringForKey(VideoKey), out var m) && m != VideoMode.Native ? m : VideoMode.Off;
+        set => NSUserDefaults.StandardUserDefaults.SetString(value.ToString(), VideoKey);
+    }
 
     public Readings? Readings { get; set; }
 
@@ -105,6 +117,7 @@ public sealed class Phone
         Changed?.Invoke();
         LocalNetwork.Check("call");
 
+        _callVideo = VideoMode;
         switch (AVAudioApplication.SharedInstance.RecordPermission)
         {
             case AVAudioApplicationRecordPermission.Undetermined:
@@ -112,11 +125,36 @@ public sealed class Phone
                 AVAudioApplication.RequestRecordPermission(granted => DispatchQueue.MainQueue.DispatchAsync(() =>
                 {
                     AppLog.Write(granted ? "mic: allowed" : "mic: not allowed, so the far end will hear the test tone");
-                    Request(address);
+                    AskForCamera(address);
                 }));
                 return;
             case AVAudioApplicationRecordPermission.Denied:
                 AppLog.Write("mic: not allowed (Settings › Apps › Softphone › Microphone), so the far end will hear the test tone");
+                break;
+        }
+        AskForCamera(address);
+    }
+
+    // For a video call, the camera's permission before the call starts, so iOS asks now.
+    private void AskForCamera(string address)
+    {
+        if (_callVideo == VideoMode.Off)
+        {
+            Request(address);
+            return;
+        }
+        switch (AVCaptureDevice.GetAuthorizationStatus(AVAuthorizationMediaType.Video))
+        {
+            case AVAuthorizationStatus.NotDetermined:
+                AppLog.Write("camera: asking for the camera");
+                AVCaptureDevice.RequestAccessForMediaType(AVAuthorizationMediaType.Video, granted => DispatchQueue.MainQueue.DispatchAsync(() =>
+                {
+                    AppLog.Write(granted ? "camera: allowed" : "camera: not allowed, so they'll see nothing of ours");
+                    Request(address);
+                }));
+                return;
+            case AVAuthorizationStatus.Denied or AVAuthorizationStatus.Restricted:
+                AppLog.Write("camera: not allowed (Settings › Apps › Softphone › Camera), so they'll see nothing of ours");
                 break;
         }
         Request(address);
@@ -133,7 +171,7 @@ public sealed class Phone
         var id = new NSUuid();
         _callId = id;
         _pendingAddress = address;
-        _callKit.Request(new CXStartCallAction(id, new CXHandle(CXHandleType.Generic, address)), error =>
+        _callKit.Request(new CXStartCallAction(id, new CXHandle(CXHandleType.Generic, address)) { Video = _callVideo != VideoMode.Off }, error =>
         {
             if (error == null) return;
             if (_callId == id) _callId = null;
@@ -153,7 +191,7 @@ public sealed class Phone
         }
         _pendingAddress = null;
         // Before CallKit activates the session.
-        AudioIO.ConfigureSession();
+        AudioIO.ConfigureSession(_callVideo != VideoMode.Off);
         if (Place(address, callKit: true) is not { } call)
         {
             _callId = null;
@@ -162,7 +200,7 @@ public sealed class Phone
         }
         action.Fulfill(NSDate.Now);
         _callKit!.Provider.ReportConnectingOutgoingCall(id, NSDate.Now);
-        _callKit.Describe(id, address);
+        _callKit.Describe(id, address, _callVideo != VideoMode.Off);
 
         // CallKit has sometimes not said the session's active (PLAN.md section 2): don't wait for ever.
         _activationTimer?.Invalidate();
@@ -184,7 +222,7 @@ public sealed class Phone
         SipCall call;
         try
         {
-            call = new SipCall(address, Formats, UIDevice.CurrentDevice.Name);
+            call = new SipCall(address, Formats, UIDevice.CurrentDevice.Name, video: _callVideo != VideoMode.Off);
         }
         catch (Exception ex)
         {
@@ -197,11 +235,12 @@ public sealed class Phone
         _connectedReported = false;
         _audio.Call = call;
         call.Changed += c => DispatchQueue.MainQueue.DispatchAsync(() => OnCallChanged(c));
-        AppLog.Write($"call: offering {string.Join(", ", Formats.Select(f => f.FormatName))}{(callKit ? "" : ", without CallKit")}" +
+        AppLog.Write($"call: offering {string.Join(", ", Formats.Select(f => f.FormatName))}" +
+            $"{(_callVideo != VideoMode.Off ? $" and H.264 video, {VideoCall.Describe(_callVideo)}" : "")}{(callKit ? "" : ", without CallKit")}" +
             $"{(TestTone ? "; the test tone in place of the microphone" : "")}");
         if (!callKit)
         {
-            AudioIO.ConfigureSession();
+            AudioIO.ConfigureSession(_callVideo != VideoMode.Off);
             ActivateOwnSession();
             StartAudio(call);
         }
@@ -238,6 +277,7 @@ public sealed class Phone
             _connectedReported = true;
             if (_callId is { } id) _callKit?.Provider.ReportConnectedOutgoingCall(id, NSDate.Now);
             Readings?.CallStarted();
+            if (call.VideoAgreed && _callVideo != VideoMode.Off) StartVideo(call);
         }
         else if (call.State == CallState.Ended && _endHandled != call)
         {
@@ -247,10 +287,33 @@ public sealed class Phone
         Changed?.Invoke();
     }
 
+    private void StartVideo(SipCall call)
+    {
+        try
+        {
+            var video = new VideoCall(call, _callVideo);
+            Video = video;
+            video.Start();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"video: couldn't start it: {ex.GetType().Name}: {ex.Message}");
+            StopVideo();
+        }
+    }
+
+    private void StopVideo()
+    {
+        var video = Video;
+        Video = null;
+        video?.Dispose();
+    }
+
     private void OnEnded(SipCall call)
     {
         _activationTimer?.Invalidate();
         _activationTimer = null;
+        StopVideo();
         if (_connectedReported) Readings?.CallEnded();
         StopAudio();
         if (_callId is { } id)

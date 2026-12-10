@@ -34,6 +34,8 @@ public sealed class Readings : IDisposable
 
     private readonly Timer _timer;
     private readonly ThreadCpu? _threads;
+    // Every process's CPU: WebKit's, for the page's video, and Apple's media daemons (phase 2).
+    private readonly SystemCpu? _system;
     private double _lastCallbacks;
     private Window _window = new();
     private readonly NSObject _thermalObserver, _powerObserver;
@@ -63,6 +65,14 @@ public sealed class Readings : IDisposable
         catch (Exception ex)
         {
             AppLog.Write($"readings: CPU by thread unavailable ({ex.GetType().Name}: {ex.Message})");
+        }
+        try
+        {
+            _system = new SystemCpu();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"readings: the whole phone's CPU unavailable ({ex.GetType().Name}: {ex.Message})");
         }
         _lastCallbacks = AudioIO.CallbackSeconds;
         _thermalObserver = NSNotificationCenter.DefaultCenter.AddObserver(NSProcessInfo.ThermalStateDidChangeNotification,
@@ -104,7 +114,8 @@ public sealed class Readings : IDisposable
         double cpu = CpuSeconds(out var maxRss) - t.StartCpu;
         var places = string.Join(", ", t.ByPlace.Select(kv => $"{kv.Key} {Pct(kv.Value.Cpu, kv.Value.Seconds)} over {Span(kv.Value.Seconds)}"));
         var thermal = string.Join(", ", t.Thermal.Select(kv => $"{kv.Key} {Span(kv.Value)}"));
-        AppLog.Write($"readings for the call ({Span(t.Seconds)}): CPU {Pct(cpu, t.Seconds)} of a core on average ({places}); " +
+        var all = t.SystemSeconds > 0 ? $"; every process together {Pct(t.SystemCpu, t.SystemSeconds)} of a core" : "";
+        AppLog.Write($"readings for the call ({Span(t.Seconds)}): CPU {Pct(cpu, t.Seconds)} of a core on average ({places}){all}; " +
             $"the busiest second {t.MaxPct:0.0}%; thermal {thermal}; battery {Battery(t.StartBattery)} to {Battery(_battery)}; " +
             $"memory peak {maxRss / (1024 * 1024)} MB, GC heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB, " +
             $"collections {GC.CollectionCount(0) - t.Gc0}/{GC.CollectionCount(1) - t.Gc1}/{GC.CollectionCount(2) - t.Gc2} (gen 0/1/2)");
@@ -128,11 +139,12 @@ public sealed class Readings : IDisposable
             _lastCallbacks = callbacks;
             if (wall <= 0) return;
             double pct = used / wall * 100;
+            double? system = _system?.Sample();
             if (++_ticks % 10 == 0) UIApplication.SharedApplication.BeginInvokeOnMainThread(ReadBattery);
 
             string place = Place;
             var thermal = Thermal();
-            var line = $"CPU {pct:0.0}% · {thermal} · battery {Battery(_battery)}{(_batteryState == UIDeviceBatteryState.Unplugged ? "" : $" ({State(_batteryState)})")} · " +
+            var line = $"CPU {pct:0.0}%{(system is { } sys ? $" (all {sys:0}%)" : "")} · {thermal} · battery {Battery(_battery)}{(_batteryState == UIDeviceBatteryState.Unplugged ? "" : $" ({State(_batteryState)})")} · " +
                 $"{maxRss / (1024 * 1024)} MB";
             bool inCall;
             Window? full = null;
@@ -146,6 +158,11 @@ public sealed class Readings : IDisposable
                     t.ByPlace[place] = (b.Cpu + used, b.Seconds + wall);
                     t.Thermal[thermal] = (t.Thermal.TryGetValue(thermal, out var s) ? s : 0) + wall;
                     if (pct > t.MaxPct) t.MaxPct = pct;
+                    if (system is { } allCpu)
+                    {
+                        t.SystemCpu += allCpu / 100 * wall;
+                        t.SystemSeconds += wall;
+                    }
                     if (groups != null)
                     {
                         t.ByThread.Add(groups, wall, used, ours);
@@ -245,6 +262,7 @@ public sealed class Readings : IDisposable
         public float StartBattery { get; } = startBattery;
         public double Seconds;
         public double MaxPct;
+        public double SystemCpu, SystemSeconds;
         public readonly Dictionary<string, (double Cpu, double Seconds)> ByPlace = new();
         public readonly Dictionary<string, double> Thermal = new();
         public int Gc0 { get; } = GC.CollectionCount(0);

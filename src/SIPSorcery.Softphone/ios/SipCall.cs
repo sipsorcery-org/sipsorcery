@@ -59,6 +59,16 @@ public sealed class SipCall : IDisposable
     /// <summary>Sends silence in place of the microphone.</summary>
     public bool Muted { get; set; }
 
+    /// <summary>Video was offered (H.264 only: the phone's comes from VideoToolbox or WebKit).</summary>
+    public bool VideoOffered { get; }
+    /// <summary>Both ends agreed on video (set once answered).</summary>
+    public bool VideoAgreed { get; private set; }
+    /// <summary>The call's media session, for the video paths (phase 2, PLAN.md section 7).</summary>
+    public RTPSession Rtp => _rtp;
+
+    /// <summary>The H.264 the phone offers: Constrained Baseline, level 3.1 (720p30), as the desktop offers it.</summary>
+    public static VideoFormat H264 => new(VideoCodecsEnum.H264, 102, 90000, "packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1");
+
     /// <summary>The state changed, or something worth showing about the call. Raised on library threads.</summary>
     public event Action<SipCall>? Changed;
 
@@ -66,8 +76,9 @@ public sealed class SipCall : IDisposable
     /// Starts a call to <paramref name="destination"/> (sip:host:port, host:port or host).
     /// Throws if it isn't an address.
     /// </summary>
-    public SipCall(string destination, IReadOnlyList<AudioFormat> formats, string callerName)
+    public SipCall(string destination, IReadOnlyList<AudioFormat> formats, string callerName, bool video = false)
     {
+        VideoOffered = video;
         Destination = Normalise(destination);
         if (!SIPURI.TryParse(Destination, out var uri) || uri == null) throw new ArgumentException($"\"{destination}\" isn't a SIP address");
 
@@ -84,6 +95,11 @@ public sealed class SipCall : IDisposable
 
         _rtp = new RTPSession(new RtpSessionConfig { RtpSecureMediaOption = RtpSecureMediaOptionEnum.SdpCryptoBestEffort });
         _rtp.addTrack(new MediaStreamTrack(formats.ToList()));
+        if (video)
+        {
+            _rtp.addTrack(new MediaStreamTrack(new List<VideoFormat> { H264 }));
+            _rtp.MaxReconstructedVideoFrameSize = 4 * 1024 * 1024;
+        }
         _rtp.OnRtpPacketReceived += OnRtpPacket;
         _rtp.OnTimeout += media => AppLog.Write($"rtp: nothing received on {media} for a while");
         _rtp.OnRtpClosed += reason => AppLog.Write($"rtp: closed ({reason})");
@@ -148,6 +164,14 @@ public sealed class SipCall : IDisposable
         ConnectedAt = DateTime.Now;
         AppLog.Write($"call: answered: {format.FormatName}/{format.ClockRate} (payload type {format.FormatID}), " +
             $"{(Srtp ? "SRTP (SDES)" : "plain RTP, not encrypted")}, RTP to {_rtp.AudioStream.DestinationEndPoint}");
+        if (VideoOffered)
+        {
+            VideoAgreed = MediaRelay.HasNegotiatedVideo(_rtp);
+            AppLog.Write(VideoAgreed
+                ? $"call: video agreed: {_rtp.VideoStream.GetSendingFormat().Name()}, {(_rtp.VideoStream.IsSecurityContextReady() ? "SRTP" : "not encrypted")}, " +
+                  $"RTP to {_rtp.VideoStream.DestinationEndPoint}"
+                : "call: they didn't take video");
+        }
         SetState(CallState.Connected);
         _statsTimer = new Timer(_ => LogStats(), null, 5000, 5000);
     }

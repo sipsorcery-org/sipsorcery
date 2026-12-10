@@ -40,6 +40,15 @@
     <!-- The library's warnings into the log, as the desktop does it. Shared files move to a
          common project in phase 3 (PLAN.md section 7). -->
     <Compile Include="..\desktop\LibraryLog.cs" Link="LibraryLog.cs" />
+    <!-- Phase 2's relay to a page in WKWebView (PageVideo.cs): the desktop's own, video only.
+         TextPeerConnection comes with it, as MediaRelay can make one. -->
+    <Compile Include="..\desktop\MediaRelay.cs" Link="MediaRelay.cs" />
+    <Compile Include="..\desktop\TextPeerConnection.cs" Link="TextPeerConnection.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Phase 2a's test page, served to the WKWebView as app://localhost/ (PageVideo.cs). -->
+    <EmbeddedResource Include="VideoPage.html" LogicalName="VideoPage.html" />
   </ItemGroup>
 
   <ItemGroup>
