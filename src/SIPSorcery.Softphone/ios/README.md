@@ -1,22 +1,47 @@
 # Softphone v2 – iOS
 
-The softphone for the iPhone, at phase 0 of [PLAN.md](PLAN.md): a bare app with one screen, built,
-signed and put on TestFlight by a GitHub workflow, with no Mac. It doesn't make calls yet; phase 1
-does.
+The softphone for the iPhone, at phase 1 of [PLAN.md](PLAN.md): an app with one screen that calls
+the desktop softphone on the same Wi-Fi, built, signed and put on TestFlight by a GitHub workflow,
+with no Mac (phase 0, done).
 
-The screen shows what the build proves: the version and build number (the workflow run), the
-SIPSorcery version, a SIP address parsed by the library, the .NET runtime, whether dynamic code is
-compiled or interpreted, and the iOS version.
+The screen has an address, **Call** and **End**, how the call is going (its codec, and whether the
+media is SRTP), the app's readings and its log. With no debugger on the phone, the log is how to
+see what happened: SIP messages, the network, RTP counts, the jitter buffer, the app coming and
+going, and anything that went wrong. **Share log** sends the log file (every launch, up to 4 MB)
+with the share sheet: AirDrop or Mail it to the PC. The readings are the app's own CPU time
+(`getrusage`), the thermal state, the battery and memory, every second; at the end of a call the
+log sums them up, split by whether the app was on screen, in the background or the phone locked.
 
 | File | What it is |
 |---|---|
 | [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
-| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires. The bundle ID and versions come from the `.csproj` and the workflow. |
-| `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs`, `MainViewController.cs` | The app's start, its one window and its one screen. |
+| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` background mode. The bundle ID and versions come from the `.csproj` and the workflow. |
+| `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
+| `MainViewController.cs` | The screen. |
+| `Phone.cs` | One call at a time: starts it, ends it, and ties its audio and readings to it. |
+| `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. |
+| `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. |
+| `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
+| `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
+| `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. |
+| `AppLog.cs`, `Readings.cs` | The log, and the readings. |
+| `../desktop/LibraryLog.cs` | (Linked, not copied.) SIPSorcery's warnings into the log, as on the desktop. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
 | `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |
 | [`../../../.github/workflows/softphone-ios.yml`](../../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
+
+## Calling the desktop
+
+The desktop softphone takes direct calls with no account, on its SIP port (5060, or another if
+something else has it, such as MicroSIP). Its home screen shows the address: *Direct calls reach
+you at sip:192.168.1.20:5060*. Windows asks to let it through the firewall on its first run; it
+needs that for private networks.
+
+1. On the phone, type that address (or just `192.168.1.20:5060`) and tap **Call**.
+2. The first time, iOS asks to find devices on the local network: **Allow**. (Refused, the call
+   can't reach the PC: *Settings › Privacy & Security › Local Network › Softphone* turns it on.)
+3. Answer on the desktop.
 
 ## Building
 

@@ -35,6 +35,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The library's warnings into the log, as the desktop does it. Shared files move to a
+         common project in phase 3 (PLAN.md section 7). -->
+    <Compile Include="..\desktop\LibraryLog.cs" Link="LibraryLog.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Remove="*.md;make-icon.py" />
   </ItemGroup>
 

@@ -15,6 +15,18 @@
 	<!-- A plain launch screen in the system background colour, with no storyboard. -->
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- Shown when a call first sends to an address on the Wi-Fi's own network (the desktop
+	     softphone, a PBX): iOS asks before an app talks to the local network (TN3179). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Softphone calls phones and computers on your network, such as the desktop softphone on the same Wi-Fi.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Softphone uses the microphone for your calls.</string>
+	<!-- audio keeps a call going with the phone locked or the app in the background. voip, for
+	     PushKit, comes with incoming calls (PLAN.md phase 5). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<!-- Export compliance, so builds skip App Store Connect's encryption questions. The app has
 	     its own standard encryption (TLS, DTLS and SRTP) as well as Apple's. App Store Connect
 	     asked for no documents for that answer, which makes it exempt from export documentation:

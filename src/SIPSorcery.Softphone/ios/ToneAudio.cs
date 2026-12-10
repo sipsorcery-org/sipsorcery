@@ -1,0 +1,88 @@
+using System.Diagnostics;
+
+namespace SIPSorcery.Softphone.iOS;
+
+/// <summary>
+/// A stand-in for the microphone and speaker, paced by the clock: every 20 ms it sends a beep
+/// pattern (440 Hz, a fifth of a second each second) and reads 20 ms of the jitter buffer,
+/// noting how loud what it read was. For testing the call without the audio hardware: on the
+/// phone (the Test tone switch) and in the Windows harness.
+/// </summary>
+public sealed class ToneAudio : IDisposable
+{
+    private readonly SipCall _call;
+    private readonly Thread _thread;
+    private volatile bool _stop;
+    private double _phase;
+    private long _frames;
+    private double _heardSum;
+    private long _heardSamples;
+    private float _heardPeak;
+
+    /// <summary>What was read from the jitter buffer, for a test to keep. Raised on the tone's thread.</summary>
+    public event Action<float[], int>? Heard;
+
+    public ToneAudio(SipCall call)
+    {
+        _call = call;
+        _thread = new Thread(Run) { IsBackground = true, Name = "tone", Priority = ThreadPriority.AboveNormal };
+        _thread.Start();
+    }
+
+    private void Run()
+    {
+        var clock = Stopwatch.StartNew();
+        long next = 0;
+        while (!_stop)
+        {
+            int rate = _call.CodecRate;
+            if (rate > 0 && _call.State == CallState.Connected)
+            {
+                int n = rate / 50;
+                var frame = new float[n];
+                for (int i = 0; i < n; i++)
+                {
+                    long sample = _frames * n + i;
+                    bool on = sample % rate < rate / 5;
+                    frame[i] = on ? 0.25f * (float)Math.Sin(_phase) : 0f;
+                    _phase += 2 * Math.PI * 440 / rate;
+                }
+                _phase %= 2 * Math.PI;
+                _call.PushMicrophone(frame);
+
+                if (_call.Playout is { } playout)
+                {
+                    var heard = new float[n];
+                    playout.Read(heard);
+                    foreach (var s in heard)
+                    {
+                        _heardSum += s * s;
+                        _heardPeak = Math.Max(_heardPeak, Math.Abs(s));
+                    }
+                    _heardSamples += n;
+                    Heard?.Invoke(heard, rate);
+                    if (_heardSamples >= rate * 5)
+                    {
+                        double rms = Math.Sqrt(_heardSum / _heardSamples);
+                        AppLog.Write($"heard: level {Db(rms):0} dBFS, peak {Db(_heardPeak):0} dBFS over the last 5 s");
+                        _heardSum = 0;
+                        _heardSamples = 0;
+                        _heardPeak = 0;
+                    }
+                }
+                _frames++;
+            }
+            next += 20;
+            long wait = next - clock.ElapsedMilliseconds;
+            if (wait > 0) Thread.Sleep((int)wait);
+            else if (wait < -200) next = clock.ElapsedMilliseconds;   // Fell well behind (suspended): carry on from now.
+        }
+    }
+
+    private static double Db(double level) => level > 0 ? 20 * Math.Log10(level) : -120;
+
+    public void Dispose()
+    {
+        _stop = true;
+    }
+}

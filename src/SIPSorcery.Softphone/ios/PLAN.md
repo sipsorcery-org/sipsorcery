@@ -1,10 +1,13 @@
 # Softphone v2 on iOS – plan
 
 How to bring the softphone ([../desktop](../desktop/README.md), [../web](../web/README.md)) to the
-iPhone, and later the iPad. A plan only: nothing here is built yet. It was written on 7 December
-2026 from the desktop and web code, an analysis of the SIPSorcery library run on this PC, and
-Apple's and Microsoft's documentation (linked where used). Where a fact couldn't be confirmed it
-says so.
+iPhone, and later the iPad. It was written on 7 December 2026 from the desktop and web code, an
+analysis of the SIPSorcery library run on this PC, and Apple's and Microsoft's documentation
+(linked where used). Where a fact couldn't be confirmed it says so.
+
+**Where it's got to** (10 December 2026): phase 0 is done, on GitHub's runners alone (section 6):
+signed builds have reached the iPhone through TestFlight since 9 December. Phase 1 is under way:
+see [README.md](README.md) for what each build does.
 
 ## Summary
 
@@ -589,9 +592,9 @@ account is there.
 
 | # | Phase | What it proves | Size |
 |---|---|---|---|
-| 0 | **Set-up** (yours, with help): a build machine (a Mac at hand, a GitHub workflow that builds, signs and uploads to TestFlight, or both; section 6), the Developer Program (with a Mac and a free Apple ID it can wait until phase 5), an iPhone registered (not needed for TestFlight), the bundle ID. Started on the GitHub route: a bare app and the `softphone-ios` workflow, with the account steps in [README.md](README.md). | That a signed app can be put on the phone. | Days |
-| 1 | **An audio call from an iPhone to the desktop softphone.** A bare UIKit app (an address field, Call, End; no page yet), SIPSorcery over dual-mode UDP straight to the desktop on the same Wi-Fi, native audio with voice processing, G.711 then G.722, a first jitter buffer, the call reported to CallKit so its audio session is the real one. Release build on the phone. | The toolchain, signing and the Release runtime on a device; SIPSorcery's SIP, RTP and SDES-SRTP on iOS; the local network prompt; echo cancellation on the speaker; audio quality and CPU over a 10-minute call, locked half of it. | 1–1.5 weeks |
-| 2 | **The video spike** (the decision gate). On the same app, with the call's audio native under CallKit: **2a** a cut-down test page in WKWebView (`app://localhost/`), video only, fed by `MediaRelay` with the desktop's test pattern (720p30 H.264) and sending the phone's camera. Does the page's camera and decoding keep going while CallKit holds the audio session, through locking and unlocking and a cellular call? Does the loopback ICE link form on Wi-Fi, on cellular alone, and with the local network permission refused? **2b** native video: `AVSampleBufferDisplayLayer` for theirs, `AVCaptureSession` and VideoToolbox for ours, and Picture in Picture. Both measured the same way (frame rate, glass-to-glass delay from the pattern's clock, lip sync against the native audio, CPU, battery over 30 minutes, thermal state) on the oldest iPhone to be supported, next to FaceTime. | Where video lives, with numbers: the relay or native. Whether a WKWebView UI sits happily over native media. | 2–3 weeks |
+| 0 | **Set-up** (yours, with help): a build machine (a Mac at hand, a GitHub workflow that builds, signs and uploads to TestFlight, or both; section 6), the Developer Program (with a Mac and a free Apple ID it can wait until phase 5), an iPhone registered (not needed for TestFlight), the bundle ID. **Done** on the GitHub route: a bare app and the `softphone-ios` workflow, with the account steps in [README.md](README.md); signed builds have reached the iPhone through TestFlight since 9 December 2026. | That a signed app can be put on the phone. | Days |
+| 1 | **An audio call from an iPhone to the desktop softphone.** A bare UIKit app (an address field, Call, End; no page yet), SIPSorcery over dual-mode UDP straight to the desktop on the same Wi-Fi, native audio with voice processing, G.711 then G.722, a first jitter buffer, the call reported to CallKit so its audio session is the real one. Release build on the phone. | The toolchain, signing and the Release runtime on a device; SIPSorcery's SIP, RTP and SDES-SRTP on iOS; the local network prompt; echo cancellation on the speaker; audio quality and CPU over a 10-minute call, locked half of it. | 1–1.5 weeks; 1.5–2.25 on the runner route |
+| 2 | **The video spike** (the decision gate). On the same app, with the call's audio native under CallKit: **2a** a cut-down test page in WKWebView (`app://localhost/`), video only, fed by `MediaRelay` with the desktop's test pattern (720p30 H.264) and sending the phone's camera. Does the page's camera and decoding keep going while CallKit holds the audio session, through locking and unlocking and a cellular call? Does the loopback ICE link form on Wi-Fi, on cellular alone, and with the local network permission refused? **2b** native video: `AVSampleBufferDisplayLayer` for theirs, `AVCaptureSession` and VideoToolbox for ours, and Picture in Picture. Both measured the same way (frame rate, glass-to-glass delay from the pattern's clock, lip sync against the native audio, CPU, battery over 30 minutes, thermal state) on the oldest iPhone to be supported, next to FaceTime. | Where video lives, with numbers: the relay or native. Whether a WKWebView UI sits happily over native media. | 2–3 weeks; 3–4.5 on the runner route |
 | 3 | **The real UI.** The shared page in WKWebView, a `chrome.webview` shim, the host split into a shared project (desktop and iOS both use it, `MainForm`'s message switch moved into it), the page's audio features answered by C# (mute, privacy mode, levels, music on hold, tones, the route picker), passwords in the Keychain, data in Application Support, the phone layout's iOS details (safe areas, no F12, things that don't apply on a phone hidden). Calls out, in the foreground, with the full UI; video as phase 2 decided (native video views placed under the page, if so). | The page works as the iOS UI; the desktop keeps working on the shared host. | 3–4 weeks |
 | 4 | **CallKit and audio routing.** Every call through CallKit (out and in, while the app is open); mute, hold and DTMF from CallKit's screen kept in step with the page; speaker, earpiece, Bluetooth, AirPods; a cellular call interrupting ours. | Calls behave like phone calls: lock the phone mid-call, take a cellular call, switch to AirPods. | 1–2 weeks |
 | 5 | **Incoming calls by push.** The phone: PushKit, report from the push, register on waking, answer before the INVITE arrives, the caller giving up first. sipsorcery-servers2: push parameters on bindings, the application server's wait, the APNs sender. | A locked iPhone rings for a call from the desktop through sipsorcery.com, and answers with audio. | 2–3 weeks (about half server) |
@@ -600,9 +603,10 @@ account is there.
 
 About 13–18 weeks of work to a TestFlight build that rings when locked; native video adds a couple
 of weeks to phase 3. Phases 1 and 2 can start as soon as there's a build machine and an iPhone:
-nothing in them depends on the UI. With only a GitHub runner, expect them to take perhaps half as
-long again, since every test round goes through TestFlight and nothing can be debugged on the
-phone; the later phases suffer less. The server half of phase 5 can be done any time, on Windows,
+nothing in them depends on the UI. On GitHub's runners alone, the route chosen, they take about
+half as long again (the second figures in the table), since every test round goes through
+TestFlight (15–40 minutes from a push to the phone) and nothing can be debugged on the phone; the
+later phases suffer less. The server half of phase 5 can be done any time, on Windows,
 against the APNs sandbox.
 
 ### What the iPad adds
@@ -632,9 +636,9 @@ against the APNs sandbox.
 2. **Video in WKWebView alongside CallKit is unproven.** The "grey video" reports, the loopback ICE
    link and the cost of four processes are all unknowns until phase 2. If it fails, video is
    native, under the page, which is more work but brings Picture in Picture.
-3. **No Mac at hand yet.** A GitHub runner can build, sign and upload, so one isn't strictly
-   needed, but without it each test round goes through TestFlight, with no debugger or
-   Instruments, which slows the media spike most. An Intel Mac stops at Xcode 26 and .NET 10.
+3. **No Mac at hand.** The GitHub runner builds, signs and uploads (the route chosen; section 6),
+   but each test round goes through TestFlight, with no debugger or Instruments, which slows the
+   media work of phases 1 and 2 most. An Intel Mac stops at Xcode 26 and .NET 10.
 4. **Push needs the server.** Incoming calls when the app is closed need sipsorcery-servers2 work
    and the APNs key on the server. Accounts at other providers only ring a closed app through
    sipsorcery.com's registration agent.
@@ -656,9 +660,8 @@ DTLS handshake cost; what does the interpreter end up running.
 
 **Decisions that are yours:**
 
-- How to build: a Mac at hand (an existing Mac mini if it's M1 or later, or buy one; an Intel one
-  only as an install-and-log bench), GitHub's runners alone, or both. And so when to join the
-  Developer Program: a runner needs it from the start, a Mac with a free Apple ID not until push.
+- ~~How to build~~ Decided on 9 December 2026: GitHub's runners alone for now, because your Mac
+  mini has no screen. A Mac at hand can join later (section 6).
 - The Apple Developer account: as an individual or as SIP Sorcery PTY LTD (an organisation account
   needs a D-U-N-S number, and its name is the seller shown on the store).
 - The app's name and bundle ID, and the lowest iOS version to support (`net11.0-ios` allows 15;
