@@ -8,8 +8,8 @@ that commit. PR #1996 (`d3f0fec05`) landed the same day; it shifts some later li
 little, and where it changes what's described here, the plan says so. Where something was found
 by reading the code and not by running it, it says so.
 
-**Where it's got to** (10 December 2026): nothing started. Step 0 (the two bugs that don't need
-the refactor) is next.
+**Where it's got to** (10 December 2026): step 0 done (bugs 1 and 3, and the audio and text send
+format). Step 1 (golden tests) is next.
 
 ## Summary
 
@@ -341,11 +341,13 @@ we didn't offer. For SIP, the LiveKit tolerance (1.6) stays.
 
 ### 2.3 Supported and agreed formats
 
-`MediaStreamTrack` gets an internal `SupportedCapabilities`: a copy (the caller's list is shared
-today, and changed in place) set by the constructor and `RestrictCapabilities`, never by
+`MediaStreamTrack` gets an internal `SupportedCapabilities`, set by the constructor and
+`RestrictCapabilities`, never by negotiation. It starts as the same list as `Capabilities`, not a
+copy: applications and tests change `track.Capabilities` in place before the first negotiation
+(the PlaySounds example clears it and adds a codec), and a copy would ignore that. Negotiation
+never writes into that list; the agreed list is always a new one, so the two part at the first
 negotiation. `Capabilities` keeps its meaning for everything that reads it today (sending,
-receiving, the formats-negotiated events): the formats agreed. Negotiation stops writing into a
-list someone else holds: the agreed list is always a new one.
+receiving, the formats-negotiated events): the formats agreed.
 
 - A **remote offer** is negotiated against `SupportedCapabilities`. The agreed formats take the
   offer's payload IDs, as now (`AreMatch` ignores IDs).
