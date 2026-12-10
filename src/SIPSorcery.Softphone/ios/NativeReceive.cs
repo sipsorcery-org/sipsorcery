@@ -193,12 +193,25 @@ public sealed class NativeReceive : IDisposable
             _newDecoders++;
         }
 
-        var data = sample.ToArray();
-        using var block = CMBlockBuffer.FromMemoryBlock(data, 0, 0, out var blockError);
+        // CoreMedia's own memory, allocated now and the frame copied in: the decoder reads it
+        // later, on its own thread. (Built from a managed array without AssureMemoryNow, the
+        // block was never allocated, and every frame failed with -12707.)
+        var data = sample.GetBuffer().AsSpan(0, (int)sample.Length);
+        using var block = CMBlockBuffer.FromMemoryBlock(IntPtr.Zero, (nuint)data.Length, null, 0, (nuint)data.Length, CMBlockBufferFlags.AssureMemoryNow, out var blockError);
         if (block == null)
         {
             _errors++;
             _lastError = $"block buffer: {blockError}";
+            return default;
+        }
+        unsafe
+        {
+            fixed (byte* bytes = data) blockError = block.ReplaceDataBytes((IntPtr)bytes, 0, (nuint)data.Length);
+        }
+        if (blockError != CMBlockBufferError.None)
+        {
+            _errors++;
+            _lastError = $"block buffer copy: {blockError}";
             return default;
         }
         var timing = new[] { new CMSampleTimingInfo { PresentationTimeStamp = new CMTime(ts, 90000), Duration = CMTime.Invalid, DecodeTimeStamp = CMTime.Invalid } };

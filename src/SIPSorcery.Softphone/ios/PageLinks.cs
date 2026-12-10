@@ -51,7 +51,7 @@ public sealed class RelayLink(SipCall call) : IPageLink
 public sealed class EchoLink : IPageLink
 {
     private RTCPeerConnection? _pc;
-    private long _frames, _keyframeAsks;
+    private long _frames, _keyframeAsks, _checksSent, _checksIn;
     private volatile uint _pageSsrc;
 
     /// <summary>The page's frames arriving in the app, and shown again in the page.</summary>
@@ -69,6 +69,13 @@ public sealed class EchoLink : IPageLink
             AppLog.Write($"link test: the app's side {state}");
             if (state == RTCPeerConnectionState.connected) AskForKeyframe();
         };
+        pc.oniceconnectionstatechange += state => AppLog.Write($"link test: the app's ICE {state}");
+        // Whether the connectivity checks get through at all, each way.
+        if (pc.GetRtpChannel() is { } ice)
+        {
+            ice.OnStunMessageSent += (_, _, _) => Interlocked.Increment(ref _checksSent);
+            ice.OnStunMessageReceived += (_, _, _) => Interlocked.Increment(ref _checksIn);
+        }
         pc.OnRtpPacketReceived += (_, kind, pkt) =>
         {
             if (kind == SDPMediaTypesEnum.video) _pageSsrc = pkt.Header.SyncSource;
@@ -109,7 +116,8 @@ public sealed class EchoLink : IPageLink
     }
 
     public string Describe() =>
-        $"the app got {Interlocked.Read(ref _frames)} frames from the page and sent them back; {Interlocked.Read(ref _keyframeAsks)} keyframe requests";
+        $"the app got {Interlocked.Read(ref _frames)} frames from the page and sent them back; {Interlocked.Read(ref _keyframeAsks)} keyframe requests; " +
+        $"ICE checks sent {Interlocked.Read(ref _checksSent)}, STUN in {Interlocked.Read(ref _checksIn)}";
 
     public void Dispose()
     {
@@ -135,6 +143,7 @@ public sealed class LinkTest : IDisposable
         AppLog.Write("link test: the page's camera through the app and back, no call");
         LogNetwork();
         LocalNetwork.Check("link test");
+        _ = Task.Run(LoopsBack);
         Page = new PageVideo(() => _echo, _echo.Frames);
         Page.Start();
         _timer = NSTimer.CreateRepeatingScheduledTimer(5, _ =>
@@ -159,6 +168,43 @@ public sealed class LinkTest : IDisposable
         catch (Exception ex)
         {
             AppLog.Write($"link test: couldn't list the networks: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    // Whether a datagram the app sends to each of the phone's own addresses comes back to it: the
+    // link to the page needs that, as WebKit won't use the loopback interface itself.
+    private static async Task LoopsBack()
+    {
+        try
+        {
+            var addresses = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(ni => ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .SelectMany(ni => ni.GetIPProperties().UnicastAddresses.Select(a => (ni.Name, a.Address)))
+                .Where(x => !x.Address.IsIPv6LinkLocal && (x.Name.StartsWith("en") || x.Name.StartsWith("pdp_ip")))
+                .ToList();
+            var results = new List<string>();
+            foreach (var (name, address) in addresses)
+            {
+                using var socket = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(address, 0));
+                var to = (System.Net.IPEndPoint)socket.Client.LocalEndPoint!;
+                string result;
+                try
+                {
+                    await socket.SendAsync(new byte[] { 1, 2, 3 }, 3, to);
+                    var receive = socket.ReceiveAsync();
+                    result = await Task.WhenAny(receive, Task.Delay(1000)) == receive ? "yes" : "no";
+                }
+                catch (Exception ex)
+                {
+                    result = $"failed ({ex.GetType().Name}: {ex.Message})";
+                }
+                results.Add($"{name} {address}: {result}");
+            }
+            AppLog.Write($"link test: a datagram to our own address comes back: {(results.Count > 0 ? string.Join("; ", results) : "no Wi-Fi or cellular address")}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"link test: couldn't check our own addresses: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

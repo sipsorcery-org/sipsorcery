@@ -54,6 +54,7 @@ public sealed class NativeSend : IDisposable
 
     private VTCompressionSession? _encoder;
     private string _encoderDescription = "none yet";
+    private string? _hardware;
     private volatile bool _on = true, _keyframe = true;
     private bool _disposed, _lowLatencyRefused;
     private int _width, _height;
@@ -263,13 +264,8 @@ public sealed class NativeSend : IDisposable
         else Check("profile", encoder.SetCompressionProperties(new VTCompressionProperties { ProfileLevel = VTProfileLevel.H264BaselineAutoLevel }));
         Check("prepare", encoder.PrepareToEncodeFrames());
 
-        string hardware = "unknown";
-        try
-        {
-            if (HardwareKey != null && encoder.GetProperty(HardwareKey) is NSNumber hw) hardware = hw.BoolValue ? "yes" : "no";
-        }
-        catch { }
-        _encoderDescription = $"{width}x{height}, hardware {hardware}{(problems.Count > 0 ? $", refused: {string.Join(", ", problems)}" : "")}";
+        _hardware = null;
+        _encoderDescription = $"{width}x{height}{(problems.Count > 0 ? $", refused: {string.Join(", ", problems)}" : "")}";
         Interlocked.Increment(ref _newEncoders);
         AppLog.Write($"native video: encoder {_encoderDescription}");
         return encoder;
@@ -366,6 +362,19 @@ public sealed class NativeSend : IDisposable
     /// <summary>The last few seconds, for the log, and starts the next window.</summary>
     public string Describe(double seconds)
     {
+        // Whether it's in hardware is known once it's encoding.
+        if (_hardware == null && _encoder is { } encoder && HardwareKey != null)
+        {
+            try
+            {
+                if (encoder.GetProperty(HardwareKey) is NSNumber hw)
+                {
+                    _hardware = hw.BoolValue ? "yes" : "no";
+                    AppLog.Write($"native video: encoder in hardware {_hardware}");
+                }
+            }
+            catch { }
+        }
         lock (_lock)
         {
             var parts = new List<string>
