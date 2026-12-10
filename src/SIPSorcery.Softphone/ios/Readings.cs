@@ -7,7 +7,8 @@ namespace SIPSorcery.Softphone.iOS;
 /// CPU time from <c>getrusage</c>, the thermal state, the battery, low power mode and memory,
 /// every second. Written to the log file every second during a call and every 10 s otherwise,
 /// with a summary at the end of each call split by whether the app was on screen, in the
-/// background, or the phone was locked.
+/// background, or the phone was locked. During a call it also splits the CPU by thread
+/// (<see cref="ThreadCpu"/>), every 10 s in the file and for the whole call at the end.
 /// </summary>
 public sealed class Readings : IDisposable
 {
@@ -32,6 +33,9 @@ public sealed class Readings : IDisposable
     private const int RUSAGE_SELF = 0;
 
     private readonly Timer _timer;
+    private readonly ThreadCpu? _threads;
+    private double _lastCallbacks;
+    private Window _window = new();
     private readonly NSObject _thermalObserver, _powerObserver;
     private DateTime _lastAt = DateTime.UtcNow;
     private double _lastCpu;
@@ -52,6 +56,15 @@ public sealed class Readings : IDisposable
         UIDevice.CurrentDevice.BatteryMonitoringEnabled = true;
         ReadBattery();
         _lastCpu = CpuSeconds(out _);
+        try
+        {
+            _threads = new ThreadCpu();   // On the main thread (built in FinishedLaunching), which it then knows.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"readings: CPU by thread unavailable ({ex.GetType().Name}: {ex.Message})");
+        }
+        _lastCallbacks = AudioIO.CallbackSeconds;
         _thermalObserver = NSNotificationCenter.DefaultCenter.AddObserver(NSProcessInfo.ThermalStateDidChangeNotification,
             _ => AppLog.Write($"thermal state: {Thermal()}"));
         _powerObserver = NSNotificationCenter.DefaultCenter.AddObserver(NSProcessInfo.PowerStateDidChangeNotification,
@@ -71,7 +84,11 @@ public sealed class Readings : IDisposable
     /// <summary>Starts adding up a call's readings.</summary>
     public void CallStarted()
     {
-        lock (this) _call = new CallTally(CpuSeconds(out _), _battery);
+        lock (this)
+        {
+            _call = new CallTally(CpuSeconds(out _), _battery);
+            _window = new Window();
+        }
     }
 
     /// <summary>Logs the call's readings and stops adding them up.</summary>
@@ -91,6 +108,8 @@ public sealed class Readings : IDisposable
             $"the busiest second {t.MaxPct:0.0}%; thermal {thermal}; battery {Battery(t.StartBattery)} to {Battery(_battery)}; " +
             $"memory peak {maxRss / (1024 * 1024)} MB, GC heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB, " +
             $"collections {GC.CollectionCount(0) - t.Gc0}/{GC.CollectionCount(1) - t.Gc1}/{GC.CollectionCount(2) - t.Gc2} (gen 0/1/2)");
+        if (_threads != null && t.ByThread.Seconds > 0)
+            AppLog.Write($"readings for the call by thread: {ThreadCpu.Describe(t.ByThread.Groups, t.ByThread.Seconds, t.ByThread.Callbacks, t.ByThread.Cpu)}");
     }
 
     private void Tick()
@@ -103,6 +122,10 @@ public sealed class Readings : IDisposable
             double used = cpu - _lastCpu;
             _lastAt = now;
             _lastCpu = cpu;
+            var groups = _threads?.Sample();
+            double callbacks = AudioIO.CallbackSeconds;
+            double ours = callbacks - _lastCallbacks;
+            _lastCallbacks = callbacks;
             if (wall <= 0) return;
             double pct = used / wall * 100;
             if (++_ticks % 10 == 0) UIApplication.SharedApplication.BeginInvokeOnMainThread(ReadBattery);
@@ -112,6 +135,7 @@ public sealed class Readings : IDisposable
             var line = $"CPU {pct:0.0}% · {thermal} · battery {Battery(_battery)}{(_batteryState == UIDeviceBatteryState.Unplugged ? "" : $" ({State(_batteryState)})")} · " +
                 $"{maxRss / (1024 * 1024)} MB";
             bool inCall;
+            Window? full = null;
             lock (this)
             {
                 inCall = _call != null;
@@ -122,8 +146,20 @@ public sealed class Readings : IDisposable
                     t.ByPlace[place] = (b.Cpu + used, b.Seconds + wall);
                     t.Thermal[thermal] = (t.Thermal.TryGetValue(thermal, out var s) ? s : 0) + wall;
                     if (pct > t.MaxPct) t.MaxPct = pct;
+                    if (groups != null)
+                    {
+                        t.ByThread.Add(groups, wall, used, ours);
+                        _window.Add(groups, wall, used, ours);
+                        if (_window.Seconds >= 10)
+                        {
+                            full = _window;
+                            _window = new Window();
+                        }
+                    }
                 }
             }
+            if (full != null)
+                AppLog.Detail($"readings: CPU by thread over {full.Seconds:0} s: {ThreadCpu.Describe(full.Groups, full.Seconds, full.Callbacks, full.Cpu)}");
             if (inCall || _ticks % 10 == 0) AppLog.Detail($"readings: {line} · {place} · GC heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB");
             Updated?.Invoke(line);
         }
@@ -183,8 +219,28 @@ public sealed class Readings : IDisposable
     private static string Pct(double cpu, double seconds) => seconds > 0 ? $"{cpu / seconds * 100:0.0}%" : "?";
     private static string Span(double seconds) => TimeSpan.FromSeconds(Math.Round(seconds)).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
 
+    // CPU by thread added up over a stretch of a call: the threads in each group are the most seen at once.
+    private sealed class Window
+    {
+        public readonly Dictionary<string, (double Cpu, int Threads)> Groups = new();
+        public double Seconds, Cpu, Callbacks;
+
+        public void Add(Dictionary<string, (double Cpu, int Threads)> sample, double seconds, double cpu, double callbacks)
+        {
+            foreach (var (name, (c, n)) in sample)
+            {
+                var g = Groups.TryGetValue(name, out var v) ? v : (0, 0);
+                Groups[name] = (g.Cpu + c, Math.Max(g.Threads, n));
+            }
+            Seconds += seconds;
+            Cpu += cpu;
+            Callbacks += callbacks;
+        }
+    }
+
     private sealed class CallTally(double startCpu, float startBattery)
     {
+        public readonly Window ByThread = new();
         public double StartCpu { get; } = startCpu;
         public float StartBattery { get; } = startBattery;
         public double Seconds;

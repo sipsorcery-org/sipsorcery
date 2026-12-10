@@ -24,7 +24,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
 | `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
 | `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
-| `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. |
+| `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. While a call is on the earpiece the proximity sensor turns the screen off at the ear, so a cheek can't press Mute or End. |
 | `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
 | `Phone.cs` | One call at a time: the microphone permission, CallKit's actions, the SIP call, its audio and readings. Without CallKit, or if CallKit doesn't activate the audio session, it carries on without it. |
 | `CallKitProvider.cs` | CallKit's provider and call controller: start, end, mute, and the audio session's activation. |
@@ -36,7 +36,8 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
 | `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. Used when the audio engine won't start or there's no microphone. |
-| `AppLog.cs`, `Readings.cs` | The log, and the readings. |
+| `AppLog.cs`, `Readings.cs` | The log, and the readings: CPU (`getrusage`), the thermal state, battery and memory each second, and a summary at the end of each call split by on screen, in the background and locked. |
+| `ThreadCpu.cs` | Each thread's CPU from Mach (`task_threads`, `thread_info`), added up by the thread's name, so the readings show where a call's CPU goes: every 10 s in the log file, and for the whole call at its end. Apple's audio I/O thread is shown with the time spent in our callbacks inside it. |
 | `../desktop/LibraryLog.cs` | (Linked, not copied.) SIPSorcery's warnings into the log, as on the desktop. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
 | `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |

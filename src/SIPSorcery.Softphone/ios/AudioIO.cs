@@ -97,6 +97,17 @@ public sealed unsafe class AudioIO
     /// <summary>True when the audio's going to the loudspeaker (not the earpiece or a headset).</summary>
     public bool SpeakerOn { get; private set; }
 
+    /// <summary>True when the audio's going to the earpiece, held to the ear.</summary>
+    public bool OnReceiver { get; private set; }
+
+    private static long s_callbackTicks;
+
+    /// <summary>
+    /// The time spent in our microphone and speaker callbacks so far, in seconds: the part of the
+    /// audio I/O thread's CPU that's ours rather than Apple's voice processing.
+    /// </summary>
+    public static double CallbackSeconds => Interlocked.Read(ref s_callbackTicks) / (double)Stopwatch.Frequency;
+
     /// <summary>The audio route changed (a headset, the speaker). Raised on any thread.</summary>
     public event Action? RouteChanged;
 
@@ -413,6 +424,18 @@ public sealed unsafe class AudioIO
     private void Store(float* data, int frames, int stride)
     {
         long now = Stopwatch.GetTimestamp();
+        try
+        {
+            StoreAt(now, data, frames, stride);
+        }
+        finally
+        {
+            Interlocked.Add(ref s_callbackTicks, Stopwatch.GetTimestamp() - now);
+        }
+    }
+
+    private void StoreAt(long now, float* data, int frames, int stride)
+    {
         if (_micLast != 0 && now - _micLast > _micGapMax) _micGapMax = now - _micLast;
         _micLast = now;
         _micCallbacks++;
@@ -434,6 +457,18 @@ public sealed unsafe class AudioIO
     private int Render(IntPtr isSilence, IntPtr timestamp, uint frameCount, IntPtr outputData)
     {
         long now = Stopwatch.GetTimestamp();
+        try
+        {
+            return RenderAt(now, isSilence, frameCount, outputData);
+        }
+        finally
+        {
+            Interlocked.Add(ref s_callbackTicks, Stopwatch.GetTimestamp() - now);
+        }
+    }
+
+    private int RenderAt(long now, IntPtr isSilence, uint frameCount, IntPtr outputData)
+    {
         long gap = _spkLast != 0 ? now - _spkLast : 0;
         if (gap > _spkGapMax) _spkGapMax = gap;
         _spkLast = now;
@@ -651,12 +686,14 @@ public sealed unsafe class AudioIO
     {
         try
         {
-            var speaker = AVAudioSession.PortBuiltInSpeaker.ToString();
-            SpeakerOn = AVAudioSession.SharedInstance().CurrentRoute.Outputs.Any(o => o.PortType.ToString() == speaker);
+            string speaker = AVAudioSession.PortBuiltInSpeaker.ToString(), receiver = AVAudioSession.PortBuiltInReceiver.ToString();
+            var outputs = AVAudioSession.SharedInstance().CurrentRoute.Outputs;
+            SpeakerOn = outputs.Any(o => o.PortType.ToString() == speaker);
+            OnReceiver = outputs.Any(o => o.PortType.ToString() == receiver);
         }
         catch
         {
-            SpeakerOn = false;
+            SpeakerOn = OnReceiver = false;
         }
     }
 

@@ -21,6 +21,7 @@ public class MainViewController : UIViewController
     private UISegmentedControl _codec = null!;
     private UISwitch _tone = null!;
     private bool? _shownMuted, _shownSpeaker;
+    private bool _atEar;
     private UILabel _status = null!, _readings = null!;
     private UITextView _log = null!;
     private NSTimer? _timer;
@@ -156,6 +157,8 @@ public class MainViewController : UIViewController
             }
         };
         Phone.Shared.Changed += () => BeginInvokeOnMainThread(UpdateState);
+        NSNotificationCenter.DefaultCenter.AddObserver(UIDevice.ProximityStateDidChangeNotification, _ =>
+            AppLog.Detail(UIDevice.CurrentDevice.ProximityState ? "ui: at the ear, so the screen's off" : "ui: away from the ear, so the screen's on"));
         if (Phone.Shared.Readings is { } readings)
             readings.Updated += line =>
             {
@@ -192,6 +195,18 @@ public class MainViewController : UIViewController
         _mute.Enabled = live;
         _speaker.Enabled = live;
         bool muted = Phone.Shared.Muted && live, speaker = Phone.Shared.SpeakerOn && live;
+        // On the earpiece the phone goes to an ear, where a cheek would press Mute or End: the
+        // proximity sensor turns the screen (and its touches) off there, as in the Phone app.
+        bool atEar = live && Phone.Shared.OnReceiver;
+        if (_atEar != atEar)
+        {
+            _atEar = atEar;
+            var device = UIDevice.CurrentDevice;
+            device.ProximityMonitoringEnabled = atEar;
+            AppLog.Detail(atEar
+                ? (device.ProximityMonitoringEnabled ? "ui: the proximity sensor's on (the call's on the earpiece)" : "ui: no proximity sensor")
+                : "ui: the proximity sensor's off");
+        }
         if (_shownMuted != muted)
         {
             _shownMuted = muted;

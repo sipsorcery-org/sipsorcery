@@ -51,6 +51,8 @@ public sealed class Phone
     public bool InCall => _starting || Call is { State: not CallState.Ended };
     public bool Muted { get; private set; }
     public bool SpeakerOn => _audio.SpeakerOn;
+    /// <summary>True when the call's audio is on the earpiece, so the phone's likely at an ear.</summary>
+    public bool OnReceiver => _audio.OnReceiver;
 
     /// <summary>Offer G.722 first (else G.711, PCMU then PCMA). Kept across launches.</summary>
     public bool PreferG722
