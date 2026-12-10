@@ -27,7 +27,9 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
     [Export("sceneDidBecomeActive:")]
     public void DidBecomeActive(UIScene scene)
     {
-        Readings.Place = "on screen";
+        // Locking comes as "locked", then on screen for a moment, then the background, so this
+        // mustn't undo "locked"; unlocking sets the place again (AppDelegate).
+        if (Readings.Place != "locked") Readings.Place = "on screen";
         AppLog.Write("app: on screen");
         // The first time, so iOS asks about the local network now rather than in a call.
         if (!_checkedLocalNetwork)
@@ -48,5 +50,11 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
     }
 
     [Export("sceneWillEnterForeground:")]
-    public void WillEnterForeground(UIScene scene) => AppLog.Detail("app: coming back");
+    public void WillEnterForeground(UIScene scene)
+    {
+        // Coming back means the phone's unlocked, even if the notice of it came while the app was
+        // suspended and so never arrived.
+        if (Readings.Place == "locked") Readings.Place = "in the background";
+        AppLog.Detail("app: coming back");
+    }
 }

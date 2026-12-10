@@ -63,6 +63,10 @@ the two on the Wi-Fi.
 The desktop sends the first codec in the phone's offer that it has: G.711 offers PCMU and PCMA,
 G.722 offers G.722 first. The **Test tone** switch works during a call.
 
+As with any phone call under CallKit, the side button hangs up rather than locking the phone,
+unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
+carries on, and the lock screen's call screen has mute, the speaker and End.
+
 ## Building
 
 - **On Windows**, `dotnet build -c Release -r ios-arm64` in this folder compiles the C#, which

@@ -58,8 +58,13 @@ public class AppDelegate : UIApplicationDelegate
     public override void ProtectedDataDidBecomeAvailable(UIApplication application)
     {
         if (Readings.Place == "locked") Readings.Place = application.ApplicationState == UIApplicationState.Active ? "on screen" : "in the background";
-        AppLog.Write("app: the phone unlocked");
+        // During a call this comes twice in the same millisecond; one line is enough.
+        long now = Environment.TickCount64;
+        if (now - _unlockedAt > 1000) AppLog.Write("app: the phone unlocked");
+        _unlockedAt = now;
     }
+
+    private long _unlockedAt = long.MinValue / 2;
 
     public override void ReceiveMemoryWarning(UIApplication application) =>
         AppLog.Write($"app: memory warning (GC heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB)");

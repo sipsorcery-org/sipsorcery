@@ -6,8 +6,13 @@ analysis of the SIPSorcery library run on this PC, and Apple's and Microsoft's d
 (linked where used). Where a fact couldn't be confirmed it says so.
 
 **Where it's got to** (10 December 2026): phase 0 is done, on GitHub's runners alone (section 6):
-signed builds have reached the iPhone through TestFlight since 9 December. Phase 1 is under way:
-see [README.md](README.md) for what each build does.
+signed builds have reached the iPhone through TestFlight since 9 December. Phase 1 is done: a
+Release build on an iPhone 14 (iOS 27.2) calls the desktop softphone (through sipsorcery.com, the
+media straight across the Wi-Fi) with two-way G.722 over SDES-SRTP under CallKit, and the call
+carries on with the phone locked. Over a 5½-minute call on screen and a 1½-minute one locked for
+40 s of it: about 12.5% of a core (11% locked or in the background, 29% in the busiest second),
+thermal state nominal, memory flat, nothing lost. See [README.md](README.md) for the app. Phase 2,
+the video spike, is next.
 
 ## Summary
 
