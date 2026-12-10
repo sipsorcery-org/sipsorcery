@@ -33,6 +33,9 @@ namespace SIPSorcery.Net
         public SDPSecurityDescription LocalSecurityDescription { get; private set; }
         public SDPSecurityDescription RemoteSecurityDescription { get; private set; }
 
+        /// <summary>The crypto lines we offered or answered with, or null before we've sent any.</summary>
+        internal IReadOnlyList<SDPSecurityDescription> LocalSecurityDescriptions => _localSecurityDescriptions;
+
         public SrtpHandler()
         { }
 

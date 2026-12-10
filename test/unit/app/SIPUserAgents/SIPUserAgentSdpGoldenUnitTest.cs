@@ -86,6 +86,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: no SDP", null);
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: resume (sendrecv)", SdpCorpus.AsteriskResumeOffer);
 
+                SdpGoldenSession.AssertNegotiatorAgrees(mediaSession);
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallReInvites", transcript.ToString());
             }
             finally
@@ -126,6 +127,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await RecordResponseAsync(transcript, channel, callId, 1);
                 transcript.Line($"media session closed: {mediaSession.IsClosed}");
 
+                SdpGoldenSession.AssertNegotiatorAgrees(mediaSession);
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallNothingUsable", transcript.ToString());
             }
             finally

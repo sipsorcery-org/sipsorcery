@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SIPSorcery.SIP.App;
+using Xunit;
 
 namespace SIPSorcery.Net.UnitTests.Golden
 {
@@ -74,6 +75,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
                     sdp = sdp
                 })
                 : Session.SetRemoteDescription(type, SDP.ParseSDPDescription(sdp));
+
+            // Step 2: the negotiator, run beside the session in shadow mode, decides as the session did.
+            AssertNegotiatorAgrees(Session);
 
             var after = SdpGolden.Snapshot(Session);
 
@@ -251,6 +255,16 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// <summary>
         /// Checks the transcript against Expected/{name}.txt.
         /// </summary>
+        /// <summary>
+        /// Fails if shadow mode found the negotiator disagreeing with the session (step 2 of the refactor).
+        /// </summary>
+        public static void AssertNegotiatorAgrees(RTPSession session)
+        {
+            Assert.True(SdpNegotiatorShadow.Enabled, "Shadow mode for the SDP negotiator isn't on in the test project.");
+            Assert.True(session.NegotiatorMismatches == null,
+                "The SDP negotiator disagrees with the session:\n" + string.Join("\n", session.NegotiatorMismatches ?? new List<string>()));
+        }
+
         public void Verify(string name) => SdpGolden.AssertMatches(name, _transcript.ToString());
 
         public void Dispose()

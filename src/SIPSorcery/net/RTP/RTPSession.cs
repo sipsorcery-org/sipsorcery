@@ -1224,6 +1224,49 @@ namespace SIPSorcery.Net
                 throw new ArgumentNullException("sessionDescription", "The session description cannot be null for SetRemoteDescription.");
             }
 
+            // Shadow mode, step 2 of the SDP negotiation refactor (docs/sdp-negotiation-refactor.md): the
+            // negotiator decides beside this method, and the two are compared. Off outside the test projects.
+            var prediction = SdpNegotiatorShadow.Enabled
+                ? SdpNegotiatorShadow.Predict(TakeNegotiationSnapshot, sdpType, sessionDescription)
+                : null;
+
+            var result = SetRemoteDescriptionCore(sdpType, sessionDescription);
+
+            if (prediction != null)
+            {
+                CheckNegotiatorShadow(prediction, result);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The disagreements shadow mode found between the negotiator and this session's own negotiation,
+        /// or null if there are none (or shadow mode is off).
+        /// </summary>
+        internal List<string> NegotiatorMismatches { get; private set; }
+
+        /// <summary>
+        /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
+        /// </summary>
+        internal SdpNegotiationSnapshot TakeNegotiationSnapshot() =>
+            SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+
+        private void CheckNegotiatorShadow(SdpNegotiatorShadow.Prediction prediction, SetDescriptionResultEnum result)
+        {
+            var diffs = SdpNegotiatorShadow.Compare(prediction, result, AudioStreamList, VideoStreamList, TextStreamList);
+
+            foreach (var diff in diffs)
+            {
+                var text = $"Remote {prediction.SdpType}: {diff}";
+                (NegotiatorMismatches ??= new List<string>()).Add(text);
+                logger.LogWarning("The SDP negotiator disagrees with the session. {Mismatch}", text);
+                SdpNegotiatorShadow.OnMismatch?.Invoke(text);
+            }
+        }
+
+        private SetDescriptionResultEnum SetRemoteDescriptionCore(SdpType sdpType, SDP sessionDescription)
+        {
             try
             {
                 if (sessionDescription.Media?.Count == 0)

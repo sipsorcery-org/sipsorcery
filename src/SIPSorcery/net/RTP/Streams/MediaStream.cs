@@ -740,6 +740,9 @@ namespace SIPSorcery.Net
             return true;
         }
 
+        /// <summary>The stream's SDES handler, or null if it has none. Doesn't create one.</summary>
+        internal SrtpHandler CurrentSrtpHandler => SrtpHandler;
+
         public SrtpHandler GetOrCreateSrtpHandler()
         {
             if (SrtpHandler == null)
