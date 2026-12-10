@@ -46,9 +46,19 @@ public sealed class CallKitProvider : CXProviderDelegate
         _controller.RequestTransaction(action, error =>
         {
             if (error != null)
-                AppLog.Write($"callkit: {Name(action)} refused: {error.LocalizedDescription} ({error.Domain} {error.Code})");
+                AppLog.Write($"callkit: {Name(action)} refused: {Reason(error)}");
             DispatchQueue.MainQueue.DispatchAsync(() => done(error));
         });
+    }
+
+    // CallKit's refusals carry only a number: name it, and say what to do about the usual one.
+    private static string Reason(NSError error)
+    {
+        if (error.Domain != "com.apple.CallKit.error.requesttransaction") return $"{error.LocalizedDescription} ({error.Domain} {error.Code})";
+        var code = (CXErrorCodeRequestTransactionError)(long)error.Code;
+        return code == CXErrorCodeRequestTransactionError.Unentitled
+            ? $"{code}: CallKit needs the voip background mode in Info.plist"
+            : $"{code} ({error.Code})";
     }
 
     /// <summary>Shows the call's name and what it can do (no hold, no keypad in phase 1).</summary>

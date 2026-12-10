@@ -21,6 +21,14 @@ namespace SIPSorcery.Softphone.iOS;
 /// jitter buffer 10 ms at a time and resamples from the codec's rate to 16 kHz (nothing to do
 /// for G.722). The hardware's clock paces the reads; the jitter buffer absorbs the far end's
 /// clock drifting from it.</para>
+/// <para>The send thread runs from <see cref="Start"/> to <see cref="Stop"/>, whatever the engine
+/// does. When the microphone gives nothing (none allowed, the engine restarting or given up) it
+/// sends by the clock (<see cref="ClockSender"/>): silence, or the test tone when there's no
+/// microphone to be had, so the far end always gets audio.</para>
+/// <para>The engine's configuration-change notification comes in bursts as the route settles
+/// (voice processing coming on sets one off). Build 2 built a new engine for each one, which set
+/// off the next, five times in 2 s, then gave up. Now it waits for a burst to end, and then only
+/// starts the same engine again if it has stopped; a new engine only if that fails.</para>
 /// <para>Everything is logged: the session, the route and the formats at the start, and every
 /// 5 s the levels both ways and how regularly the I/O callbacks come.</para>
 /// </remarks>
@@ -38,6 +46,8 @@ public sealed unsafe class AudioIO
     private AVAudioFormat? _micFormat;
     private bool _tapInstalled;
     private NSObject? _configObserver;
+    private NSTimer? _configTimer;
+    private int _configChanges;
     private NSTimer? _sinkWatchdog;
     private readonly AVAudioSourceNodeRenderHandlerRaw _render;
     private readonly AVAudioSinkNodeReceiverHandlerRaw _capture;
@@ -52,6 +62,9 @@ public sealed unsafe class AudioIO
     private readonly AutoResetEvent _micReady = new(false);
     private Thread? _sendThread;
     private volatile bool _stopSending;
+    private volatile bool _noMicrophone;            // Not allowed, or no usable format.
+    private volatile bool _gaveUp;                  // The engine's stopped for good this call.
+    private volatile bool _byClock;                 // The send thread's sending by the clock.
 
     // The speaker side's reading of the jitter buffer: made by the send thread, used by the render callback.
     private volatile PlayPath? _play;
@@ -74,7 +87,8 @@ public sealed unsafe class AudioIO
     /// <summary>Sends a beep (440 Hz, a fifth of a second each second) in place of the microphone.</summary>
     public bool SendTone { get; set; }
 
-    public bool Running => _engine != null;
+    /// <summary>True from <see cref="Start"/> to <see cref="Stop"/>, even if the engine's given up.</summary>
+    public bool Running => _sendThread != null;
 
     /// <summary>True once the engine runs with a microphone (permission given and a usable format).</summary>
     public bool HasMicrophone => _engine != null && _micRate > 0;
@@ -104,7 +118,7 @@ public sealed unsafe class AudioIO
             AppLog.Write("audio: the media services were reset");
             DispatchQueue.MainQueue.DispatchAsync(() =>
             {
-                if (_engine != null) Restart("media services reset");
+                if (_sendThread != null) Rebuild("the media services were reset");
             });
         });
         AVAudioSession.Notifications.ObserveMediaServicesWereLost((_, _) => AppLog.Write("audio: the media services were lost"));
@@ -129,8 +143,23 @@ public sealed unsafe class AudioIO
     /// <param name="microphone">False when the app may not use the microphone: the speaker only.</param>
     public bool Start(bool microphone = true)
     {
-        if (_engine != null) return true;
+        if (_sendThread != null) return true;
         _micAllowed = microphone;
+        _gaveUp = false;
+        _restarts.Clear();
+        _ringRead = _ringWrite = 0;
+        if (!StartEngine()) return false;
+        ResetCounters();
+        _stopSending = false;
+        _sendThread = new Thread(SendLoop) { IsBackground = true, Name = "audio send", Priority = ThreadPriority.AboveNormal };
+        _sendThread.Start();
+        return true;
+    }
+
+    // Builds and starts an engine; the send thread carries on across these.
+    private bool StartEngine()
+    {
+        bool microphone = _micAllowed;
         var session = AVAudioSession.SharedInstance();
         UpdateSpeaker();
         AppLog.Write($"audio: session {session.SampleRate:0} Hz, {session.IOBufferDuration * 1000:0.0} ms buffers, " +
@@ -160,7 +189,7 @@ public sealed unsafe class AudioIO
                 $"{(micUsable ? "" : microphone ? " (not usable: no microphone this call)" : " (not allowed: no microphone this call)")}; " +
                 $"speaker side {PlayRate} Hz into the mixer, " +
                 $"out {Describe(engine.OutputNode.GetBusOutputFormat(0))}");
-            _ringRead = _ringWrite = 0;
+            _noMicrophone = !micUsable;
             if (micUsable)
             {
                 _micStride = mic.Interleaved ? (int)mic.ChannelCount : 1;
@@ -187,42 +216,99 @@ public sealed unsafe class AudioIO
         }
 
         _engine = engine;
+        _configChanges = 0;
         _configObserver = AVAudioEngine.Notifications.ObserveConfigurationChange(engine, (_, _) =>
             DispatchQueue.MainQueue.DispatchAsync(() =>
             {
-                if (_engine == engine) Restart("the engine's configuration changed");
+                if (_engine == engine) ConfigurationChanged(engine);
             }));
-        ResetCounters();
-        _stopSending = false;
-        _sendThread = new Thread(SendLoop) { IsBackground = true, Name = "audio send", Priority = ThreadPriority.AboveNormal };
-        _sendThread.Start();
         AppLog.Write("audio: running");
 
         // Some setups never call a sink node on the input; a tap does the same job, later.
         if (_sink != null)
+        {
+            long before = Interlocked.Read(ref _micCallbacks);
             _sinkWatchdog = NSTimer.CreateScheduledTimer(1.5, _ =>
             {
-                if (_engine == engine && _sink != null && Interlocked.Read(ref _micCallbacks) == 0) UseTap(engine);
+                if (_engine == engine && _sink != null && engine.Running && Interlocked.Read(ref _micCallbacks) == before) UseTap(engine);
             });
+        }
         return true;
     }
 
-    /// <summary>Stops the engine. Safe to call when it isn't running.</summary>
+    /// <summary>Stops the send thread and the engine. Safe to call when they aren't running.</summary>
     public void Stop()
     {
+        if (_sendThread == null && _engine == null) return;
+        _stopSending = true;
+        _micReady.Set();
+        _sendThread?.Join(500);
+        _sendThread = null;
+        StopEngine();
+        _play = null;
+        AppLog.Write("audio: stopped");
+    }
+
+    private void StopEngine()
+    {
+        _configTimer?.Invalidate();
+        _configTimer = null;
         if (_engine is not { } engine) return;
         _engine = null;
         _sinkWatchdog?.Invalidate();
         _sinkWatchdog = null;
         _configObserver?.Dispose();
         _configObserver = null;
-        _stopSending = true;
-        _micReady.Set();
-        _sendThread?.Join(500);
-        _sendThread = null;
         Teardown(engine);
-        _play = null;
-        AppLog.Write("audio: stopped");
+    }
+
+    // The configuration-change notification: they come in bursts, so act 0.3 s after the last.
+    private void ConfigurationChanged(AVAudioEngine engine)
+    {
+        _configChanges++;
+        AppLog.Detail($"audio: the engine's configuration changed (it's {(engine.Running ? "running" : "stopped")}; {Route()})");
+        _configTimer?.Invalidate();
+        _configTimer = NSTimer.CreateScheduledTimer(0.3, _ =>
+        {
+            _configTimer = null;
+            if (_engine == engine) Recover(engine);
+        });
+    }
+
+    // After a burst of configuration changes: carry on if the engine still runs with the
+    // microphone as it was; start it again if it stopped; build a new one only if that fails.
+    private void Recover(AVAudioEngine engine)
+    {
+        int changes = _configChanges;
+        _configChanges = 0;
+        string what = $"the engine's configuration changed{(changes > 1 ? $" ({changes}×)" : "")}";
+        try
+        {
+            var mic = engine.InputNode.GetBusOutputFormat(0);
+            bool sameMic = _micRate == 0 || _micFormat is null
+                || (mic.SampleRate == _micFormat.SampleRate && mic.ChannelCount == _micFormat.ChannelCount);
+            if (!sameMic)
+            {
+                Rebuild($"{what}: the microphone's now {Describe(mic)}");
+                return;
+            }
+            if (engine.Running)
+            {
+                AppLog.Write($"audio: {what}; it's still running, so carrying on");
+                return;
+            }
+            engine.Prepare();
+            if (engine.StartAndReturnError(out var error))
+            {
+                AppLog.Write($"audio: {what} and it stopped; started it again");
+                return;
+            }
+            Rebuild($"{what} and it didn't start again ({error?.LocalizedDescription})");
+        }
+        catch (Exception ex)
+        {
+            Rebuild($"{what}, then {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private void Teardown(AVAudioEngine engine)
@@ -245,22 +331,26 @@ public sealed unsafe class AudioIO
         _micRate = 0;
     }
 
-    // A route change or a reset rebuilt the I/O: start again from scratch, but not endlessly.
-    private void Restart(string why)
+    // A new engine, from scratch, but not endlessly. The send thread carries on meanwhile.
+    private void Rebuild(string why)
     {
         long now = Environment.TickCount64;
         _restarts.RemoveAll(t => now - t > 10_000);
         if (_restarts.Count >= 5)
         {
-            AppLog.Write($"audio: {why}, the fifth time in 10 s; leaving it stopped");
-            Stop();
+            AppLog.Write($"audio: {why}, the fifth time in 10 s; leaving the engine stopped, so nothing plays here and the far end hears the test tone");
+            StopEngine();
+            _gaveUp = true;
             return;
         }
         _restarts.Add(now);
-        AppLog.Write($"audio: {why}; starting again");
-        bool microphone = _micAllowed;
-        Stop();
-        Start(microphone);
+        AppLog.Write($"audio: {why}; building the engine again");
+        StopEngine();
+        if (!StartEngine())
+        {
+            AppLog.Write("audio: no engine, so nothing plays here and the far end hears the test tone");
+            _gaveUp = true;
+        }
     }
 
     // The sink node gave nothing: take the microphone with a tap instead (larger buffers, so
@@ -392,9 +482,10 @@ public sealed unsafe class AudioIO
     {
         var hw = new float[4096];
         float[] codec = [];
+        float[] filler = [];
         Resampler? down = null;
-        double tonePhase = 0;
-        long toneSample = 0;
+        var beep = new Beep();
+        var clock = new ClockSender();
         double micSquares = 0;
         long micSamples = 0;
         float micPeak = 0;
@@ -402,7 +493,7 @@ public sealed unsafe class AudioIO
 
         while (!_stopSending)
         {
-            _micReady.WaitOne(100);
+            _micReady.WaitOne(20);
             var call = _call;
             int codecRate = call is { State: CallState.Connected } ? call.CodecRate : 0;
 
@@ -416,6 +507,7 @@ public sealed unsafe class AudioIO
                 AppLog.Detail($"audio: playing {playout.SampleRate} Hz audio at {PlayRate} Hz");
             }
 
+            bool heard = false;
             while (true)
             {
                 long r = _ringRead;
@@ -423,6 +515,7 @@ public sealed unsafe class AudioIO
                 if (n <= 0) break;
                 for (int i = 0; i < n; i++) hw[i] = _ring[(r + i) & RingMask];
                 Volatile.Write(ref _ringRead, r + n);
+                heard = true;
 
                 int micRate = _micRate;
                 if (codecRate == 0 || micRate == 0) continue;
@@ -440,17 +533,39 @@ public sealed unsafe class AudioIO
                     if (Math.Abs(s) > micPeak) micPeak = Math.Abs(s);
                 }
                 micSamples += m;
-                if (SendTone)
-                {
-                    for (int i = 0; i < m; i++)
-                    {
-                        bool on = toneSample++ % codecRate < codecRate / 5;
-                        codec[i] = on ? 0.25f * (float)Math.Sin(tonePhase) : 0f;
-                        tonePhase += 2 * Math.PI * 440 / codecRate;
-                    }
-                    tonePhase %= 2 * Math.PI;
-                }
+                if (SendTone) beep.Fill(codec.AsSpan(0, m), codecRate);
                 call!.PushMicrophone(codec.AsSpan(0, m));
+            }
+
+            // Nothing from the microphone: the clock keeps the far end's audio coming.
+            long now = Stopwatch.GetTimestamp();
+            if (heard)
+            {
+                if (clock.Heard(now))
+                {
+                    _byClock = false;
+                    AppLog.Write("audio: the microphone's giving audio again");
+                }
+            }
+            else
+            {
+                bool wasByClock = clock.Active;
+                int due = clock.Due(now, codecRate);
+                bool tone = SendTone || _noMicrophone || _gaveUp;
+                if (clock.Active && !wasByClock)
+                {
+                    _byClock = true;
+                    AppLog.Write($"audio: nothing from the microphone for {ClockSender.After.TotalMilliseconds:0} ms; " +
+                        $"sending {(tone ? "the test tone" : "silence")} by the clock");
+                }
+                if (due > 0)
+                {
+                    if (filler.Length < due) filler = new float[Math.Max(due, codecRate / 5)];
+                    var fill = filler.AsSpan(0, due);
+                    if (tone) beep.Fill(fill, codecRate);
+                    else fill.Clear();
+                    call!.PushMicrophone(fill);
+                }
             }
 
             if (Stopwatch.GetElapsedTime(lastLog).TotalSeconds >= 5)
@@ -500,10 +615,11 @@ public sealed unsafe class AudioIO
         double micGap = Interlocked.Exchange(ref _micGapMax, 0) * 1000.0 / Stopwatch.Frequency;
         double spkGap = Interlocked.Exchange(ref _spkGapMax, 0) * 1000.0 / Stopwatch.Frequency;
 
-        string mic = _micRate == 0 ? "no microphone"
+        string mic = _byClock ? $"no microphone: {(SendTone || _noMicrophone || _gaveUp ? "the test tone" : "silence")} sent by the clock"
+            : _micRate == 0 ? "no microphone"
             : $"mic {(micSamples > 0 ? Level(micSquares / micSamples, micPeak) : "not sent")}{(SendTone ? " (the test tone goes in its place)" : "")}, " +
               $"{micCallbacks / seconds:0}/s of {(micCallbacks > 0 ? micFrames / micCallbacks : 0)} frames, longest gap {micGap:0} ms";
-        string speaker = $"speaker {(spkSamples > 0 ? Level(spkSquares / spkSamples, spkPeak) : "silent (no call audio yet)")}, " +
+        string speaker = _engine == null ? "no engine, so nothing plays" : $"speaker {(spkSamples > 0 ? Level(spkSquares / spkSamples, spkPeak) : "silent (no call audio yet)")}, " +
             $"{spkCallbacks / seconds:0}/s of {(spkCallbacks > 0 ? spkFrames / spkCallbacks : 0)} frames, longest gap {spkGap:0} ms";
         long overflows = Interlocked.Exchange(ref _overflows, 0);
         AppLog.Write($"audio{(final ? " (last)" : "")}: {mic}; {speaker}{(overflows > 0 ? $"; {overflows} microphone buffers dropped" : "")}");

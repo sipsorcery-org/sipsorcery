@@ -21,11 +21,13 @@
 	<string>Softphone calls phones and computers on your network, such as the desktop softphone on the same Wi-Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Softphone uses the microphone for your calls.</string>
-	<!-- audio keeps a call going with the phone locked or the app in the background. voip, for
-	     PushKit, comes with incoming calls (PLAN.md phase 5). -->
+	<!-- audio keeps a call going with the phone locked or the app in the background. CallKit
+	     refuses every call (Unentitled) without voip, as build 2 found; PushKit uses it too, for
+	     incoming calls (PLAN.md phase 5). -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>voip</string>
 	</array>
 	<!-- Export compliance, so builds skip App Store Connect's encryption questions. The app has
 	     its own standard encryption (TLS, DTLS and SRTP) as well as Apple's. App Store Connect

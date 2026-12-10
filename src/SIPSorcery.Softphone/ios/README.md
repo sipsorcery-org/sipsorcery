@@ -22,13 +22,14 @@ log sums them up, split by whether the app was on screen, in the background or t
 |---|---|
 | [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
-| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` background mode. The bundle ID and versions come from the `.csproj` and the workflow. |
+| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
 | `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
 | `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. |
 | `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
 | `Phone.cs` | One call at a time: the microphone permission, CallKit's actions, the SIP call, its audio and readings. Without CallKit, or if CallKit doesn't activate the audio session, it carries on without it. |
 | `CallKitProvider.cs` | CallKit's provider and call controller: start, end, mute, and the audio session's activation. |
-| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. Logs the levels and the I/O's regularity every 5 s. |
+| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one. Logs the levels and the I/O's regularity every 5 s. |
+| `ClockSender.cs` | When the microphone gives nothing for 250 ms (none allowed, the engine restarting or given up), the send thread sends silence or the test tone by the clock, so the far end always gets audio. |
 | `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
 | `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. |
 | `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. |

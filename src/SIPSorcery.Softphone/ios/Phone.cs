@@ -212,12 +212,12 @@ public sealed class Phone
     {
         if (_audio.Running) return;
         bool mic = AVAudioApplication.SharedInstance.RecordPermission == AVAudioApplicationRecordPermission.Granted;
+        // Without a microphone, AudioIO sends the test tone itself.
         if (!_audio.Start(mic))
         {
             AppLog.Write("audio: no audio engine, so nothing plays here and the far end hears the test tone");
-            _tone ??= new ToneAudio(call, readPlayout: true);
+            _tone ??= new ToneAudio(call);
         }
-        else if (!_audio.HasMicrophone) _tone ??= new ToneAudio(call, readPlayout: false);
     }
 
     private void StopAudio()
