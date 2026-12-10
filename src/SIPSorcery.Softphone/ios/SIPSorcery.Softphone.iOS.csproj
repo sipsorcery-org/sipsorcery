@@ -13,6 +13,8 @@
     <SupportedOSPlatformVersion>17.0</SupportedOSPlatformVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <!-- The audio I/O callbacks read and write Core Audio's buffers through pointers (AudioIO.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Softphone</AssemblyName>
     <RootNamespace>SIPSorcery.Softphone.iOS</RootNamespace>
@@ -32,6 +34,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The library's warnings into the log, as the desktop does it. Shared files move to a
+         common project in phase 3 (PLAN.md section 7). -->
+    <Compile Include="..\desktop\LibraryLog.cs" Link="LibraryLog.cs" />
   </ItemGroup>
 
   <ItemGroup>
