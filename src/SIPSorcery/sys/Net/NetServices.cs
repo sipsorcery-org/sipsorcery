@@ -23,6 +23,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace SIPSorcery.Sys
@@ -69,6 +70,17 @@ namespace SIPSorcery.Sys
         /// The maximum number of re-attempts that will be made when trying to bind a UDP socket.
         /// </summary>
         private const int MAXIMUM_UDP_PORT_BIND_ATTEMPTS = 25;
+
+        /// <summary>
+        /// The longest random pause before retrying an OS-assigned RTP and control socket pair that failed to bind.
+        /// </summary>
+        private const int MAXIMUM_RTP_BIND_RETRY_BACKOFF_MILLISECONDS = 50;
+
+        /// <summary>
+        /// Serialises each RTP and control socket allocation attempt in <see cref="CreateRtpSocket(bool, ProtocolType, IPAddress, int, PortRange, bool, bool, out Socket, out Socket)"/>
+        /// so that callers in this process don't take each other's control port.
+        /// </summary>
+        private static readonly object _rtpSocketAllocationLock = new object();
 
         /// <summary>
         /// IP address to use when getting default IP address from OS.
@@ -523,35 +535,42 @@ namespace SIPSorcery.Sys
 
             while (bindAttempts < MAXIMUM_UDP_PORT_BIND_ATTEMPTS)
             {
-                try
+                // Windows hands out ephemeral ports from a sequential, system-wide counter, so the control port this
+                // caller needs (RTP port + 1) is the next port the OS gives to anyone else binding on port 0. Without
+                // this lock, callers creating RTP sockets at the same moment can keep taking each other's control
+                // port, in lockstep, until one of them runs out of bind attempts.
+                lock (_rtpSocketAllocationLock)
                 {
-                    if (portRange != null)
+                    try
                     {
-                        bindPort = portRange.GetNextPort();
-                    }
-                    rtpSocket = CreateBoundSocket(bindPort, bindAddress, protocolType, requireEvenPort, useDualMode);
-                    rtpSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
-                    rtpSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
-
-                    if (createControlSocket)
-                    {
-                        // For legacy VoIP the RTP and Control sockets need to be consecutive with the RTP port being
-                        // an even number.
-                        int rtpPort = (rtpSocket.LocalEndPoint as IPEndPoint).Port;
-                        int controlPort = rtpPort + 1;
-
-                        // Hopefully the next OS port allocation will be back in range.
-                        if (controlPort <= IPEndPoint.MaxPort)
+                        if (portRange != null)
                         {
-                            // This bind is being attempted on a specific port and can therefore legitimately fail if the port is already in use.
-                            // Certain expected failure are caught and the attempt to bind two consecutive port will be re-attempted.
-                            controlSocket = CreateBoundSocket(controlPort, bindAddress, protocolType);
-                            controlSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
-                            controlSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
+                            bindPort = portRange.GetNextPort();
+                        }
+                        rtpSocket = CreateBoundSocket(bindPort, bindAddress, protocolType, requireEvenPort, useDualMode);
+                        rtpSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
+                        rtpSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
+
+                        if (createControlSocket)
+                        {
+                            // For legacy VoIP the RTP and Control sockets need to be consecutive with the RTP port being
+                            // an even number.
+                            int rtpPort = (rtpSocket.LocalEndPoint as IPEndPoint).Port;
+                            int controlPort = rtpPort + 1;
+
+                            // Hopefully the next OS port allocation will be back in range.
+                            if (controlPort <= IPEndPoint.MaxPort)
+                            {
+                                // This bind is being attempted on a specific port and can therefore legitimately fail if the port is already in use.
+                                // Certain expected failure are caught and the attempt to bind two consecutive port will be re-attempted.
+                                controlSocket = CreateBoundSocket(controlPort, bindAddress, protocolType);
+                                controlSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
+                                controlSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
+                            }
                         }
                     }
+                    catch (ApplicationException) { }
                 }
-                catch (ApplicationException) { }
 
                 if ((rtpSocket != null && (!createControlSocket || controlSocket != null)) || (bindPort != 0 && portRange == null))
                 {
@@ -568,6 +587,14 @@ namespace SIPSorcery.Sys
                     controlSocket = null;
 
                     logger.LogWarning("CreateRtpSocket failed to create and bind RTP socket(s) on {bindEP}, bind attempt {bindAttempts}.", bindEP, bindAttempts);
+
+                    if (portRange == null && bindAttempts < MAXIMUM_UDP_PORT_BIND_ATTEMPTS)
+                    {
+                        // The lock doesn't cover another process allocating RTP ports at the same moment. It draws from
+                        // the same counter and, retrying at the same pace, can keep taking this caller's control port.
+                        // A short random pause, spanning several Windows timer ticks, knocks the two out of step.
+                        Thread.Sleep(Crypto.GetRandomInt(1, MAXIMUM_RTP_BIND_RETRY_BACKOFF_MILLISECONDS));
+                    }
                 }
             }
 
