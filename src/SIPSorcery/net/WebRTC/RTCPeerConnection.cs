@@ -1618,6 +1618,8 @@ namespace SIPSorcery.Net
                 ann.IceRole = offerDtlsRole;
             }
 
+            SetSdpAnnouncementVersion(offerSdp);
+
             RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
             {
                 type = RTCSdpType.offer,
@@ -1792,6 +1794,8 @@ namespace SIPSorcery.Net
                 {
                     ann.IceRole = answerRole;
                 }
+
+                SetSdpAnnouncementVersion(answerSdp);
 
                 RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
                 {

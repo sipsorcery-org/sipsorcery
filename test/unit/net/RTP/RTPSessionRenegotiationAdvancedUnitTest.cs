@@ -55,13 +55,9 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Calling CreateOffer twice without any SetMediaStreamStatus
-        /// between calls does NOT increment the AnnouncementVersion.
-        /// This documents a known limitation of the current
-        /// implementation: per RFC 3264 §8 the version SHOULD increment
-        /// whenever the SDP changes, but the current code only bumps it
-        /// in SetMediaStreamStatus. A refactor that "fixes" this is a
-        /// behaviour change worth flagging.
+        /// Calling CreateOffer twice with nothing changed between the calls
+        /// keeps the AnnouncementVersion: RFC 3264 section 8 lets an SDP keep
+        /// the version only when it's identical, which it is.
         /// </summary>
         [Fact]
         public void TwoOffersWithoutChanges_AnnouncementVersionDoesNotIncrement()
@@ -139,21 +135,107 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Three consecutive SetMediaStreamStatus calls increment the
-        /// version exactly three times. Verifies monotonic, per-call
-        /// increment semantics.
+        /// Several SetMediaStreamStatus calls between two offers increment the
+        /// version once: RFC 3264 section 8 has a changed SDP's version be one
+        /// greater than the previous SDP's. (Each call used to increment it,
+        /// so the first offer of a session could start at 3.)
         /// </summary>
         [Fact]
-        public void MultipleSetMediaStreamStatusCalls_IncrementMonotonically()
+        public void MultipleSetMediaStreamStatusCalls_IncrementOncePerChangedSdp()
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
                 session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
-                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.RecvOnly);
                 session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
 
-                SDP sdp = session.CreateOffer(IPAddress.Loopback);
-                Assert.Equal(3UL, sdp.AnnouncementVersion);
+                SDP first = session.CreateOffer(IPAddress.Loopback);
+                Assert.Equal(0UL, first.AnnouncementVersion);
+
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.RecvOnly);
+
+                SDP second = session.CreateOffer(IPAddress.Loopback);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, second.Media[0].MediaStreamStatus);
+                Assert.Equal(1UL, second.AnnouncementVersion);
+            }
+        }
+
+        /// <summary>
+        /// A status change that is undone before the next offer leaves the SDP
+        /// identical, so the version is kept.
+        /// </summary>
+        [Fact]
+        public void SetMediaStreamStatusUndone_KeepsVersion()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                SDP first = session.CreateOffer(IPAddress.Loopback);
+
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+
+                SDP second = session.CreateOffer(IPAddress.Loopback);
+                Assert.Equal(first.AnnouncementVersion, second.AnnouncementVersion);
+                Assert.Equal(first.ToString(), second.ToString());
+            }
+        }
+
+        /// <summary>
+        /// Adding a track changes the next offer, so its version is one greater.
+        /// (Only SetMediaStreamStatus used to increment the version, so a
+        /// re-INVITE adding video kept the version and a far end that goes by
+        /// it could ignore the new stream.)
+        /// </summary>
+        [Fact]
+        public void AddTrackThenReOffer_IncrementsVersion()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                SDP first = session.CreateOffer(IPAddress.Loopback);
+
+                session.addTrack(new MediaStreamTrack(
+                    SDPMediaTypesEnum.video, false,
+                    new System.Collections.Generic.List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000) }));
+
+                SDP second = session.CreateOffer(IPAddress.Loopback);
+                Assert.Equal(2, second.Media.Count);
+                Assert.Equal(first.AnnouncementVersion + 1, second.AnnouncementVersion);
+            }
+        }
+
+        /// <summary>
+        /// Offers and answers share the one version sequence: an answer to a
+        /// remote re-offer that puts the call on hold changes our SDP
+        /// (sendrecv to recvonly), so it is one greater than our last SDP, and
+        /// an answer that changes nothing keeps it.
+        /// </summary>
+        [Fact]
+        public void AnswersFollowOnFromTheLastSdp()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                SDP Offer(int version, string direction) => SDP.ParseSDPDescription(
+$@"v=0
+o=- 1000 {version} IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+m=audio 20000 RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+a={direction}");
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Offer(0, "sendrecv")));
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+                Assert.Equal(0UL, answer.AnnouncementVersion);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Offer(1, "sendonly")));
+                SDP holdAnswer = session.CreateAnswer(IPAddress.Loopback);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, holdAnswer.Media[0].MediaStreamStatus);
+                Assert.Equal(1UL, holdAnswer.AnnouncementVersion);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Offer(1, "sendonly")));
+                Assert.Equal(1UL, session.CreateAnswer(IPAddress.Loopback).AnnouncementVersion);
             }
         }
 

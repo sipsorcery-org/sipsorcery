@@ -672,19 +672,26 @@ namespace SIPSorcery.Net
                                 }
                             case SDPMediaAnnouncement.MEDIA_EXTENSION_MAP_ATTRIBUE_NAME when hasColon:
                                 {
-                                    if (activeAnnouncement is { })
+                                    RTPHeaderExtension? rtpExtension = null;
+
+                                    if (activeAnnouncement is { } &&
+                                        activeAnnouncement.Media is SDPMediaTypesEnum.audio or SDPMediaTypesEnum.video &&
+                                        TryParseNumericIdAndUrl(attrValue, out var extensionId, out var uri))
                                     {
-                                        if (activeAnnouncement.Media is SDPMediaTypesEnum.audio or SDPMediaTypesEnum.video)
-                                        {
-                                            if (TryParseNumericIdAndUrl(attrValue, out var extensionId, out var uri))
-                                            {
-                                                var rtpExtension = RTPHeaderExtension.GetRTPHeaderExtensionCore(extensionId, uri, activeAnnouncement.Media);
-                                                if (rtpExtension is { })
-                                                {
-                                                    activeAnnouncement.HeaderExtensions.TryAdd(extensionId, rtpExtension);
-                                                }
-                                            }
-                                        }
+                                        rtpExtension = RTPHeaderExtension.GetRTPHeaderExtensionCore(extensionId, uri, activeAnnouncement.Media);
+                                    }
+
+                                    if (rtpExtension is { })
+                                    {
+                                        activeAnnouncement!.HeaderExtensions.TryAdd(rtpExtension.Id, rtpExtension);
+                                    }
+                                    else
+                                    {
+                                        // An extension we don't support (toffset, playout-delay, ...), or one on media
+                                        // it isn't for, is kept like any other attribute we don't recognise, so the
+                                        // application can see it and the SDP round trips. It never goes in an answer,
+                                        // which only has the extensions of our own tracks.
+                                        AddExtraAttribute(line, sdp, activeAnnouncement);
                                     }
                                     break;
                                 }

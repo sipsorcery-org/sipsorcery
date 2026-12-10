@@ -334,8 +334,17 @@ namespace SIPSorcery.Net
         /// <param name="key">The DTMF tone to send.</param>
         /// <param name="ct">RTP events can span multiple RTP packets. This token can
         /// be used to cancel the send.</param>
+        /// <remarks>Nothing is sent when the negotiated audio has no telephone-event format
+        /// (<see cref="MediaStream.NegotiatedRtpEventPayloadID"/> is zero).</remarks>
         public virtual Task SendDtmf(byte key, CancellationToken ct)
         {
+            if (NegotiatedRtpEventPayloadID == 0)
+            {
+                // Payload type 0 is PCMU: the far end would play the events as audio.
+                logger.LogWarning("{Method} DTMF not sent, the audio stream has no telephone-event format.", nameof(SendDtmf));
+                return Task.CompletedTask;
+            }
+
             var dtmfEvent = new RTPEvent(key, false, RTPEvent.DEFAULT_VOLUME, RTPSession.DTMF_EVENT_DURATION, NegotiatedRtpEventPayloadID);
             return SendDtmfEvent(dtmfEvent, ct);
         }

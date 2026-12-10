@@ -129,6 +129,8 @@ namespace SIPSorcery.Net
         private bool m_acceptRtpFromAny = false;
         private string m_sdpSessionID = null;           // Need to maintain the same SDP session ID for all offers and answers.
         private ulong m_sdpAnnouncementVersion = 0;     // The SDP version needs to increase whenever the local SDP is modified (see https://tools.ietf.org/html/rfc6337#section-5.2.5).
+        private string m_lastSdpContent = null;         // The last SDP generated, with a zero version, to tell whether the next one has changed.
+        private readonly object m_sdpVersionLock = new object();
         internal int m_rtpChannelsCount = 0;            // Need to know the number of RTP Channels
         private int m_nextMediaInsertionOrder = 0;      // Need to keep track of insertion order of different media for SDP renegotiation.
         private readonly RtpFecPayloadTypes _fecPayloadTypes = new RtpFecPayloadTypes();
@@ -168,7 +170,11 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Track if current remote description is invalid (used in Renegotiation logic)
+        /// Whether the local media has changed since the remote description was last set, so the
+        /// next SDP this session generates is an offer rather than an answer. It's set when a
+        /// local track is added or removed, or an offer is created, and cleared when
+        /// <see cref="SetRemoteDescription(SdpType, SDP)"/> succeeds. A new session is therefore
+        /// true as soon as its first track is added: nothing has been negotiated yet.
         /// </summary>
         public virtual bool RequireRenegotiation { get; protected internal set; }
 
@@ -975,8 +981,12 @@ namespace SIPSorcery.Net
         /// will be used as the address advertised in the SDP offer. If not provided
         /// the kernel routing table will be used to determine the local IP address used
         /// for Internet access. Any and IPv6Any are special cases. If they are set the respective
-        /// Internet facing IPv4 or IPv6 address will be used.</param>
+        /// Internet facing IPv4 or IPv6 address will be used. A TURN relay or STUN server
+        /// reflexive address set on the media streams takes precedence over it.</param>
         /// <returns>A task that when complete contains the SDP offer.</returns>
+        /// <remarks>The version in the SDP's origin (o=) line goes up by one whenever the SDP
+        /// differs from the last one this session generated, offer or answer, and stays the
+        /// same when it doesn't (RFC 3264 section 8).</remarks>
         public virtual SDP CreateOffer(IPAddress connectionAddress = null)
         {
             if (
@@ -1014,16 +1024,20 @@ namespace SIPSorcery.Net
         /// Generates an SDP answer in response to an offer. The remote description MUST be set 
         /// prior to calling this method.
         /// </summary>
-        /// <param name="connectionAddress">Optional. If set this address will be used as 
+        /// <param name="connectionAddress">Optional. If set this address will be used as
         /// the SDP Connection address. If not specified the Operating System routing table
         /// will be used to lookup the address used to connect to the SDP connection address
         /// from the remote offer. Any and IPv6Any are special cases. If they are set the respective
-        /// Internet facing IPv4 or IPv6 address will be used.</param>
+        /// Internet facing IPv4 or IPv6 address will be used. A TURN relay or STUN server
+        /// reflexive address set on the media streams takes precedence over it.</param>
         /// <returns>A task that when complete contains the SDP answer.</returns>
         /// <remarks>As specified in https://tools.ietf.org/html/rfc3264#section-6.1.
         ///  "If the answerer has no media formats in common for a particular
         ///   offered stream, the answerer MUST reject that media stream by setting
         ///   the port to zero."
+        /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) it's the answer
+        /// that completes the key exchange for an offer: setting the remote offer takes its keys,
+        /// and this method adds ours, after which the media streams' security contexts are ready.
         /// </remarks>
         public virtual SDP CreateAnswer(IPAddress connectionAddress)
         {
@@ -1075,9 +1089,12 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Attempts to get the IP address to use in the SDP offer or answer.
+        /// Attempts to get the IP address to use in the SDP offer or answer. In order of precedence:
+        /// a TURN relay address, a STUN server reflexive address, the address the application
+        /// supplied, and for an answer the local address the OS routes to the offer's address by.
         /// </summary>
-        /// <param name="connectionAddress">An optional connection address supplied by the calling application to use as a fallback.</param>
+        /// <param name="connectionAddress">An optional connection address supplied by the calling application.
+        /// Any and IPv6Any don't name an address, so they are left for the SDP to resolve.</param>
         /// <param name="offerConnectionAddress">If the address was triggered by an SDP offer this is the connection address of the remote peer.</param>
         /// <returns>The IP address to use in the SDP.</returns>
         private IPAddress GetSdpConnectionAddress(IPAddress connectionAddress, IPAddress offerConnectionAddress)
@@ -1102,10 +1119,19 @@ namespace SIPSorcery.Net
                 }
             }
 
+            // An address the application supplied comes before the OS routing lookup, so an answer
+            // advertises a public address it's given (SIPUserAgent.Answer's publicIpAddress) rather
+            // than the private one the OS would use to reach the offerer.
+            if (sdpConnectionAddress == null && connectionAddress != null &&
+                !IPAddress.Any.Equals(connectionAddress) && !IPAddress.IPv6Any.Equals(connectionAddress))
+            {
+                sdpConnectionAddress = connectionAddress;
+            }
+
             if (sdpConnectionAddress == null)
             {
                 // No specific connection address supplied. Lookup the local address to connect to the offer address.
-                if (offerConnectionAddress != null && offerConnectionAddress != IPAddress.Any && offerConnectionAddress != IPAddress.IPv6Any)
+                if (offerConnectionAddress != null && !IPAddress.Any.Equals(offerConnectionAddress) && !IPAddress.IPv6Any.Equals(offerConnectionAddress))
                 {
                     sdpConnectionAddress = NetServices.GetLocalAddressForRemote(offerConnectionAddress);
                 }
@@ -1170,6 +1196,17 @@ namespace SIPSorcery.Net
         /// <param name="sdpType">Whether the remote SDP is an offer or answer.</param>
         /// <param name="sessionDescription">The SDP that will be set as the remote description.</param>
         /// <returns>If successful an OK enum result. If not an enum result indicating the failure cause.</returns>
+        /// <remarks>
+        /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) setting a remote offer
+        /// only takes the remote party's keys: the media streams' security contexts are ready once
+        /// <see cref="CreateAnswer(IPAddress)"/> has added ours. Setting a remote answer completes
+        /// the exchange, since our keys went in the offer.
+        /// An audio stream that can send DTMF keeps a telephone-event format after negotiation even
+        /// when the remote party didn't list one, so it's ready to send DTMF and offers it again on
+        /// a re-offer. An answer may list a format the offer didn't (RFC 3264 section 6.1). It isn't
+        /// kept for a track with <see cref="MediaStreamTrack.NoDtmfSupport"/> set, or when another
+        /// negotiated format already uses its payload ID.
+        /// </remarks>
         public virtual SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
         {
             if (sessionDescription == null)
@@ -1436,12 +1473,19 @@ namespace SIPSorcery.Net
                             // Adjust the local track's RTP event capability if the remote party has specified a different payload ID.
                             var currentLocalTrackCapabilities = currentMediaStream.LocalTrack.Capabilities;
                             SDPAudioVideoMediaFormat? localRTPEventCapabilities = null;
-                            if (currentLocalTrackCapabilities.Any(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)))
+                            if (currentMediaStream.LocalTrack.NoDtmfSupport)
+                            {
+                                // The application opted out of DTMF: no telephone-event, whatever the remote party supports.
+                            }
+                            else if (currentLocalTrackCapabilities.Any(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)))
                             {
                                 localRTPEventCapabilities = currentLocalTrackCapabilities.First(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
                             }
                             else
                             {
+                                // None in common: keep ours, so the stream is ready to send DTMF and offers it
+                                // again on a re-offer. An answer may list formats the offer didn't (RFC 3264
+                                // section 6.1).
                                 localRTPEventCapabilities = MediaStream.DefaultRTPEventFormat;
                             }
 
@@ -1455,10 +1499,23 @@ namespace SIPSorcery.Net
                             SDPAudioVideoMediaFormat commonEventFormat = SDPAudioVideoMediaFormat.GetCommonRtpEventFormat(announcement.MediaFormats.Values.ToList(), currentMediaStream.LocalTrack.Capabilities);
                             if (!commonEventFormat.IsEmpty())
                             {
-                                currentMediaStream.NegotiatedRtpEventPayloadID = commonEventFormat.ID;
                                 currentMediaStream.LocalTrack.Capabilities.RemoveAll(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
                                 currentMediaStream.LocalTrack.Capabilities.Add(commonEventFormat);
                             }
+                            else if (localRTPEventCapabilities is { } keptEventFormat &&
+                                currentMediaStream.LocalTrack.Capabilities.Any(x => x.ID == keptEventFormat.ID &&
+                                    !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                // The remote party has no telephone-event and uses its payload ID for a codec, so
+                                // there's no ID to send or recognise RTP events on.
+                                currentMediaStream.LocalTrack.Capabilities.RemoveAll(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
+                            }
+
+                            // RTP events are sent, and recognised, on the telephone-event format the stream is
+                            // left with. Zero for none: a payload ID left over from the default or an earlier
+                            // negotiation would take a codec's packets for RTP events.
+                            var negotiatedEventFormat = SDPAudioVideoMediaFormat.GetFormatForName(currentMediaStream.LocalTrack.Capabilities, SDP.TELEPHONE_EVENT_ATTRIBUTE);
+                            currentMediaStream.NegotiatedRtpEventPayloadID = negotiatedEventFormat.IsEmpty() ? 0 : negotiatedEventFormat.ID;
 
                             // Also accept RTP events on the payload ID we offered when the answer used a different one,
                             // unless the answer uses that ID for another negotiated format.
@@ -1654,27 +1711,49 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="kind">The type of the media track. Must be audio or video.</param>
         /// <param name="status">The stream status for the media track.</param>
+        /// <remarks>The next offer or answer gets a new SDP version if this changes it.</remarks>
         public void SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status)
         {
             // The application's choice replaces whatever an earlier answer narrowed the track from,
             // so it's what the next offer is answered from.
-            if (kind == SDPMediaTypesEnum.audio && AudioStream.LocalTrack != null)
+            if (kind == SDPMediaTypesEnum.audio && AudioStream?.LocalTrack != null)
             {
                 AudioStream.LocalTrack.StreamStatus = status;
                 AudioStream.LocalTrack.StreamStatusBeforeAnswer = null;
-                m_sdpAnnouncementVersion++;
             }
             else if (kind == SDPMediaTypesEnum.video && VideoStream?.LocalTrack != null)
             {
                 VideoStream.LocalTrack.StreamStatus = status;
                 VideoStream.LocalTrack.StreamStatusBeforeAnswer = null;
-                m_sdpAnnouncementVersion++;
             }
             else if (kind == SDPMediaTypesEnum.text && TextStream?.LocalTrack != null)
             {
                 TextStream.LocalTrack.StreamStatus = status;
                 TextStream.LocalTrack.StreamStatusBeforeAnswer = null;
-                m_sdpAnnouncementVersion++;
+            }
+        }
+
+        /// <summary>
+        /// Sets the version in the origin (o=) line of an SDP this session has generated. It's one
+        /// greater than the previous SDP's if anything has changed, and the same if nothing has:
+        /// RFC 3264 section 8 has an SDP that keeps the version be identical to the SDP with that
+        /// version. Offers and answers share the one sequence.
+        /// </summary>
+        /// <param name="sdp">The complete offer or answer, about to be handed to the application.</param>
+        private protected void SetSdpAnnouncementVersion(SDP sdp)
+        {
+            lock (m_sdpVersionLock)
+            {
+                sdp.AnnouncementVersion = 0;
+                string content = sdp.ToString();
+
+                if (m_lastSdpContent != null && content != m_lastSdpContent)
+                {
+                    m_sdpAnnouncementVersion++;
+                }
+
+                m_lastSdpContent = content;
+                sdp.AnnouncementVersion = m_sdpAnnouncementVersion;
             }
         }
 
@@ -2387,7 +2466,6 @@ namespace SIPSorcery.Net
 
             SDP sdp = new SDP(IPAddress.Loopback);
             sdp.SessionId = m_sdpSessionID;
-            sdp.AnnouncementVersion = m_sdpAnnouncementVersion;
 
             sdp.Connection = new SDPConnectionInformation(localAddress);
 
@@ -2568,6 +2646,8 @@ namespace SIPSorcery.Net
 
                 sdp.Media.Add(announcement);
             }
+
+            SetSdpAnnouncementVersion(sdp);
 
             return sdp;
         }

@@ -399,8 +399,10 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// In order to detect RTP events from the remote party this property needs to 
+        /// In order to detect RTP events from the remote party this property needs to
         /// be negotiated to a common payload ID. RTP events are typically DTMF tones.
+        /// Once a remote description is set it's the payload ID of the audio stream's
+        /// telephone-event format, or zero if it has none.
         /// </summary>
         public int NegotiatedRtpEventPayloadID { get; set; } = RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID;
 
