@@ -2,9 +2,12 @@
 // Filename: SIPUserAgentRemoteSdpUnitTest.cs
 //
 // Description: Unit tests for how SIPUserAgent handles an SDP from the remote
-// party that can't be used. It is a failed negotiation, like any other: the
-// call is rejected or hung up. It used to be thrown, from handlers with nothing
-// above them to catch it, which ended the process.
+// party that can't be used, and exceptions while handling the responses to a
+// call it places. An SDP that can't be parsed is a failed negotiation: the call
+// is rejected or hung up. An exception, from the media session or from an
+// application's event handler, is passed to the application. Either used to be
+// thrown from async void handlers, with nothing above them to catch it, which
+// ended the process.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -52,6 +55,19 @@ namespace SIPSorcery.SIP.App.UnitTests
             "a=fmtp:101 0-16\r\n" +
             "a=sendrecv\r\n";
 
+        /// <summary>
+        /// An SDP the parser throws on: its media type isn't one it knows. Any SDP that fails to parse would do.
+        /// If the parser comes to accept this one, these tests need another.
+        /// </summary>
+        private const string UNPARSEABLE_SDP =
+            "v=0\r\n" +
+            "o=- 0 0 IN IP4 127.0.0.1\r\n" +
+            "s=-\r\n" +
+            "c=IN IP4 127.0.0.1\r\n" +
+            "t=0 0\r\n" +
+            "m=audio-1 49170 RTP/AVP 0\r\n" +
+            "a=rtpmap:0 PCMU/8000\r\n";
+
         private const string PCMU_SDP =
             "v=0\r\n" +
             "o=- 0 0 IN IP4 127.0.0.1\r\n" +
@@ -71,13 +87,23 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// A media session that throws when given the remote description, standing in for any description
-        /// that can't be parsed or set.
+        /// A media session that throws when given the remote description.
         /// </summary>
         private class ThrowingMediaSession : MockMediaSession, IMediaSession
         {
             public new SetDescriptionResultEnum SetRemoteDescription(SdpType type, SDP sessionDescription)
-                => throw new ApplicationException("The remote description can't be used.");
+                => throw new ApplicationException("The media session threw on the remote description.");
+        }
+
+        /// <summary>
+        /// Verifies that the SDP used here really is one the parser throws on.
+        /// </summary>
+        [Fact]
+        public void UnparseableSdpThrows()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            Assert.ThrowsAny<Exception>(() => SDP.ParseSDPDescription(UNPARSEABLE_SDP));
         }
 
         /// <summary>
@@ -89,19 +115,14 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6210);
-            var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
-            transport.AddSIPChannel(channel);
-
-            var agent = new SIPUserAgent(transport, null);
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6210);
             var mediaSession = new MockMediaSession();
 
             try
             {
                 var callTask = agent.Call("sip:127.0.0.1:6211", null, null, mediaSession);
 
-                await AnswerSentInviteAsync(channel, channelEndPoint, RTPMAP_128_SDP);
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, RTPMAP_128_SDP);
 
                 Assert.True(await WaitAsync(callTask), "Call() did not return.");
                 Assert.True(await callTask, "The call was not set up.");
@@ -115,34 +136,163 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that a call we place that's answered with an SDP that can't be used fails and is hung up,
-        /// as one answered without an SDP is, instead of the exception ending the process.
+        /// Verifies that a call we place that's answered with an SDP that can't be parsed fails and is hung up,
+        /// as one answered without an SDP is. It's the remote party's to fix, so it's no exception here.
         /// </summary>
         [Fact]
-        public async Task CallAnsweredWithUnusableSdpFails()
+        public async Task CallAnsweredWithUnparseableSdpFails()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6212);
-            var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
-            transport.AddSIPChannel(channel);
-
-            var agent = new SIPUserAgent(transport, null);
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6212);
             string failureReason = null;
+            Exception passedException = null;
             agent.ClientCallFailed += (uac, error, resp) => failureReason = error;
+            agent.ClientCallException += (uac, excp) => passedException = excp;
 
             try
             {
-                var callTask = agent.Call("sip:127.0.0.1:6213", null, null, new ThrowingMediaSession());
+                var callTask = agent.Call("sip:127.0.0.1:6213", null, null, new MockMediaSession());
 
-                await AnswerSentInviteAsync(channel, channelEndPoint, PCMU_SDP);
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, UNPARSEABLE_SDP);
 
                 Assert.True(await WaitAsync(callTask), "Call() did not return.");
                 Assert.False(await callTask, "The call should have failed.");
                 Assert.NotNull(failureReason);
+                Assert.Null(passedException);
                 Assert.False(agent.IsCallActive);
                 Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The answered call was not hung up.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that the media session throwing on the answer to a call we place passes the exception to
+        /// the application: Call() throws it and ClientCallException is raised with it. The call is hung up and
+        /// ClientCallFailed follows, as for any other failed answer.
+        /// </summary>
+        [Fact]
+        public async Task CallAnsweredMediaSessionExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6214);
+            string failureReason = null;
+            Exception passedException = null;
+            agent.ClientCallFailed += (uac, error, resp) => failureReason = error;
+            agent.ClientCallException += (uac, excp) => passedException = excp;
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6215", null, null, new ThrowingMediaSession());
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, PCMU_SDP);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                var thrown = await Assert.ThrowsAsync<ApplicationException>(() => callTask);
+                Assert.Same(thrown, passedException);
+                Assert.NotNull(failureReason);
+                Assert.False(agent.IsCallActive);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The answered call was not hung up.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that an application's ClientCallAnswered handler throwing passes the exception back to the
+        /// application, from Call(), and doesn't end the process. The answer wasn't handled, so the call is
+        /// hung up.
+        /// </summary>
+        [Fact]
+        public async Task CallAnsweredHandlerExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6216);
+            agent.ClientCallAnswered += (uac, resp) => throw new InvalidOperationException("The application's handler threw.");
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6217", null, null, new MockMediaSession());
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, PCMU_SDP);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => callTask);
+                Assert.Equal("The application's handler threw.", thrown.Message);
+                Assert.False(agent.IsCallActive);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The answered call was not hung up.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that the media session throwing on the early media SDP of a 183 passes the exception to the
+        /// application, from Call() and ClientCallException, and cancels the call attempt.
+        /// </summary>
+        [Fact]
+        public async Task CallRingingMediaSessionExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6218);
+            Exception passedException = null;
+            agent.ClientCallException += (uac, excp) => passedException = excp;
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6219", null, null, new ThrowingMediaSession());
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.SessionProgress, PCMU_SDP);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                var thrown = await Assert.ThrowsAsync<ApplicationException>(() => callTask);
+                Assert.Same(thrown, passedException);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("CANCEL ")), "The call attempt was not cancelled.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that a 183 whose early media SDP can't be parsed leaves the call ringing: the answer can
+        /// still have a usable SDP.
+        /// </summary>
+        [Fact]
+        public async Task CallRingingWithUnparseableSdpGoesOn()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6220);
+            var mediaSession = new MockMediaSession();
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6221", null, null, mediaSession);
+
+                var invite = await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.SessionProgress, UNPARSEABLE_SDP);
+                await Task.Delay(200);
+                Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("CANCEL "));
+
+                Respond(channel, channelEndPoint, invite, SIPResponseStatusCodesEnum.Ok, PCMU_SDP);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                Assert.True(await callTask, "The call was not set up.");
             }
             finally
             {
@@ -160,12 +310,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6214);
-            var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
-            transport.AddSIPChannel(channel);
-
-            var agent = new SIPUserAgent(transport, null);
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6222);
             var mediaSession = new MockMediaSession();
 
             try
@@ -184,30 +329,51 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that an incoming call whose offer can't be used is rejected with 406 Not Acceptable and
+        /// Verifies that an incoming call whose offer can't be parsed is rejected with 406 Not Acceptable and
         /// Answer() returns false, as its documentation says, instead of throwing.
         /// </summary>
         [Fact]
-        public async Task AnswerOfferThatCannotBeUsedIsRejected()
+        public async Task AnswerOfferThatCannotBeParsedIsRejected()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6215);
-            var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
-            transport.AddSIPChannel(channel);
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6223);
+            var mediaSession = new MockMediaSession();
 
-            var agent = new SIPUserAgent(transport, null);
-            var mediaSession = new ThrowingMediaSession();
+            try
+            {
+                var request = await InjectInviteAsync(agent, channel, channelEndPoint, UNPARSEABLE_SDP);
+                var uas = agent.AcceptCall(request);
+
+                Assert.False(await agent.Answer(uas, mediaSession), "The call should not have been answered.");
+                Assert.True(mediaSession.IsClosed, "The media session was not closed.");
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 406")), "The call was not rejected with 406.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that the media session throwing on an incoming call's offer is passed to the application,
+        /// from Answer().
+        /// </summary>
+        [Fact]
+        public async Task AnswerOfferMediaSessionExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6224);
 
             try
             {
                 var request = await InjectInviteAsync(agent, channel, channelEndPoint, PCMU_SDP);
                 var uas = agent.AcceptCall(request);
 
-                Assert.False(await agent.Answer(uas, mediaSession), "The call should not have been answered.");
-                Assert.True(mediaSession.IsClosed, "The media session was not closed.");
-                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 406")), "The call was not rejected with 406.");
+                await Assert.ThrowsAsync<ApplicationException>(() => agent.Answer(uas, new ThrowingMediaSession()));
+                Assert.Null(agent.Dialogue);
             }
             finally
             {
@@ -226,12 +392,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6216);
-            var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
-            transport.AddSIPChannel(channel);
-
-            var agent = new SIPUserAgent(transport, null);
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6225);
             var mediaSession = new MockMediaSession();
 
             try
@@ -240,17 +401,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 var uas = agent.AcceptCall(request);
 
                 var answerTask = agent.Answer(uas, mediaSession);
-
-                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 200")), "The call was not answered.");
-                var okResponse = SIPResponse.ParseSIPResponse(
-                    SIPMessageBuffer.ParseSIPMessage(channel.AllSentMessages.First(x => x.StartsWith("SIP/2.0 200")), RemoteSIPEndPoint, RemoteSIPEndPoint));
-
-                var ack = new SIPRequest(SIPMethodsEnum.ACK, okResponse.Header.Contact.Single().ContactURI);
-                ack.Header = new SIPHeader(okResponse.Header.From, okResponse.Header.To, okResponse.Header.CSeq, okResponse.Header.CallId);
-                ack.Header.CSeqMethod = SIPMethodsEnum.ACK;
-                ack.Header.Vias.PushViaHeader(new SIPViaHeader(channelEndPoint, CallProperties.CreateBranchId()));
-                ack.Header.MaxForwards = 70;
-                channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(ack.ToString()));
+                await InjectAckAsync(channel, channelEndPoint, null);
 
                 Assert.True(await WaitAsync(answerTask), "Answer() did not return.");
                 Assert.False(await answerTask, "A call without an SDP answer in the ACK should not be set up.");
@@ -270,22 +421,86 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Waits for the INVITE the agent sends and answers it with a 200 OK carrying the SDP.
+        /// Verifies that the media session throwing on the SDP in the ACK of an incoming call without an offer
+        /// is passed to the application, from Answer(), and the call is hung up rather than left as this user
+        /// agent's call.
         /// </summary>
-        private static async Task AnswerSentInviteAsync(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, string sdp)
+        [Fact]
+        public async Task AnswerAckMediaSessionExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6226);
+
+            try
+            {
+                var request = await InjectInviteAsync(agent, channel, channelEndPoint, null);
+                var uas = agent.AcceptCall(request);
+
+                var answerTask = agent.Answer(uas, new ThrowingMediaSession());
+                await InjectAckAsync(channel, channelEndPoint, PCMU_SDP);
+
+                Assert.True(await WaitAsync(answerTask), "Answer() did not return.");
+                await Assert.ThrowsAsync<ApplicationException>(() => answerTask);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The call was not hung up.");
+                Assert.Null(agent.Dialogue);
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        private static (SIPUserAgent agent, RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPTransport transport) CreateAgent(int port)
+        {
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, port);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            return (new SIPUserAgent(transport, null), channel, channelEndPoint, transport);
+        }
+
+        /// <summary>
+        /// Waits for the INVITE the agent sends and responds to it with the status and SDP. Returns the INVITE.
+        /// </summary>
+        private static async Task<SIPRequest> RespondToSentInviteAsync(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPResponseStatusCodesEnum status, string sdp)
         {
             Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("INVITE ")), "The INVITE was not sent.");
             var invite = SIPRequest.ParseSIPRequest(
                 SIPMessageBuffer.ParseSIPMessage(channel.AllSentMessages.First(x => x.StartsWith("INVITE ")), RemoteSIPEndPoint, RemoteSIPEndPoint));
 
-            var okResponse = SIPResponse.GetResponse(invite, SIPResponseStatusCodesEnum.Ok, null);
-            okResponse.Header.To.ToTag = CallProperties.CreateNewTag();
-            okResponse.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI($"sip:callee@{invite.URI.Host}")) };
-            okResponse.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
-            okResponse.Header.ContentLength = Encoding.UTF8.GetByteCount(sdp);
-            okResponse.Body = sdp;
+            Respond(channel, channelEndPoint, invite, status, sdp);
 
-            channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(okResponse.ToString()));
+            return invite;
+        }
+
+        private static readonly Dictionary<string, string> s_toTags = new Dictionary<string, string>();
+
+        /// <summary>
+        /// Responds to the INVITE with the status and SDP, with the same To tag for every response to it.
+        /// </summary>
+        private static void Respond(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPRequest invite, SIPResponseStatusCodesEnum status, string sdp)
+        {
+            string toTag;
+            lock (s_toTags)
+            {
+                if (!s_toTags.TryGetValue(invite.Header.CallId, out toTag))
+                {
+                    toTag = CallProperties.CreateNewTag();
+                    s_toTags[invite.Header.CallId] = toTag;
+                }
+            }
+
+            var response = SIPResponse.GetResponse(invite, status, null);
+            response.Header.To.ToTag = toTag;
+            response.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI($"sip:callee@{invite.URI.Host}")) };
+            response.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+            response.Header.ContentLength = Encoding.UTF8.GetByteCount(sdp);
+            response.Body = sdp;
+
+            channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(response.ToString()));
         }
 
         /// <summary>
@@ -327,6 +542,31 @@ namespace SIPSorcery.SIP.App.UnitTests
             {
                 agent.OnIncomingCall -= handler;
             }
+        }
+
+        /// <summary>
+        /// Waits for the agent's 200 OK to an INVITE and injects the ACK for it, with the SDP as its body if there
+        /// is one.
+        /// </summary>
+        private static async Task InjectAckAsync(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, string sdp)
+        {
+            Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 200")), "The call was not answered.");
+            var okResponse = SIPResponse.ParseSIPResponse(
+                SIPMessageBuffer.ParseSIPMessage(channel.AllSentMessages.First(x => x.StartsWith("SIP/2.0 200")), RemoteSIPEndPoint, RemoteSIPEndPoint));
+
+            var ack = new SIPRequest(SIPMethodsEnum.ACK, okResponse.Header.Contact.Single().ContactURI);
+            ack.Header = new SIPHeader(okResponse.Header.From, okResponse.Header.To, okResponse.Header.CSeq, okResponse.Header.CallId);
+            ack.Header.CSeqMethod = SIPMethodsEnum.ACK;
+            ack.Header.Vias.PushViaHeader(new SIPViaHeader(channelEndPoint, CallProperties.CreateBranchId()));
+            ack.Header.MaxForwards = 70;
+
+            if (sdp != null)
+            {
+                ack.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+                ack.Body = sdp;
+            }
+
+            channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(ack.ToString()));
         }
 
         private static async Task<bool> WaitAsync(Task task)
