@@ -84,17 +84,19 @@ carries on, and the lock screen's call screen has mute, the speaker and End.
 The build number is the run number and attempt (`42.1`), since App Store Connect takes each number
 once. The version, `0.0.1`, is `ApplicationDisplayVersion` in the `.csproj`.
 
-For now each push builds the app twice, on each runtime .NET 11 has for iOS, and uploads both:
-CoreCLR (ReadyToRun and the interpreter, the default) as `42.1` and NativeAOT as `42.1.1`. The
-screen shows which it is after the version. `-p:SoftphoneRuntime=nativeaot` picks NativeAOT.
+A push builds on CoreCLR (ReadyToRun and the interpreter); *Run workflow* can pick NativeAOT
+instead, uploaded as `42.1.1` (locally, `-p:SoftphoneRuntime=nativeaot`). The screen shows which
+it is after the version. A call costs the same on both.
 
 ## Measuring the CPU
 
-To see where a call's CPU goes, on each of the two builds: open the app, tap **Bench** (it takes
-about half a minute; not during a call), then make a G.722 call to the desktop for a minute or so,
-end it and tap **Share log**. The log has the bench's lines (`bench:`), each step's time in the call
-(`readings: steps`, and `readings for the call by step` at the end), each thread's CPU, and the
-methods the runtime interpreted (`runtime:`).
+To see where a call's CPU goes: open the app, tap **Bench** (about 30 s; not during a call), then
+make a G.722 call to the desktop for a minute or so, end it and tap **Share log**. The log has the
+bench's lines (`bench:`), each step's time in the call (`readings: steps`, and `readings for the
+call by step` at the end), each thread's CPU with the kernel's part, and the methods the runtime
+interpreted (`runtime:`). PLAN.md section 2, *CPU and battery*, has what they showed. Compare the
+bench's paced lines with the call, not its hot ones: the phone runs a call's 20 ms bursts at a low
+clock.
 
 ## Setting up TestFlight
 

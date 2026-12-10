@@ -17,6 +17,12 @@ on:
       - 'src/SIPSorcery.Softphone/ios/**'
       - '.github/workflows/softphone-ios.yml'
   workflow_dispatch:
+    inputs:
+      runtime:
+        description: 'Runtime: coreclr (ReadyToRun and the interpreter) or nativeaot'
+        type: choice
+        options: [coreclr, nativeaot]
+        default: coreclr
 
 permissions:
   contents: read
@@ -26,29 +32,19 @@ concurrency:
 
 jobs:
   build:
-    name: build (${{ matrix.runtime }})
+    name: build (${{ inputs.runtime || 'coreclr' }})
     runs-on: xcode-27
     timeout-minutes: 60
-    strategy:
-      # While PLAN.md's question of what the CPU goes on is open (section 2, CPU and battery), each
-      # push builds the app on both runtimes .NET 11 has for iOS and uploads both to TestFlight,
-      # told apart by the build number's last part: CoreCLR (ReadyToRun and the interpreter, the
-      # default) N.A, NativeAOT N.A.1. The app shows its runtime by its version. The project turns
-      # SoftphoneRuntime into PublishAot.
-      fail-fast: false
-      matrix:
-        include:
-          - runtime: coreclr
-            suffix: ''
-          - runtime: nativeaot
-            suffix: '.1'
     env:
       PROJECT: src/SIPSorcery.Softphone/ios/SIPSorcery.Softphone.iOS.csproj
       TFM: net11.0-ios
       # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run),
-      # then the runtime's suffix.
-      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}${{ matrix.suffix }}
-      RUNTIME: ${{ matrix.runtime }}
+      # and .1 for NativeAOT.
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}${{ inputs.runtime == 'nativeaot' && '.1' || '' }}
+      # CoreCLR (ReadyToRun and the interpreter) on a push; Run workflow can pick NativeAOT, which
+      # the project turns into PublishAot. The app shows its runtime by its version. A call costs
+      # the same on both (PLAN.md section 2, CPU and battery).
+      RUNTIME: ${{ inputs.runtime || 'coreclr' }}
       CAN_SIGN: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
       CAN_UPLOAD: ${{ secrets.APPSTORE_CONNECT_API_KEY_P8 != '' && secrets.APPSTORE_CONNECT_API_KEY_ID != '' && secrets.APPSTORE_CONNECT_API_ISSUER_ID != '' && vars.IOS_APP_APPLE_ID != '' }}
 

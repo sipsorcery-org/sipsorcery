@@ -37,9 +37,15 @@ public static class RuntimeCheck
     private static Listener? s_listener;
     private static long s_lastJitCount;
 
-    /// <summary>The runtime the build chose: the <c>SoftphoneRuntime</c> build property.</summary>
-    private static readonly string s_built = typeof(RuntimeCheck).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-        .FirstOrDefault(a => a.Key == "SoftphoneRuntime")?.Value ?? "?";
+    /// <summary>
+    /// The runtime the build chose (the <c>SoftphoneRuntime</c> build property), as a constant: an
+    /// assembly attribute would do, but the iOS trimmer removes them.
+    /// </summary>
+#if SOFTPHONE_NATIVEAOT
+    private const string s_built = "nativeaot";
+#else
+    private const string s_built = "coreclr";
+#endif
 
     /// <summary>
     /// NativeAOT. Taken from the build, since what NativeAOT says of dynamic code follows the

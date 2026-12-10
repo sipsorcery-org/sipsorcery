@@ -345,7 +345,6 @@ public static class Bench
     private static readonly Type s_hidden = typeof(Hidden);
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only called when dynamic code is supported.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2060", Justification = "FirRun has no requirements on T.")]
     private static Func<float[], int, int, int, float[], float[], int>? MadeAtRunTime()
     {
         try

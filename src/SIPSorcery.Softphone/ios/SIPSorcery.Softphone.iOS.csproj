@@ -42,11 +42,9 @@
     <PublishAot Condition="'$(SoftphoneRuntime)' == 'nativeaot'">true</PublishAot>
     <!-- Each trim warning in the build log, not one line for each assembly. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- For RuntimeCheck.cs to say which it is. -->
+    <DefineConstants Condition="'$(SoftphoneRuntime)' == 'nativeaot'">$(DefineConstants);SOFTPHONE_NATIVEAOT</DefineConstants>
   </PropertyGroup>
-
-  <ItemGroup>
-    <AssemblyMetadata Include="SoftphoneRuntime" Value="$(SoftphoneRuntime)" />
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
