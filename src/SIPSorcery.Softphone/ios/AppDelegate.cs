@@ -29,6 +29,11 @@ public class AppDelegate : UIApplicationDelegate
         ObjCRuntime.Runtime.MarshalObjectiveCException += (_, e) =>
             AppLog.Write($"Objective-C exception: {e.Exception?.Name}: {e.Exception?.Reason}");
 
+        // What runs our code: ReadyToRun or the interpreter (RuntimeCheck.cs).
+        AppLog.Write(RuntimeCheck.Describe());
+        RuntimeCheck.Start();
+        RuntimeCheck.NoteThread("main (UI)");
+
         // The library's warnings and errors (as the desktop has them).
         LibraryLog.Line += AppLog.Write;
         LibraryLog.Install();

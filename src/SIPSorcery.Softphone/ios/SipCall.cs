@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using SIPSorcery.Media;
@@ -142,6 +143,7 @@ public sealed class SipCall : IDisposable
         var format = Format.Value;
         CodecRate = format.ClockRate;
         Srtp = _rtp.AudioStream.IsSecurityContextReady();
+        if (Srtp) TimeSrtp(_rtp.AudioStream.GetSecurityContext());
         Received = new RtpStats(format.RtpClockRate);
         Playout = new JitterBuffer(CodecRate, format.RtpClockRate);
         _frame = new short[CodecRate * FrameMs / 1000];
@@ -150,6 +152,37 @@ public sealed class SipCall : IDisposable
             $"{(Srtp ? "SRTP (SDES)" : "plain RTP, not encrypted")}, RTP to {_rtp.AudioStream.DestinationEndPoint}");
         SetState(CallState.Connected);
         _statsTimer = new Timer(_ => LogStats(), null, 5000, 5000);
+    }
+
+    // Puts timers round the SRTP context's protect and unprotect, so the readings can say what
+    // SRTP costs in a call (Steps.Protect, Steps.Unprotect). The library has no hook for it and
+    // won't take a second context, so its delegates are swapped in place (their setters are private).
+    private static void TimeSrtp(SecureContext context)
+    {
+        try
+        {
+            var protect = context.ProtectRtpPacket;
+            var unprotect = context.UnprotectRtpPacket;
+            if (protect == null || unprotect == null) return;
+            ProtectRtpPacket timedProtect = (byte[] payload, int length, out int outputLength) =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                try { return protect(payload, length, out outputLength); }
+                finally { Steps.Protect.Since(start); }
+            };
+            ProtectRtpPacket timedUnprotect = (byte[] payload, int length, out int outputLength) =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                try { return unprotect(payload, length, out outputLength); }
+                finally { Steps.Unprotect.Since(start); }
+            };
+            typeof(SecureContext).GetProperty(nameof(SecureContext.ProtectRtpPacket))!.SetValue(context, timedProtect);
+            typeof(SecureContext).GetProperty(nameof(SecureContext.UnprotectRtpPacket))!.SetValue(context, timedUnprotect);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"srtp: can't time it ({ex.GetType().Name}: {ex.Message})");
+        }
     }
 
     /// <summary>
@@ -168,6 +201,7 @@ public sealed class SipCall : IDisposable
             int n = _frame.Length;
             while (_fifoLen >= n)
             {
+                long encoding = Stopwatch.GetTimestamp();
                 bool muted = Muted;
                 for (int i = 0; i < n; i++)
                 {
@@ -179,7 +213,10 @@ public sealed class SipCall : IDisposable
                 try
                 {
                     var payload = _codec.EncodeAudio(_frame, format);
+                    long sending = Stopwatch.GetTimestamp();
+                    Steps.Encode.Since(encoding);
                     _rtp.SendAudio((uint)(format.RtpClockRate * FrameMs / 1000), payload);
+                    Steps.Send.Since(sending);
                     _sentPackets++;
                 }
                 catch (Exception ex)
@@ -192,6 +229,19 @@ public sealed class SipCall : IDisposable
 
     private void OnRtpPacket(IPEndPoint remote, SDPMediaTypesEnum media, RTPPacket packet)
     {
+        long start = Stopwatch.GetTimestamp();
+        try
+        {
+            Receive(media, packet);
+        }
+        finally
+        {
+            Steps.Received.Since(start);
+        }
+    }
+
+    private void Receive(SDPMediaTypesEnum media, RTPPacket packet)
+    {
         if (media != SDPMediaTypesEnum.audio || Format is not { } format || Playout is not { } playout) return;
         var h = packet.Header;
         Received?.Add(h.SyncSource, h.SequenceNumber, h.Timestamp, packet.Payload.Length);
@@ -203,10 +253,14 @@ public sealed class SipCall : IDisposable
         }
         try
         {
+            long decoding = Stopwatch.GetTimestamp();
             var pcm = _codec.DecodeAudio(packet.Payload, format);
             Span<float> f = pcm.Length <= 1024 ? stackalloc float[pcm.Length] : new float[pcm.Length];
             for (int i = 0; i < pcm.Length; i++) f[i] = pcm[i] / 32768f;
+            long writing = Stopwatch.GetTimestamp();
+            Steps.Decode.Since(decoding);
             playout.Write(h.SyncSource, h.Timestamp, f);
+            Steps.JitterWrite.Since(writing);
         }
         catch (Exception ex)
         {

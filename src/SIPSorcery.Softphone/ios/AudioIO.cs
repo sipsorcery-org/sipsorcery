@@ -502,7 +502,9 @@ public sealed unsafe class AudioIO
                 continue;
             }
             if (stalled) play.Playout.CatchUp();
+            long filling = Stopwatch.GetTimestamp();
             play.Fill(output);
+            Steps.Render.Since(filling);
             double squares = 0;
             float peak = _spkPeak;
             foreach (var s in output)
@@ -531,10 +533,12 @@ public sealed unsafe class AudioIO
         long micSamples = 0;
         float micPeak = 0;
         long lastLog = Stopwatch.GetTimestamp();
+        RuntimeCheck.NoteThread("audio send");
 
         while (!_stopSending)
         {
             _micReady.WaitOne(20);
+            long woke = Stopwatch.GetTimestamp();
             var call = _call;
             int codecRate = call is { State: CallState.Connected } ? call.CodecRate : 0;
 
@@ -566,7 +570,9 @@ public sealed unsafe class AudioIO
                     codec = new float[down.MaxOutput(hw.Length)];
                     AppLog.Detail($"audio: microphone {micRate} Hz to {codecRate} Hz");
                 }
+                long resampling = Stopwatch.GetTimestamp();
                 int m = down.Process(hw.AsSpan(0, n), codec);
+                Steps.Resample.Since(resampling);
                 for (int i = 0; i < m; i++)
                 {
                     float s = codec[i];
@@ -617,6 +623,7 @@ public sealed unsafe class AudioIO
                 micSamples = 0;
                 micPeak = 0;
             }
+            if (codecRate > 0) Steps.SendBusy.Since(woke);
         }
         LogLevels(final: true, micSquares, micSamples, micPeak);
     }

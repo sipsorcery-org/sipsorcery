@@ -17,7 +17,7 @@ public class MainViewController : UIViewController
 
     private readonly ConcurrentQueue<string> _pending = new();
     private UITextField _address = null!;
-    private UIButton _call = null!, _end = null!, _share = null!, _mute = null!, _speaker = null!;
+    private UIButton _call = null!, _end = null!, _share = null!, _bench = null!, _mute = null!, _speaker = null!;
     private UISegmentedControl _codec = null!;
     private UISwitch _tone = null!;
     private bool? _shownMuted, _shownSpeaker;
@@ -41,15 +41,18 @@ public class MainViewController : UIViewController
         };
         var version = new UILabel
         {
-            Text = $"{Info("CFBundleShortVersionString")} ({Info("CFBundleVersion")}) · SIPSorcery {LibraryVersion()}",
+            Text = $"{Info("CFBundleShortVersionString")} ({Info("CFBundleVersion")}) · SIPSorcery {LibraryVersion()} · {RuntimeCheck.Short}",
             Font = UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Caption1)!,
             TextColor = UIColor.SecondaryLabel,
             AdjustsFontForContentSizeCategory = true,
         };
         _share = Button("Share log", UIColor.SystemBlue, filled: false);
         _share.TouchUpInside += (_, _) => ShareLog();
+        _bench = Button("Bench", UIColor.SystemBlue, filled: false);
+        _bench.TouchUpInside += (_, _) => RunBench();
         var titles = new UIStackView([title, version]) { Axis = UILayoutConstraintAxis.Vertical, Spacing = 2 };
-        var header = new UIStackView([titles, _share]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
+        var actions = new UIStackView([_bench, _share]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 0 };
+        var header = new UIStackView([titles, actions]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
 
         _address = new UITextField
         {
@@ -270,6 +273,32 @@ public class MainViewController : UIViewController
         if (took.TotalMilliseconds >= 10)
             AppLog.Detail($"ui: the log view took {took.TotalMilliseconds:0} ms to add {text.Length} characters " +
                 $"({edited.TotalMilliseconds:0} ms to edit, the rest to scroll; {storage.Length} characters in all)");
+    }
+
+    // Times each piece of the call's audio work on its own (Bench.cs), off the main thread; a
+    // few seconds. Not during a call, which it would compete with.
+    private void RunBench()
+    {
+        if (Phone.Shared.InCall)
+        {
+            AppLog.Write("bench: end the call first");
+            return;
+        }
+        _bench.Enabled = false;
+        AppLog.Write("bench: running (a few seconds)…");
+        Task.Run(() =>
+        {
+            try
+            {
+                foreach (var line in Bench.Run()) AppLog.Write(line);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write($"bench: failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            if (RuntimeCheck.Flush() is { } runtime) AppLog.Write(runtime);
+            BeginInvokeOnMainThread(() => _bench.Enabled = true);
+        });
     }
 
     private void ShareLog()

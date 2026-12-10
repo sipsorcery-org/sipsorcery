@@ -302,6 +302,28 @@ frame rates, with the same call in FaceTime as a reference. On the oldest iPhone
 With no Mac at hand (section 6), the app measures itself: its own CPU time (`getrusage`) and the
 thermal state logged every second, alongside the frame rates and the battery over the same call.
 
+**Phase 1's audio costs about 15 times what it does on a PC** (10 December 2026). A G.722 call on
+an iPhone 14 takes about 12% of a core: the send thread 4.8%, the thread pool (what arrives: SRTP,
+decoding, the jitter buffer) 3.5%, the main thread 1.9%, Apple's I/O thread 1.0%. On a PC the send
+thread's work (resampling, G.722, SRTP) is 0.3–0.45% of a core. What's known so far:
+
+- **The build precompiles the hot paths.** crossgen2 run on Windows over the same 190 assemblies,
+  with the iOS build's options, skips 42,000 methods, none of them ours or on the audio path:
+  abstract and delegate methods, methods that only throw, 12 it can't (`Math` estimates), and 3,462
+  P/Invokes (3,393 of them Microsoft.iOS's `objc_msgSend`), whose marshalling is made at run time.
+- **ReadyToRun code isn't the gap.** The same code precompiled for x64 runs within about 25% of
+  the JIT's best (G.722 encode 3.0 against 2.2 ms per second of audio; resampling 0.93 against
+  0.97). The JIT's quick first tier is 3–4 times slower, nowhere near 15.
+
+What's left to tell apart, on the phone: methods interpreted even though they were precompiled
+(the runtime turning the ReadyToRun code down, or not finding it), the send thread running on the
+efficiency cores, the cost of waking each 20 ms on iOS, and the interpreted P/Invoke marshalling
+(mainly the main thread's). The app now times each step of a call as it runs (`Steps.cs`), lists
+the methods CoreCLR interprets (`RuntimeCheck.cs`), and has a bench of each step on its own, on
+the performance and efficiency cores (`Bench.cs`, the same file as on the PC). Each push builds it
+on CoreCLR and on NativeAOT (which precompiles everything, so nothing can be interpreted); Mono
+isn't an option on .NET 11 (NETSDK1242). README, *Measuring the CPU*, has the steps.
+
 ## 3. Incoming calls and the background
 
 ### The rules

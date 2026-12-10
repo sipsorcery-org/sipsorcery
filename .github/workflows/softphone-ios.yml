@@ -26,13 +26,29 @@ concurrency:
 
 jobs:
   build:
+    name: build (${{ matrix.runtime }})
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      # While PLAN.md's question of what the CPU goes on is open (section 2, CPU and battery), each
+      # push builds the app on both runtimes .NET 11 has for iOS and uploads both to TestFlight,
+      # told apart by the build number's last part: CoreCLR (ReadyToRun and the interpreter, the
+      # default) N.A, NativeAOT N.A.1. The app shows its runtime by its version. The project turns
+      # SoftphoneRuntime into PublishAot.
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: coreclr
+            suffix: ''
+          - runtime: nativeaot
+            suffix: '.1'
     env:
       PROJECT: src/SIPSorcery.Softphone/ios/SIPSorcery.Softphone.iOS.csproj
       TFM: net11.0-ios
-      # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run).
-      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+      # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run),
+      # then the runtime's suffix.
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}${{ matrix.suffix }}
+      RUNTIME: ${{ matrix.runtime }}
       CAN_SIGN: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
       CAN_UPLOAD: ${{ secrets.APPSTORE_CONNECT_API_KEY_P8 != '' && secrets.APPSTORE_CONNECT_API_KEY_ID != '' && secrets.APPSTORE_CONNECT_API_ISSUER_ID != '' && vars.IOS_APP_APPLE_ID != '' }}
 
@@ -63,7 +79,7 @@ jobs:
 
       - name: Build for the simulator (no signing secrets)
         if: env.CAN_SIGN != 'true'
-        run: dotnet build "$PROJECT" -c Release -f "$TFM" -r iossimulator-arm64 -p:ApplicationVersion="$BUILD_NUMBER"
+        run: dotnet build "$PROJECT" -c Release -f "$TFM" -r iossimulator-arm64 -p:ApplicationVersion="$BUILD_NUMBER" -p:SoftphoneRuntime="$RUNTIME"
 
       # A keychain of its own for the distribution certificate, deleted at the end. The
       # provisioning profile decides the bundle ID the app is built with.
@@ -131,6 +147,7 @@ jobs:
         if: env.CAN_SIGN == 'true'
         run: |
           dotnet publish "$PROJECT" -c Release -f "$TFM" -r ios-arm64 \
+            -p:SoftphoneRuntime="$RUNTIME" \
             -p:ApplicationId="$BUNDLE_ID" \
             -p:ApplicationVersion="$BUILD_NUMBER" \
             -p:CodesignKey="$CODESIGN_KEY" \

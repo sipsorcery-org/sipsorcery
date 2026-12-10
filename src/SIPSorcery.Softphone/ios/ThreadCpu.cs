@@ -50,6 +50,9 @@ public sealed unsafe class ThreadCpu
     private Dictionary<ulong, ulong> _last = new();
     private bool _failed;
 
+    /// <summary>Each thread's group, by its thread ID, as of the last sample (for <see cref="RuntimeCheck"/>'s lists).</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, string> Names = new();
+
     public ThreadCpu()
     {
         // mach_task_self() is a macro for this variable.
@@ -97,6 +100,7 @@ public sealed unsafe class ThreadCpu
                 // A thread new since the last sample started in this interval.
                 ulong used = _last.TryGetValue(id.ThreadId, out var before) && ns >= before ? ns - before : ns;
                 string group = Group(thread, System.Text.Encoding.UTF8.GetString(info.Name, Length(info.Name, 64)));
+                Names[id.ThreadId] = group;
                 var g = groups.TryGetValue(group, out var v) ? v : (0, 0);
                 groups[group] = (g.Cpu + used / 1e9, g.Threads + 1);
             }
