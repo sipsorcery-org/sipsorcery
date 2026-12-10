@@ -150,6 +150,28 @@ a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYm
 a=ssrc:123456789 cname:pjsip-cname";
 
         /// <summary>
+        /// pjsip re-offering the SRTP call with new keys on the other suite only (RFC 4568 section 7.1.4).
+        /// </summary>
+        public const string PjsipSavpReofferOtherSuite =
+@"v=0
+o=- 3942000000 3942000001 IN IP4 192.0.2.40
+s=pjmedia
+b=AS:84
+t=0 0
+a=X-nat:0
+m=audio 4000 RTP/SAVP 8 0 101
+c=IN IP4 192.0.2.40
+b=TIAS:64000
+a=rtcp:4001 IN IP4 192.0.2.40
+a=sendrecv
+a=rtpmap:8 PCMA/8000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNk
+a=ssrc:123456789 cname:pjsip-cname";
+
+        /// <summary>
         /// pjsip with SRTP optional: RTP/AVP with crypto lines (best effort SDES).
         /// </summary>
         public const string PjsipOptionalSrtpOffer =

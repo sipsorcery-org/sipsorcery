@@ -57,6 +57,25 @@ namespace SIPSorcery.Net
         private bool _scopeBundled;
 
         /// <summary>
+        /// A copy with the same bindings and scope, for negotiating a description without changing
+        /// these (<see cref="SdpNegotiator"/>). The streams are the same objects; their states are copies.
+        /// </summary>
+        internal RtpFecPayloadTypes Clone()
+        {
+            var clone = new RtpFecPayloadTypes();
+            lock (_lock)
+            {
+                foreach (var state in _states)
+                {
+                    clone._states.Add(state.Key, state.Value.Clone());
+                }
+                clone._negotiationScope = _negotiationScope.ToList();
+                clone._scopeBundled = _scopeBundled;
+            }
+            return clone;
+        }
+
+        /// <summary>
         /// Captures the incoming SDP namespace before negotiation changes local codec IDs.
         /// No auxiliary formats are allocated or advertised by this operation.
         /// </summary>

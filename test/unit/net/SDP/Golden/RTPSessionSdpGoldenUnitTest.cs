@@ -237,6 +237,27 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
+        /// An SDES call, then a re-offer with new keys on the other suite we support. Found while writing
+        /// the negotiator (step 2): checking whether the keys changed dereferences the far end's line for
+        /// the suite already agreed, and there isn't one, so a valid re-offer fails with Error.
+        /// </summary>
+        [Fact]
+        public void SdesReofferWithTheOtherSuite()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("An SDES call re-offered with the other crypto suite", CreateSession(SipSession.AudioSdes)))
+            {
+                golden.Remote("their offer: SAVP, both suites", SdpType.offer, SdpCorpus.PjsipSavpOffer);
+                golden.Answer();
+                golden.Remote("their re-offer: new keys, the other suite only", SdpType.offer, SdpCorpus.PjsipSavpReofferOtherSuite);
+                golden.Answer();
+
+                golden.Verify("Sip.Sequence.SdesReofferWithTheOtherSuite");
+            }
+        }
+
+        /// <summary>
         /// Our offer, and an answer that leaves the video line out (LiveKit SIP), then our re-offer.
         /// </summary>
         [Fact]

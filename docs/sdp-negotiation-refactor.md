@@ -1,4 +1,4 @@
-# SDP negotiation refactor – plan
+﻿# SDP negotiation refactor – plan
 
 How to take SDP offer/answer negotiation out of `RTPSession` and `RTCPeerConnection` and into
 classes of its own, fixing on the way the bugs that come from how it's built now. It was written
@@ -10,7 +10,10 @@ by reading the code and not by running it, it says so.
 
 **Where it's got to** (10 December 2026): step 0 done (bugs 1 and 3, and the audio and text send
 format). Step 1 (golden tests) done: test/unit/net/SDP/Golden, with three conflicts it found
-added to 1.6 (S14 to S16). Step 2 (shadow mode) is next.
+added to 1.6 (S14 to S16). Step 2 (shadow mode) done: `SdpNegotiator` in
+src/SIPSorcery/net/SDP/Negotiation, run beside `SetRemoteDescription` by the test projects and
+agreeing with it over the whole unit suite; what it found is under step 2 in section 3. Step 3
+(negotiate, then apply) is next.
 
 ## Summary
 
@@ -459,6 +462,34 @@ the decision parts of `SetRemoteDescription`. `SetRemoteDescription` still does 
 behind an internal switch that the test projects turn on, also runs the negotiator and checks
 the two agree (formats, event IDs, directions, crypto choice, declines). Nothing changes for users; the golden tests and the
 comparison show the negotiator is right before anything depends on it.
+
+As built: `SdpNegotiator.Negotiate(type, remote, snapshot)` takes an `SdpNegotiationSnapshot`
+(the session's settings and, per stream, copies of what it decides from) and returns an
+`SdpNegotiationResult`, a failure or one `SdpMediaNegotiation` per audio, video and text m-line,
+plus the streams an answer left out. Video FEC is negotiated on a copy of `RtpFecPayloadTypes`
+(`Clone`) that comes back in the result with the new bindings recorded, so apply can take it
+instead of recording them again. `SdpNegotiatorShadow` compares the result with what the session
+did: the result, and per stream the MID, both tracks' formats and directions (and the direction
+an answer narrowed from), telephone-event IDs, destinations, FEC, best-effort SDES's choice and
+the keys taken or chosen, and the streams left out. The test projects turn it on with a module
+initializer; the golden tests fail on a disagreement, and `SIPSORCERY_SDP_SHADOW_LOG` writes every
+disagreement in a run to a file. Table tests for the negotiator alone are in
+test/unit/net/SDP/Negotiation.
+
+It follows the old code into its failures, including some step 3 should change rather than keep:
+
+- **An SDES re-offer on the other suite fails.** Once keys are agreed, a re-offer is checked for
+  new keys by dereferencing its crypto line for the suite agreed. A re-offer without one (new keys
+  on the other of the two suites supported by default) fails with `Error`
+  (`SrtpHandler.RemoteSecurityDescriptionUnchanged`). RFC 4568 section 7.1.4 lets a re-offer
+  change keys; step 3 takes it as new keys. Golden: `Sip.Sequence.SdesReofferWithTheOtherSuite`.
+- **SDES answers** are matched on their first crypto line only, so one whose first line we can't
+  use fails even if a later one would do (an answer should have only one, RFC 4568 section
+  7.1.2). A crypto line in an answer to an offer of ours without any fails with `Error`
+  (`SetupRemote` with no keys of ours) rather than `CryptoNegotiationFailed`.
+- **A stream with no local track** gets telephone-event 101 in its remote track's formats: the
+  `LocalTrack` setter adds it to the list the two tracks share.
+- No `c=` without rtcp-mux, or port 65535 without it, fails with `Error` (in 2.4 already).
 
 **Step 3 – negotiate, then apply.** `SetRemoteDescription` becomes: snapshot, negotiate, return
 on failure, apply (in the order in 2.1). The decision code in it is deleted. Split `SrtpHandler`

@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Compile Include="..\unit\Initialise.cs" Link="Initialise.cs" />
+    <Compile Include="..\unit\SdpNegotiatorShadowSetup.cs" Link="SdpNegotiatorShadowSetup.cs" />
   </ItemGroup>
 
   <ItemGroup>
