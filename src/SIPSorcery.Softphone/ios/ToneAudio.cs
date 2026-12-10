@@ -5,12 +5,13 @@ namespace SIPSorcery.Softphone.iOS;
 /// <summary>
 /// A stand-in for the microphone and speaker, paced by the clock: every 20 ms it sends a beep
 /// pattern (440 Hz, a fifth of a second each second) and reads 20 ms of the jitter buffer,
-/// noting how loud what it read was. For testing the call without the audio hardware: on the
-/// phone (the Test tone switch) and in the Windows harness.
+/// noting how loud what it read was. For testing the call without the audio hardware: in the
+/// Windows harness, and on the phone when the audio engine doesn't start or there's no microphone.
 /// </summary>
 public sealed class ToneAudio : IDisposable
 {
     private readonly SipCall _call;
+    private readonly bool _readPlayout;
     private readonly Thread _thread;
     private volatile bool _stop;
     private double _phase;
@@ -22,9 +23,12 @@ public sealed class ToneAudio : IDisposable
     /// <summary>What was read from the jitter buffer, for a test to keep. Raised on the tone's thread.</summary>
     public event Action<float[], int>? Heard;
 
-    public ToneAudio(SipCall call)
+    /// <param name="readPlayout">False when the speaker side reads the jitter buffer (a call with
+    /// the speaker working but no microphone): then this only sends.</param>
+    public ToneAudio(SipCall call, bool readPlayout = true)
     {
         _call = call;
+        _readPlayout = readPlayout;
         _thread = new Thread(Run) { IsBackground = true, Name = "tone", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -50,7 +54,7 @@ public sealed class ToneAudio : IDisposable
                 _phase %= 2 * Math.PI;
                 _call.PushMicrophone(frame);
 
-                if (_call.Playout is { } playout)
+                if (_readPlayout && _call.Playout is { } playout)
                 {
                     var heard = new float[n];
                     playout.Read(heard);

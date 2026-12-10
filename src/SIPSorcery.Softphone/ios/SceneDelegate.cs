@@ -2,7 +2,8 @@ namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
 /// Makes the window when iOS connects the app's one scene (named in Info.plist), and notes the
-/// app coming on screen and going into the background, for the log and the readings.
+/// app coming on screen and going into the background, for the log and the readings. The first
+/// time on screen it checks the local network, so iOS asks about it before any call.
 /// </summary>
 [Register("SceneDelegate")]
 public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
@@ -21,11 +22,19 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         }
     }
 
+    private bool _checkedLocalNetwork;
+
     [Export("sceneDidBecomeActive:")]
     public void DidBecomeActive(UIScene scene)
     {
         Readings.Place = "on screen";
         AppLog.Write("app: on screen");
+        // The first time, so iOS asks about the local network now rather than in a call.
+        if (!_checkedLocalNetwork)
+        {
+            _checkedLocalNetwork = true;
+            LocalNetwork.Check("launch");
+        }
     }
 
     [Export("sceneWillResignActive:")]

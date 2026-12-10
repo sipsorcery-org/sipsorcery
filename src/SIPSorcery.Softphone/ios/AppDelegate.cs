@@ -26,6 +26,8 @@ public class AppDelegate : UIApplicationDelegate
             e.SetObserved();
         };
         ObjCRuntime.Runtime.MarshalManagedException += (_, e) => AppLog.Write($"managed exception into Objective-C: {e.Exception}");
+        ObjCRuntime.Runtime.MarshalObjectiveCException += (_, e) =>
+            AppLog.Write($"Objective-C exception: {e.Exception?.Name}: {e.Exception?.Reason}");
 
         // The library's warnings and errors (as the desktop has them).
         LibraryLog.Line += AppLog.Write;

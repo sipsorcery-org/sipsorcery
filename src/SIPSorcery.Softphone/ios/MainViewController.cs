@@ -1,13 +1,14 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using SIPSorcery.SIP;
 
 namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
-/// Phase 1's one screen: an address, Call and End, how the call is going, the app's readings,
-/// and its log, with Share log to send the log file (the way to see what happened on the phone
-/// without a debugger).
+/// Phase 1's one screen: an address, Call and End, Mute and Speaker, the codec to offer and the
+/// test tone, how the call is going, the app's readings, and its log, with Share log to send the
+/// log file (the way to see what happened on the phone without a debugger).
 /// </summary>
 public class MainViewController : UIViewController
 {
@@ -16,7 +17,10 @@ public class MainViewController : UIViewController
 
     private readonly ConcurrentQueue<string> _pending = new();
     private UITextField _address = null!;
-    private UIButton _call = null!, _end = null!, _share = null!;
+    private UIButton _call = null!, _end = null!, _share = null!, _mute = null!, _speaker = null!;
+    private UISegmentedControl _codec = null!;
+    private UISwitch _tone = null!;
+    private bool? _shownMuted, _shownSpeaker;
     private UILabel _status = null!, _readings = null!;
     private UITextView _log = null!;
     private NSTimer? _timer;
@@ -72,6 +76,29 @@ public class MainViewController : UIViewController
         _end.TouchUpInside += (_, _) => Phone.Shared.End();
         var buttons = new UIStackView([_call, _end]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 12, Distribution = UIStackViewDistribution.FillEqually };
 
+        _mute = UIButton.GetButton(Toggle("Mute", false), primaryAction: null);
+        _mute.TouchUpInside += (_, _) => Phone.Shared.SetMuted(!Phone.Shared.Muted);
+        _speaker = UIButton.GetButton(Toggle("Speaker", false), primaryAction: null);
+        _speaker.TouchUpInside += (_, _) => Phone.Shared.SetSpeaker(!Phone.Shared.SpeakerOn);
+        var callButtons = new UIStackView([_mute, _speaker]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 12, Distribution = UIStackViewDistribution.FillEqually };
+
+        // What to offer (the desktop sends the first it has), and a beep in place of the microphone.
+        _codec = new UISegmentedControl();
+        _codec.InsertSegment("G.711", 0, false);
+        _codec.InsertSegment("G.722", 1, false);
+        _codec.SelectedSegment = Phone.Shared.PreferG722 ? 1 : 0;
+        _codec.ValueChanged += (_, _) => Phone.Shared.PreferG722 = _codec.SelectedSegment == 1;
+        _tone = new UISwitch { On = Phone.Shared.TestTone };
+        _tone.ValueChanged += (_, _) => Phone.Shared.TestTone = _tone.On;
+        var toneLabel = new UILabel
+        {
+            Text = "Test tone",
+            Font = UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Subheadline)!,
+            AdjustsFontForContentSizeCategory = true,
+        };
+        var toneRow = new UIStackView([toneLabel, _tone]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 8, Alignment = UIStackViewAlignment.Center };
+        var options = new UIStackView([_codec, toneRow]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
+
         _status = new UILabel
         {
             Font = UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Headline)!,
@@ -88,16 +115,18 @@ public class MainViewController : UIViewController
 
         var logFont = UIFont.GetMonospacedSystemFont(10, UIFontWeight.Regular)!;
         _logAttributes = new UIStringAttributes { Font = logFont, ForegroundColor = UIColor.Label };
-        _log = new UITextView
-        {
-            Editable = false,
-            Font = logFont,
-            BackgroundColor = UIColor.SecondarySystemBackground,
-            TextContainerInset = new UIEdgeInsets(6, 4, 6, 4),
-        };
+        // TextKit 1 with non-contiguous layout, so adding lines lays out only the end of the log.
+        // In build 1 (TextKit 2) every addition cost about 130 ms of CPU, as much as loading the
+        // whole log: 13 points on the readings every 5 s in a call.
+        _log = UITextView.GetTextView(usingTextLayoutManager: false);
+        _log.Editable = false;
+        _log.Font = logFont;
+        _log.BackgroundColor = UIColor.SecondarySystemBackground;
+        _log.TextContainerInset = new UIEdgeInsets(6, 4, 6, 4);
+        _log.LayoutManager.AllowsNonContiguousLayout = true;
         _log.Layer.CornerRadius = 8;
 
-        var stack = new UIStackView([header, _address, buttons, _status, _readings, _log])
+        var stack = new UIStackView([header, _address, buttons, callButtons, options, _status, _readings, _log])
         {
             Axis = UILayoutConstraintAxis.Vertical,
             Spacing = 10,
@@ -158,6 +187,21 @@ public class MainViewController : UIViewController
         _call.Enabled = !inCall;
         _end.Enabled = inCall;
         _address.Enabled = !inCall;
+        _codec.Enabled = !inCall;
+        bool live = call is { State: not CallState.Ended };
+        _mute.Enabled = live;
+        _speaker.Enabled = live;
+        bool muted = Phone.Shared.Muted && live, speaker = Phone.Shared.SpeakerOn && live;
+        if (_shownMuted != muted)
+        {
+            _shownMuted = muted;
+            _mute.Configuration = Toggle(muted ? "Muted" : "Mute", muted);
+        }
+        if (_shownSpeaker != speaker)
+        {
+            _shownSpeaker = speaker;
+            _speaker.Configuration = Toggle("Speaker", speaker);
+        }
         _status.Text = call == null ? "Ready" : call.State switch
         {
             CallState.Calling => $"Calling {call.Destination}…",
@@ -197,13 +241,20 @@ public class MainViewController : UIViewController
 
     private void Append(string text)
     {
+        long start = Stopwatch.GetTimestamp();
         bool atBottom = _log.ContentOffset.Y >= _log.ContentSize.Height - _log.Bounds.Height - 60;
         var storage = _log.TextStorage;
         storage.BeginEditing();
         storage.Append(new NSAttributedString(text, _logAttributes));
         if (storage.Length > MaxLogChars) storage.DeleteRange(new NSRange(0, storage.Length - MaxLogChars * 2 / 3));
         storage.EndEditing();
+        var edited = Stopwatch.GetElapsedTime(start);
         if (atBottom) _log.ScrollRangeToVisible(new NSRange(storage.Length, 0));
+        // What showing the log costs, for the readings: to the file only, so it doesn't add to itself.
+        var took = Stopwatch.GetElapsedTime(start);
+        if (took.TotalMilliseconds >= 10)
+            AppLog.Detail($"ui: the log view took {took.TotalMilliseconds:0} ms to add {text.Length} characters " +
+                $"({edited.TotalMilliseconds:0} ms to edit, the rest to scroll; {storage.Length} characters in all)");
     }
 
     private void ShareLog()
@@ -224,6 +275,16 @@ public class MainViewController : UIViewController
         {
             AppLog.Write($"Couldn't share the log: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    // Mute and Speaker: grey when off, orange when on.
+    private static UIButtonConfiguration Toggle(string title, bool on)
+    {
+        var config = on ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration;
+        config.Title = title;
+        if (on) config.BaseBackgroundColor = UIColor.SystemOrange;
+        config.CornerStyle = UIButtonConfigurationCornerStyle.Large;
+        return config;
     }
 
     private static UIButton Button(string title, UIColor colour, bool filled)

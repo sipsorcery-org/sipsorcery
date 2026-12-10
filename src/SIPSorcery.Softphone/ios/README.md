@@ -4,10 +4,16 @@ The softphone for the iPhone, at phase 1 of [PLAN.md](PLAN.md): an app with one 
 the desktop softphone on the same Wi-Fi, built, signed and put on TestFlight by a GitHub workflow,
 with no Mac (phase 0, done).
 
-The screen has an address, **Call** and **End**, how the call is going (its codec, and whether the
-media is SRTP), the app's readings and its log. With no debugger on the phone, the log is how to
-see what happened: SIP messages, the network, RTP counts, the jitter buffer, the app coming and
-going, and anything that went wrong. **Share log** sends the log file (every launch, up to 4 MB)
+The screen has an address, **Call** and **End**, **Mute** and **Speaker**, the codec to offer
+(G.711 or G.722) and a **Test tone** switch (a beep each second in place of the microphone), how
+the call is going (its codec, and whether the media is SRTP), the app's readings and its log. The
+call is reported to CallKit, so it shows like a phone call (the status bar, the Dynamic Island,
+the lock screen's call screen) and keeps going with the phone locked; its audio is native, through
+`AVAudioEngine` with Apple's voice processing (echo cancellation, noise suppression, gain control).
+
+With no debugger on the phone, the log is how to see what happened: SIP messages, the network, RTP
+counts, the jitter buffer, CallKit, the audio session, route and engine, the levels each way every
+5 s, the app coming and going, and anything that went wrong. **Share log** sends the log file (every launch, up to 4 MB)
 with the share sheet: AirDrop or Mail it to the PC. The readings are the app's own CPU time
 (`getrusage`), the thermal state, the battery and memory, every second; at the end of a call the
 log sums them up, split by whether the app was on screen, in the background or the phone locked.
@@ -18,13 +24,17 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
 | `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` background mode. The bundle ID and versions come from the `.csproj` and the workflow. |
 | `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
-| `MainViewController.cs` | The screen. |
-| `Phone.cs` | One call at a time: starts it, ends it, and ties its audio and readings to it. |
+| `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. |
+| `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
+| `Phone.cs` | One call at a time: the microphone permission, CallKit's actions, the SIP call, its audio and readings. Without CallKit, or if CallKit doesn't activate the audio session, it carries on without it. |
+| `CallKitProvider.cs` | CallKit's provider and call controller: start, end, mute, and the audio session's activation. |
+| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. Logs the levels and the I/O's regularity every 5 s. |
+| `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
 | `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. |
 | `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. |
 | `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
-| `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. |
+| `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. Used when the audio engine won't start or there's no microphone. |
 | `AppLog.cs`, `Readings.cs` | The log, and the readings. |
 | `../desktop/LibraryLog.cs` | (Linked, not copied.) SIPSorcery's warnings into the log, as on the desktop. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
@@ -38,10 +48,19 @@ something else has it, such as MicroSIP). Its home screen shows the address: *Di
 you at sip:192.168.1.20:5060*. Windows asks to let it through the firewall on its first run; it
 needs that for private networks.
 
-1. On the phone, type that address (or just `192.168.1.20:5060`) and tap **Call**.
-2. The first time, iOS asks to find devices on the local network: **Allow**. (Refused, the call
-   can't reach the PC: *Settings › Privacy & Security › Local Network › Softphone* turns it on.)
+1. The first time the app opens, iOS asks to find devices on the local network: **Allow**.
+   (Refused, the call can't reach the PC: *Settings › Privacy & Security › Local Network ›
+   Softphone* turns it on. The log says which it is at launch and at each call.)
+2. On the phone, type that address (or just `192.168.1.20:5060`) and tap **Call**. The first
+   time, iOS asks for the microphone: **Allow** (refused, the far end hears the test tone).
 3. Answer on the desktop.
+
+A desktop softphone registered with a SIP server can be called there instead, such as
+`alice@sipsorcery.com`: the signalling goes through the server and the audio straight between
+the two on the Wi-Fi.
+
+The desktop sends the first codec in the phone's offer that it has: G.711 offers PCMU and PCMA,
+G.722 offers G.722 first. The **Test tone** switch works during a call.
 
 ## Building
 

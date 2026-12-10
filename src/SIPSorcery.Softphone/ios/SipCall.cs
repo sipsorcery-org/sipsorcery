@@ -10,6 +10,9 @@ namespace SIPSorcery.Softphone.iOS;
 
 public enum CallState { Calling, Ringing, Connected, Ended }
 
+/// <summary>How a call ended, as CallKit wants to be told.</summary>
+public enum CallEnd { Local, Remote, Unanswered, Failed }
+
 /// <summary>
 /// One outgoing audio call, straight to another phone's address with no account (phase 1: the
 /// desktop softphone on the same Wi-Fi, which takes direct calls on its SIP port).
@@ -41,6 +44,7 @@ public sealed class SipCall : IDisposable
     public string Destination { get; }
     public CallState State { get; private set; } = CallState.Calling;
     public string? EndReason { get; private set; }
+    public CallEnd EndKind { get; private set; }
     public DateTime? ConnectedAt { get; private set; }
 
     /// <summary>The codec agreed (set once answered).</summary>
@@ -88,8 +92,8 @@ public sealed class SipCall : IDisposable
         _ua = new SIPUserAgent(_transport, null);
         _ua.ClientCallTrying += (_, resp) => AppLog.Write($"call: {resp.StatusCode} {resp.ReasonPhrase}");
         _ua.ClientCallRinging += (_, resp) => SetState(CallState.Ringing);
-        _ua.ClientCallFailed += (_, error, resp) => End(resp != null ? $"{resp.StatusCode} {resp.ReasonPhrase}" : error);
-        _ua.OnCallHungup += _ => End("They hung up");
+        _ua.ClientCallFailed += (_, error, resp) => End(resp != null ? $"{resp.StatusCode} {resp.ReasonPhrase}" : error, Failure(resp?.StatusCode));
+        _ua.OnCallHungup += _ => End("They hung up", CallEnd.Remote);
 
         var from = $"\"{callerName.Replace("\"", "")}\" <sip:iphone@softphone.invalid>";
         _descriptor = new SIPCallDescriptor(SIPConstants.SIP_DEFAULT_USERNAME, null, Destination, from, uri.CanonicalAddress,
@@ -110,12 +114,12 @@ public sealed class SipCall : IDisposable
         catch (Exception ex)
         {
             AppLog.Write($"call: failed to start: {ex.GetType().Name}: {ex.Message}");
-            End($"Couldn't call: {ex.Message}");
+            End($"Couldn't call: {ex.Message}", CallEnd.Failed);
             return;
         }
         if (!answered)
         {
-            End(EndReason ?? "Not answered");
+            End(EndReason ?? "Not answered", CallEnd.Unanswered);
             return;
         }
         if (State == CallState.Ended) return;
@@ -216,7 +220,7 @@ public sealed class SipCall : IDisposable
         var was = State;
         if (was == CallState.Ended) return;
         // Ended first: the library raises its hung-up event as it sends the BYE.
-        End(reason);
+        End(reason, CallEnd.Local);
         try
         {
             if (was == CallState.Connected) _ua.Hangup();
@@ -228,13 +232,14 @@ public sealed class SipCall : IDisposable
         }
     }
 
-    private void End(string reason)
+    private void End(string reason, CallEnd kind)
     {
         lock (_sendLock)
         {
             if (State == CallState.Ended) return;
             State = CallState.Ended;
             EndReason = reason;
+            EndKind = kind;
         }
         _statsTimer?.Dispose();
         var length = ConnectedAt is { } at ? $" after {(DateTime.Now - at):m\\:ss}" : "";
@@ -244,6 +249,15 @@ public sealed class SipCall : IDisposable
         // Let the BYE or CANCEL go before the socket closes.
         _ = Task.Delay(2000).ContinueWith(_ => Dispose());
     }
+
+    // Busy and declined are the far end's answer; no answer and timeouts are unanswered.
+    private static CallEnd Failure(int? status) => status switch
+    {
+        408 or 480 or 487 => CallEnd.Unanswered,
+        486 or 600 or 603 => CallEnd.Remote,
+        null => CallEnd.Unanswered,
+        _ => CallEnd.Failed,
+    };
 
     private void SetState(CallState state)
     {

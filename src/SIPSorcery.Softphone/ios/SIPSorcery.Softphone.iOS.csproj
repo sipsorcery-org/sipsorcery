@@ -13,6 +13,8 @@
     <SupportedOSPlatformVersion>17.0</SupportedOSPlatformVersion>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <!-- The audio I/O callbacks read and write Core Audio's buffers through pointers (AudioIO.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Softphone</AssemblyName>
     <RootNamespace>SIPSorcery.Softphone.iOS</RootNamespace>
