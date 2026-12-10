@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace SIPSorcery.Softphone.iOS;
@@ -16,8 +15,7 @@ public class AppDelegate : UIApplicationDelegate
         var caches = NSFileManager.DefaultManager.GetUrls(NSSearchPathDirectory.CachesDirectory, NSSearchPathDomain.User)[0].Path!;
         AppLog.Start(caches,
             $"Softphone {MainViewController.Info("CFBundleShortVersionString")} ({MainViewController.Info("CFBundleVersion")}) started; " +
-            $"SIPSorcery {MainViewController.LibraryVersion()}; {RuntimeInformation.FrameworkDescription}, " +
-            $"dynamic code {(RuntimeFeature.IsDynamicCodeCompiled ? "compiled" : "interpreted")}");
+            $"SIPSorcery {MainViewController.LibraryVersion()}; {RuntimeInformation.FrameworkDescription} on {RuntimeCheck.Short}");
 
         AppDomain.CurrentDomain.UnhandledException += (_, e) => AppLog.Write($"crash: {e.ExceptionObject}");
         TaskScheduler.UnobservedTaskException += (_, e) =>

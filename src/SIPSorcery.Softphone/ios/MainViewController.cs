@@ -21,6 +21,11 @@ public class MainViewController : UIViewController
     private UISegmentedControl _codec = null!;
     private UISwitch _tone = null!;
     private bool? _shownMuted, _shownSpeaker;
+    // What the controls and status show, so the timer's four updates a second during a call change
+    // only what changed: setting a button's state again, even to the same value, costs the main
+    // thread a layout and UIKit an animation.
+    private (bool InCall, bool Live)? _shownControls;
+    private string? _shownStatus;
     private bool _atEar;
     private UILabel _status = null!, _readings = null!;
     private UITextView _log = null!;
@@ -190,13 +195,17 @@ public class MainViewController : UIViewController
     {
         var call = Phone.Shared.Call;
         bool inCall = Phone.Shared.InCall;
-        _call.Enabled = !inCall;
-        _end.Enabled = inCall;
-        _address.Enabled = !inCall;
-        _codec.Enabled = !inCall;
         bool live = call is { State: not CallState.Ended };
-        _mute.Enabled = live;
-        _speaker.Enabled = live;
+        if (_shownControls != (inCall, live))
+        {
+            _shownControls = (inCall, live);
+            _call.Enabled = !inCall;
+            _end.Enabled = inCall;
+            _address.Enabled = !inCall;
+            _codec.Enabled = !inCall;
+            _mute.Enabled = live;
+            _speaker.Enabled = live;
+        }
         bool muted = Phone.Shared.Muted && live, speaker = Phone.Shared.SpeakerOn && live;
         // On the earpiece the phone goes to an ear, where a cheek would press Mute or End: the
         // proximity sensor turns the screen (and its touches) off there, as in the Phone app.
@@ -220,13 +229,18 @@ public class MainViewController : UIViewController
             _shownSpeaker = speaker;
             _speaker.Configuration = Toggle("Speaker", speaker);
         }
-        _status.Text = call == null ? "Ready" : call.State switch
+        string status = call == null ? "Ready" : call.State switch
         {
             CallState.Calling => $"Calling {call.Destination}…",
             CallState.Ringing => "Ringing…",
             CallState.Connected => $"Connected {Duration(call)} · {call.Format?.FormatName} · {(call.Srtp ? "SRTP" : "not encrypted")}",
             _ => $"Ended: {call.EndReason}",
         };
+        if (status != _shownStatus)
+        {
+            _shownStatus = status;
+            _status.Text = status;
+        }
     }
 
     private static string Duration(SipCall call) =>
@@ -290,7 +304,7 @@ public class MainViewController : UIViewController
         {
             try
             {
-                foreach (var line in Bench.Run()) AppLog.Write(line);
+                foreach (var line in Bench.Run(LocalNetwork.Target()?.Target)) AppLog.Write(line);
             }
             catch (Exception ex)
             {

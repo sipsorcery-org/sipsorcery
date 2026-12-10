@@ -40,6 +40,8 @@
          it for iOS (NETSDK1242). PLAN.md section 2 has what each costs. -->
     <SoftphoneRuntime Condition="'$(SoftphoneRuntime)' == ''">coreclr</SoftphoneRuntime>
     <PublishAot Condition="'$(SoftphoneRuntime)' == 'nativeaot'">true</PublishAot>
+    <!-- Each trim warning in the build log, not one line for each assembly. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
   </PropertyGroup>
 
   <ItemGroup>

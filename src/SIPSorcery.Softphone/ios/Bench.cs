@@ -15,16 +15,25 @@ namespace SIPSorcery.Softphone.iOS;
 /// <summary>
 /// Times each piece of a G.722 call's audio work on its own, in milliseconds per second of audio
 /// (1 ms/s is 0.1% of a core), on the phone and, built into a console app, on a PC, so the two
-/// can be compared piece by piece. On iOS it runs twice: at the user-interactive quality of
-/// service (iOS's performance cores) and at background (its efficiency cores).
+/// can be compared piece by piece. On iOS it runs three times: at the user-interactive quality of
+/// service (iOS's performance cores), at default (the call's own threads) and at background (its
+/// efficiency cores).
 /// </summary>
 /// <remarks>
+/// <para>Most lines time a second of audio's work done at once, hot. The "paced" lines do it a
+/// piece at a time with a sleep between, as a call does, timing the pieces alone: on a PC a paced
+/// send costs nearly ten times a hot one.</para>
 /// <para>"Same loop" is the resampler's inner loop in a generic method, run as
 /// <c>FirRun&lt;int&gt;</c>, which the build precompiles, and as <c>FirRun&lt;Hidden&gt;</c>,
 /// made through reflection so the build can't see it: on CoreCLR for iOS that one can only be
 /// interpreted. Their ratio is what the interpreter costs on this phone for this kind of code.</para>
 /// <para>The LCG line is a calibration: a chain of multiply-adds the same in any compiled code,
 /// so it compares the cores' speed, not the code.</para>
+/// <para>The LAN lines send to another machine on the Wi-Fi (given by the caller: the subnet's
+/// first address, the discard port), one packet every 2 ms as a call would rather than as fast as
+/// the queue takes them, timing only the sends: what the network stack costs beyond the
+/// loopback's. Once unconnected, once as SIPSorcery's RTPChannel does it (a dual-mode socket,
+/// <c>BeginSendTo</c> to an IPv4-mapped address made for each packet) and once connected.</para>
 /// </remarks>
 public static class Bench
 {
@@ -36,20 +45,24 @@ public static class Bench
     [DllImport("/usr/lib/libSystem.dylib")]
     private static extern uint qos_class_self();
 
-    /// <summary>Runs the lot (a few seconds), returning a line for each pass.</summary>
-    public static List<string> Run()
+    /// <summary>
+    /// Runs the lot (a few seconds), returning a line for each pass; with <paramref name="lan"/>,
+    /// another machine on the local network to send to as well as the loopback.
+    /// </summary>
+    public static List<string> Run(IPAddress? lan = null)
     {
         var lines = new List<string>();
         if (OperatingSystem.IsIOS())
         {
-            lines.Add(OnThread("user-interactive", 0x21));
-            lines.Add(OnThread("background", 0x09));
+            lines.Add(OnThread("user-interactive", 0x21, lan));
+            lines.Add(OnThread("default", 0x15, lan));
+            lines.Add(OnThread("background", 0x09, lan));
         }
-        else lines.Add(OnThread("normal", 0));
+        else lines.Add(OnThread("normal", 0, lan));
         return lines;
     }
 
-    private static string OnThread(string label, uint qos)
+    private static string OnThread(string label, uint qos, IPAddress? lan)
     {
         string result = "";
         var t = new Thread(() =>
@@ -61,7 +74,7 @@ public static class Bench
             }
             try
             {
-                result = $"bench, {label}: {Pass()}";
+                result = $"bench, {label}: {Pass(lan)}";
             }
             catch (Exception ex)
             {
@@ -83,7 +96,7 @@ public static class Bench
         _ => $"0x{qos:x}",
     };
 
-    private static string Pass()
+    private static string Pass(IPAddress? lan)
     {
         var parts = new List<string>();
         var rnd = new Random(1);
@@ -146,6 +159,9 @@ public static class Bench
             for (int f = 0; f < encoded.Length; f++) decoder.DecodeAudio(encoded[f], g722);
         });
         parts.Add($"G.722 decode {decode:0.00}");
+        // As the send thread does it: a frame every 20 ms, with the caches cold and the core idle between.
+        int next = 0;
+        parts.Add($"G.722 encode paced {Paced(() => encoder.EncodeAudio(frames[next++ % frames.Length], g722), PacketsPerSecond, 20)}");
 
         // SRTP (AES-CM and HMAC-SHA1-80, SDES keys) on 172-byte RTP packets, one side to the other.
         // Fresh packets each time, as SRTP's sequence numbers must move on.
@@ -212,10 +228,34 @@ public static class Bench
                 done.Wait();
             }, after: Drain);
             parts.Add($"UDP BeginSendTo {begin:0.00}");
+            parts.Add($"UDP SendTo paced {Paced(() => tx.SendTo(datagram, to))}");
+            Drain();
         }
         catch (Exception ex)
         {
             parts.Add($"UDP failed ({ex.GetType().Name}: {ex.Message})");
+        }
+
+        if (lan != null)
+        {
+            try
+            {
+                var target = new IPEndPoint(lan, 9);
+                var datagram = new byte[182];
+                using var v4 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                parts.Add($"LAN SendTo paced {Paced(() => v4.SendTo(datagram, target))}");
+                using var dual = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp) { DualMode = true };
+                dual.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+                parts.Add($"LAN as RTPChannel paced {Paced(() => dual.BeginSendTo(datagram, 0, datagram.Length, SocketFlags.None,
+                    new IPEndPoint(lan.MapToIPv6(), 9), ar => { try { dual.EndSendTo(ar); } catch (SocketException) { } }, null))}");
+                using var connected = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                connected.Connect(target);
+                parts.Add($"LAN connected Send paced {Paced(() => connected.Send(datagram))}");
+            }
+            catch (Exception ex)
+            {
+                parts.Add($"LAN failed ({ex.GetType().Name}: {ex.Message})");
+            }
         }
 
         // A wake and a reply between two threads by AutoResetEvent (the send thread waits on one 50 times a second).
@@ -233,6 +273,24 @@ public static class Bench
         GC.KeepAlive(x);
 
         return string.Join(" · ", parts) + " (ms per second of audio unless shown)";
+    }
+
+    // One piece every few ms (a send every 2 ms, 100 of them, by default), timing the pieces
+    // alone: ms per second of audio (50 pieces), and how many failed (a connected socket reports
+    // the far end's ICMP port unreachable).
+    private static string Paced(Action piece, int packets = 100, int gapMs = 2)
+    {
+        long inside = 0;
+        int failed = 0;
+        for (int p = 0; p < packets; p++)
+        {
+            long t = Stopwatch.GetTimestamp();
+            try { piece(); } catch (SocketException) { failed++; }
+            inside += Stopwatch.GetTimestamp() - t;
+            Thread.Sleep(gapMs);
+        }
+        double ms = (double)inside * 1000 / Stopwatch.Frequency / packets * PacketsPerSecond;
+        return $"{ms:0.00}{(failed > 0 ? $" ({failed} failed)" : "")}";
     }
 
     // ms of work per second of audio: best of several runs, each repeated enough to take at least 20 ms.

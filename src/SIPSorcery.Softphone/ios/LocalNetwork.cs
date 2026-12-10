@@ -54,9 +54,11 @@ public static class LocalNetwork
         }
     }
 
-    // The Wi-Fi interface's IPv4 address and the first address of its subnet (or the second, if
-    // the first is this phone's).
-    private static (IPAddress Own, IPAddress Target)? Target()
+    /// <summary>
+    /// The Wi-Fi interface's IPv4 address and the first address of its subnet (or the second, if
+    /// the first is this phone's); also what <see cref="Bench"/> sends to.
+    /// </summary>
+    public static (IPAddress Own, IPAddress Target)? Target()
     {
         var wifi = NetworkInterface.GetAllNetworkInterfaces()
             .Where(ni => ni.OperationalStatus == OperationalStatus.Up)

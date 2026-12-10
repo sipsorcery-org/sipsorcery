@@ -302,27 +302,46 @@ frame rates, with the same call in FaceTime as a reference. On the oldest iPhone
 With no Mac at hand (section 6), the app measures itself: its own CPU time (`getrusage`) and the
 thermal state logged every second, alongside the frame rates and the battery over the same call.
 
-**Phase 1's audio costs about 15 times what it does on a PC** (10 December 2026). A G.722 call on
-an iPhone 14 takes about 12% of a core: the send thread 4.8%, the thread pool (what arrives: SRTP,
-decoding, the jitter buffer) 3.5%, the main thread 1.9%, Apple's I/O thread 1.0%. On a PC the send
-thread's work (resampling, G.722, SRTP) is 0.3–0.45% of a core. What's known so far:
+**Phase 1's audio costs about 15 times what it does on a PC, and it isn't the runtime**
+(10 December 2026). A G.722 call on an iPhone 14 takes about 12% of a core: the send thread
+4.8%, the thread pool (what arrives: SRTP, decoding, the jitter buffer) 3.5%, the main thread
+1.9%, Apple's I/O thread 1.0%. The PC figure it was set against, 0.3–0.45% of a core for the
+send thread's work, came from a harness timing that work in a hot loop.
 
-- **The build precompiles the hot paths.** crossgen2 run on Windows over the same 190 assemblies,
-  with the iOS build's options, skips 42,000 methods, none of them ours or on the audio path:
-  abstract and delegate methods, methods that only throw, 12 it can't (`Math` estimates), and 3,462
-  P/Invokes (3,393 of them Microsoft.iOS's `objc_msgSend`), whose marshalling is made at run time.
-- **ReadyToRun code isn't the gap.** The same code precompiled for x64 runs within about 25% of
-  the JIT's best (G.722 encode 3.0 against 2.2 ms per second of audio; resampling 0.93 against
-  0.97). The JIT's quick first tier is 3–4 times slower, nowhere near 15.
+- **Not the interpreter.** The same call on NativeAOT, where nothing can be interpreted, costs
+  the same: 11.9% of a core, send thread 4.7%, thread pool 3.3%, main thread 2.4% (build 14.2.1,
+  against 11.9%, 4.8%, 3.5%, 1.9% on CoreCLR in build 12.1). crossgen2 run on Windows with the
+  iOS build's options precompiles every method on the audio path; the 42,000 it skips are
+  abstract and delegate methods, methods that only throw, `Math` estimates and 3,462 P/Invokes
+  (3,393 of them Microsoft.iOS's `objc_msgSend`). ReadyToRun code runs within about 25% of the
+  JIT's best on a PC.
+- **The phone's performance cores are as fast as the PC.** On NativeAOT at the user-interactive
+  quality of service the bench's send path (resampling 0.92, G.722 1.89, SRTP 0.08, a UDP send
+  0.28 ms per second of audio) is 3.2 ms/s, where the PC's is 3.7–4.5.
+- **The call runs on the efficiency cores.** The call's own threads run at the default quality
+  of service, and their steps take what the bench's do at background, iOS's efficiency cores at
+  a low clock: G.722 encode 316 µs a frame in the call, 323 in the background bench, 38 on the
+  performance cores; decode 296, 306 and 34. There the same code is 8–9 times slower (a chain of
+  multiply-adds 3.6 times, which suggests about a third of the clock). That's iOS's choice for
+  light work that wakes 50 times a second, made to save battery, so "% of a core" isn't
+  comparable between the two kinds of core, or with a PC's.
+- **Work in bursts costs more than in a loop, on any machine.** On the PC, G.722 encode one frame
+  every 20 ms is 3.7 ms/s against 1.7 in a loop, and a UDP send every 2 ms 4–5 ms/s against 0.5;
+  a realistic PC send thread is about 1% of a core. The call isn't 15 times the PC but 4–5.
+- **Sending is the biggest step.** In the call, `RTPSession.SendAudio` takes 516 µs a packet, of
+  which SRTP is 23: 25 ms/s, half the send thread. The bench's loopback send at background is 30
+  µs, and SIPSorcery does little else per packet, so it's the network stack going to the Wi-Fi
+  (to be confirmed). The thread pool's receiving is about the same.
+- **The main thread** redid the screen four times a second in a call: every button's state and
+  the status text, changed or not, with UIKit animating (its animation thread 0.6%).
 
-What's left to tell apart, on the phone: methods interpreted even though they were precompiled
-(the runtime turning the ReadyToRun code down, or not finding it), the send thread running on the
-efficiency cores, the cost of waking each 20 ms on iOS, and the interpreted P/Invoke marshalling
-(mainly the main thread's). The app now times each step of a call as it runs (`Steps.cs`), lists
-the methods CoreCLR interprets (`RuntimeCheck.cs`), and has a bench of each step on its own, on
-the performance and efficiency cores (`Bench.cs`, the same file as on the PC). Each push builds it
-on CoreCLR and on NativeAOT (which precompiles everything, so nothing can be interpreted); Mono
-isn't an option on .NET 11 (NETSDK1242). README, *Measuring the CPU*, has the steps.
+Next build: the kernel's part of each thread's CPU; the bench sending to the LAN (unconnected,
+as `RTPChannel` does it, connected) and in bursts (a G.722 frame every 20 ms, a send every 2 ms)
+at three qualities of service; the main thread only changing what changed. The app measures this
+itself: `Steps.cs` times each step of a call as it runs, `RuntimeCheck.cs` lists what CoreCLR
+interprets, and `Bench.cs` (the same file runs on a PC) times each step alone. Each push builds it
+on CoreCLR and on NativeAOT; Mono isn't an option on .NET 11 (NETSDK1242). README, *Measuring the
+CPU*, has the steps.
 
 ## 3. Incoming calls and the background
 

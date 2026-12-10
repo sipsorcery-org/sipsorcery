@@ -227,16 +227,16 @@ public sealed class Readings : IDisposable
     // CPU by thread added up over a stretch of a call: the threads in each group are the most seen at once.
     private sealed class Window
     {
-        public readonly Dictionary<string, (double Cpu, int Threads)> Groups = new();
+        public readonly Dictionary<string, (double Cpu, double Kernel, int Threads)> Groups = new();
         public readonly (long Ticks, long Count)[] StepsFrom = Steps.Snapshot();
         public double Seconds, Cpu, Callbacks;
 
-        public void Add(Dictionary<string, (double Cpu, int Threads)> sample, double seconds, double cpu, double callbacks)
+        public void Add(Dictionary<string, (double Cpu, double Kernel, int Threads)> sample, double seconds, double cpu, double callbacks)
         {
-            foreach (var (name, (c, n)) in sample)
+            foreach (var (name, (c, k, n)) in sample)
             {
-                var g = Groups.TryGetValue(name, out var v) ? v : (0, 0);
-                Groups[name] = (g.Cpu + c, Math.Max(g.Threads, n));
+                var g = Groups.TryGetValue(name, out var v) ? v : (0, 0, 0);
+                Groups[name] = (g.Cpu + c, g.Kernel + k, Math.Max(g.Threads, n));
             }
             Seconds += seconds;
             Cpu += cpu;
