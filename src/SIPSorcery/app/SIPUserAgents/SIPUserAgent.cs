@@ -955,7 +955,11 @@ namespace SIPSorcery.SIP.App
 
                 string sdp = null;
 
-                if (!string.IsNullOrEmpty(sipRequest.Body))
+                // Without an offer in the INVITE ours goes in the 2xx, and the ACK carries the answer
+                // (RFC 3261 section 13.2.1).
+                bool isOfferInOurResponse = string.IsNullOrEmpty(sipRequest.Body);
+
+                if (!isOfferInOurResponse)
                 {
                     // The SDP offer was included in the INVITE request.
                     var setRemoteResult = SetRemoteSdp(SdpType.offer, sipRequest.Body);
@@ -1002,10 +1006,9 @@ namespace SIPSorcery.SIP.App
                 {
                     m_sipDialogue = m_uas.SIPDialogue;
 
-                    if (MediaSession.RemoteDescription == null)
+                    if (isOfferInOurResponse)
                     {
-                        // If the initial INVITE did not contain an offer then the remote description will not yet be set.
-                        // The offer was in our 2xx, so the SDP in the ACK is the answer (RFC 3261 section 13.2.1).
+                        // The offer was in our 2xx, so the SDP in the ACK is the answer.
                         SetDescriptionResultEnum setRemoteResult;
 
                         try

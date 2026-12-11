@@ -170,11 +170,13 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Whether the local media has changed since the remote description was last set, so the
-        /// next SDP this session generates is an offer rather than an answer. It's set when a
-        /// local track is added or removed, or an offer is created, and cleared when
-        /// <see cref="SetRemoteDescription(SdpType, SDP)"/> succeeds. A new session is therefore
-        /// true as soon as its first track is added: nothing has been negotiated yet.
+        /// Whether the session's media has changed since a remote description was last set, so it needs
+        /// an offer/answer exchange: the W3C WebRTC API's negotiation-needed flag. It's set when a track is
+        /// added or removed, and cleared when <see cref="SetRemoteDescription(SdpType, SDP)"/> succeeds. A
+        /// new session is therefore true as soon as its first track is added: nothing has been negotiated
+        /// yet. Creating an offer or answer doesn't change it, and nothing here reads it to decide which to
+        /// make: <see cref="CreateOffer(IPAddress)"/> makes an offer and <see cref="CreateAnswer(IPAddress)"/>
+        /// an answer. A WebRTC peer connection raises <c>onnegotiationneeded</c> from it.
         /// </summary>
         public virtual bool RequireRenegotiation { get; protected internal set; }
 
@@ -322,7 +324,8 @@ namespace SIPSorcery.Net
         public List<TextStream> TextStreamList { get; private set; } = new List<TextStream>();
 
         /// <summary>
-        /// The SDP offered by the remote call party for this session.
+        /// The remote party's description from the last <see cref="SetRemoteDescription(SdpType, SDP)"/> that
+        /// succeeded, offer or answer, or null before one has. A description that fails doesn't replace it.
         /// </summary>
         public SDP RemoteDescription { get; protected set; }
 
@@ -672,6 +675,10 @@ namespace SIPSorcery.Net
         /// </summary>
         public event Action OnClosed;
 
+        /// <summary>
+        /// Raised once a remote description has been applied, with the description, after the
+        /// formats-negotiated events. Not raised for a description that fails, which changes nothing.
+        /// </summary>
         public event Action<SDP> OnRemoteDescriptionChanged;
 
         /// <summary>
@@ -983,7 +990,7 @@ namespace SIPSorcery.Net
         /// for Internet access. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used. A TURN relay or STUN server
         /// reflexive address set on the media streams takes precedence over it.</param>
-        /// <returns>A task that when complete contains the SDP offer.</returns>
+        /// <returns>The SDP offer, or null if the session has no local track to offer.</returns>
         /// <remarks>The version in the SDP's origin (o=) line goes up by one whenever the SDP
         /// differs from the last one this session generated, offer or answer, and stays the
         /// same when it doesn't (RFC 3264 section 8).</remarks>
@@ -1012,8 +1019,6 @@ namespace SIPSorcery.Net
                     }
                 }
 
-                RequireRenegotiation = true;
-
                 var sdpConnectionAddress = GetSdpConnectionAddress(connectionAddress, null);
 
                 return BuildSessionDescription(SdpType.offer, mediaStreams, sdpConnectionAddress);
@@ -1030,7 +1035,8 @@ namespace SIPSorcery.Net
         /// from the remote offer. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used. A TURN relay or STUN server
         /// reflexive address set on the media streams takes precedence over it.</param>
-        /// <returns>A task that when complete contains the SDP answer.</returns>
+        /// <returns>The SDP answer.</returns>
+        /// <exception cref="ApplicationException">No remote description has been set.</exception>
         /// <remarks>As specified in https://tools.ietf.org/html/rfc3264#section-6.1.
         ///  "If the answerer has no media formats in common for a particular
         ///   offered stream, the answerer MUST reject that media stream by setting
@@ -1056,22 +1062,23 @@ namespace SIPSorcery.Net
 
                 List<MediaStream> mediaStreams = new List<MediaStream>();
 
-                // The order of the announcements in the answer must match the order in the offer.
+                // Our stream for each of the offer's m-lines, in the offer's order, which the answer's must
+                // match. Setting the offer made a stream for each, so none is made here.
                 foreach (var announcement in offer.Media)
                 {
                     currentMediaStream = null;
-                    // Adjust the local audio tracks to only include compatible capabilities.
+
                     if (announcement.Media == SDPMediaTypesEnum.audio)
                     {
-                        currentMediaStream = GetOrCreateAudioStream(currentAudioStreamCount++);
+                        currentMediaStream = GetMediaStream(SDPMediaTypesEnum.audio, currentAudioStreamCount++);
                     }
                     else if (announcement.Media == SDPMediaTypesEnum.video)
                     {
-                        currentMediaStream = GetOrCreateVideoStream(currentVideoStreamCount++);
+                        currentMediaStream = GetMediaStream(SDPMediaTypesEnum.video, currentVideoStreamCount++);
                     }
                     else if (announcement.Media == SDPMediaTypesEnum.text)
                     {
-                        currentMediaStream = GetOrCreateTextStream(currentTextStreamCount++);
+                        currentMediaStream = GetMediaStream(SDPMediaTypesEnum.text, currentTextStreamCount++);
                     }
 
                     if (currentMediaStream != null && currentMediaStream.LocalTrack != null)
@@ -1599,6 +1606,25 @@ namespace SIPSorcery.Net
             {
                 logger.LogDebug("Closing RTCP session for {MediaType} stream {Index}, which the remote description doesn't use.", stream.MediaType, stream.Index);
                 stream.RtcpSession.Close(null);
+            }
+        }
+
+        /// <summary>
+        /// The stream of the kind at the index, or null if there isn't one. Unlike
+        /// <see cref="GetOrCreateMediaStream"/>, it never makes one: only applying a remote description does.
+        /// </summary>
+        private MediaStream GetMediaStream(SDPMediaTypesEnum kind, int index)
+        {
+            switch (kind)
+            {
+                case SDPMediaTypesEnum.audio:
+                    return index < AudioStreamList.Count ? AudioStreamList[index] : null;
+                case SDPMediaTypesEnum.video:
+                    return index < VideoStreamList.Count ? VideoStreamList[index] : null;
+                case SDPMediaTypesEnum.text:
+                    return index < TextStreamList.Count ? TextStreamList[index] : null;
+                default:
+                    return null;
             }
         }
 

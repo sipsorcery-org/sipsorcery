@@ -185,11 +185,9 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// <summary>
-        /// RemoteDescription must survive addTrack so that createBaseSdp can
-        /// look up existing m-line indices during renegotiation. Without the fix,
-        /// RequireRenegotiation = true nulls RemoteDescription and the renegotiation
-        /// offer falls back to sequential indices (wrong order).
+        /// RemoteDescription must survive addTrack, so the renegotiation offer keeps each stream's
+        /// m-line where the last exchange put it (RFC 3264 section 8) instead of falling back to
+        /// sequential indices.
         /// </summary>
         [Fact]
         public async Task RemoteDescriptionPreservedAfterAddTrack()
