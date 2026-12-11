@@ -17,6 +17,8 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -62,6 +64,12 @@ public class UdpReceiver
     private readonly object m_receiveLock = new object();
     protected AddressFamily m_addressFamily;
 
+    /// <summary>
+    /// How many receives in a row have failed, not counting errors about a single datagram. Only the receive in
+    /// progress uses it, and there is only ever one.
+    /// </summary>
+    private int m_receiveFailures;
+
     public virtual bool IsClosed
     {
         get
@@ -104,6 +112,19 @@ public class UdpReceiver
     /// </summary>
     public event Action<string> OnClosed;
 
+    /// <summary>
+    /// Fires, on the thread that ran the receive, each time a receive on the UDP socket fails. The parameters are
+    /// the receiver, the exception and how many receives in a row have now failed.
+    /// The receiver keeps receiving. It retries a single failure at once. After each further failure in a row it
+    /// waits longer, doubling up to a second. A successful receive starts the count again. A socket that keeps
+    /// failing may never recover on its own, for example once iOS has reclaimed the sockets of a suspended app.
+    /// Errors that are about one datagram rather than the socket don't fire this and don't slow receiving:
+    /// an ICMP port unreachable or time exceeded for an earlier send, which Windows reports as
+    /// <see cref="SocketError.ConnectionReset"/> or <see cref="SocketError.NetworkReset"/>, and a datagram too big
+    /// for the receive buffer (<see cref="SocketError.MessageSize"/>).
+    /// </summary>
+    public event Action<UdpReceiver, Exception, int> OnReceiveFailed;
+
     public UdpReceiver(Socket socket, int mtu = RECEIVE_BUFFER_SIZE)
     {
         m_socket = socket;
@@ -142,10 +163,16 @@ public class UdpReceiver
     /// </summary>
     private void PostReceive()
     {
+        if (m_isClosed)
+        {
+            m_isRunningReceive = false;
+            return;
+        }
+
         try
         {
             EndPoint recvEndPoint = m_addressFamily == AddressFamily.InterNetwork ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.IPv6Any, 0);
-            m_socket.BeginReceiveFrom(m_recvBuffer, 0, m_recvBuffer.Length, SocketFlags.None, ref recvEndPoint, EndReceiveFrom, null);
+            BeginSocketReceive(ref recvEndPoint, EndReceiveFrom);
         }
         catch (ObjectDisposedException)
         {
@@ -154,13 +181,11 @@ public class UdpReceiver
         }
         catch (SocketException sockExcp)
         {
-            // A SocketException here (including ConnectionReset / ICMP port unreachable) typically
-            // reflects a transient condition on the remote side — for example the remote RTP socket
-            // has not been opened yet, or an endpoint change during hold/transfer left a stale route.
-            // The local socket remains usable, so we log and allow the next BeginReceiveFrom attempt
-            // from the EndReceiveFrom finally block rather than tearing down the receive loop.
-            m_isRunningReceive = false;
-            logger.LogWarning("Socket error {SocketErrorCode} in UdpReceiver.BeginReceiveFrom. {Message}", sockExcp.SocketErrorCode, sockExcp.Message);
+            // .NET Framework and .NET Core up to 5 throw a receive that fails straight away from BeginReceiveFrom,
+            // including a ConnectionReset for an ICMP port unreachable that arrived between receives. .NET 6 and
+            // later complete it and throw from EndReceiveFrom. Either way it's one failed receive: the receive is
+            // kept, and the next one starts as it would after EndReceiveFrom.
+            ContinueReceive(HandleReceiveException(sockExcp), true);
         }
         catch (Exception excp)
         {
@@ -179,13 +204,23 @@ public class UdpReceiver
     /// <param name="ar">Contains the results of the receive.</param>
     protected virtual void EndReceiveFrom(IAsyncResult ar)
     {
+        int retryDelay = 0;
+
         try
         {
             EndPoint remoteEP = m_addressFamily == AddressFamily.InterNetwork ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.IPv6Any, 0);
-            // When socket is closed the object will be disposed of in the middle of a receive.
+
+            // Always completed, even once the receiver is closed: an IAsyncResult that's never ended surfaces as an
+            // UnobservedTaskException, see https://github.com/sipsorcery-org/sipsorcery/issues/1494.
+            int bytesRead = EndSocketReceive(ar, ref remoteEP);
+
             if (!m_isClosed)
             {
-                int bytesRead = m_socket.EndReceiveFrom(ar, ref remoteEP);
+                if (m_receiveFailures > 0)
+                {
+                    logger.LogInformation("UdpReceiver on {LocalEndPoint} received after {ReceiveFailures} failed receives in a row.", m_localEndPoint, m_receiveFailures);
+                    m_receiveFailures = 0;
+                }
 
                 if (bytesRead > 0)
                 {
@@ -200,12 +235,8 @@ public class UdpReceiver
                     byte[] packetBuffer = new byte[bytesRead];
                     // TODO: When .NET Framework support is dropped switch to using a slice instead of a copy.
                     Buffer.BlockCopy(m_recvBuffer, 0, packetBuffer, 0, bytesRead);
-                    CallOnPacketReceivedCallback(m_localEndPoint.Port, remoteEP as IPEndPoint, packetBuffer);
+                    DeliverPacket(remoteEP as IPEndPoint, packetBuffer);
                 }
-            }
-            else
-            {
-                m_socket.EndReceiveFromClosed(ar, ref remoteEP);
             }
 
             // If there is still data available it should be read now. This is more efficient than calling
@@ -225,7 +256,7 @@ public class UdpReceiver
                         byte[] packetBufferSync = new byte[bytesReadSync];
                         // TODO: When .NET Framework support is dropped switch to using a slice instead of a copy.
                         Buffer.BlockCopy(m_recvBuffer, 0, packetBufferSync, 0, bytesReadSync);
-                        CallOnPacketReceivedCallback(m_localEndPoint.Port, remoteEP as IPEndPoint, packetBufferSync);
+                        DeliverPacket(remoteEP as IPEndPoint, packetBufferSync);
                     }
                     else
                     {
@@ -234,7 +265,87 @@ public class UdpReceiver
                 }
             }
         }
-        catch (SocketException resetSockExcp) when (resetSockExcp.SocketErrorCode == SocketError.ConnectionReset)
+        catch (Exception) when (m_isClosed)
+        {
+            // Closing the receiver closes the socket under the receive in progress, which then fails.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The socket was closed without closing the receiver. The next receive fails the same way and lets
+            // the receive go, as BeginReceiveFrom does for a closed socket.
+        }
+        catch (Exception excp)
+        {
+            retryDelay = HandleReceiveException(excp);
+        }
+        finally
+        {
+            // Hand the receive straight on rather than clearing the flag and calling BeginReceiveFrom: between
+            // the two a sender's BeginReceiveFrom would see no receive running and post a second one.
+            ContinueReceive(retryDelay, ar.CompletedSynchronously);
+        }
+    }
+
+    /// <summary>
+    /// Starts a receive on the socket. Unit tests override it to stand in for a socket that fails.
+    /// </summary>
+    internal virtual IAsyncResult BeginSocketReceive(ref EndPoint remoteEP, AsyncCallback callback)
+    {
+        return m_socket.BeginReceiveFrom(m_recvBuffer, 0, m_recvBuffer.Length, SocketFlags.None, ref remoteEP, callback, null);
+    }
+
+    /// <summary>
+    /// Completes a receive started by <see cref="BeginSocketReceive"/>.
+    /// </summary>
+    internal virtual int EndSocketReceive(IAsyncResult ar, ref EndPoint remoteEP)
+    {
+        return m_socket.EndReceiveFrom(ar, ref remoteEP);
+    }
+
+    /// <summary>
+    /// Starts the next receive once the last one has completed. Called only while holding the receive, that is
+    /// with <see cref="m_isRunningReceive"/> still set by the receive that just completed, which keeps it set
+    /// through any wait.
+    /// </summary>
+    /// <param name="retryDelay">How long to wait first, in milliseconds, after a run of failed receives.</param>
+    /// <param name="completedSynchronously">Whether the last receive completed, or failed, before the call that
+    /// started it returned.</param>
+    private void ContinueReceive(int retryDelay, bool completedSynchronously)
+    {
+        if (m_isClosed)
+        {
+            m_isRunningReceive = false;
+        }
+        else if (retryDelay > 0)
+        {
+            // If the receiver is closed during the wait, PostReceive lets the receive go.
+            Task.Delay(retryDelay).ContinueWith(_ => PostReceive(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+        else if (completedSynchronously)
+        {
+            // On .NET 6 and later a receive whose datagram or error is already waiting completes inside
+            // BeginReceiveFrom, which calls EndReceiveFrom on the same stack. Starting the next receive from
+            // there nests one level deeper per receive: a socket that failed every receive at once overflowed
+            // the stack and ended the process. So the next receive starts from the thread pool instead.
+            ThreadPool.UnsafeQueueUserWorkItem(_ => PostReceive(), null);
+        }
+        else
+        {
+            PostReceive();
+        }
+    }
+
+    /// <summary>
+    /// Deals with an exception from a receive and says how long to wait before the next one. An error about one
+    /// datagram is logged and the next receive goes ahead at once. Any other failure is counted, logged at the
+    /// start of a run and again once the retries have slowed to their longest wait, and passed on through
+    /// <see cref="OnReceiveFailed"/>.
+    /// </summary>
+    /// <param name="excp">The exception from the receive.</param>
+    /// <returns>The wait in milliseconds before the next receive.</returns>
+    private int HandleReceiveException(Exception excp)
+    {
+        if (excp is SocketException sockExcp && sockExcp.SocketErrorCode.IsDatagramError())
         {
             // ConnectionReset is raised when the OS receives an ICMP "port unreachable" message.
             // On a UDP socket this commonly occurs when:
@@ -244,41 +355,56 @@ public class UdpReceiver
             // In all cases the local socket is still perfectly usable — the error relates to a
             // single outbound send, not to the health of the receive path. The receive loop must
             // continue so that packets arriving from the (possibly new) remote endpoint are not lost.
-            logger.LogWarning("SocketException UdpReceiver.EndReceiveFrom ({SocketErrorCode}). {ErrorMessage}", resetSockExcp.SocketErrorCode, resetSockExcp.Message);
-        }
-        catch (SocketException sockExcp)
-        {
-            // Other socket errors (e.g. buffer overruns, general network failures) are also non-fatal
-            // for a UDP receive path. The same transient scenarios described above apply: the RTP
-            // connection may start sending before the remote socket starts listening, or an endpoint
-            // change during hold/transfer can briefly produce errors from the old or new socket.
             logger.LogWarning("SocketException UdpReceiver.EndReceiveFrom ({SocketErrorCode}). {ErrorMessage}", sockExcp.SocketErrorCode, sockExcp.Message);
+            return 0;
         }
-        catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
-        { }
+
+        // Other errors are non-fatal for a UDP receive path too: the receive carries on. But a socket that has
+        // died, for example one whose resources iOS reclaimed while the app was suspended, fails every receive
+        // at once, so each further failure in a row waits longer before the next try, the same way as the SIP TCP
+        // channel's accepts do.
+        m_receiveFailures = AcceptRetryBackoff.AddFailure(m_receiveFailures);
+        int retryDelay = AcceptRetryBackoff.GetDelayMilliseconds(m_receiveFailures);
+
+        if (m_receiveFailures == 1)
+        {
+            logger.LogWarning(excp, "Exception UdpReceiver receiving on {LocalEndPoint} ({ExcpType}), retrying. {ErrorMessage}", m_localEndPoint, excp.GetType(), excp.Message);
+        }
+        else if (AcceptRetryBackoff.IsFirstAtMaxDelay(m_receiveFailures))
+        {
+            logger.LogError(excp, "UdpReceiver on {LocalEndPoint} has failed {ReceiveFailures} receives in a row ({ExcpType}), retrying every {RetryDelayMilliseconds} ms until one succeeds or it is closed. {ErrorMessage}", m_localEndPoint, m_receiveFailures, excp.GetType(), retryDelay, excp.Message);
+        }
+
+        try
+        {
+            OnReceiveFailed?.Invoke(this, excp, m_receiveFailures);
+        }
+        catch (Exception handlerExcp)
+        {
+            logger.LogError(handlerExcp, "Exception UdpReceiver OnReceiveFailed handler. {ErrorMessage}", handlerExcp.Message);
+        }
+
+        return retryDelay;
+    }
+
+    /// <summary>
+    /// Hands a received packet to <see cref="CallOnPacketReceivedCallback"/>.
+    /// </summary>
+    private void DeliverPacket(IPEndPoint remoteEndPoint, byte[] packet)
+    {
+        try
+        {
+            CallOnPacketReceivedCallback(m_localEndPoint.Port, remoteEndPoint, packet);
+        }
         catch (Exception excp)
         {
-            // A non-socket exception here almost always originates from processing a single inbound
+            // An exception here almost always originates from processing a single inbound
             // packet (e.g. a malformed STUN/RTP/TURN packet throwing in the packet-received handler).
             // A bad packet from any remote party - including an unauthenticated one during ICE
-            // connectivity checks - must not be allowed to tear down the media session. We log and
-            // drop the offending packet and let the finally block re-arm the receive loop. This
-            // mirrors the drop-and-continue behaviour of SIPUDPChannel.EndReceiveFrom. Genuine socket
-            // failures are handled by the SocketException/ObjectDisposedException catches above.
+            // connectivity checks - must not be allowed to tear down the media session, nor count as
+            // a failure of the socket. We log and drop the offending packet and carry on receiving.
+            // This mirrors the drop-and-continue behaviour of SIPUDPChannel.EndReceiveFrom.
             logger.LogError(excp, "Exception UdpReceiver.EndReceiveFrom. {ErrorMessage}", excp.Message);
-        }
-        finally
-        {
-            // Hand the receive straight on rather than clearing the flag and calling BeginReceiveFrom: between
-            // the two a sender's BeginReceiveFrom would see no receive running and post a second one.
-            if (!m_isClosed)
-            {
-                PostReceive();
-            }
-            else
-            {
-                m_isRunningReceive = false;
-            }
         }
     }
 
