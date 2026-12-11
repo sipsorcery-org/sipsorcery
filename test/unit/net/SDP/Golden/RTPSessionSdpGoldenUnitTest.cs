@@ -237,9 +237,33 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// An SDES call, then a re-offer with new keys on the other suite we support. Found while writing
-        /// the negotiator (step 2): checking whether the keys changed dereferences the far end's line for
-        /// the suite already agreed, and there isn't one, so a valid re-offer fails with Error.
+        /// A re-offer that fails on its second m-line (the video line's connection address isn't an
+        /// address), then one that works. Until step 3 the audio line was applied, and every remote track
+        /// cleared, before the video line failed; now nothing changes (S1).
+        /// </summary>
+        [Fact]
+        public void ReofferFailsOnItsSecondLine()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("A re-offer that fails on its video line, then one that works", CreateSession(SipSession.AudioVideo)))
+            {
+                golden.Remote("their offer: audio and video", SdpType.offer, SdpFixtures.AudioVideoOfferAudioFirst);
+                golden.Answer();
+                golden.Remote("their re-offer: the video line's address isn't one", SdpType.offer, SdpCorpus.ReofferBadVideoAddress);
+                golden.Remote("their re-offer: audio and video again", SdpType.offer, SdpText.WithVersion(SdpFixtures.AudioVideoOfferAudioFirst, 2));
+                golden.Answer();
+
+                golden.Verify("Sip.Sequence.ReofferFailsOnItsSecondLine");
+            }
+        }
+
+        /// <summary>
+        /// An SDES call, then a re-offer with new keys on the other suite we support, which RFC 4568
+        /// section 7.1.4 allows. Found while writing the negotiator (step 2): checking whether the keys
+        /// had changed dereferenced the far end's line for the suite already agreed, and there wasn't
+        /// one, so the re-offer failed with Error. Since step 3 it's taken as new keys, and answered
+        /// with new keys of ours on that suite.
         /// </summary>
         [Fact]
         public void SdesReofferWithTheOtherSuite()

@@ -9,6 +9,7 @@
 
 using System.Collections.Generic;
 using System.Net;
+using SIPSorcery.Net.SharpSRTP.SRTP;
 using SIPSorcery.SIP.App;
 
 namespace SIPSorcery.Net
@@ -85,7 +86,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// The local track's formats: the ones agreed, with an audio stream's telephone-event kept or
-        /// dropped by the rules in <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>.
+        /// dropped by the rules in <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>. For a
+        /// stream with no local track, the formats of the inactive one made for it.
         /// </summary>
         public List<SDPAudioVideoMediaFormat> LocalFormats { get; set; }
 
@@ -95,10 +97,10 @@ namespace SIPSorcery.Net
         /// <summary>The payload ID we offered RTP events on, if they're also accepted on it, or null if unchanged.</summary>
         public int? OfferedRtpEventPayloadID { get; set; }
 
-        /// <summary>The RTP end point to send to (the one the stream had, if this doesn't change it).</summary>
+        /// <summary>The RTP end point to send to, or null to keep the stream's.</summary>
         public IPEndPoint DestinationEndPoint { get; set; }
 
-        /// <summary>The RTCP end point to send to (the one the stream had, if this doesn't change it).</summary>
+        /// <summary>The RTCP end point to send to, or null to keep the stream's.</summary>
         public IPEndPoint ControlDestinationEndPoint { get; set; }
 
         /// <summary>Video: the RED, ULPFEC and media payload types to protect with, or null for no FEC.</summary>
@@ -161,5 +163,8 @@ namespace SIPSorcery.Net
 
         /// <summary>For an answer: the far end's crypto line.</summary>
         public SDPSecurityDescription Remote { get; set; }
+
+        /// <summary>For an answer: the SRTP contexts for <see cref="Local"/> and <see cref="Remote"/>.</summary>
+        public SrtpSessionContext Context { get; set; }
     }
 }

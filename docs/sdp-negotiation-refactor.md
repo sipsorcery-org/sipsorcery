@@ -13,7 +13,9 @@ format). Step 1 (golden tests) done: test/unit/net/SDP/Golden, with three confli
 added to 1.6 (S14 to S16). Step 2 (shadow mode) done: `SdpNegotiator` in
 src/SIPSorcery/net/SDP/Negotiation, run beside `SetRemoteDescription` by the test projects and
 agreeing with it over the whole unit suite; what it found is under step 2 in section 3. Step 3
-(negotiate, then apply) is next.
+(negotiate, then apply) done: a remote description that fails changes nothing on `RTPSession`, the
+ACK's SDP is applied as an answer (S9), and an SDES re-offer may change suite. Step 4 (one
+builder) is next.
 
 ## Summary
 
@@ -182,9 +184,9 @@ Found while writing this plan, by reading (not yet reproduced):
 
 - **`SIPUserAgent`** answers a failed `SetRemoteDescription` on an INVITE or re-INVITE with 406
   (SIPUserAgent.cs:948–955, 1339–1345). For an INVITE without SDP it makes the offer and then
-  applies the answer in the ACK as `SdpType.offer` (993). A failure on the answer to our own
-  re-INVITE is ignored without a log (1979). Once offers and answers are negotiated differently
-  (2.3), the ACK has to be applied as an answer.
+  applies the answer in the ACK as `SdpType.offer` (993; applied as an answer since step 3). A
+  failure on the answer to our own re-INVITE is ignored without a log (1979). Once offers and
+  answers are negotiated differently (2.3), the ACK has to be applied as an answer.
 - **`WebRTCWebSocketClient`** closes the peer connection when `setRemoteDescription` fails and
   then still creates an answer for the offer (WebRTCWebSocketClient.cs:148–160). Once a failure
   changes nothing, that would answer the previous offer.
@@ -217,7 +219,7 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S6 | A malformed m-line is dropped and the rest of the description accepted. Since #1996 a payload type out of range is skipped the same way, and a description that doesn't parse at all is a result rather than an exception (which stays). | RFC 9429 §5.8: "the parser MUST stop with an error and reject the session description". W3C WebRTC §4.4.1.4: invalid SDP syntax rejects. | 5 |
 | S7 | Audio and text keep sending the payload type of the first negotiation after a renegotiation changes it (1.4). | RFC 3264 §7: the offerer "MUST send using a media format listed in the answer"; §5.1 and §6.1: with the payload type numbers from the answer (offerer) or the offer (answerer). | 0 |
 | S8 | `SIPUserAgent` rejects an offer it can't accept with 406 and no Warning. | RFC 3261 §13.3.1.3: a UAS rejecting an offer "SHOULD return a 488 (Not Acceptable Here)" with a Warning explaining why (§20.43: 304 media type, 305 media format); §14.2 the same for re-INVITEs. 406 is about the Accept header (§21.4.7). | 6 |
-| S9 | For an INVITE without SDP, the answer in the ACK is applied as an offer. | RFC 3261 §13.2.1: "the offer is in the 2xx, and the answer is in the ACK". | 6, by step 3 |
+| S9 | For an INVITE without SDP, the answer in the ACK is applied as an offer. | RFC 3261 §13.2.1: "the offer is in the 2xx, and the answer is in the ACK". | 3 (done) |
 | S10 | WebRTC signalling: `signalingState` starts as `closed`; an answer is accepted in `stable`; `pranswer` and `rollback` are treated as answers; a remote offer in `have-local-offer` is refused; `setLocalDescription` accepts any SDP and applies none of it; `pendingLocalDescription` and `pendingRemoteDescription` are always null. | W3C WebRTC §4.4.1.1: starts "stable"; §4.4.2: an offer invalid for the state rolls back the local one first, SDP that differs from the last one created is an `InvalidModificationError`, pending and current descriptions as defined there. RFC 9429 §5.6: an answer only in `have-local-offer` or `have-remote-pranswer`; §5.7: rollback. | 7 |
 | S11 | A remote WebRTC answer is not checked against the offer: its m-line count, media types, and feedback the offer didn't have (to check in step 1). | RFC 9429 §5.8.3: count, media type and protocol "MUST exactly match", else "processing MUST stop and an error MUST be returned"; §5.11: unoffered RTCP feedback "MUST result in an error". | 5 |
 | S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 |
@@ -289,7 +291,8 @@ what can't be undone last:
 A stream's agreed state (formats, event IDs, send format) could become one immutable object
 swapped in a single assignment, so the receive thread sees the old state or the new one and
 never half of each. Worth doing in step 3 if it doesn't grow the change too much; otherwise
-after.
+after. (Not in step 3: it would have touched every reader of the formats on the send and receive
+paths. Left for after step 5.)
 
 `RTCPeerConnection` adds its own apply after it: MID header extension, ICE and DTLS roles, DTLS
 transport, ICE credentials and restart, candidates, SSRC attributes, SCTP, signalling state.
@@ -476,20 +479,26 @@ initializer; the golden tests fail on a disagreement, and `SIPSORCERY_SDP_SHADOW
 disagreement in a run to a file. Table tests for the negotiator alone are in
 test/unit/net/SDP/Negotiation.
 
-It follows the old code into its failures, including some step 3 should change rather than keep:
+It follows the old code into its failures, including some step 3 should change rather than keep
+(what step 3 did is at the end of each):
 
 - **An SDES re-offer on the other suite fails.** Once keys are agreed, a re-offer is checked for
   new keys by dereferencing its crypto line for the suite agreed. A re-offer without one (new keys
   on the other of the two suites supported by default) fails with `Error`
   (`SrtpHandler.RemoteSecurityDescriptionUnchanged`). RFC 4568 section 7.1.4 lets a re-offer
   change keys; step 3 takes it as new keys. Golden: `Sip.Sequence.SdesReofferWithTheOtherSuite`.
+  *Step 3: taken as new keys, and `CreateAnswer` answers with new keys of ours for that suite (it
+  threw when the re-offer didn't have the line our keys answered).*
 - **SDES answers** are matched on their first crypto line only, so one whose first line we can't
   use fails even if a later one would do (an answer should have only one, RFC 4568 section
   7.1.2). A crypto line in an answer to an offer of ours without any fails with `Error`
-  (`SetupRemote` with no keys of ours) rather than `CryptoNegotiationFailed`.
+  (`SetupRemote` with no keys of ours) rather than `CryptoNegotiationFailed`. *Step 3: the first
+  line is kept (an answer has one); the second is `CryptoNegotiationFailed`, as are keys that can't
+  be used.*
 - **A stream with no local track** gets telephone-event 101 in its remote track's formats: the
-  `LocalTrack` setter adds it to the list the two tracks share.
-- No `c=` without rtcp-mux, or port 65535 without it, fails with `Error` (in 2.4 already).
+  `LocalTrack` setter adds it to the list the two tracks share. *Step 3: the two tracks have their
+  own lists, and only the local one gets it.*
+- No `c=` without rtcp-mux, or port 65535 without it, fails with `Error` (in 2.4 already). *Kept.*
 
 **Step 3 – negotiate, then apply.** `SetRemoteDescription` becomes: snapshot, negotiate, return
 on failure, apply (in the order in 2.1). The decision code in it is deleted. Split `SrtpHandler`
@@ -497,6 +506,37 @@ selection (SrtpHandler.cs:125–128) from `SetupRemote`'s install, and `RtpFecPa
 validation from recording. Remote tracks are replaced per m-line instead of all cleared first.
 Bug 1 is then fixed for every failure path: crypto, FEC, and a second stream failing after the
 first was fine.
+
+As built: `SetRemoteDescription` takes a snapshot, negotiates, returns the result of one that
+fails, and otherwise calls `ApplyNegotiation`, which can't fail on anything the remote party sent.
+Shadow mode is gone, with the decision code it compared against. Apply follows 2.1, except that
+each stream's ULPFEC is switched on or off in the same pass as its formats, as before (only the
+payload type bindings are adopted after), and the format-negotiated events come after
+`RemoteDescription` is set, so a handler sees the new one. What moved into the negotiator so
+apply can't fail:
+
+- **SDES.** `SrtpHandler.TrySelectAnswerKeys` chooses an answer's keys and `CreateSessionContext`
+  (now static) makes the contexts, both without changing anything; `AcceptRemoteOffer` and
+  `AcceptRemoteAnswer` install. `SetupRemote` is the two together, as before.
+- **FEC.** Bindings are checked and recorded on the snapshot's copy of `RtpFecPayloadTypes`, which
+  apply adopts (`Adopt`) once the description is applied.
+- **Destinations.** Null means the stream keeps its own, so applying can't put back a destination
+  ICE changed after the snapshot.
+
+Remote tracks are set per m-line, and only the streams no m-line is matched to lose theirs. Apply
+checks each m-line's stream is still the one the snapshot had (an application adding a track at
+the same moment), and returns `Error` before changing anything if not.
+
+Two fixes went with it. `SIPUserAgent` applies the ACK's SDP as an answer (S9), which with SDES
+completes the keys (as an offer they waited for an answer of ours that never came). And an SDES
+re-offer may change suite (RFC 4568 section 7.1.4; above). The golden harness now checks every
+description that fails leaves the streams as they were, down to the objects they hold (tracks,
+format lists, SRTP handler and keys, security context, FEC encoder, RTCP session), for SIP and
+WebRTC and for `SIPUserAgent`'s rejected re-INVITEs. On the code before this step that check
+fails for a re-offer whose second line fails (`Sip.Sequence.ReofferFailsOnItsSecondLine`): both
+streams' formats and remote tracks were replaced. New golden: that sequence and
+`SipUserAgent.IncomingCallWithoutOffer`; changed: `Sip.Sequence.SdesReofferWithTheOtherSuite`.
+Nothing else in the corpus changed.
 
 **Step 4 – one builder, offers first.** Extract `SdpBuilder` and the two transport profiles
 from `GetSessionDescription` and `createBaseSdp`, with the header-extension loop written once.
@@ -515,10 +555,9 @@ such a description is rejected (S6); a WebRTC answer that doesn't match our offe
 runs every check before the negotiator and applies nothing on a failure. The
 `SetRemoteDescription(SdpType, SDP)` override stops turning the SDP into a string and parsing it
 again. The callers in 1.5 are fixed: `SIPUserAgent` rejects an offer it can't take with 488
-and a Warning (304 or 305) instead of 406 (S8), applies the ACK's SDP as an answer (S9) and logs
-a failed answer to its re-INVITE; `WebRTCWebSocketClient` stops after a failed set. The ACK fix
-can go in at any time, but has to be in by step 3, when an answer applied as an offer starts to
-be negotiated differently.
+and a Warning (304 or 305) instead of 406 (S8) and logs a failed answer to its re-INVITE;
+`WebRTCWebSocketClient` stops after a failed set. (The ACK's SDP as an answer, S9, went in with
+step 3.)
 
 **Step 7 – WebRTC signalling per the W3C API (S10).** `signalingState` starts at `stable`.
 Every description type is checked against the state (RFC 9429 §5.6), `pranswer` included, and
@@ -559,7 +598,8 @@ check specific lines and results; none snapshots a whole SDP.
   those lines on purpose.
 - **Properties over the corpus**: an answer has as many m-lines as the offer, in the same
   order, with the same media types; a failed `SetRemoteDescription` leaves a snapshot of the
-  session equal to the one before; negotiating the same offer twice gives the same answer.
+  session equal to the one before (checked for every failure since step 3, `SessionState` in the
+  golden harness); negotiating the same offer twice gives the same answer.
 - **The negotiator alone**: table tests, SDP in and result out, no sockets.
 - **Interop by hand** at steps 3 and 5: browser examples against Chrome and Firefox, and SIP
   calls with re-INVITEs (hold, codec change, rejected codec, T.38) against a softphone and an

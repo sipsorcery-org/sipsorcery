@@ -1,11 +1,11 @@
 //-----------------------------------------------------------------------------
 // Filename: SdpNegotiatorUnitTest.cs
 //
-// Description: Table tests for SdpNegotiator (step 2 of
+// Description: Table tests for SdpNegotiator (steps 2 and 3 of
 // docs/sdp-negotiation-refactor.md): a remote SDP and our streams in, the
-// negotiation result out, with no session and no sockets. Shadow mode checks the
-// negotiator against the session for every other test that sets a remote
-// description; these pin what it decides on its own.
+// negotiation result out, with no session and no sockets. Every other test that
+// sets a remote description goes through the negotiator too; these pin what it
+// decides on its own.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -13,7 +13,6 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using SIPSorcery.Net.UnitTests.Golden;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -57,11 +56,18 @@ namespace SIPSorcery.Net.UnitTests
                 }),
             };
 
+        private static readonly SDPSecurityDescription.CryptoSuites[] BothSuites =
+        {
+            SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80,
+            SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_32,
+        };
+
         private static SdpNegotiationResult Negotiate(SdpType type, string sdp, RtpSessionConfig config,
-            IEnumerable<MediaStream> audio, IEnumerable<MediaStream> video = null, IEnumerable<MediaStream> text = null)
+            IEnumerable<MediaStream> audio, IEnumerable<MediaStream> video = null, IEnumerable<MediaStream> text = null,
+            IEnumerable<SDPSecurityDescription.CryptoSuites> suites = null)
         {
             var snapshot = SdpNegotiationSnapshot.Take(config,
-                new[] { SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80 },
+                suites ?? new[] { SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80 },
                 audio, video ?? new MediaStream[0], text ?? new MediaStream[0], new RtpFecPayloadTypes());
 
             return SdpNegotiator.Negotiate(type, SDP.ParseSDPDescription(sdp), snapshot);
@@ -241,6 +247,9 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(1, second.StreamIndex);
             Assert.Equal(MediaStreamStatusEnum.Inactive, second.LocalStatus);
             Assert.Equal("0:PCMU 101:telephone-event", Ids(second.LocalFormats));
+
+            // The remote track keeps the remote party's formats; only the local track gets telephone-event.
+            Assert.Equal("0:PCMU", Ids(second.RemoteFormats));
         }
 
         [Theory]
@@ -331,37 +340,115 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Shadow mode is on for the whole test project, and the comparison it makes finds a decision the
-        /// session didn't make.
+        /// An audio stream whose SDES keys are agreed: their offer's AES_CM_128_HMAC_SHA1_80 line, tag 1, and
+        /// our answer's.
+        /// </summary>
+        private static AudioStream SdesAudio(RtpSessionConfig config)
+        {
+            var audio = Audio(config);
+            var handler = audio.GetOrCreateSrtpHandler();
+            handler.SetupRemote(new List<SDPSecurityDescription> { SDPSecurityDescription.Parse($"a=crypto:1 AES_CM_128_HMAC_SHA1_80 {KEY}") }, SdpType.offer);
+            handler.SetupLocal(new List<SDPSecurityDescription> { SDPSecurityDescription.CreateNew(1, SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80) }, SdpType.answer);
+            Assert.True(handler.IsNegotiationComplete);
+            return audio;
+        }
+
+        [Fact]
+        public void SdesReofferWithTheSameKeysKeepsThem()
+        {
+            var config = Config(RtpSecureMediaOptionEnum.SdpCryptoNegotiation);
+            var sdp = AudioOffer($"a=crypto:1 AES_CM_128_HMAC_SHA1_80 {KEY}", "RTP/SAVP");
+
+            var media = Assert.Single(Negotiate(SdpType.offer, sdp, config, new[] { SdesAudio(config) }, suites: BothSuites).Media);
+
+            Assert.False(media.Crypto.TakesRemoteKeys);
+            Assert.True(media.Crypto.NegotiationComplete);
+        }
+
+        /// <summary>
+        /// RFC 4568 section 7.1.4: a re-offer may change keys, and suite. One with new keys on the other suite
+        /// only, and no line for the one agreed, is new keys (it failed with Error until step 3).
         /// </summary>
         [Fact]
-        public void ShadowComparisonFindsADisagreement()
+        public void SdesReofferOnTheOtherSuiteTakesNewKeys()
         {
-            Assert.True(SdpNegotiatorShadow.Enabled);
+            var config = Config(RtpSecureMediaOptionEnum.SdpCryptoNegotiation);
+            var sdp = AudioOffer("a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNk", "RTP/SAVP");
 
-            var session = RTPSessionSdpGoldenUnitTest.CreateSession(RTPSessionSdpGoldenUnitTest.SipSession.AudioOnly);
-            try
+            var result = Negotiate(SdpType.offer, sdp, config, new[] { SdesAudio(config) }, suites: BothSuites);
+
+            Assert.True(result.Succeeded, result.FailureReason);
+            var media = Assert.Single(result.Media);
+            Assert.True(media.Crypto.TakesRemoteKeys);
+            Assert.False(media.Crypto.NegotiationComplete);
+        }
+
+        [Fact]
+        public void SdesAnswerComesWithItsContexts()
+        {
+            var config = Config(RtpSecureMediaOptionEnum.SdpCryptoNegotiation);
+            var audio = Audio(config);
+            audio.GetOrCreateSrtpHandler().SetupLocal(new List<SDPSecurityDescription>
             {
-                var remote = SDP.ParseSDPDescription(SdpCorpus.AsteriskHoldOffer);
-                var prediction = SdpNegotiatorShadow.Predict(session.TakeNegotiationSnapshot, SdpType.offer, remote);
+                SDPSecurityDescription.CreateNew(1, SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80),
+                SDPSecurityDescription.CreateNew(2, SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_32),
+            }, SdpType.offer);
 
-                var result = session.SetRemoteDescription(SdpType.offer, remote);
+            var result = Negotiate(SdpType.answer, AudioOffer($"a=crypto:1 AES_CM_128_HMAC_SHA1_80 {KEY}", "RTP/SAVP"), config, new[] { audio }, suites: BothSuites);
 
-                Assert.Equal(SetDescriptionResultEnum.OK, result);
-                Assert.Null(session.NegotiatorMismatches);
-                Assert.Empty(SdpNegotiatorShadow.Compare(prediction, result, session.AudioStreamList, session.VideoStreamList, session.TextStreamList));
+            Assert.True(result.Succeeded, result.FailureReason);
+            var crypto = Assert.Single(result.Media).Crypto;
+            Assert.True(crypto.TakesRemoteKeys);
+            Assert.True(crypto.NegotiationComplete);
+            Assert.Equal(1u, crypto.Local.Tag);
+            Assert.NotNull(crypto.Context);
+            Assert.False(audio.CurrentSrtpHandler.IsNegotiationComplete);
+        }
 
-                prediction.Result.Media[0].LocalStatus = MediaStreamStatusEnum.SendRecv;
-                var diff = Assert.Single(SdpNegotiatorShadow.Compare(prediction, result, session.AudioStreamList, session.VideoStreamList, session.TextStreamList));
-                Assert.Contains("direction: negotiator SendRecv, session RecvOnly", diff);
-
-                Assert.Contains("result: negotiator OK",
-                    Assert.Single(SdpNegotiatorShadow.Compare(prediction, SetDescriptionResultEnum.AudioIncompatible, session.AudioStreamList, session.VideoStreamList, session.TextStreamList)));
-            }
-            finally
+        [Fact]
+        public void SdesAnswerWithAnotherTagFails()
+        {
+            var config = Config(RtpSecureMediaOptionEnum.SdpCryptoNegotiation);
+            var audio = Audio(config);
+            audio.GetOrCreateSrtpHandler().SetupLocal(new List<SDPSecurityDescription>
             {
-                session.Close(null);
-            }
+                SDPSecurityDescription.CreateNew(1, SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80),
+            }, SdpType.offer);
+
+            var result = Negotiate(SdpType.answer, AudioOffer($"a=crypto:2 AES_CM_128_HMAC_SHA1_80 {KEY}", "RTP/SAVP"), config, new[] { audio });
+
+            Assert.Equal(SetDescriptionResultEnum.CryptoNegotiationFailed, result.Result);
+        }
+
+        /// <summary>
+        /// An answer with crypto to an offer of ours that had none can't have accepted a line of ours
+        /// (it was Error until step 3).
+        /// </summary>
+        [Fact]
+        public void SdesAnswerToAnOfferWithoutCryptoFails()
+        {
+            var config = Config(RtpSecureMediaOptionEnum.SdpCryptoBestEffort);
+            var result = Negotiate(SdpType.answer, AudioOffer($"a=crypto:1 AES_CM_128_HMAC_SHA1_80 {KEY}", "RTP/SAVP"), config, new[] { Audio(config) });
+
+            Assert.Equal(SetDescriptionResultEnum.CryptoNegotiationFailed, result.Result);
+        }
+
+        /// <summary>
+        /// With ICE (multiplexed media) a renegotiation leaves the destination ICE chose alone.
+        /// </summary>
+        [Fact]
+        public void MultiplexedRenegotiationKeepsTheDestination()
+        {
+            var config = Config();
+            config.IsMediaMultiplexed = true;
+            config.IsRtcpMultiplexed = true;
+            var audio = Audio(config);
+            audio.DestinationEndPoint = new System.Net.IPEndPoint(System.Net.IPAddress.Parse("198.51.100.1"), 5000);
+
+            var media = Assert.Single(Negotiate(SdpType.offer, AudioOffer(), config, new[] { audio }).Media);
+
+            Assert.Null(media.DestinationEndPoint);
+            Assert.Null(media.ControlDestinationEndPoint);
         }
     }
 }
