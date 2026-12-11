@@ -31,5 +31,25 @@ namespace SIPSorcery.Sys
                 // Socket has been closed, ignore.
             }
         }
+
+        /// <summary>
+        /// Whether an error from a receive on a UDP socket is about one datagram rather than about the socket.
+        /// On an unconnected UDP socket Windows reports an ICMP port unreachable for an earlier send as
+        /// <see cref="SocketError.ConnectionReset"/>, an ICMP time exceeded as <see cref="SocketError.NetworkReset"/>,
+        /// and a datagram too big for the receive buffer, which it truncates, as <see cref="SocketError.MessageSize"/>.
+        /// </summary>
+        /// <remarks>
+        /// Each of these uses up the ICMP message or datagram it reports, so the next receive moves on: they can't keep
+        /// a receive failing by themselves. Anyone who can send to the socket can cause them, by spoofing ICMP or
+        /// sending large datagrams, so they must not slow receiving down either. Linux and macOS don't report ICMP
+        /// errors on unconnected UDP sockets, and silently truncate large datagrams.
+        /// </remarks>
+        /// <param name="error">The error from the receive.</param>
+        public static bool IsDatagramError(this SocketError error)
+        {
+            return error == SocketError.ConnectionReset ||
+                error == SocketError.NetworkReset ||
+                error == SocketError.MessageSize;
+        }
     }
 }
