@@ -89,19 +89,34 @@ namespace SIPSorcery.SIP.App
         event Action<SDPMediaTypesEnum> OnTimeout;
 
         /// <summary>
-        /// Creates an SDP offer from the session's local media tracks, and applies it as the offer
-        /// the session has made: there's no separate step to set it, as WebRTC's setLocalDescription
-        /// is. Make one to send it. A local track an earlier exchange left inactive goes back to its
-        /// default direction, the SDP's version goes up when it differs from the last one (RFC 3264
-        /// section 8), with SDES the offer's keys are set up, and a WebRTC peer connection sets the
-        /// offer as its local description, which is where these changes are made (its createOffer
-        /// changes nothing, RFC 9429 section 4.1.8).
+        /// Creates an SDP offer from the session's local media tracks. Creating it changes nothing, as
+        /// WebRTC's createOffer doesn't (RFC 9429 section 4.1.8), so one can be made just to look at:
+        /// to send it, set it first with <see cref="SetLocalDescription"/>, which makes it the session's
+        /// own offer. Only the SDP's version changes now, going up when the SDP differs from the last one
+        /// (RFC 3264 section 8).
         /// </summary>
         /// <param name="connectionAddress">Optional. If set this address will be used
-        /// as the Connection address in the SDP offer. If not set an attempt will be 
+        /// as the Connection address in the SDP offer. If not set an attempt will be
         /// made to determine the best matching address.</param>
         /// <returns>A new SDP offer representing the session's local media tracks.</returns>
         SDP CreateOffer(IPAddress connectionAddress = null);
+
+        /// <summary>
+        /// Sets an offer or answer from <see cref="CreateOffer"/> or <see cref="CreateAnswer"/> as the
+        /// session's own, when it's sent, as WebRTC's setLocalDescription does. The changes creating it
+        /// worked out are made now: a local track an earlier exchange left inactive goes back to its
+        /// default direction, video tracks get their FEC payload types, with SDES the keys are set up (an
+        /// answer completes the key exchange), and a WebRTC peer connection takes it as its local
+        /// description. A remote answer can't be set while an offer has been created but none set.
+        /// </summary>
+        /// <param name="sdpType">Whether it's an offer or an answer.</param>
+        /// <param name="sessionDescription">The SDP the last CreateOffer or CreateAnswer returned. What's
+        /// added to it before it's sent is sent, but changes nothing here.</param>
+        /// <returns>OK, or why it wasn't set, which changes nothing:
+        /// <see cref="SetDescriptionResultEnum.LocalDescriptionModified"/> if it isn't the offer or answer
+        /// last created, or for a WebRTC peer connection
+        /// <see cref="SetDescriptionResultEnum.WrongSignalingState"/>.</returns>
+        SetDescriptionResultEnum SetLocalDescription(SdpType sdpType, SDP sessionDescription);
 
         /// <summary>
         /// Sets the remote party's offer or answer. The whole description is checked first:
@@ -116,11 +131,10 @@ namespace SIPSorcery.SIP.App
         SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription);
 
         /// <summary>
-        /// Creates an SDP answer to the remote offer from the local media tracks, and applies it:
-        /// as with <see cref="CreateOffer"/>, there's no separate step to set it. The offer must
-        /// have been set first with SetRemoteDescription, which applied what it agreed. With SDES
-        /// the answer completes the key exchange, and a WebRTC peer connection sets the answer as
-        /// its local description, which completes the exchange.
+        /// Creates an SDP answer to the remote offer from the local media tracks. The offer must have
+        /// been set first with SetRemoteDescription, which applied what it agreed. As with
+        /// <see cref="CreateOffer"/>, creating it changes nothing (RFC 9429 section 4.1.9): set it with
+        /// <see cref="SetLocalDescription"/> to send it, which completes the exchange.
         /// </summary>
         /// <param name="connectionAddress">Optional. If set this address will be used as 
         /// the SDP Connection address. If not specified the Operating System routing table

@@ -82,7 +82,7 @@ a=sendrecv";
 
             // The local party offers and the remote party answers with the same formats, so the
             // offerer's order, Opus first, sets the stream's sending clock.
-            session.CreateOffer(IPAddress.Loopback);
+            session.CreateAndSetOffer(IPAddress.Loopback);
             var answer = SDP.ParseSDPDescription(AudioAnswerOpusAndG722);
             Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer, answer));
 

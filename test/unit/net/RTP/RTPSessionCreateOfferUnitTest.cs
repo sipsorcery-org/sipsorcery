@@ -107,18 +107,18 @@ namespace SIPSorcery.Net.UnitTests
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(remoteDescriptionType,
                         SDP.ParseSDPDescription(SdpFixtures.AudioOnlyOfferPcmu)));
 
                 if (remoteDescriptionType == SdpType.offer)
                 {
-                    session.CreateAnswer(IPAddress.Loopback);
+                    session.CreateAndSetAnswer(IPAddress.Loopback);
                 }
 
                 session.addTrack(new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98)));
-                var offer = session.CreateOffer(IPAddress.Loopback);
+                var offer = session.CreateAndSetOffer(IPAddress.Loopback);
 
                 SdpAssert.HasMediaLines(SDP.ParseSDPDescription(offer.ToString()), "audio", "text");
             }
@@ -209,7 +209,7 @@ namespace SIPSorcery.Net.UnitTests
                 session.AudioStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
                 Assert.Equal(MediaStreamStatusEnum.Inactive, session.AudioStream.LocalTrack.StreamStatus);
 
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, session.AudioStream.LocalTrack.StreamStatus);
             }

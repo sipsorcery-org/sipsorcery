@@ -378,7 +378,7 @@ a=sendrecv");
                 bool textNegotiated = false;
                 session.OnTextFormatsNegotiated += _ => textNegotiated = true;
 
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 SDP answer = SDP.ParseSDPDescription(
 @"v=0
 o=sems 1 1 IN IP4 192.0.2.10
@@ -400,7 +400,7 @@ a=inactive");
                 Assert.Equal(MediaStreamStatusEnum.Inactive, session.TextStream.RemoteTrack.StreamStatus);
                 Assert.False(textNegotiated);
 
-                SDP reOffer = SDP.ParseSDPDescription(session.CreateOffer(IPAddress.Loopback).ToString());
+                SDP reOffer = SDP.ParseSDPDescription(session.CreateAndSetOffer(IPAddress.Loopback).ToString());
                 var text = Assert.Single(reOffer.Media, m => m.Media == SDPMediaTypesEnum.text);
                 Assert.Contains(98, text.MediaFormats.Keys);
             }
@@ -422,7 +422,7 @@ a=inactive");
                 bool videoNegotiated = false;
                 session.OnVideoFormatsNegotiated += _ => videoNegotiated = true;
 
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 SDP answer = SDP.ParseSDPDescription(
 @"v=0
 o=- 1 1 IN IP4 192.0.2.10
@@ -455,7 +455,7 @@ m=video 0 RTP/AVP 120");
                 .WithTrack(new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98)))
                 .Build())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 SDP answer = SDP.ParseSDPDescription(
 @"v=0
 o=- 1 1 IN IP4 192.0.2.10

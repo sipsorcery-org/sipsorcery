@@ -317,11 +317,11 @@ namespace SIPSorcery.Net.UnitTests
                 SDP offer = SDP.ParseSDPDescription(SdpFixtures.AudioOnlyOfferPcmu);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
                 await session.Start();
 
                 // Local re-INVITE offering video, answered with the video port set to 0.
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 SDP answer = SDP.ParseSDPDescription(SdpFixtures.ReInviteRejectsVideoPortZero);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.answer, answer));

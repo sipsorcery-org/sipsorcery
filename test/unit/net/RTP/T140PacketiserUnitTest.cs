@@ -24,6 +24,7 @@ using SIPSorcery.Media;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
+using SIPSorcery.Net.UnitTests.Helpers;
 
 namespace SIPSorcery.Net.UnitTests
 {
@@ -431,9 +432,9 @@ a=rtpmap:96 t140/1000";
 
             try
             {
-                var offer = alice.CreateOffer(IPAddress.Loopback);
+                var offer = alice.CreateAndSetOffer(IPAddress.Loopback);
                 Assert.Equal(SetDescriptionResultEnum.OK, bob.SetRemoteDescription(SdpType.offer, offer));
-                var answer = bob.CreateAnswer(IPAddress.Loopback);
+                var answer = bob.CreateAndSetAnswer(IPAddress.Loopback);
                 Assert.Equal(SetDescriptionResultEnum.OK, alice.SetRemoteDescription(SdpType.answer, answer));
 
                 await alice.Start();

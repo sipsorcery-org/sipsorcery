@@ -284,6 +284,7 @@ class Program
                             await Task.Delay(100);
 
                             var answerSdp = rtpSession.CreateAnswer(null);
+                            rtpSession.SetLocalDescription(SdpType.answer, answerSdp);
                             uas.Answer(SDP.SDP_MIME_CONTENTTYPE, answerSdp.ToString(), null, SIPDialogueTransferModesEnum.NotAllowed);
 
                             await rtpSession.Start();

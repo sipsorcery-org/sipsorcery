@@ -22,6 +22,7 @@ using SIPSorcery.Sys;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
+using SIPSorcery.Net.UnitTests.Helpers;
 
 namespace SIPSorcery.Net.UnitTests
 {
@@ -55,7 +56,7 @@ namespace SIPSorcery.Net.UnitTests
             localSession.addTrack(localAudioTrack);
 
             // Generate the offer to send to the remote party.
-            var offer = localSession.CreateOffer(IPAddress.Loopback);
+            var offer = localSession.CreateAndSetOffer(IPAddress.Loopback);
 
             logger.LogDebug("Local offer: {LocalOffer}", offer.ToString());
 
@@ -71,7 +72,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(SetDescriptionResultEnum.OK, result);
 
             // Get the answer from the remote session.
-            var answer = remoteSession.CreateAnswer(IPAddress.Loopback);
+            var answer = remoteSession.CreateAndSetAnswer(IPAddress.Loopback);
 
             logger.LogDebug("Remote answer: {RemoteAnswer}", offer.ToString());
 

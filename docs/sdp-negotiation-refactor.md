@@ -848,7 +848,10 @@ Done since: `RTCPeerConnection`'s `createOffer` and `createAnswer` change nothin
 4.1.8 and 4.1.9). What they used to change, a track's direction, its video FEC payload types, its
 header extension IDs and the inactive track a stream with only a remote track gets, is kept with
 the offer or answer and made in `setLocalDescription`. `IMediaSession`'s `CreateOffer` and
-`CreateAnswer` still apply what they create, as SIP has no separate step to set it.
+`CreateAnswer` now change nothing either: `RTPSession` keeps what they work out the same way, and the
+new `IMediaSession.SetLocalDescription` makes the SDP the session's own, which `SIPUserAgent` calls
+just before it sends an offer or answer. A remote answer to an offer created but never set is
+refused (`WrongSignalingState`), so code written for create-and-apply fails visibly.
 
 ## 4. Testing
 

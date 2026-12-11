@@ -43,6 +43,18 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
 
+  <!-- Decided on for the next release: IMediaSession.CreateOffer and CreateAnswer change
+       nothing, as a peer connection's createOffer and createAnswer don't (RFC 9429 sections
+       4.1.8 and 4.1.9), and the new IMediaSession.SetLocalDescription makes the SDP the
+       session's own, when it's sent. SIPUserAgent calls it. A class of an application's own
+       that implements IMediaSession must add the method; one that derives from RTPSession
+       has it. Delete this once the baseline is a release that has the change. -->
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:SIPSorcery.SIP.App.IMediaSession.SetLocalDescription(SIPSorcery.SIP.App.SdpType,SIPSorcery.Net.SDP)</Target>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+
   <!-- The entries that used to be here were breaks against the 10.0.18-pre baseline: the
        RTSP classes removed as unmaintained in #1863 (commit 8148557), and the vendored
        DTLS-SRTP (SharpSRTP) types, BouncyCastleExtensions and the DtlsSrtpTransport members

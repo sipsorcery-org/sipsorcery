@@ -19,6 +19,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Threading.Tasks;
+using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -75,7 +76,7 @@ public class RTPSessionNackRetransmissionUnitTest
         sender.Session = new RTPSession(false, false, false);
         sender.Session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VIDEO_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
         sender.Session.VideoLocalTrack.SeqNum = FIRST_SEQUENCE_NUMBER;
-        sender.Session.CreateOffer(IPAddress.Loopback);
+        sender.Session.CreateAndSetOffer(IPAddress.Loopback);
 
         var answer =
             "v=0\r\n" +

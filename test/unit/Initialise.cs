@@ -209,6 +209,11 @@ namespace SIPSorcery.UnitTests
             return offerSdp;
         }
 
+        public SetDescriptionResultEnum SetLocalDescription(SdpType type, SDP sessionDescription)
+        {
+            return SetDescriptionResultEnum.OK;
+        }
+
         public SetDescriptionResultEnum SetRemoteDescription(SdpType type, SDP sessionDescription)
         {
             RemoteDescription = sessionDescription;

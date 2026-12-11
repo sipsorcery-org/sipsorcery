@@ -20,6 +20,7 @@ using System.Net;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
+using SIPSorcery.Net.UnitTests.Helpers;
 
 namespace SIPSorcery.Net.UnitTests
 {
@@ -140,7 +141,7 @@ namespace SIPSorcery.Net.UnitTests
         public void OffererUsesFeedbackFromAnswer()
         {
             using var offerer = CreateVideoSession();
-            var offer = offerer.CreateOffer(IPAddress.Loopback);
+            var offer = offerer.CreateAndSetOffer(IPAddress.Loopback);
 
             var answer = SessionHeader +
                 $"m=video 5000 RTP/AVPF 96{CRLF}" +

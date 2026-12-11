@@ -146,7 +146,9 @@ class Program
             await rtpSession.AudioStream.UseStun(stunClient, default, Log);
         }
 
+        // Creating the offer changes nothing: setting it makes it the session's own, so its answer can be set.
         var offerSDP = rtpSession.CreateOffer(preferIPv6 ? IPAddress.IPv6Any : IPAddress.Any);
+        rtpSession.SetLocalDescription(SdpType.offer, offerSDP);
 
         // Create a client user agent to place a call to a remote SIP server along with event handlers for the different stages of the call.
         var uac = new SIPClientUserAgent(sipTransport);
