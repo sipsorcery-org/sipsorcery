@@ -219,13 +219,13 @@ namespace SIPSorcery.Net
         private const string RTP_MEDIA_NON_FEEDBACK_PROFILE = "UDP/TLS/RTP/SAVP";
         private const string RTP_MEDIA_FEEDBACK_PROFILE = "UDP/TLS/RTP/SAVPF";
         private const string RTP_MEDIA_DATACHANNEL_DTLS_PROFILE = "DTLS/SCTP"; // Legacy.
-        private const string RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE = "UDP/DTLS/SCTP";
-        private const string SDP_DATACHANNEL_FORMAT_ID = "webrtc-datachannel";
-        private const string RTCP_MUX_ATTRIBUTE = "a=rtcp-mux";    // Indicates the media announcement is using multiplexed RTCP.
-        private const string BUNDLE_ATTRIBUTE = "BUNDLE";
-        private const string ICE_OPTIONS = "ice2 trickle";          // Supported ICE options, space separated (RFC 8839 5.6).
+        internal const string RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE = "UDP/DTLS/SCTP";
+        internal const string SDP_DATACHANNEL_FORMAT_ID = "webrtc-datachannel";
+        internal const string RTCP_MUX_ATTRIBUTE = "a=rtcp-mux";    // Indicates the media announcement is using multiplexed RTCP.
+        internal const string BUNDLE_ATTRIBUTE = "BUNDLE";
+        internal const string ICE_OPTIONS = "ice2 trickle";          // Supported ICE options, space separated (RFC 8839 5.6).
         private const string NORMAL_CLOSE_REASON = "normal";
-        private const ushort SCTP_DEFAULT_PORT = 5000;
+        internal const ushort SCTP_DEFAULT_PORT = 5000;
 
         /// <summary>
         /// The period to wait for the SCTP association to complete before giving up.
@@ -426,7 +426,7 @@ namespace SIPSorcery.Net
                     _requireRenegotiation = value;
 
                     // RemoteDescription is intentionally preserved during renegotiation.
-                    // createBaseSdp() needs it to maintain the m-line order from the
+                    // The SDP builder needs it to maintain the m-line order from the
                     // previous offer/answer exchange (RFC 3264 §8).
                     // if (_requireRenegotiation)
                     // {
@@ -1226,66 +1226,6 @@ namespace SIPSorcery.Net
         private IceRolesEnum OfferDtlsRole => _dtlsHandle != null ? IceRolesEnum.actpass : IceRole;
 
         /// <summary>
-        /// The ID for the MID header extension in an offer. RFC 9143 Section 9.1 requires the extension in
-        /// each bundled RTP m= section of every offer and answer, and Section 12 the same ID in all of them.
-        /// </summary>
-        /// <returns>The ID already used for the extension, unless a remote description has since used it for
-        /// another one, otherwise the lowest one-byte ID no other header extension uses, or 0 if there's none free.</returns>
-        private int GetMidHeaderExtensionIdForOffer()
-        {
-            if (_rtpExtensionsUsed.TryGetValue(SdesMidExtension.RTP_HEADER_EXTENSION_URI, out int usedId) &&
-                !_rtpExtensionsUsed.Any(x => x.Value == usedId && x.Key != SdesMidExtension.RTP_HEADER_EXTENSION_URI))
-            {
-                return usedId;
-            }
-
-            var takenIds = new HashSet<int>(_rtpExtensionsUsed.Values);
-            foreach (var mediaStream in AudioStreamList.Cast<MediaStream>().Concat(VideoStreamList))
-            {
-                if (mediaStream.LocalTrack?.HeaderExtensions != null)
-                {
-                    foreach (var extension in mediaStream.LocalTrack.HeaderExtensions.Values)
-                    {
-                        takenIds.Add(extension.Id);
-                    }
-                }
-            }
-
-            for (int id = 1; id <= SdesMidExtension.MAX_ONE_BYTE_ID; id++)
-            {
-                if (!takenIds.Contains(id))
-                {
-                    _rtpExtensionsUsed[SdesMidExtension.RTP_HEADER_EXTENSION_URI] = id;
-                    return id;
-                }
-            }
-
-            logger.LogWarning("No header extension ID is free for the MID header extension, it won't be offered.");
-            return 0;
-        }
-
-        /// <summary>
-        /// Adds the MID header extension to an audio or video m= section of an offer or answer.
-        /// </summary>
-        /// <param name="ann">The m= section.</param>
-        /// <param name="id">The ID for the extension, or 0 to leave it out.</param>
-        private void AddMidHeaderExtension(SDPMediaAnnouncement ann, int id)
-        {
-            if (id == 0 || ann.HeaderExtensions.Values.Any(x => x is SdesMidExtension))
-            {
-                return;
-            }
-
-            if (ann.HeaderExtensions.TryGetValue(id, out var other))
-            {
-                logger.LogWarning("The MID header extension was left out of m= section {MediaID}: its ID {Id} is used by {Uri}.", ann.MediaID, id, other.Uri);
-                return;
-            }
-
-            ann.HeaderExtensions.Add(id, new SdesMidExtension(id));
-        }
-
-        /// <summary>
         /// Whether ICE credentials from a remote description differ from the ones already set, which
         /// signals an ICE restart (RFC 9429 Section 5.10). Either value changing counts.
         /// </summary>
@@ -1528,116 +1468,7 @@ namespace SIPSorcery.Net
             bool excludeIceCandidates = options != null && options.X_ExcludeIceCandidates;
             bool waitForIceGatheringToComplete = options != null && options.X_WaitForIceGatheringToComplete;
 
-            var offerSdp = createBaseSdp(mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
-
-            int indexAudioStream = 0;
-            int indexVideoStream = 0;
-            var offerDtlsRole = OfferDtlsRole;
-            _rtpExtensionsUsed ??= new Dictionary<string, int>();
-            int midExtensionId = GetMidHeaderExtensionIdForOffer();
-            foreach (var ann in offerSdp.Media)
-            {
-                // Audio - Add RTP Extension we want or can support
-                if (ann.Media == SDPMediaTypesEnum.audio)
-                {
-                    ann.HeaderExtensions.Clear();
-
-                    var localHeaderExtensions = AudioStreamList[indexAudioStream].LocalTrack?.HeaderExtensions?.Values;
-                    var remoteHeaderExtensions = AudioStreamList[indexAudioStream].RemoteTrack?.HeaderExtensions?.Values;
-
-                    if (localHeaderExtensions?.Count > 0)
-                    {
-                        // Do we have already some extensions set ?
-                        if (remoteHeaderExtensions is null || remoteHeaderExtensions.Count == 0)
-                        {
-                            foreach (var localExtension in localHeaderExtensions)
-                            {
-                                // We must ensure to use same Id by extension
-                                if (_rtpExtensionsUsed.ContainsKey(localExtension.Uri))
-                                {
-                                    localExtension.Id = _rtpExtensionsUsed[localExtension.Uri];
-                                }
-                                else
-                                {
-                                    _rtpExtensionsUsed[localExtension.Uri] = localExtension.Id;
-                                }
-
-                                logger.LogDebug("[createOffer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                ann.HeaderExtensions[localExtension.Id] = localExtension;
-                            }
-                        }
-                        else
-                        {
-                            foreach (var remoteExtension in remoteHeaderExtensions)
-                            {
-                                var localExtension = localHeaderExtensions.FirstOrDefault(ext => ext.MatchesExtension(remoteExtension.Uri));
-                                if ((localExtension != null) && _rtpExtensionsUsed.ContainsKey(remoteExtension.Uri))
-                                {
-                                    // We must ensure to use same Id by extension
-                                    localExtension.Id = _rtpExtensionsUsed[remoteExtension.Uri];
-                                    localExtension.Uri = remoteExtension.Uri;// Keep same Uri as remote
-
-                                    logger.LogDebug("[createOffer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                    ann.HeaderExtensions.Add(localExtension.Id, localExtension);
-                                }
-                            }
-                        }
-                    }
-                    AddMidHeaderExtension(ann, midExtensionId);
-                    indexAudioStream++;
-                }
-                // Video - Add RTP Extension we want or can support
-                else if (ann.Media == SDPMediaTypesEnum.video)
-                {
-                    ann.HeaderExtensions.Clear();
-
-                    var localHeaderExtensions = VideoStreamList[indexVideoStream].LocalTrack?.HeaderExtensions?.Values;
-                    var remoteHeaderExtensions = VideoStreamList[indexVideoStream].RemoteTrack?.HeaderExtensions?.Values;
-                    if (localHeaderExtensions?.Count > 0)
-                    {
-                        // Do we have already some extensions set ?
-                        if (remoteHeaderExtensions is null || remoteHeaderExtensions.Count == 0)
-                        {
-                            foreach (var localExtension in localHeaderExtensions)
-                            {
-                                // We must ensure to use same Id by extension
-                                if (_rtpExtensionsUsed.ContainsKey(localExtension.Uri))
-                                {
-                                    localExtension.Id = _rtpExtensionsUsed[localExtension.Uri];
-                                }
-                                else
-                                {
-                                    _rtpExtensionsUsed[localExtension.Uri] = localExtension.Id;
-                                }
-
-                                logger.LogDebug("[createOffer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                ann.HeaderExtensions[localExtension.Id] = localExtension;
-                            }
-                        }
-                        else
-                        {
-                            foreach (var remoteExtension in remoteHeaderExtensions)
-                            {
-                                var localExtension = localHeaderExtensions.FirstOrDefault(ext => ext.MatchesExtension(remoteExtension.Uri));
-                                if ((localExtension != null) && _rtpExtensionsUsed.ContainsKey(remoteExtension.Uri))
-                                {
-                                    // We must ensure to use same Id by extension
-                                    localExtension.Id = _rtpExtensionsUsed[remoteExtension.Uri];
-                                    localExtension.Uri = remoteExtension.Uri;// Keep same Uri as remote
-
-                                    logger.LogDebug("[createOffer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                    ann.HeaderExtensions.Add(localExtension.Id, localExtension);
-                                }
-                            }
-                        }
-                    }
-                    AddMidHeaderExtension(ann, midExtensionId);
-                    indexVideoStream++;
-                }
-                ann.IceRole = offerDtlsRole;
-            }
-
-            SetSdpAnnouncementVersion(offerSdp);
+            var offerSdp = BuildSdp(SdpType.offer, mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
 
             RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
             {
@@ -1732,93 +1563,7 @@ namespace SIPSorcery.Net
 
                 bool excludeIceCandidates = options != null && options.X_ExcludeIceCandidates;
                 bool waitForIceGatheringToComplete = options != null && options.X_WaitForIceGatheringToComplete;
-                var answerSdp = createBaseSdp(mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
-
-                // RFC 8841 Section 10.3: an offer with an SCTP port of zero gets one in the answer too.
-                if (_isRemoteSctpPortZero)
-                {
-                    foreach (var dataChannelAnnouncement in answerSdp.Media.Where(x => x.Media == SDPMediaTypesEnum.application))
-                    {
-                        dataChannelAnnouncement.SctpPort = 0;
-                    }
-                }
-
-                int indexAudioStream = 0;
-                int indexVideoStream = 0;
-                _rtpExtensionsUsed ??= new Dictionary<string, int>();
-                foreach (var ann in answerSdp.Media)
-                {
-                    // Audio - RTP Extension must be same on Local and Remote Track
-                    if (ann.Media == SDPMediaTypesEnum.audio)
-                    {
-                        ann.HeaderExtensions.Clear();
-
-                        var localHeaderExtensions = AudioStreamList[indexAudioStream].LocalTrack?.HeaderExtensions?.Values;
-                        var remoteHeaderExtensions = AudioStreamList[indexAudioStream].RemoteTrack?.HeaderExtensions?.Values;
-                        if ((remoteHeaderExtensions?.Count > 0) && (localHeaderExtensions?.Count > 0))
-                        {
-                            foreach (var remoteExtension in remoteHeaderExtensions)
-                            {
-                                var localExtension = localHeaderExtensions.FirstOrDefault(ext => ext.MatchesExtension(remoteExtension.Uri));
-                                if ((localExtension != null) && _rtpExtensionsUsed.ContainsKey(remoteExtension.Uri))
-                                {
-                                    // We must ensure to use same Id by extension
-                                    localExtension.Id = _rtpExtensionsUsed[remoteExtension.Uri];
-                                    localExtension.Uri = remoteExtension.Uri;// Keep same Uri as remote
-
-                                    logger.LogDebug("[createAnswer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                    ann.HeaderExtensions.Add(localExtension.Id, localExtension);
-                                }
-                            }
-                        }
-                        AddMidHeaderExtension(ann, AudioStreamList[indexAudioStream].RemoteMidHeaderExtensionId);
-                        indexAudioStream++;
-                    }
-                    // Video - RTP Extension must be same on Local and Remote Track
-                    else if (ann.Media == SDPMediaTypesEnum.video)
-                    {
-                        ann.HeaderExtensions.Clear();
-
-                        var localHeaderExtensions = VideoStreamList[indexVideoStream].LocalTrack?.HeaderExtensions?.Values;
-                        var remoteHeaderExtensions = VideoStreamList[indexVideoStream].RemoteTrack?.HeaderExtensions?.Values;
-                        if ((remoteHeaderExtensions?.Count > 0) && (localHeaderExtensions?.Count > 0))
-                        {
-                            foreach (var remoteExtension in remoteHeaderExtensions)
-                            {
-                                var localExtension = localHeaderExtensions.FirstOrDefault(ext => ext.MatchesExtension(remoteExtension.Uri));
-                                if ((localExtension != null) && _rtpExtensionsUsed.ContainsKey(remoteExtension.Uri))
-                                {
-                                    // We must ensure to use same Id by extension
-                                    localExtension.Id = _rtpExtensionsUsed[remoteExtension.Uri];
-                                    localExtension.Uri = remoteExtension.Uri; // Keep same Uri as remote
-
-                                    logger.LogDebug("[createAnswer] - {Media}:[{MediaID}] - Add HeaderExtensions:[{Id} - {Uri}]", ann.Media, ann.MediaID, localExtension.Id, localExtension.Uri);
-                                    ann.HeaderExtensions.Add(localExtension.Id, localExtension);
-                                }
-                            }
-                        }
-                        AddMidHeaderExtension(ann, VideoStreamList[indexVideoStream].RemoteMidHeaderExtensionId);
-                        indexVideoStream++;
-                    }
-                }
-
-                // RFC 4145 Section 4.1: An SDP answer MUST use setup:active or
-                // setup:passive, never setup:actpass. Ensure all media
-                // announcements carry the resolved role.
-                var answerRole = (IceRole == IceRolesEnum.active)
-                    ? IceRolesEnum.active
-                    : IceRolesEnum.passive;
-
-                foreach (var ann in answerSdp.Media)
-                {
-                    ann.IceRole = answerRole;
-                }
-
-                // After the ICE role, which a rejected m= line has no use for, and outside the BUNDLE group, which a
-                // rejected one mustn't be in (RFC 8843).
-                answerSdp.AddRejectedMedia(remoteDescription.sdp);
-
-                SetSdpAnnouncementVersion(answerSdp);
+                var answerSdp = BuildSdp(SdpType.answer, mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
 
                 RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
                 {
@@ -1853,22 +1598,88 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Generates the base SDP for an offer or answer. The SDP will then be tailored depending
-        /// on whether it's being used in an offer or an answer.
+        /// Builds an offer or answer (docs/sdp-negotiation-refactor.md, section 2.1), then installs the RTP
+        /// header extension IDs it chose.
         /// </summary>
-        /// <param name="mediaStreamList">THe media streamss to add to the SDP description.</param>
+        /// <param name="mode">Whether it's an offer or an answer.</param>
+        /// <param name="mediaStreamList">The media streams to add to the SDP description.</param>
         /// <param name="excludeIceCandidates">If true it indicates the caller does not want ICE candidates added
         /// to the SDP.</param>
         /// <param name="waitForIceGatheringToComplete">If set to true the SDP generation will wait until the ICE gathering is complete
         /// before generating the SDP. This is a convenient way to get ICE candidates to be included in the SDP.</param>
-        /// <remarks>
-        /// From https://tools.ietf.org/html/draft-ietf-mmusic-ice-sip-sdp-39#section-4.2.5:
-        ///   "The transport address from the peer for the default destination
-        ///   is set to IPv4/IPv6 address values "0.0.0.0"/"::" and port value
-        ///   of "9".  This MUST NOT be considered as a ICE failure by the peer
-        ///   agent and the ICE processing MUST continue as usual."
-        /// </remarks>
-        private SDP createBaseSdp(List<MediaStream> mediaStreamList, bool excludeIceCandidates = false, bool waitForIceGatheringToComplete = false)
+        private SDP BuildSdp(SdpType mode, List<MediaStream> mediaStreamList, bool excludeIceCandidates, bool waitForIceGatheringToComplete)
+        {
+            WaitForIceGathering(waitForIceGatheringToComplete);
+
+            // The default destination for the c= line and m= port: one of the candidates going in
+            // the SDP, as RFC 8839 4.2.1.1 has it, or with none the placeholder 0.0.0.0 (or ::) and
+            // port 9 that 4.2.5 allows for trickle ICE. All the m-lines are bundled on one ICE
+            // transport, so they all share it. A peer that checks the default against the
+            // candidates (pjsip) otherwise finds no match for the RTP component and, seeing an
+            // a=rtcp line, expects a second (RTCP) component it has no candidates for.
+            var defaultCandidate = excludeIceCandidates ? null : GetDefaultCandidate();
+            IPAddress defaultAddress = IPAddress.Any;
+            int defaultPort = SDP.IGNORE_RTP_PORT_NUMBER;
+            if (defaultCandidate != null && IPAddress.TryParse(defaultCandidate.address, out var candidateAddress))
+            {
+                defaultAddress = candidateAddress;
+                defaultPort = defaultCandidate.port;
+            }
+            List<string> iceCandidates = null;
+            if (!excludeIceCandidates && _rtpIceChannel.Candidates?.Count > 0)
+            {
+                iceCandidates = _rtpIceChannel.Candidates.Select(x => x.ToString())
+                    .Concat(_applicationIceCandidates.Select(x => x.ToString()))
+                    .ToList();
+            }
+
+            var profile = new WebRtcSdpProfile
+            {
+                MediaProfile = RTP_MEDIA_PROFILE,
+                DefaultAddress = defaultAddress,
+                DefaultPort = defaultPort,
+                IceUfrag = _rtpIceChannel.LocalIceUser,
+                IcePwd = _rtpIceChannel.LocalIcePassword,
+                // RFC 4145 Section 4.1: An SDP answer MUST use setup:active or setup:passive, never
+                // setup:actpass.
+                Role = mode == SdpType.offer ? OfferDtlsRole :
+                    IceRole == IceRolesEnum.active ? IceRolesEnum.active : IceRolesEnum.passive,
+                DtlsFingerprint = this.DtlsCertificateFingerprint.ToString(),
+                IceCandidates = iceCandidates,
+                EndOfCandidates = _rtpIceChannel.IceGatheringState == RTCIceGatheringState.complete,
+                IncludeDataChannel = DataChannels.Count > 0 || (RemoteDescription?.Media.Any(x => x.Media == SDPMediaTypesEnum.application) ?? false),
+                IsRemoteSctpPortZero = _isRemoteSctpPortZero,
+            };
+
+            var input = SdpBuildInput.Take(LocalSdpSessionID, RemoteDescription, mediaStreamList, null, _rtpExtensionsUsed);
+
+            var build = mode == SdpType.offer ?
+                SdpBuilder.BuildOffer(input, profile, logger) :
+                SdpBuilder.BuildAnswer(input, remoteDescription.sdp, profile, logger);
+
+            // The IDs and URIs the SDP gives the local tracks' header extensions are the ones they send with.
+            foreach (var choice in build.HeaderExtensions)
+            {
+                choice.Extension.Id = choice.Id;
+                choice.Extension.Uri = choice.Uri;
+            }
+            _rtpExtensionsUsed = build.HeaderExtensionIds;
+
+            if (build.BundledMedia != null)
+            {
+                LogBundlePayloadTypeCollisions(build.BundledMedia);
+            }
+
+            SetSdpAnnouncementVersion(build.Sdp);
+
+            return build.Sdp;
+        }
+
+        /// <summary>
+        /// Waits for the ICE gathering of local addresses, so the SDP can have their candidates, and if asked
+        /// for, for all of it.
+        /// </summary>
+        private void WaitForIceGathering(bool waitForIceGatheringToComplete)
         {
             // Make sure the ICE gathering of local IP addresses is complete.
             // This task should complete very quickly (<1s) but it is deemed very useful to wait
@@ -1902,208 +1713,6 @@ namespace SIPSorcery.Net
                     }
                 }
             }
-
-            SDP offerSdp = new SDP(IPAddress.Loopback);
-            offerSdp.SessionId = LocalSdpSessionID;
-
-            // The default destination for the c= line and m= port: one of the candidates going in
-            // the SDP, as RFC 8839 4.2.1.1 has it, or with none the placeholder 0.0.0.0 (or ::) and
-            // port 9 that 4.2.5 allows for trickle ICE. All the m-lines are bundled on one ICE
-            // transport, so they all share it. A peer that checks the default against the
-            // candidates (pjsip) otherwise finds no match for the RTP component and, seeing an
-            // a=rtcp line, expects a second (RTCP) component it has no candidates for.
-            var defaultCandidate = excludeIceCandidates ? null : GetDefaultCandidate();
-            IPAddress defaultAddress = IPAddress.Any;
-            int defaultPort = SDP.IGNORE_RTP_PORT_NUMBER;
-            if (defaultCandidate != null && IPAddress.TryParse(defaultCandidate.address, out var candidateAddress))
-            {
-                defaultAddress = candidateAddress;
-                defaultPort = defaultCandidate.port;
-            }
-            // RTCP is multiplexed with RTP (a=rtcp-mux), so a=rtcp names the same address and port
-            // (RFC 5761 5.1.3).
-            string rtcpAttribute = $"a=rtcp:{defaultPort} IN {(defaultAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? SDPConnectionInformation.CONNECTION_ADDRESS_TYPE_IPV6 : SDPConnectionInformation.CONNECTION_ADDRESS_TYPE_IPV4)} {defaultAddress}";
-
-            string dtlsFingerprint = this.DtlsCertificateFingerprint.ToString();
-
-            // Local function to add ICE candidates to one of the media announcements.
-            void AddIceCandidates(SDPMediaAnnouncement announcement)
-            {
-                if (_rtpIceChannel.Candidates?.Count > 0)
-                {
-                    announcement.IceCandidates = new List<string>();
-
-                    // Add ICE candidates.
-                    foreach (var iceCandidate in _rtpIceChannel.Candidates)
-                    {
-                        announcement.IceCandidates.Add(iceCandidate.ToString());
-                    }
-
-                    foreach (var iceCandidate in _applicationIceCandidates)
-                    {
-                        announcement.IceCandidates.Add(iceCandidate.ToString());
-                    }
-
-                    if (_rtpIceChannel.IceGatheringState == RTCIceGatheringState.complete)
-                    {
-                        announcement.AddExtra($"a={SDP.END_ICE_CANDIDATES_ATTRIBUTE}");
-                    }
-                }
-            };
-
-            // Media announcements must be in the same order in the offer and answer.
-            // Existing media types reuse their index from the previous answer; new types
-            // (not present in RemoteDescription) are appended after all existing m-lines
-            // per RFC 3264 §8.
-            int mediaIndex = 0;
-            int audioMediaIndex = 0;
-            int videoMediaIndex = 0;
-            int nextNewMLineIndex = RemoteDescription?.Media.Count ?? 0;
-            foreach (var mediaStream in mediaStreamList)
-            {
-                int mindex = 0;
-                string midTag = "0";
-
-                if (RemoteDescription == null)
-                {
-                    mindex = mediaIndex;
-                    midTag = mediaIndex.ToString();
-                }
-                else
-                {
-                    if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.audio)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, audioMediaIndex);
-                        audioMediaIndex++;
-                    }
-                    else if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.video)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, videoMediaIndex);
-                        videoMediaIndex++;
-                    }
-                }
-                mediaIndex++;
-
-                if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
-                {
-                    // New media type added after the initial offer/answer — append it
-                    // after all existing m-lines so the ordering of previously negotiated
-                    // m-lines is preserved (RFC 3264 §8).
-                    mindex = nextNewMLineIndex;
-                    midTag = nextNewMLineIndex.ToString();
-                    nextNewMLineIndex++;
-                }
-
-                {
-                    SDPMediaAnnouncement announcement = new SDPMediaAnnouncement(
-                     mediaStream.LocalTrack.Kind,
-                     defaultPort,
-                     mediaStream.LocalTrack.Capabilities);
-
-                    announcement.Transport = RTP_MEDIA_PROFILE;
-                    announcement.Connection = new SDPConnectionInformation(defaultAddress);
-                    announcement.AddExtra(RTCP_MUX_ATTRIBUTE);
-                    announcement.AddExtra(rtcpAttribute);
-                    announcement.MediaStreamStatus = mediaStream.LocalTrack.StreamStatus;
-                    announcement.MediaID = midTag;
-                    announcement.MLineIndex = mindex;
-
-                    announcement.IceUfrag = _rtpIceChannel.LocalIceUser;
-                    announcement.IcePwd = _rtpIceChannel.LocalIcePassword;
-                    announcement.IceOptions = ICE_OPTIONS;
-                    announcement.IceRole = IceRole;
-                    announcement.DtlsFingerprint = dtlsFingerprint;
-
-                    if (mediaStream.LocalTrack.Ssrc != 0)
-                    {
-                        string trackCname = mediaStream.RtcpSession?.Cname;
-
-                        if (trackCname != null)
-                        {
-                            announcement.SsrcAttributes.Add(new SDPSsrcAttribute(mediaStream.LocalTrack.Ssrc, trackCname, null));
-                        }
-                    }
-
-                    offerSdp.Media.Add(announcement);
-                }
-            }
-
-            if (DataChannels.Count > 0 || (RemoteDescription?.Media.Any(x => x.Media == SDPMediaTypesEnum.application) ?? false))
-            {
-                (int mindex, string midTag) = RemoteDescription == null ? (mediaIndex, mediaIndex.ToString()) : RemoteDescription.GetIndexForMediaType(SDPMediaTypesEnum.application, 0);
-                mediaIndex++;
-
-                if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
-                {
-                    logger.LogWarning("Media announcement for data channel establishment omitted due to no reciprocal remote announcement.");
-                }
-                else
-                {
-                    SDPMediaAnnouncement dataChannelAnnouncement = new SDPMediaAnnouncement(
-                        SDPMediaTypesEnum.application,
-                        defaultPort,
-                        new List<SDPApplicationMediaFormat> { new SDPApplicationMediaFormat(SDP_DATACHANNEL_FORMAT_ID) });
-                    dataChannelAnnouncement.Transport = RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE;
-                    dataChannelAnnouncement.Connection = new SDPConnectionInformation(defaultAddress);
-
-                    dataChannelAnnouncement.SctpPort = SCTP_DEFAULT_PORT;
-                    // The local receive limit, not sctp.maxMessageSize which is capped by the remote peer's limit.
-                    dataChannelAnnouncement.MaxMessageSize = RTCSctpTransport.SCTP_DEFAULT_MAX_MESSAGE_SIZE;
-                    dataChannelAnnouncement.MLineIndex = mindex;
-                    dataChannelAnnouncement.MediaID = midTag;
-                    dataChannelAnnouncement.IceUfrag = _rtpIceChannel.LocalIceUser;
-                    dataChannelAnnouncement.IcePwd = _rtpIceChannel.LocalIcePassword;
-                    dataChannelAnnouncement.IceOptions = ICE_OPTIONS;
-                    dataChannelAnnouncement.IceRole = IceRole;
-                    dataChannelAnnouncement.DtlsFingerprint = dtlsFingerprint;
-
-                    offerSdp.Media.Add(dataChannelAnnouncement);
-                }
-            }
-
-            // Set the Bundle attribute to indicate all media announcements are being multiplexed.
-            if (offerSdp.Media?.Count > 0)
-            {
-                var bundledAnnouncements = offerSdp.Media.OrderBy(x => x.MLineIndex).ThenBy(x => x.MediaID).ToList();
-
-                offerSdp.Group = BUNDLE_ATTRIBUTE;
-                foreach (var ann in bundledAnnouncements)
-                {
-                    offerSdp.Group += $" {ann.MediaID}";
-                }
-
-                LogBundlePayloadTypeCollisions(bundledAnnouncements);
-
-                // Per RFC 8843 the ICE attributes are only read from the m= section matching the
-                // BUNDLE-tag, which is the first identification-tag in the a=group:BUNDLE list.
-                // The media announcements are not generated in m= line order (the local media
-                // stream list is always ordered audio, video, text) so the candidates have to be
-                // placed on the BUNDLE-tag announcement rather than the first announcement that
-                // happens to get generated (issue #1763).
-                //
-                // An answer to a BUNDLE offer has them there only. An offer, or an answer to an
-                // offer without BUNDLE, has them on every m= section: they all share the one
-                // transport, and a peer that doesn't do BUNDLE (pjsip) reads each m= section on
-                // its own. With no candidates, the section's default (its c= and a=rtcp, the
-                // same transport) matches nothing, and pjsip, seeing a=rtcp, expects a second
-                // (RTCP) component and fails the call with "406 Failed creating media transport".
-                // A BUNDLE peer ignores the copies (RFC 8843 7.1.3), and setRemoteDescription
-                // drops the repeated candidates when SIPSorcery gets them.
-                if (!excludeIceCandidates)
-                {
-                    bool remoteBundled = RemoteDescription?.Group?.StartsWith(BUNDLE_ATTRIBUTE) == true;
-                    if (RemoteDescription == null || !remoteBundled)
-                    {
-                        bundledAnnouncements.ForEach(AddIceCandidates);
-                    }
-                    else
-                    {
-                        AddIceCandidates(bundledAnnouncements[0]);
-                    }
-                }
-            }
-
-            return offerSdp;
         }
 
         /// <summary>

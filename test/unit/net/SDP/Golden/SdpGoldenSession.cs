@@ -258,6 +258,15 @@ namespace SIPSorcery.Net.UnitTests.Golden
         public void Note(string text) => _transcript.Line(text);
 
         /// <summary>
+        /// Records the session's state as it is now.
+        /// </summary>
+        public void State(string heading)
+        {
+            _transcript.Step(heading);
+            _transcript.Block(SdpGolden.Snapshot(Session));
+        }
+
+        /// <summary>
         /// Fails if a remote description that failed changed the session's streams (S1, RFC 3261 section
         /// 14.1, RFC 9429 section 5.9).
         /// </summary>
