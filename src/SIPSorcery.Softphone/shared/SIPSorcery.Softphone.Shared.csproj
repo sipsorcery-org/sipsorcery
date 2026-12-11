@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The softphone's host, shared by the desktop app (../desktop) and the iPhone's (../ios): SIP
+       and its calls (Phone), accounts, contacts, call history, go live, plugins, and the message
+       bridge to the page (PageHost). Nothing here knows which platform it's on: each app gives it
+       a folder for its data and a way to keep secrets (AppData), and sends the page's messages. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SIPSorcery.Softphone.Shared</AssemblyName>
+    <RootNamespace>SIPSorcery.Softphone</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
+  </ItemGroup>
+
+</Project>

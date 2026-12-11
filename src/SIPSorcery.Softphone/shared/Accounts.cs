@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -129,9 +127,9 @@ public sealed class SipAccount
 }
 
 /// <summary>
-/// The accounts, kept per profile in
-/// <c>%LOCALAPPDATA%\SIPSorcery\Softphonev2\accounts-{profile}.json</c>, with each password
-/// encrypted by DPAPI for the current Windows user. The config file's account (softphone.json,
+/// The accounts, kept per profile in <c>accounts-{profile}.json</c> in <see cref="AppData.Directory"/>
+/// (on the desktop <c>%LOCALAPPDATA%\SIPSorcery\Softphonev2</c>), with each password protected by
+/// <see cref="AppData.Secrets"/> (DPAPI for the current Windows user, on the desktop). The config file's account (softphone.json,
 /// <c>--config</c>) is a seed: it's added once, the first time this profile sees it, and from then
 /// on it's edited or removed here like any other.
 /// </summary>
@@ -146,7 +144,6 @@ public sealed class AccountStore
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("SIPSorcery.Softphonev2.accounts");
 
     private readonly string _path;
     private readonly FileModel _model;
@@ -159,8 +156,7 @@ public sealed class AccountStore
 
     public AccountStore(string profile, AccountSettings? seed)
     {
-        var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = System.IO.Path.Combine(dir, $"accounts-{profile}.json");
         _model = Read();
 
@@ -265,7 +261,7 @@ public sealed class AccountStore
             {
                 // An account saved before the Transport dropdown has its transport, if any, in the server.
                 a.TakeTransportFromServer();
-                try { a.Password = a.ProtectedPassword is { Length: > 0 } p ? Unprotect(p) : ""; }
+                try { a.Password = a.ProtectedPassword is { Length: > 0 } p ? AppData.Unprotect(p) : ""; }
                 catch (Exception ex)
                 {
                     // Another Windows user's file, or copied from another PC: the password has to be typed again.
@@ -284,60 +280,9 @@ public sealed class AccountStore
 
     private void Write()
     {
-        foreach (var a in _model.Accounts) a.ProtectedPassword = string.IsNullOrEmpty(a.Password) ? null : Protect(a.Password);
+        foreach (var a in _model.Accounts) a.ProtectedPassword = string.IsNullOrEmpty(a.Password) ? null : AppData.Protect(a.Password);
         var tmp = _path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(_model, JsonOpts));
         File.Move(tmp, _path, overwrite: true);
-    }
-
-    // ---- DPAPI (CryptProtectData), current user. P/Invoke rather than a package for two calls. ----
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DataBlob { public int Size; public IntPtr Data; }
-
-    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CryptProtectData(ref DataBlob dataIn, string? description, ref DataBlob entropy,
-        IntPtr reserved, IntPtr prompt, int flags, out DataBlob dataOut);
-
-    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CryptUnprotectData(ref DataBlob dataIn, IntPtr description, ref DataBlob entropy,
-        IntPtr reserved, IntPtr prompt, int flags, out DataBlob dataOut);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr mem);
-
-    private const int CRYPTPROTECT_UI_FORBIDDEN = 0x1;
-
-    internal static string Protect(string plain) =>
-        Convert.ToBase64String(Crypt(Encoding.UTF8.GetBytes(plain), protect: true));
-
-    internal static string Unprotect(string protectedBase64) =>
-        Encoding.UTF8.GetString(Crypt(Convert.FromBase64String(protectedBase64), protect: false));
-
-    private static byte[] Crypt(byte[] input, bool protect)
-    {
-        var inHandle = GCHandle.Alloc(input, GCHandleType.Pinned);
-        var entHandle = GCHandle.Alloc(Entropy, GCHandleType.Pinned);
-        try
-        {
-            var dataIn = new DataBlob { Size = input.Length, Data = inHandle.AddrOfPinnedObject() };
-            var entropy = new DataBlob { Size = Entropy.Length, Data = entHandle.AddrOfPinnedObject() };
-            bool ok = protect
-                ? CryptProtectData(ref dataIn, "Softphone SIP password", ref entropy, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out var dataOut)
-                : CryptUnprotectData(ref dataIn, IntPtr.Zero, ref entropy, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out dataOut);
-            if (!ok) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            try
-            {
-                var result = new byte[dataOut.Size];
-                Marshal.Copy(dataOut.Data, result, 0, dataOut.Size);
-                return result;
-            }
-            finally { LocalFree(dataOut.Data); }
-        }
-        finally
-        {
-            inHandle.Free();
-            entHandle.Free();
-        }
     }
 }

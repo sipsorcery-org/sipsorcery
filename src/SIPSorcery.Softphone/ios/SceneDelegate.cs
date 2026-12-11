@@ -17,7 +17,7 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         if (scene is UIWindowScene windowScene)
         {
             Window ??= new UIWindow(windowScene);
-            Window.RootViewController = new MainViewController();
+            Window.RootViewController = new PageViewController(AppDelegate.Host);
             Window.MakeKeyAndVisible();
         }
     }

@@ -14,8 +14,7 @@ internal static class WindowPlacement
 {
     private sealed record Saved(int X, int Y, int Width, int Height, bool Maximized);
 
-    private static string PathFor(string profile) => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2", $"window-{profile}.json");
+    private static string PathFor(string profile) => Path.Combine(AppData.Directory, $"window-{profile}.json");
 
     /// <summary>Puts the form where it was last closed. Call from the constructor, before it's shown.</summary>
     public static void Restore(Form form, string profile)

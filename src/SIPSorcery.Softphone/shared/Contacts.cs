@@ -58,8 +58,7 @@ public sealed class ContactStore
 
     public ContactStore(string profile)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = Path.Combine(dir, $"contacts-{profile}.json");
         _contacts = Read();
     }

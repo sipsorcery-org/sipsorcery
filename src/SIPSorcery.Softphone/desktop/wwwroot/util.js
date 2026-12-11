@@ -6,6 +6,10 @@ import { addLog } from "./logview.js";
 export const $ = (id) => document.getElementById(id);
 export const escHtml = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 export const post = (msg) => chrome.webview.postMessage(msg);
+// The iPhone app (PageViewController.cs): calls' audio and video are the app's own, so the page
+// never opens the microphone or camera, and a call's media is media-native, not media-offer.
+// The page still draws it all; the app sends the levels, and is told of mute and the camera.
+export const nativeMedia = window.softphoneHost?.media === "native";
 
 export const ICON = {
   // Go live: a broadcast, a dot with waves going out each way.

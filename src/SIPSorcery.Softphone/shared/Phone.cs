@@ -11,11 +11,12 @@ namespace SIPSorcery.Softphone;
 /// <summary>
 /// The SIP side of the prototype: one transport, a registration for each account that registers
 /// (see <see cref="SetAccounts"/>), and up to <see cref="MaxCalls"/> calls at once, each a
-/// <see cref="Call"/> with its own user agent, media session and relay to the page.
+/// <see cref="Call"/> with its own user agent, media session and media (<see cref="ICallMedia"/>).
 /// Everything the page needs to show is reported through <see cref="Changed"/> as a small state
-/// object; each call's WebRTC side is handed over to its own <see cref="MediaRelay"/> once it
-/// connects. Which call has the microphone and speaker is the page's business: it only sends
-/// its microphone on one call at a time. Hold is a SIP re-INVITE (<see cref="Hold"/>).
+/// object; each call's media is made by the app's <see cref="ICallMediaFactory"/> once it
+/// connects: on the desktop a <see cref="MediaRelay"/> to the page's WebRTC, on the iPhone native
+/// audio and video. Which call has the microphone and speaker is the page's business: it only
+/// sends its microphone on one call at a time. Hold is a SIP re-INVITE (<see cref="Hold"/>).
 /// An incoming call rings alongside the calls in progress; only one past <see cref="MaxCalls"/>
 /// is answered 486 Busy Here, and so is every new one while <see cref="DoNotDisturb"/> is on.
 /// </summary>
@@ -38,7 +39,7 @@ public sealed class Phone : IDisposable
     /// that's gone goes again for 32 s (64 × T1, Timer F), and the ladder shows each sending.</summary>
     private const int WireLingerMs = 33000;
 
-    /// <summary>One call: its SIP side, media session, relay to the page and text.</summary>
+    /// <summary>One call: its SIP side, media session, media and text.</summary>
     public sealed class Call
     {
         public required string Id { get; init; }
@@ -87,7 +88,8 @@ public sealed class Phone : IDisposable
         internal SIPUserAgent? Ua;
         internal SIPServerUserAgent? Incoming;
         internal RTPSession? Rtp;
-        internal MediaRelay? Relay;
+        /// <summary>Its media once it's connected (see <see cref="ICallMediaFactory"/>); made again when video is added.</summary>
+        public ICallMedia? Media { get; internal set; }
         internal RttEndPoint? Rtt;
         internal System.Threading.Timer? AddTextTimer;
         internal System.Threading.Timer? AddVideoTimer;
@@ -288,7 +290,7 @@ public sealed class Phone : IDisposable
     }
     public Call? Find(string? id) { lock (_lock) return _calls.FirstOrDefault(c => c.Id == id); }
 
-    /// <summary>Simulated loss on what we send, in percent (diagnostics); carries over to new calls and relays.</summary>
+    /// <summary>Simulated loss on what we send, in percent (diagnostics); carries over to new calls and media.</summary>
     public int AudioLossPercent { get; private set; }
     public int VideoLossPercent { get; private set; }
 
@@ -297,7 +299,7 @@ public sealed class Phone : IDisposable
         AudioLossPercent = Math.Clamp(audio, 0, 100);
         VideoLossPercent = Math.Clamp(video, 0, 100);
         foreach (var c in Calls)
-            if (c.Relay is { } relay) { relay.AudioLossPercent = AudioLossPercent; relay.VideoLossPercent = VideoLossPercent; }
+            if (c.Media is { } media) { media.AudioLossPercent = AudioLossPercent; media.VideoLossPercent = VideoLossPercent; }
         Log?.Invoke($"simulated loss: audio {AudioLossPercent}%, video {VideoLossPercent}%");
     }
 
@@ -330,13 +332,18 @@ public sealed class Phone : IDisposable
     public event Action? Changed;
     /// <summary>A connected call's relay needs the page's answer to this offer.</summary>
     public event Action<Call, string>? MediaOffer;
+    /// <summary>
+    /// A connected call's media is up, and isn't the page's (<see cref="ICallMedia.PageOfferAsync"/>
+    /// gave no offer): the page draws the call, the app plays and sends it. With video or not.
+    /// </summary>
+    public event Action<Call, bool>? MediaNative;
     /// <summary>A call has ended, once: for the call history.</summary>
     public event Action<Call>? Ended;
     public event Action<string>? Log;
     /// <summary>The far end's RTCP says our audio is (true) or is again not (false) failing to reach them.</summary>
     public event Action<Call, bool>? TxLostChanged;
     /// <summary>An RTCP reception report on the SIP leg: theirs about what we send, or ours about their video.</summary>
-    public event Action<Call, MediaRelay.QualitySample>? Quality;
+    public event Action<Call, QualitySample>? Quality;
 
     /// <summary>
     /// The facts about a connected call for the page's Call details panel: how it was set up,
@@ -552,9 +559,14 @@ public sealed class Phone : IDisposable
         return a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? $"[{a}]:{ep.Port}" : $"{a}:{ep.Port}";
     }
 
-    public Phone(Settings settings)
+    /// <summary>Makes each call's media session, and its media once it connects.</summary>
+    private readonly ICallMediaFactory _media;
+
+    /// <param name="media">How calls' media is done: by default the page's WebRTC, through a <see cref="MediaRelay"/>.</param>
+    public Phone(Settings settings, ICallMediaFactory? media = null)
     {
         _settings = settings;
+        _media = media ?? MediaRelay.Factory;
         AudioLossPercent = settings.AudioLossPercent;
         VideoLossPercent = settings.VideoLossPercent;
         OpenChannels(settings.SipPort);
@@ -1118,7 +1130,7 @@ public sealed class Phone : IDisposable
         if (sent) Changed?.Invoke();
     }
 
-    public void SetPageAnswer(string id, string sdp) => Find(id)?.Relay?.SetAnswer(sdp);
+    public void SetPageAnswer(string id, string sdp) => Find(id)?.Media?.SetPageAnswer(sdp);
 
     // ---- Transfer (RFC 3515 REFER, RFC 5589) ----
     // Ours: blind sends a REFER asking them to call an address; attended sends one asking them to
@@ -1653,7 +1665,7 @@ public sealed class Phone : IDisposable
         }
         if (before != null) RecordEnded(before);
         Changed?.Invoke();
-        if (ok && c.Rtp is { } rtp && c.Relay is { } relay) Details?.Invoke(c, DescribeCall(c, rtp, relay));
+        if (ok && c.Rtp is { } rtp && c.Media is { } media) Details?.Invoke(c, DescribeCall(c, rtp, media));
     }
 
     /// <summary>
@@ -1704,7 +1716,7 @@ public sealed class Phone : IDisposable
         }
         RecordEnded(before);
         Changed?.Invoke();
-        if (c.Rtp is { } rtp && c.Relay is { } relay) Details?.Invoke(c, DescribeCall(c, rtp, relay));
+        if (c.Rtp is { } rtp && c.Media is { } media) Details?.Invoke(c, DescribeCall(c, rtp, media));
     }
 
     /// <summary>
@@ -1718,7 +1730,7 @@ public sealed class Phone : IDisposable
     private void ForgetOldSources(Call c, TransferInfo t)
     {
         // Video to and from someone new starts mid-stream: keyframes both ways, now.
-        c.Relay?.FarEndChanged();
+        c.Media?.FarEndChanged();
         if (t.OldSources is not { Count: > 0 } old || c.Rtp is not { } rtp) return;
         void Forget()
         {
@@ -1843,7 +1855,7 @@ public sealed class Phone : IDisposable
 
     /// <summary>
     /// Adds video to an audio call: our video codecs go on the session and a re-INVITE offers
-    /// them. If they accept, the relay is rebuilt with video (see <see cref="OnRemoteDescriptionChanged"/>);
+    /// them. If they accept, the call's media is made again with video (see <see cref="OnRemoteDescriptionChanged"/>);
     /// if they refuse, or don't answer within 8 s, <see cref="VideoRefused"/> is raised.
     /// </summary>
     public void AddVideo(string id)
@@ -1854,7 +1866,7 @@ public sealed class Phone : IDisposable
         {
             if (c.State != CallState.Connected || c.Ua == null || c.Rtp == null || !_settings.OfferVideo) { VideoRefused?.Invoke(c); return; }
             if (MediaRelay.HasNegotiatedVideo(c.Rtp)) return;
-            MediaRelay.AddVideoTrack(c.Rtp);
+            _media.AddVideoTrack(c.Rtp);
             c.AddVideoTimer?.Dispose();
             c.AddVideoTimer = new System.Threading.Timer(_ => AddVideoDone(c, false), null, 8000, Timeout.Infinite);
             Log?.Invoke("adding video: re-INVITE with m=video");
@@ -1872,7 +1884,7 @@ public sealed class Phone : IDisposable
         // SRTP whenever we can: a phone that requires it offers RTP/SAVP, which plain RTP can't
         // answer, so take it even with --no-srtp.
         bool srtp = _settings.OfferSrtp || (theirOffer != null && OffersSavp(theirOffer));
-        var rtp = MediaRelay.CreateSipSession(video, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp);
+        var rtp = _media.CreateSession(video, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp);
         // Who's sending, per kind: a transfer needs the old far end's sources (ForgetOldSources).
         rtp.OnRtpPacketReceived += (from, kind, pkt) =>
         {
@@ -2252,10 +2264,10 @@ public sealed class Phone : IDisposable
             Log?.Invoke($"call {c.Id}: DTMF '{digit}' not sent: the call is {(c.State != CallState.Connected ? "not connected" : "on hold")}");
             return;
         }
-        var (rtp, relay, ua) = (c.Rtp, c.Relay, c.Ua);
+        var (rtp, media, ua) = (c.Rtp, c.Media, c.Ua);
         if (rtp != null && NegotiatedDtmf(rtp) is { } ev)
         {
-            bool sent = relay != null && await relay.SendDtmfAsync((byte)code, ev.ID, ev.ClockRate());
+            bool sent = media != null && await media.SendDtmfAsync((byte)code, ev.ID, ev.ClockRate());
             Log?.Invoke(sent ? $"call {c.Id}: DTMF '{digit}' sent (RFC 4733, telephone-event/{ev.ClockRate()} pt {ev.ID})"
                 : $"call {c.Id}: DTMF '{digit}' not sent: no audio going to them yet");
             if (sent) ToneLogged(c, true, char.ToUpperInvariant(digit![0]).ToString(), "RFC 4733");
@@ -2360,7 +2372,8 @@ public sealed class Phone : IDisposable
 
     /// <summary>
     /// Any new SDP from the far end: an answer to our re-INVITE, or their re-INVITE. If it adds
-    /// video to a call that didn't have it, the relay is rebuilt so the page gets a video line.
+    /// video to a call that didn't have it, the call's media is made again with video (on the
+    /// desktop, so the page gets a video line).
     /// </summary>
     private void OnRemoteDescriptionChanged(Call c, RTPSession rtp)
     {
@@ -2380,7 +2393,7 @@ public sealed class Phone : IDisposable
             Log?.Invoke("they turned down text");
             Changed?.Invoke();
         }
-        if (!video || c.Rtp != rtp || c.Relay == null || c.Relay.Video.HasValue) return;
+        if (!video || c.Rtp != rtp || c.Media == null || c.Media.Video.HasValue) return;
         // Let the SIP user agent finish (send its answer, start the stream) before rebuilding.
         _ = Task.Run(async () =>
         {
@@ -2388,11 +2401,11 @@ public sealed class Phone : IDisposable
             lock (_lock)
             {
                 if (c.Rtp != rtp || c.State != CallState.Connected) return;
-                c.Relay?.Dispose();
-                c.Relay = null;
+                c.Media?.Dispose();
+                c.Media = null;
             }
             Log?.Invoke("video added to the call");
-            await StartRelayAsync(c, rtp);
+            await StartMediaAsync(c, rtp);
         });
     }
 
@@ -2402,14 +2415,16 @@ public sealed class Phone : IDisposable
         c.ConnectedAt ??= DateTime.Now;
         SetState(c, CallState.Connected);
         await StartTextIfAgreed(c, rtp);
-        await StartRelayAsync(c, rtp);
+        await StartMediaAsync(c, rtp);
     }
 
-    private async Task StartRelayAsync(Call c, RTPSession rtp)
+    private async Task StartMediaAsync(Call c, RTPSession rtp)
     {
-        var relay = new MediaRelay(rtp, s => Log?.Invoke(s)) { AudioLossPercent = AudioLossPercent, VideoLossPercent = VideoLossPercent };
-        relay.TxLostChanged += lost => TxLostChanged?.Invoke(c, lost);
-        relay.Quality += sample =>
+        var media = _media.Create(rtp, s => Log?.Invoke(s));
+        media.AudioLossPercent = AudioLossPercent;
+        media.VideoLossPercent = VideoLossPercent;
+        media.TxLostChanged += lost => TxLostChanged?.Invoke(c, lost);
+        media.Quality += sample =>
         {
             Quality?.Invoke(c, sample);
             // Their RTCP reports (on what we send): when the first and the latest came, and the round trip.
@@ -2427,10 +2442,11 @@ public sealed class Phone : IDisposable
             // changed, and without this its last report time stays at the first (so "Stopped").
             StreamsChangedSoon(c);
         };
-        c.Relay = relay;
-        Log?.Invoke($"call connected: {relay.Describe()}");
-        Details?.Invoke(c, DescribeCall(c, rtp, relay));
-        MediaOffer?.Invoke(c, await relay.CreateOfferAsync());
+        c.Media = media;
+        Log?.Invoke($"call connected: {media.Describe()}");
+        Details?.Invoke(c, DescribeCall(c, rtp, media));
+        if (await media.PageOfferAsync() is { } offer) MediaOffer?.Invoke(c, offer);
+        else MediaNative?.Invoke(c, media.Video.HasValue);
     }
 
     private static MediaStream? StreamFor(RTPSession rtp, SDPMediaTypesEnum kind) => kind switch
@@ -2441,7 +2457,7 @@ public sealed class Phone : IDisposable
         _ => null,
     };
 
-    private static CallDetails DescribeCall(Call c, RTPSession rtp, MediaRelay relay)
+    private static CallDetails DescribeCall(Call c, RTPSession rtp, ICallMedia callMedia)
     {
         var dialogue = c.Ua?.Dialogue;
         var ep = dialogue?.RemoteSIPEndPoint;
@@ -2463,8 +2479,8 @@ public sealed class Phone : IDisposable
             // lines too, so it's the stream that says. SIP over TLS shows as tls.
             MediaEncrypted: mediaEncrypted,
             SignallingEncrypted: ep?.Protocol is SIPProtocolsEnum.tls or SIPProtocolsEnum.wss,
-            Audio: Codec(relay.Audio),
-            Video: relay.Video is { } v ? v.Name() : null,
+            Audio: Codec(callMedia.Audio),
+            Video: callMedia.Video is { } v ? v.Name() : null,
             // How: "DTLS + SRTP" when the keys came from a DTLS handshake on the media path
             // (WebRTC, a browser phone), "SRTP" when they were in the SDP (SDES), which is only as
             // private as the SIP.
@@ -2714,7 +2730,7 @@ public sealed class Phone : IDisposable
         Log?.Invoke($"call {c.Id}: you took it over from {link.Name}");
         Changed?.Invoke();
         await StartTextIfAgreed(c, rtp);
-        await StartRelayAsync(c, rtp);
+        await StartMediaAsync(c, rtp);
     }
 
     /// <summary>
@@ -2805,7 +2821,7 @@ public sealed class Phone : IDisposable
                 Log?.Invoke($"{c.Remote} is adding video: we declined it earlier in the call, and can't take it now");
                 return false;
             }
-            MediaRelay.AddVideoTrack(rtp);
+            _media.AddVideoTrack(rtp);
             Log?.Invoke($"{c.Remote} is adding video: taking it");
             return true;
         };
@@ -2832,8 +2848,8 @@ public sealed class Phone : IDisposable
             c.Agent = null;
             c.Rtt?.Dispose();
             c.Rtt = null;
-            c.Relay?.Dispose();
-            c.Relay = null;
+            c.Media?.Dispose();
+            c.Media = null;
             try { c.Rtp?.Close(reason); } catch { }
             c.Rtp = null;
             c.Ua = null;

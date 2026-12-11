@@ -93,8 +93,7 @@ public sealed class NetInput : IDisposable
 
     public NetInput(string profile, int? testPort, string? testToken)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = Path.Combine(dir, $"netinput-{profile}.json");
         try
         {
@@ -102,7 +101,7 @@ public sealed class NetInput : IDisposable
             {
                 On = f.On;
                 _port = f.Port is > 0 and < 65536 ? f.Port : DefaultPort;
-                _token = f.ProtectedToken is { Length: > 0 } p ? AccountStore.Unprotect(p) : "";
+                _token = f.ProtectedToken is { Length: > 0 } p ? AppData.Unprotect(p) : "";
             }
         }
         catch (Exception ex)
@@ -185,7 +184,7 @@ public sealed class NetInput : IDisposable
         if (!_save) return;
         try
         {
-            var f = new FileModel { On = On, Port = _port, ProtectedToken = AccountStore.Protect(_token) };
+            var f = new FileModel { On = On, Port = _port, ProtectedToken = AppData.Protect(_token) };
             File.WriteAllText(_path, JsonSerializer.Serialize(f, JsonOpts));
         }
         catch (Exception ex)

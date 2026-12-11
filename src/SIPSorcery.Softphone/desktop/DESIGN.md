@@ -1377,7 +1377,7 @@ and the codecs each way, the quality table and its last two minutes of graph, an
 of the call (its offers and answers, lanes and notes, the SIP messages, setup events and
 facts Connection draws from, and every SIP message whole, for the SIP ladder). A BYE to a phone
 that's gone goes again for 32 s after the call ends; the host keeps adding to the call's ladder for
-33 s, and if anything came, writes it into the saved file (`MainForm.SaveLateWire`). Streams is taken 0.6 s after the end, as
+33 s, and if anything came, writes it into the saved file (`PageHost.SaveLateWire`). Streams is taken 0.6 s after the end, as
 the call's last offer or answer can reach the page a moment later. The page sends it as
 `diag-save {id, snapshot}`, and the host keeps it with the call's history entry, as
 `diagnostics-<profile>\<entry id>.json` beside the history (`CallHistory.SaveDiagnostics`). The

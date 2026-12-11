@@ -11,23 +11,23 @@ namespace SIPSorcery.Softphone.iOS;
 /// call screen ends and mutes it.
 /// </summary>
 /// <remarks>
-/// Phase 1 is one outgoing call at a time, with no hold, grouping or keypad, and not in the
-/// phone's recents. The delegate's methods run on the main thread and hand over to
-/// <see cref="Phone"/>.
+/// One call at a time so far, with no hold, grouping or keypad, and not in the phone's recents:
+/// a second call goes ahead without CallKit. The delegate's methods run on the main thread and
+/// hand over to <see cref="CallCenter"/>.
 /// </remarks>
 public sealed class CallKitProvider : CXProviderDelegate
 {
-    private readonly Phone _phone;
+    private readonly CallCenter _phone;
     private readonly CXCallController _controller = new();
 
     public CXProvider Provider { get; }
 
-    public CallKitProvider(Phone phone)
+    public CallKitProvider(CallCenter phone)
     {
         _phone = phone;
         var config = new CXProviderConfiguration
         {
-            // Phase 2's video calls (the spike): CallKit is told a call has video.
+            // CallKit is told when a call has video.
             SupportsVideo = true,
             MaximumCallGroups = 1,
             MaximumCallsPerCallGroup = 1,
@@ -62,10 +62,20 @@ public sealed class CallKitProvider : CXProviderDelegate
             : $"{code} ({error.Code})";
     }
 
-    /// <summary>Shows the call's name and what it can do (no hold, no keypad in phase 1).</summary>
-    public void Describe(NSUuid id, string name, bool video = false)
+    /// <summary>A call ringing here, for the system's incoming call screen; <paramref name="done"/> gets the error, or null, on the main thread.</summary>
+    public void ReportIncoming(NSUuid id, string name, bool video, Action<NSError?> done) =>
+        Provider.ReportNewIncomingCall(id, Update(name, video), error =>
+        {
+            if (error != null) AppLog.Write($"callkit: the incoming call refused: {error.LocalizedDescription} ({error.Domain} {error.Code})");
+            DispatchQueue.MainQueue.DispatchAsync(() => done(error));
+        });
+
+    /// <summary>Shows the call's name and what it can do (no hold, no keypad yet).</summary>
+    public void Describe(NSUuid id, string name, bool video = false) => Provider.ReportCall(id, Update(name, video));
+
+    private static CXCallUpdate Update(string name, bool video)
     {
-        var update = new CXCallUpdate
+        return new CXCallUpdate
         {
             LocalizedCallerName = name,
             RemoteHandle = new CXHandle(CXHandleType.Generic, name),
@@ -75,7 +85,6 @@ public sealed class CallKitProvider : CXProviderDelegate
             SupportsUngrouping = false,
             SupportsDtmf = false,
         };
-        Provider.ReportCall(id, update);
     }
 
     public override void DidBegin(CXProvider provider) => AppLog.Detail("callkit: provider ready");
@@ -92,6 +101,12 @@ public sealed class CallKitProvider : CXProviderDelegate
         _phone.OnStartCallAction(action);
     }
 
+    public override void PerformAnswerCallAction(CXProvider provider, CXAnswerCallAction action)
+    {
+        AppLog.Write("callkit: answer the call");
+        _phone.OnAnswerCallAction(action);
+    }
+
     public override void PerformEndCallAction(CXProvider provider, CXEndCallAction action)
     {
         AppLog.Write("callkit: end the call");
@@ -100,13 +115,13 @@ public sealed class CallKitProvider : CXProviderDelegate
 
     public override void PerformSetMutedCallAction(CXProvider provider, CXSetMutedCallAction action)
     {
-        _phone.ApplyMute(action.Muted);
+        _phone.ApplyMute(action.CallUuid, action.Muted);
         action.Fulfill();
     }
 
     public override void PerformSetHeldCallAction(CXProvider provider, CXSetHeldCallAction action)
     {
-        // Not in phase 1: the call says it can't be held, so this shouldn't come.
+        // Not yet: the call says it can't be held, so this shouldn't come.
         AppLog.Write($"callkit: {(action.OnHold ? "hold" : "resume")} asked for; not supported yet");
         action.Fail();
     }
@@ -136,6 +151,7 @@ public sealed class CallKitProvider : CXProviderDelegate
     {
         CXStartCallAction => "start",
         CXEndCallAction => "end",
+        CXAnswerCallAction => "answer",
         CXSetMutedCallAction m => m.Muted ? "mute" : "unmute",
         _ => action.GetType().Name,
     };

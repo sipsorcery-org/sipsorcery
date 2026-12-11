@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace SIPSorcery.Softphone;
 
-internal sealed class LibraryLog : ILoggerFactory
+public sealed class LibraryLog : ILoggerFactory
 {
     /// <summary>Lines to log, already formatted. Raised on the library's threads.</summary>
     public static event Action<string>? Line;

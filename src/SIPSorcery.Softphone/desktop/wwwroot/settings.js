@@ -83,6 +83,7 @@ export function initSettings(app) {
   const btn = document.getElementById("settingsBtn");
   const dlg = document.getElementById("settings");
   const web = document.documentElement.dataset.host === "web";
+  const ios = document.documentElement.dataset.host === "ios";
   const canPickSpeaker = "setSinkId" in HTMLMediaElement.prototype;
   btn.innerHTML = GEAR;
 
@@ -139,7 +140,13 @@ export function initSettings(app) {
       <section class="settings-section" aria-labelledby="setDiagHead">
         <h3 id="setDiagHead">Diagnostics</h3>
         <button type="button" class="btn" id="setDiag"></button>
-        <p class="settings-note">The debug log and simulated network loss, with call quality and the test video sources. F12 opens and closes it too${web ? ", where the browser doesn't keep F12 for its own tools" : ""}.</p>
+        <p class="settings-note">${ios ? "The debug log, with call quality and the SIP ladder."
+          : `The debug log and simulated network loss, with call quality and the test video sources. F12 opens and closes it too${web ? ", where the browser doesn't keep F12 for its own tools" : ""}.`}</p>
+        ${ios ? `<div class="settings-row">
+          <button type="button" class="btn" data-host-act="share-log">Share the app's log</button>
+          <button type="button" class="btn" data-host-act="bench">Time the audio work</button>
+        </div>
+        <p class="settings-note">The log is the app's own, from its start: to send with a bug report. Timing runs each piece of a call's audio on its own for a few seconds, between calls, and writes what each took to the log.</p>` : ""}
       </section>
     </div>
     <p class="settings-foot">${versionText(web)}</p>`;
@@ -288,6 +295,7 @@ export function initSettings(app) {
     }
   });
 
+  for (const b of dlg.querySelectorAll("[data-host-act]")) b.onclick = () => app.post({ type: b.dataset.hostAct });
   q("#setDiag").onclick = () => {
     const on = !app.diagnostics();
     dlg.close();

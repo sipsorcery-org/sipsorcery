@@ -40,13 +40,13 @@ public sealed class NativeVideo : IVideoPath
     }
 
     /// <summary>On the main thread, once the call's answered with video.</summary>
-    public NativeVideo(SipCall call, FrameTimes frames)
+    public NativeVideo(SIPSorcery.Net.RTPSession rtp, FrameTimes frames)
     {
         var display = new AVSampleBufferDisplayLayer { VideoGravity = AVPlayerLayer.GravityResizeAspect, BackgroundColor = UIColor.Black.CGColor };
         _theirs = new LayerView(display);
-        _send = new NativeSend(call.Rtp);
+        _send = new NativeSend(rtp);
         _view = new CallView(_theirs, new LayerView(_send.Preview));
-        _receive = new NativeReceive(call.Rtp, frames, display, Sized);
+        _receive = new NativeReceive(rtp, frames, display, Sized);
 
         if (AVPictureInPictureController.IsPictureInPictureSupported)
         {

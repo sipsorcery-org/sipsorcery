@@ -13,7 +13,7 @@ namespace SIPSorcery.Softphone.iOS;
 /// <para>Capture: an <see cref="AVAudioSinkNode"/> on the input node takes the microphone at the
 /// hardware's rate (48 kHz on most iPhones) on the audio I/O thread and copies it into a ring.
 /// A send thread drains the ring, resamples to the codec's rate and hands it to
-/// <see cref="SipCall.PushMicrophone"/>, which encodes and sends 20 ms packets. Nothing slow
+/// <see cref="CallAudio.PushMicrophone"/>, which encodes and sends 20 ms packets. Nothing slow
 /// (resampling, encoding, sockets, SRTP) runs on the I/O thread. If the sink node gives nothing,
 /// a tap on the input node takes over.</para>
 /// <para>Playout: an <see cref="AVAudioSourceNode"/> at 16 kHz mono into the main mixer (which
@@ -69,7 +69,7 @@ public sealed unsafe class AudioIO
 
     // The speaker side's reading of the jitter buffer: made by the send thread, used by the render callback.
     private volatile PlayPath? _play;
-    private volatile SipCall? _call;
+    private volatile CallAudio? _call;
 
     // Counters written on the I/O thread, read for the log on the send thread.
     private long _micCallbacks, _micFrames, _micLast, _micGapMax, _overflows;
@@ -78,8 +78,8 @@ public sealed unsafe class AudioIO
     private long _spkSamples;
     private float _spkPeak;
 
-    /// <summary>The call whose audio this is. Set before <see cref="Start"/>; null when there's none.</summary>
-    public SipCall? Call
+    /// <summary>The call whose audio this is, while it has the microphone and speaker; null when none has.</summary>
+    public CallAudio? Call
     {
         get => _call;
         set => _call = value;
@@ -542,10 +542,10 @@ public sealed unsafe class AudioIO
             _micReady.WaitOne(20);
             long woke = Stopwatch.GetTimestamp();
             var call = _call;
-            int codecRate = call is { State: CallState.Connected } ? call.CodecRate : 0;
+            int codecRate = call is { Live: true } ? call.CodecRate : 0;
 
             // The speaker side follows the call's jitter buffer.
-            var playout = call?.Playout;
+            var playout = call is { Live: true } ? call.Playout : null;
             var play = _play;
             if (playout == null) _play = null;
             else if (play == null || play.Playout != playout)

@@ -71,8 +71,7 @@ public sealed class PluginHost : IDisposable
     public PluginHost(string profile, int? testRingSeconds)
     {
         PipeName = PluginProtocol.PipeName(profile);
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = Path.Combine(dir, $"plugins-{profile}.json");
         try
         {

@@ -10,7 +10,7 @@ namespace SIPSorcery.Softphone.iOS;
 /// </summary>
 public sealed class ToneAudio : IDisposable
 {
-    private readonly SipCall _call;
+    private readonly Func<CallAudio?> _call;
     private readonly bool _readPlayout;
     private readonly Thread _thread;
     private volatile bool _stop;
@@ -25,7 +25,8 @@ public sealed class ToneAudio : IDisposable
 
     /// <param name="readPlayout">False when the speaker side reads the jitter buffer (a call with
     /// the speaker working but no microphone): then this only sends.</param>
-    public ToneAudio(SipCall call, bool readPlayout = true)
+    /// <param name="call">The call's audio to send to and read from: whichever has the microphone now.</param>
+    public ToneAudio(Func<CallAudio?> call, bool readPlayout = true)
     {
         _call = call;
         _readPlayout = readPlayout;
@@ -39,8 +40,9 @@ public sealed class ToneAudio : IDisposable
         long next = 0;
         while (!_stop)
         {
-            int rate = _call.CodecRate;
-            if (rate > 0 && _call.State == CallState.Connected)
+            var call = _call();
+            int rate = call?.CodecRate ?? 0;
+            if (call is { Live: true } && rate > 0)
             {
                 int n = rate / 50;
                 var frame = new float[n];
@@ -52,9 +54,9 @@ public sealed class ToneAudio : IDisposable
                     _phase += 2 * Math.PI * 440 / rate;
                 }
                 _phase %= 2 * Math.PI;
-                _call.PushMicrophone(frame);
+                call.PushMicrophone(frame);
 
-                if (_readPlayout && _call.Playout is { } playout)
+                if (_readPlayout && call.Playout is { } playout)
                 {
                     var heard = new float[n];
                     playout.Read(heard);

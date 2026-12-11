@@ -32,25 +32,34 @@ The rest of its documentation:
 
 ## Files
 
-The host (C#: WinForms and WebView2):
+The host is C#, in two parts. The desktop's own (this folder: WinForms and WebView2):
 
 | File | What it is |
 |---|---|
 | `Program.cs` | Start-up: the switches, and one running copy per profile. |
 | `SingleInstance.cs` | One running copy per profile: launching it again hands the command line to the copy that's open, which comes forward (and places the call, with `--dial`). |
-| `MainForm.cs` | The window: WebView2 showing the page, and the messages between the page and `Phone`. |
+| `MainForm.cs` | The window: WebView2 showing the page, with the shared `PageHost` behind it, and the page's messages only a PC answers (copy, save-png, open-url, network input). |
 | `TrayIcon.cs` | The icon in the notification area: closing the window hides it there, a click or Open brings it back, and Quit ends the app. |
+| `NetInput.cs` | Network input: a WHIP endpoint on localhost for ffmpeg or OBS, the publisher's connection ended here and its media relayed to the page (a `MediaRelay`); its address, key and on/off kept per profile. |
+| `DpapiProtector.cs` | Passwords and keys in the data folder, protected by DPAPI for the current Windows user. |
+| `WindowPlacement.cs` | Where the window was, and how big, per profile. |
+
+And the part shared with the iPhone app ([../ios](../ios/README.md)), in [../shared](../shared):
+
+| File | What it is |
+|---|---|
+| `PageHost.cs` | The messages between the page and `Phone`; each app subclasses it with how messages reach its web view, its log file and its own messages. |
 | `Phone.cs` | SIP: the transport, each account's registration, and up to 8 calls (dial, answer, hold, transfer). |
+| `CallMedia.cs` | What `Phone` needs of a call's media (`ICallMedia`), and the app's factory for it: the desktop's is `MediaRelay`'s, the iPhone's native. |
 | `MediaRelay.cs` | One per call: passes its SIP media to and from the page's WebRTC connection without decoding it. |
 | `StreamLog.cs` | One per call: its offers and answers as they went over the wire, for Diagnostics' Streams tab. |
 | `TextPeerConnection.cs` | A WebRTC call's SIP leg, with real-time text on a data channel. |
 | `LiveStream.cs` | Go live: the WHIP exchange for a call's broadcast (POST the page's offer, DELETE to stop), and the endpoint last used. |
 | `PluginHost.cs` | Plugins ([PLUGINS.md](PLUGINS.md)): the named pipe they connect to, your answers about them and which calls go to one (kept per profile), and offering a call. |
 | `PluginMedia.cs` | A call a plugin has: its SIP audio decoded to PCM for the plugin, and the plugin's encoded and sent on a 20 ms clock. |
-| `NetInput.cs` | Network input: a WHIP endpoint on localhost for ffmpeg or OBS, the publisher's connection ended here and its media relayed to the page (a `MediaRelay`); its address, key and on/off kept per profile. |
-| `Accounts.cs`, `Contacts.cs`, `History.cs` | SIP accounts, contacts and call history, kept per profile in `%LOCALAPPDATA%\SIPSorcery\Softphonev2`. |
+| `Accounts.cs`, `Contacts.cs`, `History.cs` | SIP accounts, contacts and call history, kept per profile in the data folder. |
+| `AppData.cs` | The data folder (here `%LOCALAPPDATA%\SIPSorcery\Softphonev2`) and how secrets in it are protected, set by each app. |
 | `Settings.cs` | `softphone.json` and the switches. |
-| `WindowPlacement.cs` | Where the window was, and how big, per profile. |
 | `LibraryLog.cs` | The SIPSorcery library's log lines, for the app's log. |
 
 The page (`wwwroot`, shared with the web softphone in [../web](../web/README.md)) is `index.html`,

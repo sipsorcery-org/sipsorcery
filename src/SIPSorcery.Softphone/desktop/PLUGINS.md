@@ -48,7 +48,7 @@ What it has to be:
 
 ```
 Softphone (Store app, plus a plugin host)                 A plugin (own exe, own dependencies)
- Phone ── MainForm ── page                                 its conversation
+ Phone ── PageHost ── page                                 its conversation
    │                                                         │
  PluginHost ◀── named pipe: JSON messages + PCM audio ──▶ SoftphonePluginClient (or any client)
    │
@@ -58,9 +58,9 @@ Softphone (Store app, plus a plugin host)                 A plugin (own exe, own
 | Where | What |
 |---|---|
 | `plugins/SIPSorcery.Softphone.Plugins` | The pipe's frames and messages (`PluginProtocol.cs`, the reference for other languages), and the client a .NET plugin uses (`SoftphonePluginClient`, `PluginCall`). No dependencies. |
-| `desktop/PluginHost.cs` | The pipe server, the user's answers about plugins, the rules for which calls go to one, and offering calls. |
-| `desktop/PluginMedia.cs` | A plugin's call: its SIP audio decoded for the plugin, the plugin's audio encoded and sent on a 20 ms clock. |
-| `desktop/Phone.cs` | Answering a call for a plugin, taking it over, and ending it. |
+| `shared/PluginHost.cs` | The pipe server, the user's answers about plugins, the rules for which calls go to one, and offering calls. |
+| `shared/PluginMedia.cs` | A plugin's call: its SIP audio decoded for the plugin, the plugin's audio encoded and sent on a 20 ms clock. |
+| `shared/Phone.cs` | Answering a call for a plugin, taking it over, and ending it. |
 | `examples/SoftphonePlugins/AnsweringMachine` | The sample: a spoken greeting, a beep, and a message saved as a WAV file. |
 
 ## The pipe

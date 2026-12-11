@@ -133,8 +133,7 @@ public sealed class CallHistory
 
     public CallHistory(string profile)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = Path.Combine(dir, $"history-{profile}.json");
         _diagDir = Path.Combine(dir, $"diagnostics-{profile}");
         _entries = Read();

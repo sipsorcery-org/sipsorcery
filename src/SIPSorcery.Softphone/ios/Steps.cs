@@ -29,14 +29,14 @@ public sealed class Step(string name)
 /// </summary>
 public static class Steps
 {
-    // The send thread (AudioIO.SendLoop and SipCall.PushMicrophone).
+    // The send thread (AudioIO.SendLoop and CallAudio.PushMicrophone).
     public static readonly Step SendBusy = new("send thread busy");
     public static readonly Step Resample = new("resample");
     public static readonly Step Encode = new("encode");
     public static readonly Step Send = new("RTP send");
     public static readonly Step Protect = new("SRTP protect");
 
-    // Incoming RTP, on the thread pool (SipCall.OnRtpPacket).
+    // Incoming RTP, on the thread pool (CallAudio.OnRtpPacket).
     public static readonly Step Unprotect = new("SRTP unprotect");
     public static readonly Step Received = new("RTP handler");
     public static readonly Step Decode = new("decode");
