@@ -152,7 +152,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, offerer.SetLocalDescription(SdpType.offer, null));
 
                 var offer = offerer.CreateOffer(IPAddress.Loopback);
-                var other = SDP.ParseSDPDescription(offer.ToString() + "a=x-other:1\r\n");
+                var other = SDP.ParseSDPDescription(offer + "a=x-other:1\r\n");
 
                 Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, offerer.SetLocalDescription(SdpType.offer, other));
                 Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, offerer.SetLocalDescription(SdpType.answer, offer));
