@@ -132,23 +132,24 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 }
             }
 
-            if (IsWebRtc)
+            // Set exactly when IsWebRtc is.
+            if (stateBefore is RTCSignalingState signalingStateBefore)
             {
-                bool allowed = SdpGolden.IsRemoteAllowed(webRtcType, stateBefore.Value);
+                bool allowed = SdpGolden.IsRemoteAllowed(webRtcType, signalingStateBefore);
                 bool refusedForState = result == SetDescriptionResultEnum.WrongSignalingState ||
                     result == SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer;
 
                 if (result == SetDescriptionResultEnum.OK && !allowed)
                 {
-                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was accepted in {stateBefore}.");
+                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was accepted in {signalingStateBefore}.");
                 }
-                else if (allowed && refusedForState && webRtcType == RTCSdpType.offer && stateBefore == RTCSignalingState.have_local_offer)
+                else if (allowed && refusedForState && webRtcType == RTCSdpType.offer && signalingStateBefore == RTCSignalingState.have_local_offer)
                 {
                     marks.Add("S10 W3C WebRTC section 4.4.2: an offer in have-local-offer is refused rather than rolling back our offer first.");
                 }
                 else if (allowed && refusedForState)
                 {
-                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was refused in {stateBefore}, where it's allowed.");
+                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was refused in {signalingStateBefore}, where it's allowed.");
                 }
 
                 marks.AddRange(SdpGolden.CheckSignalling(PeerConnection));
