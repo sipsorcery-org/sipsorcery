@@ -11,6 +11,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -70,10 +71,12 @@ namespace SIPSorcery.Net.UnitTests
         /// loses the race. The probe also has to use the same protocols the server will, TCP and UDP port
         /// spaces are independent so a free TCP port says nothing about the same UDP port being free.
         /// </remarks>
+        /// <param name="beforeStart">Called on each server instance before it is started.</param>
         private (TurnServer server, int port) CreateTurnServer(
             bool enableTcp = true,
             bool enableUdp = false,
-            int defaultLifetimeSeconds = 600)
+            int defaultLifetimeSeconds = 600,
+            Action<TurnServer> beforeStart = null)
         {
             for (int attempt = 1; ; attempt++)
             {
@@ -93,6 +96,7 @@ namespace SIPSorcery.Net.UnitTests
                 };
 
                 var server = new TurnServer(config);
+                beforeStart?.Invoke(server);
 
                 try
                 {
@@ -830,6 +834,142 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(STUNMessageTypesEnum.DataIndication, indication.Header.MessageType);
             Assert.Equal("from-a-live-peer", Encoding.UTF8.GetString(
                 indication.Attributes.Single(a => a.AttributeType == STUNAttributeTypesEnum.Data).Value));
+        }
+
+        /// <summary>
+        /// Accept can fail for one connection, for example with ECONNABORTED or ConnectionReset when a client aborts
+        /// before it's accepted. The accept loop used to end on any SocketException, so one such client stopped the
+        /// TCP listener for every client after it. A single failure must be retried at once, and a successful accept
+        /// must start the count of failures in a row again.
+        /// </summary>
+        [Fact]
+        public async Task TcpAcceptFailureDoesNotStopListener()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            int acceptCalls = 0;
+            var failures = new ConcurrentQueue<(TurnServer server, Exception excp, int consecutiveFailures)>();
+
+            var (server, port) = CreateTurnServer(beforeStart: s =>
+            {
+                // The first accept fails, as does the first after the next client is accepted.
+                s.AcceptTcpClient = async listener =>
+                {
+                    int call = Interlocked.Increment(ref acceptCalls);
+                    await Task.Yield();
+
+                    if (call == 1 || call == 3)
+                    {
+                        throw new SocketException((int)SocketError.ConnectionAborted);
+                    }
+
+                    return await listener.AcceptTcpClientAsync();
+                };
+                s.TcpAcceptFailed += (srv, excp, consecutiveFailures) => failures.Enqueue((srv, excp, consecutiveFailures));
+            });
+
+            Assert.True(await WaitForAsync(() => failures.Count == 1, 5000), "The first failed accept was not reported.");
+            Assert.True(await TcpAllocateGetsChallenge(port),
+                "The TURN server stopped accepting TCP clients after one failed accept.");
+
+            Assert.True(await WaitForAsync(() => failures.Count == 2, 5000), "The second failed accept was not reported.");
+            Assert.True(await TcpAllocateGetsChallenge(port),
+                "The TURN server stopped accepting TCP clients after a second failed accept.");
+
+            var reported = failures.ToArray();
+            Assert.Equal(new[] { 1, 1 }, reported.Select(f => f.consecutiveFailures));
+            Assert.All(reported, f =>
+            {
+                Assert.Same(server, f.server);
+                Assert.Equal(SocketError.ConnectionAborted, Assert.IsType<SocketException>(f.excp).SocketErrorCode);
+            });
+        }
+
+        /// <summary>
+        /// A listener that has died fails every accept straight away. Retried with no wait, a dead SIP TCP listener on
+        /// an iPhone failed about 2.7 million accepts in 10 s. The retries must slow down, and Stop must end them.
+        /// </summary>
+        [Fact]
+        public async Task DeadTcpListenerBacksOffAndStopEndsRetries()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            TcpListener acceptingListener = null;
+            var failureCounts = new ConcurrentQueue<int>();
+
+            var (server, port) = CreateTurnServer(beforeStart: s =>
+            {
+                s.AcceptTcpClient = listener =>
+                {
+                    Volatile.Write(ref acceptingListener, listener);
+                    return listener.AcceptTcpClientAsync();
+                };
+                s.TcpAcceptFailed += (srv, excp, consecutiveFailures) => failureCounts.Enqueue(consecutiveFailures);
+            });
+
+            Assert.True(await WaitForAsync(() => Volatile.Read(ref acceptingListener) != null, 5000), "The TCP listener never accepted.");
+
+            // Close the listening socket but not the server, as iOS does when it reclaims the sockets of a suspended
+            // app: from then on every accept fails at once.
+            Volatile.Read(ref acceptingListener).Server.Close();
+
+            Assert.True(await WaitForAsync(() => failureCounts.Count > 0, 5000), "No accept failure was reported.");
+
+            await Task.Delay(1000);
+
+            var counts = failureCounts.ToArray();
+            logger.LogDebug("TCP accept failures in the first second: {Failures}.", counts.Length);
+
+            // From the first failure: one retry at once, then waits of 5, 10, 20 ... 640 ms. About ten fit in a second.
+            Assert.InRange(counts.Length, 2, 15);
+            Assert.Equal(Enumerable.Range(1, counts.Length), counts);
+
+            server.Stop();
+
+            // Stopping ends the retries. One failure may already have been on its way.
+            int failuresAtStop = failureCounts.Count;
+            await Task.Delay(AcceptRetryBackoff.MAX_DELAY_MILLISECONDS + 500);
+            Assert.InRange(failureCounts.Count - failuresAtStop, 0, 1);
+        }
+
+        /// <summary>
+        /// Connects a new TCP client, sends an unauthenticated Allocate and returns true if the 401 challenge comes back.
+        /// </summary>
+        private static async Task<bool> TcpAllocateGetsChallenge(int port)
+        {
+            using var client = await ConnectTcpClient(port);
+            var stream = client.GetStream();
+
+            await SendStunMessage(stream, BuildAllocateRequest());
+
+            // An unaccepted connection still completes in the listen backlog, so a server that has stopped accepting
+            // shows up as no answer rather than a failed connect.
+            var receive = ReceiveStunMessage(stream);
+            if (await Task.WhenAny(receive, Task.Delay(3000)) != receive)
+            {
+                return false;
+            }
+
+            var response = await receive;
+
+            return response != null && response.Header.MessageType == STUNMessageTypesEnum.AllocateErrorResponse;
+        }
+
+        private static async Task<bool> WaitForAsync(Func<bool> condition, int timeoutMilliseconds)
+        {
+            var timeout = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
+
+            while (!condition())
+            {
+                if (DateTime.UtcNow > timeout)
+                {
+                    return false;
+                }
+
+                await Task.Delay(10);
+            }
+
+            return true;
         }
 
         /// <summary>

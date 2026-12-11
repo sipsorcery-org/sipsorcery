@@ -237,6 +237,7 @@ namespace SIPSorcery.Net
         private int _nextRelayPortOffset = -1;
 
         private TcpListener _tcpListener;
+        private CancellationTokenSource _tcpAcceptCts;
         private UdpClient _udpSocket;
         private Timer _cleanupTimer;
         private volatile bool _running;
@@ -254,6 +255,21 @@ namespace SIPSorcery.Net
         /// Gets a read-only view of current allocations.
         /// </summary>
         public IReadOnlyDictionary<string, TurnAllocation> Allocations => _allocations;
+
+        /// <summary>
+        /// Raised each time accepting a client on the TCP listener fails. The parameters are the server, the exception
+        /// and how many accepts in a row have now failed. The server keeps trying. It retries a single failure at once,
+        /// since accept can fail for one connection, for example a client that aborted before it was accepted. After
+        /// each further failure in a row it waits longer, doubling up to a second. A successful accept starts the count
+        /// again. A listener that keeps failing may never recover on its own, for example once iOS has reclaimed the
+        /// sockets of a suspended app: stop the server and start it again.
+        /// </summary>
+        public event Action<TurnServer, Exception, int> TcpAcceptFailed;
+
+        /// <summary>
+        /// Accepts the next client on the TCP listener. Unit tests replace it to make accepts fail.
+        /// </summary>
+        internal Func<TcpListener, Task<TcpClient>> AcceptTcpClient { get; set; } = listener => listener.AcceptTcpClientAsync();
 
         /// <summary>
         /// Translates a packet's observed source endpoint into the advertised relay endpoint
@@ -380,7 +396,8 @@ namespace SIPSorcery.Net
             {
                 _tcpListener = new TcpListener(_config.ListenAddress, _config.Port);
                 _tcpListener.Start();
-                _ = AcceptTcpClientsAsync();
+                _tcpAcceptCts = new CancellationTokenSource();
+                _ = AcceptTcpClientsAsync(_tcpListener, _tcpAcceptCts.Token);
                 logger.LogDebug("TURN server TCP listener started on {Address}:{Port}.",
                     _config.ListenAddress, _config.Port);
             }
@@ -424,7 +441,11 @@ namespace SIPSorcery.Net
             _cleanupTimer?.Dispose();
             _cleanupTimer = null;
 
+            // Cancelled before the listener stops, so the accept loop knows the failed accept that follows is the stop.
+            _tcpAcceptCts?.Cancel();
             try { _tcpListener?.Stop(); } catch { }
+            _tcpAcceptCts?.Dispose();
+            _tcpAcceptCts = null;
             try { _udpSocket?.Dispose(); } catch { }
 
             foreach (var kvp in _allocations)
@@ -443,28 +464,110 @@ namespace SIPSorcery.Net
 
         #region TCP handling
 
-        private async Task AcceptTcpClientsAsync()
+        /// <summary>
+        /// Accepts clients on the TCP listener until the server is stopped.
+        /// </summary>
+        /// <param name="listener">The listener started by <see cref="Start"/>.</param>
+        /// <param name="cancellationToken">Cancelled by <see cref="Stop"/>, before it stops the listener.</param>
+        private async Task AcceptTcpClientsAsync(TcpListener listener, CancellationToken cancellationToken)
         {
+            int consecutiveFailures = 0;
+
             try
             {
-                while (_running)
+                while (!cancellationToken.IsCancellationRequested)
                 {
                     TcpClient client;
+
                     try
                     {
-                        client = await _tcpListener.AcceptTcpClientAsync().ConfigureAwait(false);
+                        client = await AcceptTcpClient(listener).ConfigureAwait(false);
                     }
-                    catch (ObjectDisposedException) { break; }
-                    catch (SocketException) { break; }
+                    catch (Exception) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // The server was stopped, which shuts the listener down under the accept. Depending on the
+                        // platform that shows up as an ObjectDisposedException or a SocketException.
+                        break;
+                    }
+                    catch (Exception acceptExcp)
+                    {
+                        // One failed accept is usually one client's connection, for example a client that aborted
+                        // before it was accepted, and must not take the listener away from everyone else. A listener
+                        // that has died fails every accept at once, so each further failure in a row waits longer
+                        // before the next try. Stop ends the wait early.
+                        consecutiveFailures = AcceptRetryBackoff.AddFailure(consecutiveFailures);
+
+                        int retryDelay = AcceptRetryBackoff.GetDelayMilliseconds(consecutiveFailures);
+                        ReportTcpAcceptFailure(acceptExcp, consecutiveFailures, retryDelay);
+
+                        if (retryDelay > 0)
+                        {
+                            try
+                            {
+                                await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+                            }
+                            catch (Exception) when (cancellationToken.IsCancellationRequested)
+                            {
+                                // Stop cancelled the wait. Older frameworks can throw ObjectDisposedException instead,
+                                // if Stop has also disposed the token's source.
+                                break;
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    if (consecutiveFailures > 0)
+                    {
+                        logger.LogInformation("TURN server TCP listener on {Address}:{Port} accepted a client after {AcceptFailures} failed accepts in a row.",
+                            _config.ListenAddress, _config.Port, consecutiveFailures);
+                        consecutiveFailures = 0;
+                    }
+
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        client.Dispose();
+                        break;
+                    }
 
                     logger.LogDebug("TURN TCP client connected from {Remote}.", client.Client.RemoteEndPoint);
                     _ = HandleTcpClientAsync(client);
                 }
             }
-            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
-                logger.LogError(ex, "TURN TCP accept loop error. {ErrorMessage}", ex.Message);
+                logger.LogError(ex, "TURN server TCP accept loop on {Address}:{Port} failed, no more TCP clients will be accepted. {ErrorMessage}",
+                    _config.ListenAddress, _config.Port, ex.Message);
+            }
+
+            logger.LogDebug("TURN server TCP accept loop on {Address}:{Port} halted.", _config.ListenAddress, _config.Port);
+        }
+
+        /// <summary>
+        /// Logs a failed accept and hands it to the application through <see cref="TcpAcceptFailed"/>. A run of failures
+        /// is logged twice: a warning for its first failure, which on its own is usually one client's connection,
+        /// and an error once the retries have slowed to their longest wait, after which it's left to the event.
+        /// </summary>
+        private void ReportTcpAcceptFailure(Exception acceptExcp, int consecutiveFailures, int retryDelay)
+        {
+            if (consecutiveFailures == 1)
+            {
+                logger.LogWarning(acceptExcp, "TURN server TCP listener on {Address}:{Port} failed to accept a client ({AcceptExcpType}), retrying. {AcceptExcpMessage}",
+                    _config.ListenAddress, _config.Port, acceptExcp.GetType(), acceptExcp.Message);
+            }
+            else if (AcceptRetryBackoff.IsFirstAtMaxDelay(consecutiveFailures))
+            {
+                logger.LogError(acceptExcp, "TURN server TCP listener on {Address}:{Port} has failed {AcceptFailures} accepts in a row ({AcceptExcpType}), retrying every {RetryDelayMilliseconds} ms until one succeeds or the server is stopped. {AcceptExcpMessage}",
+                    _config.ListenAddress, _config.Port, consecutiveFailures, acceptExcp.GetType(), retryDelay, acceptExcp.Message);
+            }
+
+            try
+            {
+                TcpAcceptFailed?.Invoke(this, acceptExcp, consecutiveFailures);
+            }
+            catch (Exception handlerExcp)
+            {
+                logger.LogError(handlerExcp, "Exception TURN server TcpAcceptFailed handler. {ErrorMessage}", handlerExcp.Message);
             }
         }
 

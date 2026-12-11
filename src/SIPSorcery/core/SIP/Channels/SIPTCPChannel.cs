@@ -69,17 +69,6 @@ namespace SIPSorcery.SIP
         private const int TCP_ATTEMPT_CONNECT_TIMEOUT = 5000;
 
         /// <summary>
-        /// The wait before the accept that follows the second failed accept in a row. Each further failure doubles it,
-        /// up to <see cref="ACCEPT_RETRY_MAX_DELAY_MILLISECONDS"/>. The first failure is retried at once.
-        /// </summary>
-        internal const int ACCEPT_RETRY_FIRST_DELAY_MILLISECONDS = 5;
-
-        /// <summary>
-        /// The longest wait between accepts while they keep failing.
-        /// </summary>
-        internal const int ACCEPT_RETRY_MAX_DELAY_MILLISECONDS = 1000;
-
-        /// <summary>
         /// This is the main object managed by this class. It is the socket listening for incoming connections.
         /// </summary>
         protected Socket m_channelSocket;
@@ -222,12 +211,9 @@ namespace SIPSorcery.SIP
                     // A listener that has died, for example one whose socket iOS reclaimed while the app was suspended,
                     // fails every accept at once. Retrying with no wait spins a core and floods the log, so each further
                     // failure in a row waits longer before the next try. The wait ends early if the channel is closed.
-                    if (consecutiveFailures < int.MaxValue)
-                    {
-                        consecutiveFailures++;
-                    }
+                    consecutiveFailures = AcceptRetryBackoff.AddFailure(consecutiveFailures);
 
-                    int retryDelay = GetAcceptRetryDelayMilliseconds(consecutiveFailures);
+                    int retryDelay = AcceptRetryBackoff.GetDelayMilliseconds(consecutiveFailures);
                     ReportAcceptFailure(acceptExcp, consecutiveFailures, retryDelay);
 
                     if (retryDelay > 0)
@@ -287,25 +273,6 @@ namespace SIPSorcery.SIP
         }
 
         /// <summary>
-        /// How long to wait before the next accept after a run of failed ones: none after the first failure, then
-        /// <see cref="ACCEPT_RETRY_FIRST_DELAY_MILLISECONDS"/> doubling with each further failure, up to
-        /// <see cref="ACCEPT_RETRY_MAX_DELAY_MILLISECONDS"/>.
-        /// </summary>
-        /// <param name="consecutiveFailures">How many accepts in a row have failed, including the latest.</param>
-        /// <returns>The wait in milliseconds.</returns>
-        internal static int GetAcceptRetryDelayMilliseconds(int consecutiveFailures)
-        {
-            if (consecutiveFailures <= 1)
-            {
-                return 0;
-            }
-
-            int doublings = Math.Min(consecutiveFailures - 2, 30);
-            long delay = (long)ACCEPT_RETRY_FIRST_DELAY_MILLISECONDS << doublings;
-            return (int)Math.Min(delay, ACCEPT_RETRY_MAX_DELAY_MILLISECONDS);
-        }
-
-        /// <summary>
         /// Logs a failed accept and hands it to the application through <see cref="AcceptFailed"/>. A run of failures
         /// is logged twice: a warning for its first failure, which on its own is usually one client's connection,
         /// and an error once the retries have slowed to their longest wait, after which it's left to the event.
@@ -316,7 +283,7 @@ namespace SIPSorcery.SIP
             {
                 logger.LogWarning(acceptExcp, "Exception SIP {ProtDescr} Channel accepting socket on {ListeningSIPEndPoint} ({AcceptExcpType}), retrying. {AcceptExcpMessage}", ProtDescr, ListeningSIPEndPoint, acceptExcp.GetType(), acceptExcp.Message);
             }
-            else if (retryDelay == ACCEPT_RETRY_MAX_DELAY_MILLISECONDS && GetAcceptRetryDelayMilliseconds(consecutiveFailures - 1) < ACCEPT_RETRY_MAX_DELAY_MILLISECONDS)
+            else if (AcceptRetryBackoff.IsFirstAtMaxDelay(consecutiveFailures))
             {
                 logger.LogError(acceptExcp, "SIP {ProtDescr} Channel listener on {ListeningSIPEndPoint} has failed {AcceptFailures} accepts in a row ({AcceptExcpType}), retrying every {RetryDelayMilliseconds} ms until one succeeds or the channel is closed. {AcceptExcpMessage}", ProtDescr, ListeningSIPEndPoint, consecutiveFailures, acceptExcp.GetType(), retryDelay, acceptExcp.Message);
             }

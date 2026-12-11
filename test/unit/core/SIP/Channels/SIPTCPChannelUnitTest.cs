@@ -17,6 +17,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Sys;
 using SIPSorcery.UnitTests;
 using Xunit;
 
@@ -78,28 +79,6 @@ namespace SIPSorcery.SIP.UnitTests
             }
 
             return true;
-        }
-
-        /// <summary>
-        /// Tests the waits between failed accepts: none after the first failure, then doubling from 5 ms to a cap of a second.
-        /// </summary>
-        [Fact]
-        public void AcceptRetryDelayUnitTest()
-        {
-            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
-            logger.BeginScope(TestHelper.GetCurrentMethodName());
-
-            Assert.Equal(0, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(0));
-            Assert.Equal(0, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(1));
-            Assert.Equal(5, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(2));
-            Assert.Equal(10, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(3));
-            Assert.Equal(20, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(4));
-            Assert.Equal(640, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(9));
-            Assert.Equal(1000, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(10));
-            Assert.Equal(1000, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(11));
-            Assert.Equal(1000, SIPTCPChannel.GetAcceptRetryDelayMilliseconds(int.MaxValue));
-
-            logger.LogDebug("-----------------------------------------");
         }
 
         /// <summary>
@@ -191,7 +170,7 @@ namespace SIPSorcery.SIP.UnitTests
 
             // Closing the channel cuts the wait short and ends the accepts. One failure may already have been on its way.
             int failuresAtClose = failureCounts.Count;
-            await Task.Delay(SIPTCPChannel.ACCEPT_RETRY_MAX_DELAY_MILLISECONDS + 500);
+            await Task.Delay(AcceptRetryBackoff.MAX_DELAY_MILLISECONDS + 500);
             Assert.InRange(failureCounts.Count - failuresAtClose, 0, 1);
 
             logger.LogDebug("-----------------------------------------");
