@@ -62,6 +62,8 @@
   <ItemGroup>
     <!-- The page, the desktop's, served from the bundle at app://softphone/ (PageViewController.cs). -->
     <BundleResource Include="..\desktop\wwwroot\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- CallKit's icon for its call screen's button back to the app (make-icon.py). -->
+    <BundleResource Include="CallKitIcon.png" />
   </ItemGroup>
 
   <ItemGroup>

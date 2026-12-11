@@ -27,6 +27,9 @@ public interface IVideoPath : IDisposable
     /// <summary>Shows our camera in the corner while it's on. What's sent doesn't change.</summary>
     bool SelfView { get; set; }
 
+    /// <summary>The app's on screen again: their video comes back from Picture in Picture.</summary>
+    void BackOnScreen();
+
     /// <summary>How it's going, for the log every 5 s.</summary>
     string Describe();
 }

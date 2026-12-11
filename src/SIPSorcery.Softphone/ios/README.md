@@ -41,12 +41,12 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `CallAudio.cs` | One call's audio over its RTP session: the codec, 20 ms packets out, decoding into the jitter buffer, mute, and taps for the level bars. |
 | `Levels.cs` | The level bars' numbers, as the page's WebAudio analyser would have them (FFT 512, the same smoothing, range and 28 bands). |
 | `QuietAudio.cs` | Music on hold (the page's own tune, made the same way) or silence, 20 ms at a time, for the calls without the microphone. |
-| `AudioRoutes.cs` | The ▾ by Mute: the earpiece, the speaker, and each headset, Bluetooth or wired. |
+| `AudioRoutes.cs` | The ▾ by Mute: the earpiece, the speaker, and each headset, Bluetooth or wired; and where the audio goes now, which the ▾ shows (a handset, a speaker or headphones) as AirPods come and go. |
 | `KeychainProtector.cs` | Passwords as the desktop keeps them with DPAPI: AES with an HMAC, under a key kept in the Keychain on this phone only. |
 | `AppInfo.cs` | The app's version and build (Info.plist's) and the library's. |
 | `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
-| `CallKitProvider.cs` | CallKit's provider and call controller: start, answer, end, mute, incoming calls, and the audio session's activation. |
-| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one. Logs the levels and the I/O's regularity every 5 s. |
+| `CallKitProvider.cs` | CallKit's provider and call controller: start, answer, end, mute, hold, the keypad, incoming calls, and the audio session's activation. Two calls, one active and one held (ours or a cellular one); the app's glyph on the call screen's button back to the app (`CallKitIcon.png`). |
+| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one, and does the same once an interruption (Siri, an alarm) is over. Logs the levels and the I/O's regularity every 5 s. |
 | `ClockSender.cs` | When the microphone gives nothing for 250 ms (none allowed, the engine restarting or given up), the send thread sends silence or the test tone by the clock, so the far end always gets audio. |
 | `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
 | `VideoCall.cs` | A call's video and what's measured of it, to the log every 5 s and for the whole call at its end. Phase 2 chose native video over a page in a WKWebView fed by the desktop's relay (PLAN.md section 2); the page path is in the history of PR 2001. |
@@ -65,7 +65,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `../shared/` | The host shared with the desktop (a project reference): the page's messages, SIP and the calls, accounts, contacts, history, and the library's warnings into the log. |
 | `../desktop/wwwroot/` | The page, bundled as it is (`BundleResource`); its iOS look is in `styles.css` under `data-host="ios"`. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
-| `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |
+| `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it, and `CallKitIcon.png`, the glyph alone for CallKit's call screen. Run it again if the icon changes. |
 | [`../../../.github/workflows/softphone-ios.yml`](../../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
 
 ## Calling the desktop

@@ -589,6 +589,7 @@ function onMediaNative(id, video) {
 // the stage's bar animates, and sent when it changes, with the page's colour for round the edges.
 let nativeLayoutSent = "", nativeLayoutFrame = 0;
 let nativeSelfSent = null;   // the self view as the iPhone app last heard it
+let nativeRoute = null;      // the iPhone app: where the call's audio goes ({ name, kind }), for the ▾ by Mute
 function watchNativeLayout() {
   if (!nativeMedia || nativeLayoutFrame) return;
   const tick = () => {
@@ -898,6 +899,18 @@ export function render() {
   hang.disabled = phase !== "connected";
   setBtn(hang, ICON.hangup, "End");
   for (const b of [$("micMenuBtn"), $("camMenuBtn")]) if (!b.innerHTML) b.innerHTML = ICON.chevronDown;
+  // The iPhone: the ▾ shows where the call's audio goes (the earpiece, the speaker or a headset,
+  // as AirPods come and go) and opens the app's list of them.
+  if (nativeMedia && nativeRoute) {
+    const mb = $("micMenuBtn");
+    const kind = ["speaker", "headset"].includes(nativeRoute.kind) ? nativeRoute.kind : "iphone";
+    if (mb.dataset.route !== kind) {
+      mb.innerHTML = ICON[kind === "speaker" ? "speaker" : kind === "headset" ? "headset" : "phone"];
+      mb.dataset.route = kind;
+    }
+    const label = `Audio: ${nativeRoute.name}. Choose where it goes`;
+    if (mb.title !== label) { mb.title = label; mb.setAttribute("aria-label", label); }
+  }
 
   // The card: everything but a connected call.
   const actions = $("cardActions");
@@ -2177,6 +2190,13 @@ chrome.webview.addEventListener("message", async (e) => {
       }
     }
     else if (msg.type === "native-levels") onNativeLevels(e, msg);
+    else if (msg.type === "native-route") {
+      // The iPhone's audio route changed: a headset came or went, or the speaker was chosen here
+      // or on the phone's call screen.
+      if (nativeRoute && nativeRoute.name !== msg.name) log(`audio now on ${msg.name}`);
+      nativeRoute = { name: String(msg.name ?? ""), kind: String(msg.kind ?? "") };
+      render();
+    }
     else if (msg.type === "media-remote-answer") await onMediaAnswer(msg.id, msg.sdp);
     else if (msg.type === "media-health") { if (e?.m) { e.m.txLost = !!msg.txLost; render(); } }
     else if (msg.type === "quality") onQuality(msg);

@@ -30,6 +30,8 @@ public sealed class IosHost : PageHost
         Calls = new CallCenter(Phone);
         Calls.MuteChanged += (id, muted) => Post(new { type = "native-muted", id, muted });
         Calls.FocusChanged += OnFocusChanged;
+        Calls.FocusChanged += PostRoute;
+        Calls.RouteChanged += PostRoute;
         _levelsTimer = new Timer(_ => SendLevels(), null, Timeout.Infinite, Timeout.Infinite);
         // The bars only while they can be seen.
         UIApplication.Notifications.ObserveDidBecomeActive((_, _) => { _foreground = true; OnFocusChanged(); });
@@ -140,6 +142,22 @@ public sealed class IosHost : PageHost
                 if (c.State == Phone.CallState.Connected && c.Media is NativeCallMedia media) Post(new { type = "media-native", id = c.Id, video = media.Video.HasValue });
         }
         _readyBefore = true;
+        _routeSent = null;
+        PostRoute();
+    }
+
+    // ---- The audio route ----
+
+    private string? _routeSent;
+
+    /// <summary>Where the call's audio goes, for the page's ▾ by Mute, when it changes. On the main thread.</summary>
+    private void PostRoute()
+    {
+        if (!PageReady) return;
+        var (name, kind) = AudioRoutes.Current();
+        if (_routeSent == $"{kind}\n{name}") return;
+        _routeSent = $"{kind}\n{name}";
+        Post(new { type = "native-route", name, kind });
     }
 
     /// <summary>

@@ -31,6 +31,8 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         // mustn't undo "locked"; unlocking sets the place again (AppDelegate).
         if (Readings.Place != "locked") Readings.Place = "on screen";
         AppLog.Write("app: on screen");
+        // Not the moment "on screen" that locking brings (above): the app's on its way out then.
+        if (Readings.Place != "locked") AppDelegate.Host.Calls.Video?.Path.BackOnScreen();
         // The first time, so iOS asks about the local network now rather than in a call.
         if (!_checkedLocalNetwork)
         {

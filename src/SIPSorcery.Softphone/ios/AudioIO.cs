@@ -123,8 +123,11 @@ public sealed unsafe class AudioIO
             RouteChanged?.Invoke();
         });
         AVAudioSession.Notifications.ObserveInterruption((_, e) =>
+        {
             AppLog.Write($"audio: interruption {e.InterruptionType.ToString().ToLowerInvariant()}" +
-                (e.InterruptionType == AVAudioSessionInterruptionType.Began ? $" ({e.Reason})" : $", options {e.Option}")));
+                (e.InterruptionType == AVAudioSessionInterruptionType.Began ? $" ({e.Reason})" : $", options {e.Option}"));
+            if (e.InterruptionType == AVAudioSessionInterruptionType.Ended) DispatchQueue.MainQueue.DispatchAsync(AfterInterruption);
+        });
         AVAudioSession.Notifications.ObserveMediaServicesWereReset((_, _) =>
         {
             AppLog.Write("audio: the media services were reset");
@@ -286,6 +289,22 @@ public sealed unsafe class AudioIO
         {
             _configTimer = null;
             if (_engine == engine) Recover(engine);
+        });
+    }
+
+    // Siri, an alarm or another app's audio stopped the engine, and iOS doesn't start it again:
+    // once the interruption's over, start it as after a configuration change (a moment later, as
+    // the route often changes too). A cellular call goes through CallKit instead, which takes the
+    // session away (Stop) and gives it back (Start).
+    private void AfterInterruption()
+    {
+        _configTimer?.Invalidate();
+        _configTimer = NSTimer.CreateScheduledTimer(0.3, _ =>
+        {
+            _configTimer = null;
+            if (_sendThread == null) return;   // not in a call, or CallKit has the session
+            if (_engine is { } engine) Recover(engine);
+            else Rebuild("the interruption's over");
         });
     }
 

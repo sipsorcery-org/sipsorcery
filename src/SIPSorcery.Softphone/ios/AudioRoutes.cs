@@ -43,6 +43,19 @@ public static class AudioRoutes
         return routes;
     }
 
+    /// <summary>
+    /// Where the call's audio goes now, for the page's ▾: "iPhone" (the earpiece), "Speaker", or a
+    /// headset by its name (Bluetooth, AirPods, wired, a car), with its kind for the icon.
+    /// </summary>
+    public static (string Name, string Kind) Current()
+    {
+        var output = AVAudioSession.SharedInstance().CurrentRoute.Outputs.FirstOrDefault();
+        var type = output?.PortType.ToString();
+        if (type == null || type == AVAudioSession.PortBuiltInReceiver.ToString()) return ("iPhone", "iphone");
+        if (type == AVAudioSession.PortBuiltInSpeaker.ToString()) return ("Speaker", "speaker");
+        return (output!.PortName, "headset");
+    }
+
     private static void Prefer(AVAudioSessionPortDescription port)
     {
         if (!AVAudioSession.SharedInstance().SetPreferredInput(port, out var error))

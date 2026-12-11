@@ -42,6 +42,8 @@ public sealed class CallCenter
         public Phone.CallState Seen = Phone.CallState.Idle;
         public bool Video;
         public bool EndedByCallKit;
+        // On hold as CallKit last heard it (from the page, or its own screen).
+        public bool CallKitHeld;
         // The page's mute (or CallKit's) and camera button, for this call.
         public bool Muted, CamOn = true;
         // The page's answer or hang-up, waiting for CallKit's action to do it.
@@ -119,6 +121,7 @@ public sealed class CallCenter
             if (c.State == Phone.CallState.Connected && was != Phone.CallState.Connected) Connected(t);
             else if (c.State == Phone.CallState.Ended) Ended(t);
         }
+        foreach (var t in _calls.Values) SyncHold(t);
         // Calls the Phone has stopped listing: ended, if that wasn't seen.
         foreach (var id in _calls.Keys.Where(id => !calls.Any(c => c.Id == id)).ToList())
         {
@@ -179,6 +182,22 @@ public sealed class CallCenter
             _anyConnected = true;
             Readings?.CallStarted();
         }
+    }
+
+    // The page's hold and resume (or switching calls, which holds the other) to CallKit, so its
+    // screen agrees and the system knows which call is active. CallKit's own (its screen's hold,
+    // or the hold of ours when a cellular call is answered) comes the other way, to
+    // OnSetHeldCallAction, which sets CallKitHeld first, so it isn't sent back.
+    private void SyncHold(Tracked t)
+    {
+        var c = t.Call;
+        if (t.CallKitId is not { } ckId || _callKit == null || c.State != Phone.CallState.Connected || c.Held == t.CallKitHeld) return;
+        bool held = c.Held;
+        t.CallKitHeld = held;
+        _callKit.Request(new CXSetHeldCallAction(ckId, held), _ => { });
+        // CallKit takes the audio session away while every call's held, and gives it back on a
+        // resume; if it doesn't, the app takes it.
+        if (!held) WaitForActivation();
     }
 
     private void Ended(Tracked t)
@@ -409,6 +428,41 @@ public sealed class CallCenter
             catch (Exception ex) { AppLog.Write($"call {c.Id}: ending: {ex.GetType().Name}: {ex.Message}"); }
         }
         action.Fulfill(NSDate.Now);
+    }
+
+    // CallKit's hold: its screen's button, swapping calls there, or the system holding ours to
+    // answer a cellular call. The page shows it from the call's state, and the held call sends
+    // music or silence (UpdateFocus) or is held by SIP, as the account says.
+    internal void OnSetHeldCallAction(CXSetHeldCallAction action)
+    {
+        if (ByCallKit(action.CallUuid) is not { } t || t.Call.State != Phone.CallState.Connected)
+        {
+            action.Fail();
+            return;
+        }
+        t.CallKitHeld = action.OnHold;
+        _phone.Hold(t.Call.Id, action.OnHold);
+        action.Fulfill();
+    }
+
+    // CallKit's keypad: each digit sent as the page's keypad sends it (RFC 4733, or SIP INFO).
+    internal async void OnPlayDtmfCallAction(CXPlayDtmfCallAction action)
+    {
+        if (ByCallKit(action.CallUuid) is not { } t || t.Call.State != Phone.CallState.Connected)
+        {
+            action.Fail();
+            return;
+        }
+        action.Fulfill();
+        foreach (char digit in action.Digits)
+        {
+            try { await _phone.SendDtmf(t.Call.Id, digit.ToString()); }
+            catch (Exception ex)
+            {
+                AppLog.Write($"call {t.Call.Id}: keypad '{digit}': {ex.GetType().Name}: {ex.Message}");
+                break;
+            }
+        }
     }
 
     // CallKit's mute: its screen's button, or the page's through it. CallKit can perform the same
