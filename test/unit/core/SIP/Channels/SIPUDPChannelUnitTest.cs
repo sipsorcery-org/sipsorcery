@@ -224,7 +224,7 @@ namespace SIPSorcery.SIP.UnitTests
             const int backlog = 2000;
 
             var channel = new SIPUDPChannel(new IPEndPoint(IPAddress.Loopback, 0));
-            var release = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
             int received = 0;
             int maxFrames = 0;
             channel.SIPMessageReceived = (chan, localEP, remoteEP, buffer) =>

@@ -141,7 +141,10 @@ namespace SIPSorcery.SIP
                 EndPoint recvEndPoint = (ListeningIPAddress.AddressFamily == AddressFamily.InterNetwork) ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.IPv6Any, 0);
                 BeginSocketReceive(ref recvEndPoint, EndReceiveFrom);
             }
-            catch (ObjectDisposedException) { } // Thrown when socket is closed. Can be safely ignored.
+            catch (ObjectDisposedException)
+            {
+                // Thrown when socket is closed. Can be safely ignored: there's nothing left to receive on.
+            }
             catch (SocketException sockExcp)
             {
                 // .NET Framework and .NET Core up to 5 throw a receive that fails straight away from BeginReceiveFrom,
@@ -322,8 +325,10 @@ namespace SIPSorcery.SIP
             {
                 // Closing the channel closes the socket under the receive in progress, which then fails.
             }
-            catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
-            { }
+            catch (ObjectDisposedException)
+            {
+                // Thrown when socket is closed. The next receive fails the same way and stops receiving.
+            }
             catch (Exception excp)
             {
                 retryDelay = OnReceiveFailed(excp, remoteEP);

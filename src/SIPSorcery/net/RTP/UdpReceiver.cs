@@ -269,8 +269,11 @@ public class UdpReceiver
         {
             // Closing the receiver closes the socket under the receive in progress, which then fails.
         }
-        catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
-        { }
+        catch (ObjectDisposedException)
+        {
+            // The socket was closed without closing the receiver. The next receive fails the same way and lets
+            // the receive go, as BeginReceiveFrom does for a closed socket.
+        }
         catch (Exception excp)
         {
             retryDelay = HandleReceiveException(excp);

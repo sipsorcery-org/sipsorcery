@@ -117,7 +117,7 @@ namespace SIPSorcery.UnitTests
             }
 
             Interlocked.Increment(ref m_receives);
-            int nesting = ++t_nesting;
+            int nesting = EnterNesting();
 
             try
             {
@@ -143,8 +143,25 @@ namespace SIPSorcery.UnitTests
             }
             finally
             {
-                t_nesting--;
+                ExitNesting();
             }
+        }
+
+        /// <summary>
+        /// Notes that a simulated receive has started on this thread's stack.
+        /// </summary>
+        /// <returns>How many simulated receives are now nested on this thread's stack.</returns>
+        private static int EnterNesting()
+        {
+            return ++t_nesting;
+        }
+
+        /// <summary>
+        /// Notes that the innermost simulated receive on this thread's stack has returned.
+        /// </summary>
+        private static void ExitNesting()
+        {
+            t_nesting--;
         }
 
         private static void RaiseToAtLeast(ref int location, int value)

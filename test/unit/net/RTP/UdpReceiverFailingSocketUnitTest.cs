@@ -28,7 +28,7 @@ namespace SIPSorcery.Net.UnitTests
     [Trait("Category", "unit")]
     public class UdpReceiverFailingSocketUnitTest
     {
-        private Microsoft.Extensions.Logging.ILogger logger = null;
+        private readonly Microsoft.Extensions.Logging.ILogger logger;
 
         public UdpReceiverFailingSocketUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
