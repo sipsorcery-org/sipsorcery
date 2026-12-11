@@ -5,6 +5,7 @@ using System.Net;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
+using SIPSorcery.Net.UnitTests.Helpers;
 
 namespace SIPSorcery.Net.UnitTests
 {
@@ -497,7 +498,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             using var session = new RTPSession(new RtpSessionConfig());
             session.addTrack(Track());
-            var offered = session.CreateOffer(IPAddress.Loopback).Media.Single().MediaFormats.Values;
+            var offered = session.CreateAndSetOffer(IPAddress.Loopback).Media.Single().MediaFormats.Values;
             int red = Assert.Single(offered, format => format.IsRed).ID;
             int ulpfec = Assert.Single(offered, format => format.IsUlpfec).ID;
             string padding = surroundingWhitespace ? " " : string.Empty;

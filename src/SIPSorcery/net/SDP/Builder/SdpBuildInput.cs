@@ -39,31 +39,7 @@ namespace SIPSorcery.Net
         public Dictionary<string, int> HeaderExtensionIds { get; set; }
 
         /// <summary>
-        /// Copies what the builder needs from a session's media streams.
-        /// </summary>
-        /// <param name="sessionId">The SDP session ID.</param>
-        /// <param name="remoteDescription">The last remote description, or null.</param>
-        /// <param name="streams">The streams, each with a local track.</param>
-        /// <param name="rtpPort">The port a stream's m-line has when it's accepted (SIP), or null for none.</param>
-        /// <param name="headerExtensionIds">The header extension IDs used so far, or null.</param>
-        public static SdpBuildInput Take(
-            string sessionId,
-            SDP remoteDescription,
-            IEnumerable<MediaStream> streams,
-            Func<MediaStream, int> rtpPort,
-            Dictionary<string, int> headerExtensionIds)
-        {
-            return new SdpBuildInput
-            {
-                SessionId = sessionId,
-                RemoteDescription = remoteDescription,
-                Streams = streams.Select(x => SdpBuildStream.Take(x, rtpPort?.Invoke(x) ?? 0)).ToList(),
-                HeaderExtensionIds = headerExtensionIds == null ? null : new Dictionary<string, int>(headerExtensionIds),
-            };
-        }
-
-        /// <summary>
-        /// Takes streams already copied, each with the local track it has in the SDP.
+        /// Takes the streams, already copied, each with the local track it has in the SDP.
         /// </summary>
         /// <param name="sessionId">The SDP session ID.</param>
         /// <param name="remoteDescription">The last remote description, or null.</param>

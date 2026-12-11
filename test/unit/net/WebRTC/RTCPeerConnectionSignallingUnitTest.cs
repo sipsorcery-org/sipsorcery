@@ -512,11 +512,12 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// The IMediaSession methods SIP uses set what they create as the local description, so an answer is
-        /// checked against our offer and moves the state on.
+        /// The IMediaSession methods SIP uses: creating an offer or answer changes nothing, and
+        /// SetLocalDescription sets it as the local description, so an answer is checked against our offer
+        /// and moves the state on.
         /// </summary>
         [Fact]
-        public void MediaSessionMethodsSetTheLocalDescription()
+        public void MediaSessionMethods_CreateChangesNothing_SetLocalDescriptionSets()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -524,21 +525,56 @@ namespace SIPSorcery.Net.UnitTests
             using var answerer = CreatePeerConnection();
 
             var offer = offerer.CreateOffer(null);
+            Assert.Equal(RTCSignalingState.stable, offerer.signalingState);
+            Assert.Null(offerer.localDescription);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetLocalDescription(SdpType.offer, offer));
             Assert.Equal(RTCSignalingState.have_local_offer, offerer.signalingState);
             Assert.Equal(RTCSdpType.offer, offerer.pendingLocalDescription?.type);
 
             Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offer));
             var answer = answerer.CreateAnswer(null);
+            Assert.Equal(RTCSignalingState.have_remote_offer, answerer.signalingState);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetLocalDescription(SdpType.answer, answer));
             Assert.Equal(RTCSignalingState.stable, answerer.signalingState);
             Assert.Equal(RTCSdpType.answer, answerer.currentLocalDescription?.type);
 
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answer));
             Assert.Equal(RTCSignalingState.stable, offerer.signalingState);
 
-            // With no remote offer outstanding an answer is only created, as a transfer does for the old call.
+            // With no remote offer outstanding an answer can be created, as a transfer does for the old call,
+            // but not set.
             var again = answerer.CreateAnswer(null);
             Assert.NotNull(again);
+            Assert.Equal(SetDescriptionResultEnum.WrongSignalingState, answerer.SetLocalDescription(SdpType.answer, again));
             Assert.Equal(RTCSignalingState.stable, answerer.signalingState);
+        }
+
+        /// <summary>
+        /// SetLocalDescription takes the SDP CreateOffer returned, which the application may have added to, as
+        /// SIP applications and the softphone's T.140 data channel do; the local description is the SDP created.
+        /// An SDP that isn't the one last created changes nothing.
+        /// </summary>
+        [Fact]
+        public void MediaSessionSetLocalDescription_TakesTheCreatedSdp_EvenWithAdditions()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var pc = CreatePeerConnection();
+
+            var offer = pc.CreateOffer(null);
+            var created = offer.ToString();
+
+            Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, pc.SetLocalDescription(SdpType.offer, SDP.ParseSDPDescription(created + "a=x-other:1\r\n")));
+            Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, pc.SetLocalDescription(SdpType.answer, offer));
+            Assert.Equal(RTCSignalingState.stable, pc.signalingState);
+            Assert.Null(pc.localDescription);
+
+            offer.Media[0].ExtraMediaAttributes.Add("a=x-added:1");
+            Assert.Equal(SetDescriptionResultEnum.OK, pc.SetLocalDescription(SdpType.offer, offer));
+            Assert.Equal(RTCSignalingState.have_local_offer, pc.signalingState);
+            Assert.DoesNotContain("x-added", pc.localDescription.sdp.ToString());
         }
 
         /// <summary>
@@ -553,9 +589,9 @@ namespace SIPSorcery.Net.UnitTests
             using var offerer = CreatePeerConnection();
             using var answerer = CreatePeerConnection();
 
-            var offer = offerer.CreateOffer(null);
+            var offer = offerer.CreateAndSetOffer();
             answerer.SetRemoteDescription(SdpType.offer, offer);
-            var answer = answerer.CreateAnswer(null);
+            var answer = answerer.CreateAndSetAnswer();
 
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteProvisionalAnswer(answer));
             Assert.Equal(RTCSignalingState.have_remote_pranswer, offerer.signalingState);
@@ -568,7 +604,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.ConfirmProvisionalAnswer());
 
             var current = offerer.currentLocalDescription;
-            offerer.CreateOffer(null);
+            offerer.CreateAndSetOffer();
             Assert.Equal(RTCSignalingState.have_local_offer, offerer.signalingState);
             offerer.RollbackLocalOffer();
             Assert.Equal(RTCSignalingState.stable, offerer.signalingState);

@@ -769,9 +769,10 @@ namespace SIPSorcery.SIP.App
                 {
                     //var sdp = mediaSession.CreateOffer(sdpAnnounceAddress);
                     var sdp = mediaSession.CreateOffer();
-                    if (sdp == null)
+                    var setLocalResult = sdp != null ? mediaSession.SetLocalDescription(SdpType.offer, sdp) : SetDescriptionResultEnum.Error;
+                    if (setLocalResult != SetDescriptionResultEnum.OK)
                     {
-                        ClientCallFailed?.Invoke(m_uac, $"Could not generate an offer.", null);
+                        ClientCallFailed?.Invoke(m_uac, sdp == null ? "Could not generate an offer." : $"Could not set the offer, {setLocalResult}.", null);
                         CallEnded(m_callDescriptor.CallId);
                         attempt?.Complete(false);
                         return;
@@ -998,7 +999,7 @@ namespace SIPSorcery.SIP.App
                     }
                 };
 
-                string sdp = null;
+                SDP localSdp = null;
 
                 // Without an offer in the INVITE ours goes in the 2xx, and the ACK carries the answer
                 // (RFC 3261 section 13.2.1).
@@ -1021,8 +1022,7 @@ namespace SIPSorcery.SIP.App
                     }
                     else
                     {
-                        var sdpAnswer = MediaSession.CreateAnswer(publicIpAddress);
-                        sdp = sdpAnswer.ToString();
+                        localSdp = MediaSession.CreateAnswer(publicIpAddress);
                     }
                 }
                 else
@@ -1030,9 +1030,23 @@ namespace SIPSorcery.SIP.App
                     // No SDP offer was included in the INVITE request need to wait for the ACK.
                     //var sdpAnnounceAddress = MediaSession.RtpBindAddress ?? NetServices.GetLocalAddressForRemote(sipRequest.RemoteSIPEndPoint.GetIPEndPoint().Address);
                     //var sdpOffer = MediaSession.CreateOffer(sdpAnnounceAddress);
-                    var sdpOffer = MediaSession.CreateOffer();
-                    sdp = sdpOffer.ToString();
+                    localSdp = MediaSession.CreateOffer();
                 }
+
+                var localSdpType = isOfferInOurResponse ? SdpType.offer : SdpType.answer;
+                var setLocalResult = localSdp != null ? MediaSession.SetLocalDescription(localSdpType, localSdp) : SetDescriptionResultEnum.Error;
+
+                if (setLocalResult != SetDescriptionResultEnum.OK)
+                {
+                    logger.LogWarning("Our {SdpType} for the INVITE couldn't be set, {SetLocalResult}.", localSdpType, setLocalResult);
+                    uas.Reject(SIPResponseStatusCodesEnum.InternalServerError, null);
+                    MediaSession.Close("local sdp not set");
+                    Hangup();
+
+                    return false;
+                }
+
+                string sdp = localSdp.ToString();
 
                 m_uas = uas;
 
@@ -1400,7 +1414,8 @@ namespace SIPSorcery.SIP.App
                     if (sipRequest.Header.CallId == _oldCallID)
                     {
                         // A transfer is in progress and this re-INVITE belongs to the original call. More than likely
-                        // the purpose of the request is to place us on hold. We'll respond with OK but not update any local state.
+                        // the purpose of the request is to place us on hold. We'll respond with OK but not update any local state:
+                        // creating the answer changes nothing, and it isn't set.
                         var answerSdp = MediaSession.CreateAnswer(null);
 
                         if (answerSdp != null)
@@ -1468,18 +1483,28 @@ namespace SIPSorcery.SIP.App
                             }
 
                             var answerSdp = MediaSession.CreateAnswer(null);
+                            var setLocalResult = answerSdp != null ? MediaSession.SetLocalDescription(SdpType.answer, answerSdp) : SetDescriptionResultEnum.Error;
 
-                            m_sipDialogue.RemoteSDP = sipRequest.Body;
-                            m_sipDialogue.SDP = answerSdp.ToString();
-                            m_sipDialogue.RemoteCSeq = sipRequest.Header.CSeq;
-
-                            var okResponse = reInviteTransaction.GetOkResponse(SDP.SDP_MIME_CONTENTTYPE, m_sipDialogue.SDP);
-                            reInviteTransaction.SendFinalResponse(okResponse);
-
-                            if (streamAdded)
+                            if (setLocalResult != SetDescriptionResultEnum.OK)
                             {
-                                // Starts only a stream that has not been already started.
-                                await MediaSession.Start().ConfigureAwait(false);
+                                logger.LogWarning("The answer to the re-INVITE request couldn't be set, {SetLocalResult}.", setLocalResult);
+                                var errorResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.InternalServerError, null);
+                                reInviteTransaction.SendFinalResponse(errorResponse);
+                            }
+                            else
+                            {
+                                m_sipDialogue.RemoteSDP = sipRequest.Body;
+                                m_sipDialogue.SDP = answerSdp.ToString();
+                                m_sipDialogue.RemoteCSeq = sipRequest.Header.CSeq;
+
+                                var okResponse = reInviteTransaction.GetOkResponse(SDP.SDP_MIME_CONTENTTYPE, m_sipDialogue.SDP);
+                                reInviteTransaction.SendFinalResponse(okResponse);
+
+                                if (streamAdded)
+                                {
+                                    // Starts only a stream that has not been already started.
+                                    await MediaSession.Start().ConfigureAwait(false);
+                                }
                             }
                         }
                     }
@@ -1798,13 +1823,22 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Sends a re-INVITE request to the remote call party with the supplied SDP.
+        /// Sends a re-INVITE request to the remote call party with the supplied SDP offer, which is set as the
+        /// media session's own offer once it can be sent.
         /// </summary>
         private void SendReInviteRequest(SDP sdp)
         {
             if (m_sipDialogue == null)
             {
                 logger.LogWarning("No dialog available, re-INVITE request cannot be sent.");
+            }
+            else if (sdp == null)
+            {
+                logger.LogWarning("No offer could be created, re-INVITE request cannot be sent.");
+            }
+            else if (MediaSession.SetLocalDescription(SdpType.offer, sdp) is var setLocalResult && setLocalResult != SetDescriptionResultEnum.OK)
+            {
+                logger.LogWarning("The re-INVITE request's offer couldn't be set, {SetLocalResult}, so it isn't sent.", setLocalResult);
             }
             else
             {

@@ -977,24 +977,225 @@ namespace SIPSorcery.Net
             OnAudioFrameReceived?.Invoke(encodedAudioFrame);
         }
 
-        // Both offer entry points share the same session-owned payload assignments.
-        internal void PrepareFecOffer(List<MediaStream> mediaStreams)
-            => _fecPayloadTypes.PrepareOffer(mediaStreams, rtpSessionConfig.IsMediaMultiplexed);
-
         /// <summary>
-        /// Works out an offer's video FEC payload types without making them the session's; see
-        /// <see cref="RtpFecPayloadTypes.DraftOffer"/>.
+        /// The last offer and answer created, one of which <see cref="SetLocalDescription(SdpType, SDP)"/> has to
+        /// be given, with what each changes once it's set (W3C WebRTC section 4.4.2: [[LastCreatedOffer]] and
+        /// [[LastCreatedAnswer]]). Both are forgotten once an answer completes an exchange.
         /// </summary>
-        private protected RtpFecPayloadTypes.OfferDraft DraftFecOffer(IReadOnlyList<(MediaStream Stream, MediaStreamTrack Track)> streams)
-            => _fecPayloadTypes.DraftOffer(streams, rtpSessionConfig.IsMediaMultiplexed);
+        private protected CreatedDescription _lastCreatedOffer;
+        private protected CreatedDescription _lastCreatedAnswer;
 
         /// <summary>
-        /// Makes a drafted offer's video FEC payload types the session's, once the offer is applied.
+        /// Set when an offer of ours has been set since the last exchange completed, so a remote answer has an
+        /// offer it answers.
         /// </summary>
-        private protected void CommitFecOffer(RtpFecPayloadTypes.OfferDraft draft) => _fecPayloadTypes.CommitOffer(draft);
+        private bool _isLocalOfferSet;
 
         /// <summary>
-        /// Generates the SDP for an offer that can be made to a remote user agent.
+        /// An offer or answer this session created, and what it changes once it's set as the session's own.
+        /// Creating one changes nothing (RFC 9429 sections 4.1.8 and 4.1.9).
+        /// </summary>
+        private protected sealed class CreatedDescription
+        {
+            /// <summary>Whether it's an offer or an answer.</summary>
+            public SdpType Type;
+
+            /// <summary>The SDP, as handed to the application.</summary>
+            public string Sdp;
+
+            /// <summary>
+            /// The SDP object <see cref="CreateOffer(IPAddress)"/> or <see cref="CreateAnswer(IPAddress)"/>
+            /// returned, which the application may add to before it sets and sends it.
+            /// </summary>
+            public SDP Description;
+
+            /// <summary>
+            /// Inactive local tracks for streams that have only a remote track, which the SDP has an m-line for.
+            /// </summary>
+            public readonly List<(MediaStream Stream, MediaStreamTrack Track)> NewTracks = new List<(MediaStream, MediaStreamTrack)>();
+
+            /// <summary>
+            /// The direction each local track has in the SDP, and the one it had before an answer narrowed it,
+            /// where they differ from the track's when the SDP was created.
+            /// </summary>
+            public readonly List<TrackDirection> Directions = new List<TrackDirection>();
+
+            /// <summary>An offer's video FEC payload types, or null for an answer.</summary>
+            public RtpFecPayloadTypes.OfferDraft Fec;
+
+            /// <summary>SDES: our keys in the SDP, per stream.</summary>
+            public List<SdpLocalKeys> LocalKeys;
+
+            /// <summary>WebRTC: the ID and URI the SDP gives each local track's header extensions.</summary>
+            public List<SdpHeaderExtensionChoice> HeaderExtensions;
+
+            /// <summary>WebRTC: the ID of each header extension URI after this SDP, for the next one.</summary>
+            public Dictionary<string, int> HeaderExtensionIds;
+        }
+
+        /// <summary>
+        /// A local track's direction in a created offer or answer, and the one it had before an answer narrowed
+        /// it, with the ones the track had when the SDP was created: the change is made only if it still has them.
+        /// </summary>
+        private protected sealed class TrackDirection
+        {
+            public MediaStream Stream;
+            public MediaStreamTrack Track;
+            public MediaStreamStatusEnum FromStatus;
+            public MediaStreamStatusEnum? FromStatusBeforeAnswer;
+            public MediaStreamStatusEnum Status;
+            public MediaStreamStatusEnum? StatusBeforeAnswer;
+        }
+
+        /// <summary>
+        /// Works out an offer from the session's streams without changing any of them: the streams as the offer
+        /// has them, and what the offer changes once it's set. A stream with only a remote track gets a new
+        /// inactive track, a local track an earlier exchange left inactive is offered in its default direction,
+        /// and video tracks get their FEC payload types.
+        /// </summary>
+        /// <param name="rtpPort">The port a stream's m-line has when it's accepted (SIP), or null for none.</param>
+        /// <param name="buildStreams">The streams as the offer has them.</param>
+        /// <returns>The offer, without its SDP, which the caller builds from the streams.</returns>
+        private protected CreatedDescription DraftOffer(Func<MediaStream, int> rtpPort, out List<SdpBuildStream> buildStreams)
+        {
+            var streams = GetMediaStreamsForSdp();
+            var created = new CreatedDescription
+            {
+                Type = SdpType.offer,
+                Fec = _fecPayloadTypes.DraftOffer(streams, rtpSessionConfig.IsMediaMultiplexed),
+            };
+            buildStreams = new List<SdpBuildStream>();
+
+            foreach (var (stream, track) in streams)
+            {
+                if (!ReferenceEquals(stream.LocalTrack, track))
+                {
+                    created.NewTracks.Add((stream, track));
+                }
+
+                var buildStream = SdpBuildStream.Take(stream, track, rtpPort?.Invoke(stream) ?? 0);
+                buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
+
+                // A local track an earlier exchange left inactive is offered in its default direction.
+                if (track.StreamStatus == MediaStreamStatusEnum.Inactive)
+                {
+                    buildStream.StreamStatus = track.DefaultStreamStatus;
+                    AddDirection(created, stream, track, track.DefaultStreamStatus, track.StreamStatusBeforeAnswer);
+                }
+
+                buildStreams.Add(buildStream);
+            }
+
+            return created;
+        }
+
+        /// <summary>
+        /// Keeps a local track's direction in a created offer or answer, where it differs from the track's.
+        /// </summary>
+        private protected static void AddDirection(CreatedDescription created, MediaStream stream, MediaStreamTrack track,
+            MediaStreamStatusEnum status, MediaStreamStatusEnum? statusBeforeAnswer)
+        {
+            if (status != track.StreamStatus || statusBeforeAnswer != track.StreamStatusBeforeAnswer)
+            {
+                created.Directions.Add(new TrackDirection
+                {
+                    Stream = stream,
+                    Track = track,
+                    FromStatus = track.StreamStatus,
+                    FromStatusBeforeAnswer = track.StreamStatusBeforeAnswer,
+                    Status = status,
+                    StatusBeforeAnswer = statusBeforeAnswer,
+                });
+            }
+        }
+
+        /// <summary>
+        /// Makes the changes a created offer or answer keeps, once it's set as the session's own. A stream the
+        /// application has since given a track, or a track whose direction it has since set, keeps the
+        /// application's: the next offer has it.
+        /// </summary>
+        private protected virtual void ApplyCreatedDescription(CreatedDescription created)
+        {
+            foreach (var (stream, track) in created.NewTracks)
+            {
+                if (stream.LocalTrack == null)
+                {
+                    stream.LocalTrack = track;
+                }
+            }
+
+            if (created.Fec != null)
+            {
+                _fecPayloadTypes.CommitOffer(created.Fec);
+            }
+
+            foreach (var direction in created.Directions)
+            {
+                var track = direction.Track;
+                if (ReferenceEquals(direction.Stream.LocalTrack, track) &&
+                    track.StreamStatus == direction.FromStatus &&
+                    track.StreamStatusBeforeAnswer == direction.FromStatusBeforeAnswer)
+                {
+                    track.StreamStatus = direction.Status;
+                    track.StreamStatusBeforeAnswer = direction.StatusBeforeAnswer;
+                }
+            }
+
+            // The IDs and URIs the SDP gives the local tracks' header extensions are the ones they send with.
+            if (created.HeaderExtensions != null)
+            {
+                foreach (var choice in created.HeaderExtensions)
+                {
+                    choice.Extension.Id = choice.Id;
+                    choice.Extension.Uri = choice.Uri;
+                }
+            }
+
+            if (created.LocalKeys != null)
+            {
+                InstallLocalKeys(created.LocalKeys);
+            }
+
+            if (created.Type == SdpType.offer)
+            {
+                _isLocalOfferSet = true;
+            }
+        }
+
+        /// <summary>
+        /// The last offer or answer created, if the SDP is it: the object it was handed over as, which the
+        /// application may have added to, or the same SDP. Otherwise null, with a warning logged.
+        /// </summary>
+        private protected CreatedDescription GetLastCreated(SdpType sdpType, SDP sessionDescription)
+        {
+            var created = sdpType == SdpType.offer ? _lastCreatedOffer : _lastCreatedAnswer;
+
+            if (created != null && sessionDescription != null &&
+                (ReferenceEquals(created.Description, sessionDescription) || sessionDescription.ToString() == created.Sdp))
+            {
+                return created;
+            }
+
+            logger.LogWarning("The local {SdpType} isn't the one last created by {Method}, so it can't be set.",
+                sdpType, sdpType == SdpType.offer ? nameof(CreateOffer) : nameof(CreateAnswer));
+            return null;
+        }
+
+        /// <summary>
+        /// Forgets the last offer and answer created once an answer completes the exchange (W3C WebRTC section
+        /// 4.4.1.4), so one created before it can't be set after it with what it would have changed.
+        /// </summary>
+        private protected void ClearLastCreatedDescriptions()
+        {
+            _lastCreatedOffer = null;
+            _lastCreatedAnswer = null;
+            _isLocalOfferSet = false;
+        }
+
+        /// <summary>
+        /// Creates an SDP offer from the session's local media tracks, to send to a remote user agent. Creating
+        /// it changes nothing: <see cref="SetLocalDescription(SdpType, SDP)"/> makes it the session's own offer,
+        /// as WebRTC's setLocalDescription does (RFC 9429 section 4.1.8).
         /// </summary>
         /// <param name="connectionAddress">Optional. If specified this IP address
         /// will be used as the address advertised in the SDP offer. If not provided
@@ -1003,9 +1204,12 @@ namespace SIPSorcery.Net
         /// Internet facing IPv4 or IPv6 address will be used. A TURN relay or STUN server
         /// reflexive address set on the media streams takes precedence over it.</param>
         /// <returns>The SDP offer, or null if the session has no local track to offer.</returns>
-        /// <remarks>The version in the SDP's origin (o=) line goes up by one whenever the SDP
-        /// differs from the last one this session generated, offer or answer, and stays the
-        /// same when it doesn't (RFC 3264 section 8).</remarks>
+        /// <remarks>What the offer changes once it's set is kept with it: a local track an earlier exchange
+        /// left inactive goes back to its default direction, a stream with only a remote track gets an inactive
+        /// local track, video tracks get their FEC payload types, and with SDES the offer's keys are set up.
+        /// Only the version in the SDP's origin (o=) line changes now: it goes up by one whenever the SDP
+        /// differs from the last one this session generated, offer or answer, and stays the same when it
+        /// doesn't (RFC 3264 section 8).</remarks>
         public virtual SDP CreateOffer(IPAddress connectionAddress = null)
         {
             if (
@@ -1019,27 +1223,21 @@ namespace SIPSorcery.Net
             }
             else
             {
-                List<MediaStream> mediaStreams = GetMediaStreams();
-                PrepareFecOffer(mediaStreams);
-
-                //Revert to DefaultStreamStatus
-                foreach (var mediaStream in mediaStreams)
-                {
-                    if (mediaStream.LocalTrack != null && mediaStream.LocalTrack.StreamStatus == MediaStreamStatusEnum.Inactive)
-                    {
-                        mediaStream.LocalTrack.StreamStatus = mediaStream.LocalTrack.DefaultStreamStatus;
-                    }
-                }
-
+                var created = DraftOffer(GetRtpPortForSessionDescription, out var buildStreams);
                 var sdpConnectionAddress = GetSdpConnectionAddress(connectionAddress, null);
 
-                return BuildSessionDescription(SdpType.offer, mediaStreams, sdpConnectionAddress);
+                BuildSessionDescription(SdpType.offer, buildStreams, created, sdpConnectionAddress);
+
+                _lastCreatedOffer = created;
+                return created.Description;
             }
         }
 
         /// <summary>
-        /// Generates an SDP answer in response to an offer. The remote description MUST be set 
-        /// prior to calling this method.
+        /// Creates an SDP answer to the remote offer, which must have been set first with
+        /// <see cref="SetRemoteDescription(SdpType, SDP)"/>. Creating it changes nothing:
+        /// <see cref="SetLocalDescription(SdpType, SDP)"/> makes it the session's own answer, as WebRTC's
+        /// setLocalDescription does (RFC 9429 section 4.1.9).
         /// </summary>
         /// <param name="connectionAddress">Optional. If set this address will be used as
         /// the SDP Connection address. If not specified the Operating System routing table
@@ -1055,7 +1253,7 @@ namespace SIPSorcery.Net
         ///   the port to zero."
         /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) it's the answer
         /// that completes the key exchange for an offer: setting the remote offer takes its keys,
-        /// and this method adds ours, after which the media streams' security contexts are ready.
+        /// and setting this answer adds ours, after which the media streams' security contexts are ready.
         /// </remarks>
         public virtual SDP CreateAnswer(IPAddress connectionAddress)
         {
@@ -1103,8 +1301,45 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                return BuildSessionDescription(SdpType.answer, mediaStreams, sdpConnectionAddress, offer);
+                var buildStreams = mediaStreams.Select(x => SdpBuildStream.Take(x, GetRtpPortForSessionDescription(x))).ToList();
+                var created = new CreatedDescription { Type = SdpType.answer };
+
+                BuildSessionDescription(SdpType.answer, buildStreams, created, sdpConnectionAddress, offer);
+
+                _lastCreatedAnswer = created;
+                return created.Description;
             }
+        }
+
+        /// <summary>
+        /// Sets an offer or answer this session created as its own, when it's sent: the changes creating it
+        /// worked out are made now, as WebRTC's setLocalDescription makes them (RFC 9429 sections 4.1.8 and
+        /// 4.1.9). With SDES, setting the answer to a remote offer completes the key exchange.
+        /// </summary>
+        /// <param name="sdpType">Whether it's an offer or an answer.</param>
+        /// <param name="sessionDescription">The SDP the last <see cref="CreateOffer(IPAddress)"/> or
+        /// <see cref="CreateAnswer(IPAddress)"/> returned. What the application adds to it before sending it
+        /// is sent, but changes nothing here.</param>
+        /// <returns>OK, or <see cref="SetDescriptionResultEnum.LocalDescriptionModified"/> if it isn't the
+        /// offer or answer last created, which changes nothing. An answer completes the exchange, after which
+        /// neither the offer nor the answer created before it can be set.</returns>
+        public virtual SetDescriptionResultEnum SetLocalDescription(SdpType sdpType, SDP sessionDescription)
+        {
+            var created = GetLastCreated(sdpType, sessionDescription);
+
+            if (created == null)
+            {
+                return SetDescriptionResultEnum.LocalDescriptionModified;
+            }
+
+            ApplyCreatedDescription(created);
+
+            if (sdpType == SdpType.answer)
+            {
+                ClearLastCreatedDescriptions();
+            }
+
+            return SetDescriptionResultEnum.OK;
         }
 
         /// <summary>
@@ -1230,8 +1465,9 @@ namespace SIPSorcery.Net
         /// FEC payload types that don't fit (<see cref="SetDescriptionResultEnum.Error"/>), whichever
         /// m-line it's on. Nothing is applied until the whole description has been checked.
         /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) setting a remote offer
-        /// only takes the remote party's keys: the media streams' security contexts are ready once
-        /// <see cref="CreateAnswer(IPAddress)"/> has added ours. Setting a remote answer completes
+        /// only takes the remote party's keys: the media streams' security contexts are ready once the answer
+        /// from <see cref="CreateAnswer(IPAddress)"/> is set with <see cref="SetLocalDescription(SdpType, SDP)"/>,
+        /// which adds ours. Setting a remote answer completes
         /// the exchange, since our keys went in the offer. A re-offer may change the keys or the crypto
         /// suite (RFC 4568 section 7.1.4).
         /// An audio stream that can send DTMF keeps a telephone-event format after negotiation even
@@ -1245,6 +1481,14 @@ namespace SIPSorcery.Net
             if (sessionDescription == null)
             {
                 throw new ArgumentNullException("sessionDescription", "The session description cannot be null for SetRemoteDescription.");
+            }
+
+            if (sdpType == SdpType.answer && _lastCreatedOffer != null && !_isLocalOfferSet)
+            {
+                // An offer was created since the last exchange but none was set, so the answer is to an offer
+                // the session hasn't made its own: creating an offer changes nothing until it's set.
+                logger.LogWarning("The remote answer can't be set: no offer has been set with {Method} since the last exchange.", nameof(SetLocalDescription));
+                return SetDescriptionResultEnum.WrongSignalingState;
             }
 
             // Negotiate, then apply (docs/sdp-negotiation-refactor.md, section 2.1). Everything that can make
@@ -1266,6 +1510,13 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("Remote {SdpType} rejected with {Result}: {Reason}", sdpType, negotiation.Result, negotiation.FailureReason);
                 return negotiation.Result;
+            }
+
+            if (sdpType == SdpType.answer)
+            {
+                // The answer completes the exchange (W3C WebRTC section 4.4.1.4), before the events applying it
+                // raises, whose handlers may create the next offer.
+                ClearLastCreatedDescriptions();
             }
 
             try
@@ -2225,19 +2476,20 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Builds an offer or answer from the provided list of media streams (docs/sdp-negotiation-refactor.md,
-        /// section 2.1), then sets up the SDES keys it has.
+        /// Builds an offer or answer from the provided media streams (docs/sdp-negotiation-refactor.md,
+        /// section 2.1), and keeps its SDP and the SDES keys it has with it, for when it's set.
         /// </summary>
         /// <param name="mode">Whether it's an offer or an answer.</param>
-        /// <param name="mediaStreamList">The media streams, each with a local track.</param>
+        /// <param name="buildStreams">The media streams, as the SDP has them.</param>
+        /// <param name="created">The created offer or answer, to keep the SDP and keys with.</param>
         /// <param name="connectionAddress">Optional. If set this address will be used as
         /// the SDP Connection address. If not specified the Internet facing address will
         /// be used. IPAddress.Any and IPAddress. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used.</param>
         /// <param name="offer">For an answer, the offer it answers. Each of its m= lines that none of the media
         /// streams is for is rejected in the answer.</param>
-        /// <returns>A session description payload.</returns>
-        private SDP BuildSessionDescription(SdpType mode, List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
+        private void BuildSessionDescription(SdpType mode, List<SdpBuildStream> buildStreams, CreatedDescription created,
+            IPAddress connectionAddress, SDP offer = null)
         {
             var profile = new SipSdpProfile
             {
@@ -2247,17 +2499,18 @@ namespace SIPSorcery.Net
                 SrtpCryptoSuites = SrtpCryptoSuites?.ToList() ?? new List<SDPSecurityDescription.CryptoSuites>(),
             };
 
-            var input = SdpBuildInput.Take(m_sdpSessionID, RemoteDescription, mediaStreamList, GetRtpPortForSessionDescription, null);
+            var input = SdpBuildInput.Take(m_sdpSessionID, RemoteDescription, buildStreams, null);
 
             var build = mode == SdpType.offer ?
                 SdpBuilder.BuildOffer(input, profile, logger) :
                 SdpBuilder.BuildAnswer(input, offer, profile, logger);
 
-            InstallLocalKeys(build);
+            created.LocalKeys = build.LocalKeys;
 
             SetSdpAnnouncementVersion(build.Sdp);
 
-            return build.Sdp;
+            created.Description = build.Sdp;
+            created.Sdp = build.Sdp.ToString();
         }
 
         /// <summary>
@@ -2278,9 +2531,9 @@ namespace SIPSorcery.Net
         /// Sets up the SDES keys of ours an offer or answer has: for each stream, its SRTP handler takes
         /// any new keys, and once it has both sides' keys the stream gets its security context.
         /// </summary>
-        private void InstallLocalKeys(SdpBuildResult build)
+        private void InstallLocalKeys(List<SdpLocalKeys> localKeys)
         {
-            foreach (var keys in build.LocalKeys)
+            foreach (var keys in localKeys)
             {
                 var srtpHandler = keys.Stream.GetOrCreateSrtpHandler();
 
@@ -2453,8 +2706,8 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The streams an offer or answer has, each with the local track it has in the SDP, without changing
         /// any stream. A stream with only a remote track, whose RTCP is still running, goes in with a new
-        /// inactive track that isn't the stream's: <see cref="GetMediaStreams"/> makes it the stream's, and a
-        /// peer connection does when the description is set as its local description.
+        /// inactive track that isn't the stream's: setting the description makes it the stream's, as
+        /// <see cref="GetMediaStreams"/> does at once.
         /// </summary>
         private protected List<(MediaStream Stream, MediaStreamTrack Track)> GetMediaStreamsForSdp()
         {

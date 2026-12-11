@@ -170,7 +170,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// Creates our answer to the remote offer, applies it as our local description (WebRTC), and
+        /// Creates our answer to the remote offer, sets it as our own (our local description, for WebRTC), and
         /// checks it against the offer.
         /// </summary>
         public string Answer(string heading = "our answer")
@@ -195,7 +195,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             }
             else
             {
-                answer = Session.CreateAnswer(null)?.ToString();
+                answer = SetSessionLocal(SdpType.answer, Session.CreateAnswer(null));
                 offer = Session.RemoteDescription;
             }
 
@@ -217,7 +217,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// Creates our offer, and applies it as our local description (WebRTC).
+        /// Creates our offer, and sets it as our own (our local description, for WebRTC).
         /// </summary>
         public string Offer(string heading = "our offer")
         {
@@ -233,7 +233,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             }
             else
             {
-                offer = Session.CreateOffer(null)?.ToString();
+                offer = SetSessionLocal(SdpType.offer, Session.CreateOffer(null));
             }
 
             _transcript.Sdp("sdp", offer);
@@ -252,6 +252,25 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// Sets our offer or answer as the local description (WebRTC): a failure, and anything that breaks the
         /// W3C rules for the descriptions, goes in the transcript.
         /// </summary>
+        /// <summary>
+        /// Sets an offer or answer the SIP session created as its own, noting a failure, and returns its SDP.
+        /// </summary>
+        private string SetSessionLocal(SdpType type, SDP sdp)
+        {
+            if (sdp == null)
+            {
+                return null;
+            }
+
+            var result = Session.SetLocalDescription(type, sdp);
+            if (result != SetDescriptionResultEnum.OK)
+            {
+                _transcript.Line($"local description: {result}");
+            }
+
+            return sdp.ToString();
+        }
+
         private void SetLocal(RTCSessionDescriptionInit init)
         {
             var result = PeerConnection.setLocalDescription(init).Result;

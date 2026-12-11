@@ -588,10 +588,10 @@ namespace SIPSorcery.Net.UnitTests
                     sender = senderBuilder.Build();
                     receiver = receiverBuilder.Build();
 
-                    SDP offer = sender.CreateOffer(IPAddress.Loopback);
+                    SDP offer = sender.CreateAndSetOffer(IPAddress.Loopback);
                     Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, offer));
 
-                    SDP answer = receiver.CreateAnswer(IPAddress.Loopback);
+                    SDP answer = receiver.CreateAndSetAnswer(IPAddress.Loopback);
                     Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, answer));
 
                     await sender.Start();

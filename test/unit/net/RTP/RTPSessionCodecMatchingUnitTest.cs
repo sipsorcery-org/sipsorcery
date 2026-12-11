@@ -484,7 +484,7 @@ a=sendrecv");
                 List<AudioFormat> answererNegotiated = null;
                 answerer.OnAudioFormatsNegotiated += formats => answererNegotiated = formats;
 
-                SDP offer = SDP.ParseSDPDescription(offerer.CreateOffer(IPAddress.Loopback).ToString());
+                SDP offer = SDP.ParseSDPDescription(offerer.CreateAndSetOffer(IPAddress.Loopback).ToString());
                 Assert.Equal("111 0 8 101", offer.Media[0].GetFormatListToString());
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
@@ -494,7 +494,7 @@ a=sendrecv");
                 Assert.Equal(new[] { 111, 0, 8 }, answererNegotiated.Select(f => f.FormatID));
                 Assert.Equal("OPUS", answererNegotiated[0].FormatName);
 
-                SDP answer = SDP.ParseSDPDescription(answerer.CreateAnswer(IPAddress.Loopback).ToString());
+                SDP answer = SDP.ParseSDPDescription(answerer.CreateAndSetAnswer(IPAddress.Loopback).ToString());
                 Assert.Equal(111, answer.Media[0].MediaFormats.Keys.First());
 
                 List<AudioFormat> offererNegotiated = null;
@@ -602,7 +602,7 @@ a=sendrecv");
         {
             using (var session = new RtpSessionBuilder().WithTrack(PcmuAndTelephoneEvent101Track()).Build())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 SDP answer = SDP.ParseSDPDescription(
 @"v=0
@@ -649,7 +649,7 @@ a=sendrecv");
 
             using (var session = new RtpSessionBuilder().WithTrack(localTrack).Build())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 SDP answer = SDP.ParseSDPDescription(
 @"v=0

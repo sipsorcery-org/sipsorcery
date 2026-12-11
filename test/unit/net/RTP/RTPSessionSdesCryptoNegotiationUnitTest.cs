@@ -68,7 +68,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsSecurityContextReady(),
                     "Security context must be ready after offer + answer.");
@@ -100,7 +100,7 @@ a=sendrecv");
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsSecurityContextReady());
             }
@@ -132,7 +132,7 @@ a=sendrecv");
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsSecurityContextReady());
             }
@@ -167,7 +167,7 @@ a=sendrecv");
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsSecurityContextReady());
             }
@@ -271,7 +271,7 @@ a=rtpmap:96 VP8/90000");
                 .WithTrack(new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98)))
                 .Build())
             {
-                Assert.Equal(2, caller.CreateOffer(IPAddress.Loopback).Media.Count);
+                Assert.Equal(2, caller.CreateAndSetOffer(IPAddress.Loopback).Media.Count);
 
                 const string crypto = "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32";
                 SDP Phone(int version, string direction) => SDP.ParseSDPDescription(
@@ -291,7 +291,7 @@ a=rtpmap:98 t140/1000");
                 Assert.True(caller.AudioStream.IsSecurityContextReady());
 
                 Assert.Equal(SetDescriptionResultEnum.OK, caller.SetRemoteDescription(SdpType.offer, Phone(2, "sendonly")));
-                SDP answer = caller.CreateAnswer(IPAddress.Loopback);
+                SDP answer = caller.CreateAndSetAnswer(IPAddress.Loopback);
 
                 var audio = answer.Media.Single(m => m.Media == SDPMediaTypesEnum.audio);
                 var text = answer.Media.Single(m => m.Media == SDPMediaTypesEnum.text);
@@ -329,11 +329,11 @@ a=rtpmap:0 PCMU/8000
 a={direction}");
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Phone(1, "sendrecv")));
-                var first = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+                var first = session.CreateAndSetAnswer(IPAddress.Loopback).Media.Single();
                 var context = session.AudioStream.GetOrCreateSrtpHandler().Context;
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Phone(2, "inactive")));
-                var hold = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+                var hold = session.CreateAndSetAnswer(IPAddress.Loopback).Media.Single();
 
                 Assert.Equal(MediaStreamStatusEnum.Inactive, hold.MediaStreamStatus);
                 Assert.Equal(first.Port, hold.Port);
@@ -392,7 +392,7 @@ a=sendrecv");
                 SDP firstOffer = SDP.ParseSDPDescription(SdpFixtures.AudioOfferWithSdesCrypto);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, firstOffer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
                 Assert.True(session.AudioStream.IsSecurityContextReady());
 
                 // Same crypto, second SetRemoteDescription (e.g. re-INVITE).
@@ -434,7 +434,7 @@ a=sendrecv");
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, offer));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsSecurityContextReady());
                 Assert.True(session.VideoStream.IsSecurityContextReady());
@@ -472,7 +472,7 @@ a=sendrecv");
                 var result = session.SetRemoteDescription(SdpType.offer, offer);
                 Assert.Equal(SetDescriptionResultEnum.OK, result);
 
-                var answer = session.CreateAnswer(IPAddress.Loopback);
+                var answer = session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.Equal(2, answer.Media.Count);
                 Assert.NotEqual(0, answer.Media[0].Port);

@@ -363,8 +363,8 @@ namespace SIPSorcery.Net.UnitTests
 
             try
             {
-                Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, sender.CreateOffer(IPAddress.Loopback)));
-                Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, receiver.CreateAnswer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, sender.CreateAndSetOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, receiver.CreateAndSetAnswer(IPAddress.Loopback)));
                 await sender.Start();
                 await receiver.Start();
 

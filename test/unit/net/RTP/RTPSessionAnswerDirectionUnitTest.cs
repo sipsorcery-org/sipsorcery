@@ -305,7 +305,7 @@ a={direction}";
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp("recvonly"))));

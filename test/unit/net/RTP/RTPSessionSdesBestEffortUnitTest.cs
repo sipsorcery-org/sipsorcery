@@ -93,7 +93,7 @@ a=rtpmap:0 PCMU/8000
 
             using (var session = BestEffort())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer, Audio("RTP/AVP", false)));
                 Assert.False(session.AudioStream.IsSecurityContextReady());
@@ -111,7 +111,7 @@ a=rtpmap:0 PCMU/8000
 
             using (var session = BestEffort())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer, Audio(transport, true)));
                 Assert.True(session.AudioStream.IsSecurityContextReady());
@@ -129,7 +129,7 @@ a=rtpmap:0 PCMU/8000
 
             using (var session = BestEffort())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.True(session.AudioStream.IsAwaitingSecureContext);
             }
@@ -145,10 +145,10 @@ a=rtpmap:0 PCMU/8000
 
             using (var session = BestEffort())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 session.SetRemoteDescription(SdpType.answer, Audio("RTP/SAVP", true));
 
-                var reoffer = session.CreateOffer(IPAddress.Loopback).Media.Single();
+                var reoffer = session.CreateAndSetOffer(IPAddress.Loopback).Media.Single();
 
                 Assert.Equal("RTP/SAVP", reoffer.Transport);
                 Assert.Single(reoffer.SecurityDescriptions);
@@ -166,10 +166,10 @@ a=rtpmap:0 PCMU/8000
 
             using (var session = BestEffort())
             {
-                session.CreateOffer(IPAddress.Loopback);
+                session.CreateAndSetOffer(IPAddress.Loopback);
                 session.SetRemoteDescription(SdpType.answer, Audio("RTP/AVP", false));
 
-                var reoffer = session.CreateOffer(IPAddress.Loopback).Media.Single();
+                var reoffer = session.CreateAndSetOffer(IPAddress.Loopback).Media.Single();
 
                 Assert.Equal("RTP/AVP", reoffer.Transport);
                 Assert.Empty(reoffer.SecurityDescriptions);
@@ -207,7 +207,7 @@ a=rtpmap:0 PCMU/8000
             using (var session = BestEffort())
             {
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Audio(transport, true)));
-                var answer = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+                var answer = session.CreateAndSetAnswer(IPAddress.Loopback).Media.Single();
 
                 Assert.Equal(transport, answer.Transport);
                 Assert.Single(answer.SecurityDescriptions);
@@ -243,11 +243,11 @@ a=rtpmap:0 PCMU/8000
             using (var session = BestEffort())
             {
                 session.SetRemoteDescription(SdpType.offer, Audio("RTP/AVP", true));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
                 Assert.True(session.AudioStream.IsSecurityContextReady());
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Audio("RTP/AVP", false, sessionVersion: 1)));
-                var answer = session.CreateAnswer(IPAddress.Loopback).Media.Single();
+                var answer = session.CreateAndSetAnswer(IPAddress.Loopback).Media.Single();
 
                 Assert.Empty(answer.SecurityDescriptions);
                 Assert.False(session.AudioStream.IsSecurityContextReady());
@@ -287,7 +287,7 @@ a=rtpmap:0 PCMU/8000
             using (var session = new RtpSessionBuilder().WithSdpCryptoBestEffort().WithBindAddress(IPAddress.Loopback).WithAudioTrack()
                 .WithTrack(new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98))).Build())
             {
-                Assert.Equal(2, session.CreateOffer(IPAddress.Loopback).Media.Count);
+                Assert.Equal(2, session.CreateAndSetOffer(IPAddress.Loopback).Media.Count);
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer, Audio("RTP/AVP", false)));
                 Assert.False(session.AudioStream.IsAwaitingSecureContext);
@@ -308,8 +308,8 @@ a=rtpmap:0 PCMU/8000
                 .WithTrack(new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98))).Build())
             using (var answerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
             {
-                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateOffer(IPAddress.Loopback)));
-                var answer = answerer.CreateAnswer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateAndSetOffer(IPAddress.Loopback)));
+                var answer = answerer.CreateAndSetAnswer(IPAddress.Loopback);
                 answer.Media.RemoveAll(m => m.Media == SDPMediaTypesEnum.text);
                 Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answer));
 
@@ -353,8 +353,8 @@ a=rtpmap:0 PCMU/8000
             using (var a = Session(offerer))
             using (var b = Session(answerer))
             {
-                Assert.Equal(SetDescriptionResultEnum.OK, b.SetRemoteDescription(SdpType.offer, a.CreateOffer(IPAddress.Loopback)));
-                Assert.Equal(SetDescriptionResultEnum.OK, a.SetRemoteDescription(SdpType.answer, b.CreateAnswer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, b.SetRemoteDescription(SdpType.offer, a.CreateAndSetOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, a.SetRemoteDescription(SdpType.answer, b.CreateAndSetAnswer(IPAddress.Loopback)));
 
                 Assert.Equal(srtp, a.AudioStream.IsSecurityContextReady());
                 Assert.Equal(srtp, b.AudioStream.IsSecurityContextReady());
@@ -396,8 +396,8 @@ a=rtpmap:0 PCMU/8000
                 var received = new ConcurrentQueue<byte[]>();
                 rx.OnRtpPacketReceived += (ep, kind, pkt) => received.Enqueue(pkt.Payload.ToArray());
 
-                rx.SetRemoteDescription(SdpType.offer, tx.CreateOffer(IPAddress.Loopback));
-                tx.SetRemoteDescription(SdpType.answer, rx.CreateAnswer(IPAddress.Loopback));
+                rx.SetRemoteDescription(SdpType.offer, tx.CreateAndSetOffer(IPAddress.Loopback));
+                tx.SetRemoteDescription(SdpType.answer, rx.CreateAndSetAnswer(IPAddress.Loopback));
                 await tx.Start();
                 await rx.Start();
 
@@ -435,12 +435,12 @@ a=rtpmap:0 PCMU/8000
             using (var alice = Session(option))
             {
                 // Dave's call with Bob.
-                Assert.Equal(SetDescriptionResultEnum.OK, dave.SetRemoteDescription(SdpType.offer, bob.CreateOffer(IPAddress.Loopback)));
-                Assert.Equal(SetDescriptionResultEnum.OK, bob.SetRemoteDescription(SdpType.answer, dave.CreateAnswer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, dave.SetRemoteDescription(SdpType.offer, bob.CreateAndSetOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, bob.SetRemoteDescription(SdpType.answer, dave.CreateAndSetAnswer(IPAddress.Loopback)));
 
                 // Alice takes it over, with keys of her own.
-                Assert.Equal(SetDescriptionResultEnum.OK, dave.SetRemoteDescription(SdpType.offer, alice.CreateOffer(IPAddress.Loopback)));
-                Assert.Equal(SetDescriptionResultEnum.OK, alice.SetRemoteDescription(SdpType.answer, dave.CreateAnswer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, dave.SetRemoteDescription(SdpType.offer, alice.CreateAndSetOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, alice.SetRemoteDescription(SdpType.answer, dave.CreateAndSetAnswer(IPAddress.Loopback)));
                 Assert.True(dave.AudioStream.IsSecurityContextReady());
 
                 var atDave = new ConcurrentQueue<byte[]>();
@@ -481,12 +481,12 @@ a=rtpmap:0 PCMU/8000
             using (var session = BestEffort())
             {
                 session.SetRemoteDescription(SdpType.offer, Audio("RTP/AVP", true));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
                 var context = session.AudioStream.GetOrCreateSrtpHandler().Context;
                 Assert.NotNull(context);
 
                 Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, Audio("RTP/AVP", true, "sendonly", sessionVersion: 1)));
-                session.CreateAnswer(IPAddress.Loopback);
+                session.CreateAndSetAnswer(IPAddress.Loopback);
 
                 Assert.Same(context, session.AudioStream.GetOrCreateSrtpHandler().Context);
             }
@@ -518,8 +518,8 @@ a=rtpmap:0 PCMU/8000
             using (var offerer = Builder(videoAtOfferer).Build())
             using (var answerer = Builder(!videoAtOfferer).Build())
             {
-                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateOffer(IPAddress.Loopback)));
-                Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answerer.CreateAnswer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateAndSetOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answerer.CreateAndSetAnswer(IPAddress.Loopback)));
 
                 var atAnswerer = new ConcurrentQueue<byte[]>();
                 var atOfferer = new ConcurrentQueue<byte[]>();
@@ -569,15 +569,15 @@ a=rtpmap:0 PCMU/8000
             using (var offerer = Builder(true).Build())
             using (var answerer = Builder(false).Build())
             {
-                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateOffer(IPAddress.Loopback)));
-                var answer = answerer.CreateAnswer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateAndSetOffer(IPAddress.Loopback)));
+                var answer = answerer.CreateAndSetAnswer(IPAddress.Loopback);
                 Assert.Equal(0, answer.Media.Single(m => m.Media == SDPMediaTypesEnum.video).Port);
                 Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answer));
 
                 // Their re-offer, and the user agent setting each stream's direction from it.
-                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateOffer(IPAddress.Loopback)));
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offerer.CreateAndSetOffer(IPAddress.Loopback)));
                 answerer.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.SendRecv);
-                answer = answerer.CreateAnswer(IPAddress.Loopback);
+                answer = answerer.CreateAndSetAnswer(IPAddress.Loopback);
                 Assert.Equal(0, answer.Media.Single(m => m.Media == SDPMediaTypesEnum.video).Port);
                 Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answer));
 
