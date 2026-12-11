@@ -8,14 +8,16 @@ that commit. PR #1996 (`d3f0fec05`) landed the same day; it shifts some later li
 little, and where it changes what's described here, the plan says so. Where something was found
 by reading the code and not by running it, it says so.
 
-**Where it's got to** (10 December 2026): step 0 done (bugs 1 and 3, and the audio and text send
+**Where it's got to** (11 December 2026): step 0 done (bugs 1 and 3, and the audio and text send
 format). Step 1 (golden tests) done: test/unit/net/SDP/Golden, with three conflicts it found
 added to 1.6 (S14 to S16). Step 2 (shadow mode) done: `SdpNegotiator` in
 src/SIPSorcery/net/SDP/Negotiation, run beside `SetRemoteDescription` by the test projects and
 agreeing with it over the whole unit suite; what it found is under step 2 in section 3. Step 3
 (negotiate, then apply) done: a remote description that fails changes nothing on `RTPSession`, the
 ACK's SDP is applied as an answer (S9), and an SDES re-offer may change suite. Step 4 (one
-builder) is next.
+builder) done: `SdpBuilder` and the SIP and WebRTC profiles in src/SIPSorcery/net/SDP/Builder,
+making every offer and answer as before except the WebRTC text stream's place. Step 5 (answers
+walk the offer) is next.
 
 ## Summary
 
@@ -141,7 +143,7 @@ WebRTC class wraps it. The builders exist twice.
 | Answer m-line order | our streams, in the offer's order (`CreateAnswer` 1060–1081) | our streams, placed by index |
 | Offer m-lines we have no stream for | left out; since #1996 rejected with port 0 afterwards | left out, except one data-channel line; since #1996 rejected with port 0 afterwards |
 | Our streams the offer lacks | left out (right) | appended (wrong in an answer) |
-| Text streams | placed by index | not handled: after a remote description a text stream gets m-line 0 and mid "0", like audio (1941–1962; from reading) |
+| Text streams | placed by index | not handled: after a remote description a text stream gets m-line 0 and mid "0", like audio (1941–1962; from reading). Placed by index since step 4. |
 | Rejected stream (no formats, placeholder track, offer's port 0) | port 0 (2521–2523) | none for a stream's own line; only the #1996 patch for lines no stream answers |
 | Connection address | relay, srflx, application's, OS route (1100–1141, 2381–2465) | ICE default candidate |
 | Crypto | SDES lines, and the keys set up while building | DTLS fingerprint and setup role |
@@ -543,6 +545,43 @@ from `GetSessionDescription` and `createBaseSdp`, with the header-extension loop
 Offers and answers come out as they do today (the golden tests say so), except the WebRTC text
 stream's m-line index. Local SDES keys and extension IDs are returned and installed by the
 session.
+
+As built: src/SIPSorcery/net/SDP/Builder. `SdpBuilder.BuildOffer` and `BuildAnswer` take an
+`SdpBuildInput` (the session ID, the last remote description, and a copy of each stream with a
+local track: formats, directions, SSRC and CNAME, bandwidth, port, SDES state, header extensions)
+and an `ISdpTransportProfile`, and return an `SdpBuildResult`: the SDP, the SDES keys of ours to
+set up per stream, and the ID and URI each local header extension has in it. The builder does the
+m-line order and MIDs, the formats, direction and SSRC, the one header-extension function (offer
+and answer alike, with the MID extension), and an answer's rejected lines for the offer's m-lines
+nothing answers. `SipSdpProfile` has the c= line, each stream's port (0 for what it can't take),
+`b=TIAS` and SDES; `WebRtcSdpProfile` the default candidate, rtcp-mux, ICE and DTLS attributes,
+the data-channel line, BUNDLE, the candidates and the setup role. `GetSessionDescription`,
+`createBaseSdp`, the four header-extension loops in `createOffer` and `createAnswer`, and the MID
+extension helpers are gone. Each session prepares as before (FEC payload types for an offer,
+directions, ICE gathering), copies its streams, builds, then installs: `RTPSession` the SDES keys
+(`SetupLocal`, then the security context once both sides' keys are there), `RTCPeerConnection` the
+header extension IDs on the tracks' extensions and its map of them. The `a=extmap` entries in the
+SDP are copies with the chosen ID and URI, so the SDP is whole before anything is installed.
+
+The builder is told whether it's making an offer or an answer instead of inferring it from
+`RequireRenegotiation`. Every golden transcript is the same except the two WebRTC ones with real-
+time text (`WebRtc.AudioTextOffer`, `WebRtc.AudioTextOfferToSessionWithoutText`): the text
+stream answers on its own m-line with the offer's mid, where it had m-line 0 and mid "0" and the
+offer's text line was rejected after (an S2 and two S5 conflicts gone from each). Otherwise
+different only where nothing pinned the old output:
+
+- `CreateAnswer` makes an answer when a track was added or removed between the remote offer and
+  the answer (which sets `RequireRenegotiation`). It made an offer, which with SDES had a crypto
+  line per suite instead of the one an answer has (RFC 4568 section 7.1.2), and left our keys
+  waiting for an answer. Golden: `Sip.Sequence.SdesAnswerAfterAddingATrack`.
+- An answer that can't have SDES keys (no suite in common) throws before any stream's keys are set
+  up, where the streams before it had theirs set up.
+- Each WebRTC m-line gets its own stream's header extensions. They were taken from the session's
+  audio and video lists by position, which an audio or video stream with no local track and no
+  open RTCP session (left out of the SDP) put out of step.
+
+Table tests for the builder alone are in test/unit/net/SDP/Builder. SIP keeps no header extensions
+or BUNDLE (open question 4).
 
 **Step 5 – answers walk the offer, and SDP that breaks the rules is rejected.** `BuildAnswer`
 per 2.2, for both profiles: one line per offer line, the offer's protocol, port 0 for rejections,

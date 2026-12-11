@@ -1,0 +1,55 @@
+# An SDES offer answered after we add a video track (RTPSession)
+
+## start
+remote description: none, renegotiation needed: yes
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+
+## their offer: SAVP, both suites
+result: OK
+remote description event: raised
+remote description: version 3942000000, renegotiation needed: no
+audio[0] mid none, local SendRecv, remote SendRecv
+  agreed: 8 PCMA/8000; 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 8 PCMA/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: 192.0.2.40:4000, control: 192.0.2.40:4001
+standards: no conflict found
+we add a video track: renegotiation needed yes
+
+## our answer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+c=IN IP4 <IP>
+t=0 0
+m=audio <PORT> RTP/SAVP 8 0 101
+a=rtpmap:8 PCMA/8000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:<CRYPTO_KEY>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: no conflict found
+
+## after our answer
+remote description: version 3942000000, renegotiation needed: yes
+audio[0] mid none, local SendRecv, remote SendRecv
+  agreed: 8 PCMA/8000; 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 8 PCMA/8000
+  security: srtp, fec: off, rtcp: open
+  destination: 192.0.2.40:4000, control: 192.0.2.40:4001
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none

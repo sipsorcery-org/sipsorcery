@@ -1016,7 +1016,7 @@ namespace SIPSorcery.Net
 
                 var sdpConnectionAddress = GetSdpConnectionAddress(connectionAddress, null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress);
+                return BuildSessionDescription(SdpType.offer, mediaStreams, sdpConnectionAddress);
             }
         }
 
@@ -1084,7 +1084,7 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress, offer);
+                return BuildSessionDescription(SdpType.answer, mediaStreams, sdpConnectionAddress, offer);
             }
         }
 
@@ -2127,17 +2127,87 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Generates a session description from the provided list of MediaStream.
+        /// Builds an offer or answer from the provided list of media streams (docs/sdp-negotiation-refactor.md,
+        /// section 2.1), then sets up the SDES keys it has.
         /// </summary>
-        /// <param name="mediaStreamList">The list of tracks to generate the session description for.</param>
-        /// <param name="connectionAddress">Optional. If set this address will be used as 
+        /// <param name="mode">Whether it's an offer or an answer.</param>
+        /// <param name="mediaStreamList">The media streams, each with a local track.</param>
+        /// <param name="connectionAddress">Optional. If set this address will be used as
         /// the SDP Connection address. If not specified the Internet facing address will
         /// be used. IPAddress.Any and IPAddress. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used.</param>
         /// <param name="offer">For an answer, the offer it answers. Each of its m= lines that none of the media
         /// streams is for is rejected in the answer.</param>
         /// <returns>A session description payload.</returns>
-        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
+        private SDP BuildSessionDescription(SdpType mode, List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
+        {
+            var profile = new SipSdpProfile
+            {
+                ConnectionAddress = GetSdpLocalAddress(connectionAddress),
+                UseSdpCryptoNegotiation = rtpSessionConfig.UseSdpCryptoNegotiation,
+                UseSdpCryptoBestEffort = rtpSessionConfig.UseSdpCryptoBestEffort,
+                SrtpCryptoSuites = SrtpCryptoSuites?.ToList() ?? new List<SDPSecurityDescription.CryptoSuites>(),
+            };
+
+            var input = SdpBuildInput.Take(m_sdpSessionID, RemoteDescription, mediaStreamList, GetRtpPortForSessionDescription, null);
+
+            var build = mode == SdpType.offer ?
+                SdpBuilder.BuildOffer(input, profile, logger) :
+                SdpBuilder.BuildAnswer(input, offer, profile, logger);
+
+            InstallLocalKeys(build);
+
+            SetSdpAnnouncementVersion(build.Sdp);
+
+            return build.Sdp;
+        }
+
+        /// <summary>
+        /// The port a stream's m-line has in our SDP when it's accepted: the multiplexed one, its own, or 0
+        /// for a stream without an RTP channel, whose media type isn't supported.
+        /// </summary>
+        private int GetRtpPortForSessionDescription(MediaStream mediaStream)
+        {
+            if (rtpSessionConfig.IsMediaMultiplexed)
+            {
+                return m_primaryStream?.GetRtpPortForSessionDescription() ?? 0;
+            }
+
+            return mediaStream.HasRtpChannel() ? mediaStream.GetRtpPortForSessionDescription() : 0;
+        }
+
+        /// <summary>
+        /// Sets up the SDES keys of ours an offer or answer has: for each stream, its SRTP handler takes
+        /// any new keys, and once it has both sides' keys the stream gets its security context.
+        /// </summary>
+        private void InstallLocalKeys(SdpBuildResult build)
+        {
+            foreach (var keys in build.LocalKeys)
+            {
+                var srtpHandler = keys.Stream.GetOrCreateSrtpHandler();
+
+                if (keys.SecurityDescriptions != null)
+                {
+                    srtpHandler.SetupLocal(keys.SecurityDescriptions, keys.Type);
+                }
+
+                if (srtpHandler.IsNegotiationComplete)
+                {
+                    keys.Stream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
+                    DrainPendingSecurePackets();
+                }
+            }
+        }
+
+        /// <summary>
+        /// The address for an SDP's c= line.
+        /// </summary>
+        /// <param name="connectionAddress">Optional. If set this address is used. If not, or if it's
+        /// IPAddress.Any or IPv6Any: the bind address; else, from the first audio, video or text stream with a
+        /// destination, that address if it's Any or IPv6Any (the far end has the stream inactive) or the local
+        /// address the OS routes to it by; else the Internet facing address (IPv6 if IPv6Any was asked for and
+        /// there's one).</param>
+        private IPAddress GetSdpLocalAddress(IPAddress connectionAddress)
         {
             IPAddress localAddress = connectionAddress;
 
@@ -2225,193 +2295,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            SDP sdp = new SDP(IPAddress.Loopback);
-            sdp.SessionId = m_sdpSessionID;
-
-            sdp.Connection = new SDPConnectionInformation(localAddress);
-
-            int mediaIndex = 0;
-            int audioMediaIndex = 0;
-            int videoMediaIndex = 0;
-            int textMediaIndex = 0;
-            int nextMediaIndex = RemoteDescription?.Media.Count ?? 0;
-
-            foreach (var mediaStream in mediaStreamList)
-            {
-                int mindex = 0;
-                string midTag = "0";
-
-                if (RemoteDescription == null)
-                {
-                    mindex = mediaIndex;
-                    midTag = mediaIndex.ToString();
-                }
-                else
-                {
-                    if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.audio)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, audioMediaIndex);
-                        audioMediaIndex++;
-                    }
-                    else if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.video)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, videoMediaIndex);
-                        videoMediaIndex++;
-                    }
-                    else if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.text)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, textMediaIndex);
-                        textMediaIndex++;
-                    }
-
-                    // New media streams must follow the existing SDP media sections (RFC 3264 section 8.1).
-                    if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
-                    {
-                        mindex = nextMediaIndex++;
-                    }
-                }
-                mediaIndex++;
-
-                bool isAnswer = RemoteDescription != null && !RequireRenegotiation;
-
-                // Port zero rejects the stream (RFC 3264 section 6), so it's only for one we can't take:
-                // no formats in common, a placeholder track (created inactive) for media we don't have,
-                // or a stream the offer declined with port zero (section 8.2). An inactive stream, a
-                // call on hold, is still accepted: it's answered on our port, marked inactive
-                // (section 6.1).
-                bool isDeclined = mediaStream.LocalTrack.Capabilities == null || mediaStream.LocalTrack.Capabilities.Count() == 0 ||
-                    mediaStream.LocalTrack.DefaultStreamStatus == MediaStreamStatusEnum.Inactive ||
-                    (isAnswer && RemoteDescription.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.Port == 0);
-
-                int rtpPort = 0;
-                if (!isDeclined)
-                {
-                    if (rtpSessionConfig.IsMediaMultiplexed)
-                    {
-                        rtpPort = m_primaryStream.GetRtpPortForSessionDescription();
-                    }
-                    else if (mediaStream.HasRtpChannel())
-                    {
-                        // If media stream does not have a Rtp channel it means this media type is not supported and rtpPort will remain zero.
-                        rtpPort = mediaStream.GetRtpPortForSessionDescription();
-                    }
-                }
-
-                SDPMediaAnnouncement announcement = new SDPMediaAnnouncement(mediaStream.LocalTrack.Kind, rtpPort, mediaStream.LocalTrack.Capabilities);
-
-                // Best-effort SDES: crypto on every stream that hasn't settled on plain RTP, on
-                // RTP/AVP so a far end without SRTP can ignore it, unless the far end uses RTP/SAVP.
-                // Mandatory SDES: crypto on every stream, except a declined one (port zero) in an
-                // answer: the offer's line for it often has no keys to answer, and a stream that
-                // carries no media needs none. E.g. MicroSIP declines our real-time text, then puts
-                // the call on hold (as it does before an attended transfer) with "m=text 0 RTP/SAVP"
-                // and no crypto.
-                bool offerSdes = (rtpSessionConfig.UseSdpCryptoNegotiation && !(isAnswer && rtpPort == 0)) ||
-                    (rtpSessionConfig.UseSdpCryptoBestEffort && !mediaStream.IsPlainRtpAgreed && rtpPort != 0);
-                announcement.Transport = rtpSessionConfig.UseSdpCryptoNegotiation || (offerSdes && mediaStream.UsesSecureProfile) ?
-                    RTP_SECUREMEDIA_PROFILE : RTP_MEDIA_PROFILE;
-                announcement.MediaStreamStatus = mediaStream.LocalTrack.StreamStatus;
-                announcement.MediaID = midTag;
-                announcement.MLineIndex = mindex;
-
-                if (mediaStream.LocalTrack.MaximumBandwidth > 0)
-                {
-                    announcement.TIASBandwidth = mediaStream.LocalTrack.MaximumBandwidth;
-                }
-
-                if (mediaStream.LocalTrack.Ssrc != 0)
-                {
-                    string trackCname = mediaStream.RtcpSession?.Cname;
-
-                    if (trackCname != null)
-                    {
-                        announcement.SsrcAttributes.Add(new SDPSsrcAttribute(mediaStream.LocalTrack.Ssrc, trackCname, null));
-                    }
-                }
-
-                if (offerSdes)
-                {
-                    var sdpType = RemoteDescription == null || RequireRenegotiation ? SdpType.offer : SdpType.answer;
-                    var srtpHandler = mediaStream.GetOrCreateSrtpHandler();
-
-                    if (sdpType == SdpType.offer)
-                    {
-                        if (srtpHandler.LocalSecurityDescription == null)
-                        {
-                            // first time security negotiation in SDP offer
-                            uint tag = 1;
-                            foreach (SDPSecurityDescription.CryptoSuites cryptoSuite in SrtpCryptoSuites)
-                            {
-                                announcement.SecurityDescriptions.Add(SDPSecurityDescription.CreateNew(tag, cryptoSuite));
-                                tag++;
-                            }
-
-                            srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                        }
-                        else
-                        {
-                            // reuse negotiated security in SDP offer
-                            announcement.SecurityDescriptions.Add(srtpHandler.LocalSecurityDescription);
-                        }
-                    }
-                    else
-                    {
-                        var offeredSecurityDescriptions = RemoteDescription?.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.SecurityDescriptions;
-
-                        // Our keys from before are reused if the offer still has the line they answered. A re-offer
-                        // that doesn't (new keys on another suite or tag, RFC 4568 section 7.1.4) gets new keys,
-                        // as a first offer does.
-                        var reusable = srtpHandler.LocalSecurityDescription == null ? null :
-                            offeredSecurityDescriptions?.FirstOrDefault(s => s.Tag == srtpHandler.LocalSecurityDescription.Tag && s.CryptoSuite == srtpHandler.LocalSecurityDescription.CryptoSuite);
-
-                        if (reusable != null)
-                        {
-                            announcement.SecurityDescriptions.Add(srtpHandler.LocalSecurityDescription);
-
-                            // The offer's keys changed (setRemoteDescription then left the negotiation
-                            // open): a far end that rekeyed, or another one taking the call over (an INVITE
-                            // with Replaces, after an attended transfer). Build the contexts again with
-                            // their new key, or what they send can't be decrypted. An offer with the same
-                            // keys (hold, say) keeps the contexts, and with them the rollover counters.
-                            if (!srtpHandler.IsNegotiationComplete)
-                            {
-                                srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                            }
-                        }
-                        else
-                        {
-                            // New keys of ours for the first offered line with a suite we support.
-                            var sec = offeredSecurityDescriptions?.FirstOrDefault(s => SrtpCryptoSuites.Contains(s.CryptoSuite));
-                            if (sec == null)
-                            {
-                                throw new ApplicationException("Error creating crypto attribute for SDP answer. No compatible offer.");
-                            }
-                            else
-                            {
-                                announcement.SecurityDescriptions.Add(SDPSecurityDescription.CreateNew(sec.Tag, sec.CryptoSuite));
-                                srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                            }
-                        }
-                    }
-
-                    if (srtpHandler.IsNegotiationComplete)
-                    {
-                        mediaStream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
-                        DrainPendingSecurePackets();
-                    }
-                }
-
-                sdp.Media.Add(announcement);
-            }
-
-            if (offer != null)
-            {
-                sdp.AddRejectedMedia(offer);
-            }
-
-            SetSdpAnnouncementVersion(sdp);
-
-            return sdp;
+            return localAddress;
         }
 
         /// <summary>

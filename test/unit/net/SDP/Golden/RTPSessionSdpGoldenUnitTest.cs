@@ -282,6 +282,29 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
+        /// An SDES offer, then a track of ours added before we answer, which sets RequireRenegotiation.
+        /// Until step 4 that made CreateAnswer build an offer: a crypto line per suite, with our keys left
+        /// waiting for an answer. Since step 4 it's an answer, with one line, and the keys are complete.
+        /// </summary>
+        [Fact]
+        public void SdesAnswerAfterAddingATrack()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("An SDES offer answered after we add a video track", CreateSession(SipSession.AudioSdes)))
+            {
+                golden.Remote("their offer: SAVP, both suites", SdpType.offer, SdpCorpus.PjsipSavpOffer);
+                golden.Session.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false,
+                    new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000) }));
+                golden.Note($"we add a video track: renegotiation needed {(golden.Session.RequireRenegotiation ? "yes" : "no")}");
+                golden.Answer();
+                golden.State("after our answer");
+
+                golden.Verify("Sip.Sequence.SdesAnswerAfterAddingATrack");
+            }
+        }
+
+        /// <summary>
         /// Our offer, and an answer that leaves the video line out (LiveKit SIP), then our re-offer.
         /// </summary>
         [Fact]
