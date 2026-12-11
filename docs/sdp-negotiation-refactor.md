@@ -844,6 +844,12 @@ and after each remote description, never straight after an offer.
 - Re-offers offering every supported format again (open question 1).
 - None of steps 5 to 7 has been tried against a browser or a SIP phone.
 
+Done since: `RTCPeerConnection`'s `createOffer` and `createAnswer` change nothing (RFC 9429 sections
+4.1.8 and 4.1.9). What they used to change, a track's direction, its video FEC payload types, its
+header extension IDs and the inactive track a stream with only a remote track gets, is kept with
+the offer or answer and made in `setLocalDescription`. `IMediaSession`'s `CreateOffer` and
+`CreateAnswer` still apply what they create, as SIP has no separate step to set it.
+
 ## 4. Testing
 
 What there is today, in `test/unit/net` unless marked:

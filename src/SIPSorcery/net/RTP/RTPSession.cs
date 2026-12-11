@@ -982,6 +982,18 @@ namespace SIPSorcery.Net
             => _fecPayloadTypes.PrepareOffer(mediaStreams, rtpSessionConfig.IsMediaMultiplexed);
 
         /// <summary>
+        /// Works out an offer's video FEC payload types without making them the session's; see
+        /// <see cref="RtpFecPayloadTypes.DraftOffer"/>.
+        /// </summary>
+        private protected RtpFecPayloadTypes.OfferDraft DraftFecOffer(IReadOnlyList<(MediaStream Stream, MediaStreamTrack Track)> streams)
+            => _fecPayloadTypes.DraftOffer(streams, rtpSessionConfig.IsMediaMultiplexed);
+
+        /// <summary>
+        /// Makes a drafted offer's video FEC payload types the session's, once the offer is applied.
+        /// </summary>
+        private protected void CommitFecOffer(RtpFecPayloadTypes.OfferDraft draft) => _fecPayloadTypes.CommitOffer(draft);
+
+        /// <summary>
         /// Generates the SDP for an offer that can be made to a remote user agent.
         /// </summary>
         /// <param name="connectionAddress">Optional. If specified this IP address
@@ -2428,7 +2440,25 @@ namespace SIPSorcery.Net
         /// <returns>A list of the local tracks that have been added to this session.</returns>
         protected List<MediaStream> GetMediaStreams()
         {
-            List<MediaStream> mediaStreams = new List<MediaStream>();
+            var mediaStreams = GetMediaStreamsForSdp();
+
+            foreach (var (stream, track) in mediaStreams)
+            {
+                stream.LocalTrack ??= track;
+            }
+
+            return mediaStreams.Select(x => x.Stream).ToList();
+        }
+
+        /// <summary>
+        /// The streams an offer or answer has, each with the local track it has in the SDP, without changing
+        /// any stream. A stream with only a remote track, whose RTCP is still running, goes in with a new
+        /// inactive track that isn't the stream's: <see cref="GetMediaStreams"/> makes it the stream's, and a
+        /// peer connection does when the description is set as its local description.
+        /// </summary>
+        private protected List<(MediaStream Stream, MediaStreamTrack Track)> GetMediaStreamsForSdp()
+        {
+            var mediaStreams = new List<(MediaStream Stream, MediaStreamTrack Track)>();
 
             foreach (var stream in AudioStreamList
                 .Concat<MediaStream>(VideoStreamList)
@@ -2436,17 +2466,22 @@ namespace SIPSorcery.Net
             {
                 if (stream.LocalTrack != null)
                 {
-                    mediaStreams.Add(stream);
+                    mediaStreams.Add((stream, stream.LocalTrack));
                 }
                 else if (stream.RtcpSession != null && !stream.RtcpSession.IsClosed && stream.RemoteTrack != null)
                 {
-                    var inactiveTrack = new MediaStreamTrack(stream.MediaType, false, stream.RemoteTrack.Capabilities, MediaStreamStatusEnum.Inactive);
-                    stream.LocalTrack = inactiveTrack;
-                    mediaStreams.Add(stream);
+                    // Its own copy of the remote formats, with what the stream adds to a local track it's given,
+                    // so the SDP has the formats the track will have.
+                    var inactiveTrack = new MediaStreamTrack(stream.MediaType, false, stream.RemoteTrack.Capabilities?.ToList(), MediaStreamStatusEnum.Inactive);
+                    if (stream.MediaType == SDPMediaTypesEnum.audio)
+                    {
+                        MediaStream.AddDefaultRTPEventFormat(inactiveTrack);
+                    }
+                    mediaStreams.Add((stream, inactiveTrack));
                 }
             }
 
-            mediaStreams.Sort((a, b) => a.MediaInsertionOrder.CompareTo(b.MediaInsertionOrder));
+            mediaStreams.Sort((a, b) => a.Stream.MediaInsertionOrder.CompareTo(b.Stream.MediaInsertionOrder));
             return mediaStreams;
         }
 

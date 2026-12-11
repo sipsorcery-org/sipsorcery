@@ -314,11 +314,55 @@ namespace SIPSorcery.Net
         private RTCSessionDescription _currentRemoteDescription;
 
         /// <summary>
-        /// The SDP of the last offer and answer created, which setLocalDescription has to be given (W3C WebRTC
-        /// section 4.4.2: [[LastCreatedOffer]] and [[LastCreatedAnswer]]).
+        /// The last offer and answer created, whose SDP setLocalDescription has to be given (W3C WebRTC
+        /// section 4.4.2: [[LastCreatedOffer]] and [[LastCreatedAnswer]]), with what each changes once it's set.
         /// </summary>
-        private string _lastCreatedOffer;
-        private string _lastCreatedAnswer;
+        private CreatedDescription _lastCreatedOffer;
+        private CreatedDescription _lastCreatedAnswer;
+
+        /// <summary>
+        /// An offer or answer createOffer or createAnswer made, and what it changes once it's set as the local
+        /// description. Creating one changes nothing (RFC 9429 sections 4.1.8 and 4.1.9).
+        /// </summary>
+        private sealed class CreatedDescription
+        {
+            /// <summary>The SDP, as handed to the application.</summary>
+            public string Sdp;
+
+            /// <summary>
+            /// Inactive local tracks for streams that have only a remote track, which the SDP has an m-line for.
+            /// </summary>
+            public List<(MediaStream Stream, MediaStreamTrack Track)> NewTracks = new List<(MediaStream, MediaStreamTrack)>();
+
+            /// <summary>
+            /// The direction each local track has in the SDP, and the one it had before an answer narrowed it,
+            /// where they differ from the track's when the SDP was created.
+            /// </summary>
+            public List<TrackDirection> Directions = new List<TrackDirection>();
+
+            /// <summary>An offer's video FEC payload types, or null for an answer.</summary>
+            public RtpFecPayloadTypes.OfferDraft Fec;
+
+            /// <summary>The ID and URI the SDP gives each local track's header extensions.</summary>
+            public List<SdpHeaderExtensionChoice> HeaderExtensions;
+
+            /// <summary>The ID of each header extension URI after this SDP, for the next one.</summary>
+            public Dictionary<string, int> HeaderExtensionIds;
+        }
+
+        /// <summary>
+        /// A local track's direction in a created offer or answer, and the one it had before an answer narrowed
+        /// it, with the ones the track had when the SDP was created: the change is made only if it still has them.
+        /// </summary>
+        private sealed class TrackDirection
+        {
+            public MediaStream Stream;
+            public MediaStreamTrack Track;
+            public MediaStreamStatusEnum FromStatus;
+            public MediaStreamStatusEnum? FromStatusBeforeAnswer;
+            public MediaStreamStatusEnum Status;
+            public MediaStreamStatusEnum? StatusBeforeAnswer;
+        }
 
         /// <summary>
         /// Set when a remote offer has rolled our offer back, for the change to stable to be raised once the
@@ -964,7 +1008,7 @@ namespace SIPSorcery.Net
             {
                 sdp = (isOffer ? createOffer() : createAnswer()).sdp;
             }
-            else if (sdp != (isOffer ? _lastCreatedOffer : _lastCreatedAnswer))
+            else if (sdp != (isOffer ? _lastCreatedOffer : _lastCreatedAnswer)?.Sdp)
             {
                 logger.LogWarning("The local {Type} isn't the one last created by {Method}, and SDP can't be changed between the two (W3C WebRTC section 4.4.2).",
                     type, isOffer ? nameof(createOffer) : nameof(createAnswer));
@@ -973,6 +1017,8 @@ namespace SIPSorcery.Net
 
             var description = new RTCSessionDescription { type = type, sdp = SDP.ParseSDPDescription(sdp) };
             var stateBefore = signalingState;
+
+            ApplyCreatedDescription(isOffer ? _lastCreatedOffer : _lastCreatedAnswer);
 
             switch (type)
             {
@@ -992,6 +1038,7 @@ namespace SIPSorcery.Net
                     _currentRemoteDescription = _pendingRemoteDescription ?? _currentRemoteDescription;
                     _pendingLocalDescription = null;
                     _pendingRemoteDescription = null;
+                    ClearLastCreatedDescriptions();
                     signalingState = RTCSignalingState.stable;
                     break;
             }
@@ -1446,6 +1493,11 @@ namespace SIPSorcery.Net
                     onsignalingstatechange?.Invoke();
                 }
 
+                if (type == RTCSdpType.answer)
+                {
+                    ClearLastCreatedDescriptions();
+                }
+
                 var stateBefore = signalingState;
                 signalingState = type == RTCSdpType.offer ? RTCSignalingState.have_remote_offer
                     : type == RTCSdpType.pranswer ? RTCSignalingState.have_remote_pranswer
@@ -1764,28 +1816,45 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Generates the SDP for an offer that can be made to a remote peer.
         /// </summary>
-        /// <remarks>
-        /// As specified in https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-createoffer.
-        /// </remarks>
         /// <param name="options">Optional. If supplied the options will be used to apply additional
         /// controls over the generated offer SDP.</param>
+        /// <remarks>
+        /// As specified in https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-createoffer.
+        /// Creating the offer changes nothing (RFC 9429 section 4.1.8): what it would change, such as a track's
+        /// direction, its video FEC payload types or its header extension IDs, is kept with it and changed when
+        /// the offer is set with setLocalDescription. Only the SDP version, which goes up when the SDP differs
+        /// from the last one created, and the offer kept for setLocalDescription change.
+        /// </remarks>
         public RTCSessionDescriptionInit createOffer(RTCOfferOptions options = null)
         {
-            List<MediaStream> mediaStreamList = GetMediaStreams();
-            PrepareFecOffer(mediaStreamList);
-            //Revert to DefaultStreamStatus
-            foreach (var mediaStream in mediaStreamList)
+            var streams = GetMediaStreamsForSdp();
+            var created = new CreatedDescription { Fec = DraftFecOffer(streams) };
+            var buildStreams = new List<SdpBuildStream>();
+
+            foreach (var (stream, track) in streams)
             {
-                if (mediaStream.LocalTrack != null && mediaStream.LocalTrack.StreamStatus == MediaStreamStatusEnum.Inactive)
+                if (!ReferenceEquals(stream.LocalTrack, track))
                 {
-                    mediaStream.LocalTrack.StreamStatus = mediaStream.LocalTrack.DefaultStreamStatus;
+                    created.NewTracks.Add((stream, track));
                 }
+
+                var buildStream = SdpBuildStream.Take(stream, track, 0);
+                buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
+
+                // A local track an earlier exchange left inactive is offered in its default direction.
+                if (track.StreamStatus == MediaStreamStatusEnum.Inactive)
+                {
+                    buildStream.StreamStatus = track.DefaultStreamStatus;
+                    AddDirection(created, stream, track, track.DefaultStreamStatus, track.StreamStatusBeforeAnswer);
+                }
+
+                buildStreams.Add(buildStream);
             }
 
             bool excludeIceCandidates = options != null && options.X_ExcludeIceCandidates;
             bool waitForIceGatheringToComplete = options != null && options.X_WaitForIceGatheringToComplete;
 
-            var offerSdp = BuildSdp(SdpType.offer, mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
+            var offerSdp = BuildSdp(SdpType.offer, buildStreams, created, excludeIceCandidates, waitForIceGatheringToComplete);
 
             RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
             {
@@ -1793,14 +1862,91 @@ namespace SIPSorcery.Net
                 sdp = offerSdp.ToString()
             };
 
-            _lastCreatedOffer = initDescription.sdp;
+            created.Sdp = initDescription.sdp;
+            _lastCreatedOffer = created;
             return initDescription;
+        }
+
+        /// <summary>
+        /// Forgets the last offer and answer created once an answer completes the exchange (W3C WebRTC section
+        /// 4.4.1.4), so one created before it can't be set after it with what it would have changed.
+        /// </summary>
+        private void ClearLastCreatedDescriptions()
+        {
+            _lastCreatedOffer = null;
+            _lastCreatedAnswer = null;
+        }
+
+        /// <summary>
+        /// Keeps a local track's direction in a created offer or answer, where it differs from the track's.
+        /// </summary>
+        private static void AddDirection(CreatedDescription created, MediaStream stream, MediaStreamTrack track,
+            MediaStreamStatusEnum status, MediaStreamStatusEnum? statusBeforeAnswer)
+        {
+            if (status != track.StreamStatus || statusBeforeAnswer != track.StreamStatusBeforeAnswer)
+            {
+                created.Directions.Add(new TrackDirection
+                {
+                    Stream = stream,
+                    Track = track,
+                    FromStatus = track.StreamStatus,
+                    FromStatusBeforeAnswer = track.StreamStatusBeforeAnswer,
+                    Status = status,
+                    StatusBeforeAnswer = statusBeforeAnswer,
+                });
+            }
+        }
+
+        /// <summary>
+        /// Makes the changes a created offer or answer keeps, once it's set as the local description. A stream
+        /// the application has since given a track, or a track whose direction it has since set, keeps the
+        /// application's: the next offer has it.
+        /// </summary>
+        private void ApplyCreatedDescription(CreatedDescription created)
+        {
+            if (created == null)
+            {
+                return;
+            }
+
+            foreach (var (stream, track) in created.NewTracks)
+            {
+                if (stream.LocalTrack == null)
+                {
+                    stream.LocalTrack = track;
+                }
+            }
+
+            if (created.Fec != null)
+            {
+                CommitFecOffer(created.Fec);
+            }
+
+            foreach (var direction in created.Directions)
+            {
+                var track = direction.Track;
+                if (ReferenceEquals(direction.Stream.LocalTrack, track) &&
+                    track.StreamStatus == direction.FromStatus &&
+                    track.StreamStatusBeforeAnswer == direction.FromStatusBeforeAnswer)
+                {
+                    track.StreamStatus = direction.Status;
+                    track.StreamStatusBeforeAnswer = direction.StatusBeforeAnswer;
+                }
+            }
+
+            // The IDs and URIs the SDP gives the local tracks' header extensions are the ones they send with.
+            foreach (var choice in created.HeaderExtensions)
+            {
+                choice.Extension.Id = choice.Id;
+                choice.Extension.Uri = choice.Uri;
+            }
+            _rtpExtensionsUsed = created.HeaderExtensionIds;
         }
 
         /// <summary>
         /// Convenience overload to suit SIP/VoIP callers: createOffer, and the offer set as the local
         /// description, so its answer is checked against it and moves the signalling state on. With a remote
-        /// offer outstanding the offer is only created.
+        /// offer outstanding the offer is only created, which changes nothing.
         /// </summary>
         /// <param name="connectionAddress">Not used.</param>
         /// <returns>An SDP offer for the remote party.</returns>
@@ -1828,7 +1974,7 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Convenience overload to suit SIP/VoIP callers: createAnswer, and the answer set as the local
         /// description, which completes the exchange. With no remote offer outstanding, as when a transfer
-        /// answers the old call's re-INVITE, the answer is only created.
+        /// answers the old call's re-INVITE, the answer is only created, which changes nothing.
         /// </summary>
         /// <param name="connectionAddress">Not used.</param>
         /// <returns>An SDP payload to answer an offer from the remote party.</returns>
@@ -1870,39 +2016,62 @@ namespace SIPSorcery.Net
             }
             else
             {
-                List<MediaStream> mediaStreamList = GetMediaStreams();
-                foreach (var mediaStream in mediaStreamList)
+                var created = new CreatedDescription();
+                var buildStreams = new List<SdpBuildStream>();
+
+                foreach (var (stream, track) in GetMediaStreamsForSdp())
                 {
-                    var localTrack = mediaStream.LocalTrack;
-                    if (localTrack == null || mediaStream.RejectedInAnswer)
+                    if (!ReferenceEquals(stream.LocalTrack, track))
+                    {
+                        created.NewTracks.Add((stream, track));
+                    }
+
+                    var buildStream = SdpBuildStream.Take(stream, track, 0);
+                    buildStreams.Add(buildStream);
+
+                    if (stream.RejectedInAnswer)
                     {
                         // A stream whose m-line the answer rejects stays inactive.
                         continue;
                     }
 
+                    var status = track.StreamStatus;
+                    var statusBeforeAnswer = track.StreamStatusBeforeAnswer;
+
                     // An m-line bundled onto another one's transport can have port 0 (bundle-only) or
                     // no address of its own, which leaves the track inactive: put it back.
-                    if (localTrack.StreamStatus == MediaStreamStatusEnum.Inactive)
+                    if (status == MediaStreamStatusEnum.Inactive)
                     {
-                        localTrack.RestoreStreamStatusBeforeAnswer();
-                        if (localTrack.StreamStatus == MediaStreamStatusEnum.Inactive)
+                        if (statusBeforeAnswer.HasValue)
                         {
-                            localTrack.StreamStatus = localTrack.DefaultStreamStatus;
+                            status = statusBeforeAnswer.Value;
+                            statusBeforeAnswer = null;
+                        }
+                        if (status == MediaStreamStatusEnum.Inactive)
+                        {
+                            status = track.DefaultStreamStatus;
                         }
                     }
 
                     // Then the offer's direction: a sendonly offer is answered recvonly, a recvonly
                     // offer sendonly and an inactive one inactive (RFC 3264 section 6.1, JSEP 5.3.1).
-                    if (mediaStream.RemoteTrack != null && remoteDescription.type == RTCSdpType.offer)
+                    if (stream.RemoteTrack != null && remoteDescription.type == RTCSdpType.offer)
                     {
-                        localTrack.NarrowStreamStatusForAnswer(
-                            MediaStreamStatusType.GetAnswerMediaStreamStatus(mediaStream.RemoteTrack.StreamStatus, localTrack.StreamStatus));
+                        var narrowed = MediaStreamStatusType.GetAnswerMediaStreamStatus(stream.RemoteTrack.StreamStatus, status);
+                        if (narrowed != status)
+                        {
+                            statusBeforeAnswer ??= status;
+                            status = narrowed;
+                        }
                     }
+
+                    buildStream.StreamStatus = status;
+                    AddDirection(created, stream, track, status, statusBeforeAnswer);
                 }
 
                 bool excludeIceCandidates = options != null && options.X_ExcludeIceCandidates;
                 bool waitForIceGatheringToComplete = options != null && options.X_WaitForIceGatheringToComplete;
-                var answerSdp = BuildSdp(SdpType.answer, mediaStreamList, excludeIceCandidates, waitForIceGatheringToComplete);
+                var answerSdp = BuildSdp(SdpType.answer, buildStreams, created, excludeIceCandidates, waitForIceGatheringToComplete);
 
                 RTCSessionDescriptionInit initDescription = new RTCSessionDescriptionInit
                 {
@@ -1910,7 +2079,8 @@ namespace SIPSorcery.Net
                     sdp = answerSdp.ToString()
                 };
 
-                _lastCreatedAnswer = initDescription.sdp;
+                created.Sdp = initDescription.sdp;
+                _lastCreatedAnswer = created;
                 return initDescription;
             }
         }
@@ -1938,16 +2108,17 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Builds an offer or answer (docs/sdp-negotiation-refactor.md, section 2.1), then installs the RTP
-        /// header extension IDs it chose.
+        /// Builds an offer or answer (docs/sdp-negotiation-refactor.md, section 2.1), and keeps the RTP header
+        /// extension IDs it chose with it, for setLocalDescription.
         /// </summary>
         /// <param name="mode">Whether it's an offer or an answer.</param>
-        /// <param name="mediaStreamList">The media streams to add to the SDP description.</param>
+        /// <param name="buildStreams">The media streams to add to the SDP description, as the SDP has them.</param>
+        /// <param name="created">The created offer or answer, to keep the header extension IDs with.</param>
         /// <param name="excludeIceCandidates">If true it indicates the caller does not want ICE candidates added
         /// to the SDP.</param>
         /// <param name="waitForIceGatheringToComplete">If set to true the SDP generation will wait until the ICE gathering is complete
         /// before generating the SDP. This is a convenient way to get ICE candidates to be included in the SDP.</param>
-        private SDP BuildSdp(SdpType mode, List<MediaStream> mediaStreamList, bool excludeIceCandidates, bool waitForIceGatheringToComplete)
+        private SDP BuildSdp(SdpType mode, List<SdpBuildStream> buildStreams, CreatedDescription created, bool excludeIceCandidates, bool waitForIceGatheringToComplete)
         {
             WaitForIceGathering(waitForIceGatheringToComplete);
 
@@ -1991,19 +2162,14 @@ namespace SIPSorcery.Net
                 IsRemoteSctpPortZero = _isRemoteSctpPortZero,
             };
 
-            var input = SdpBuildInput.Take(LocalSdpSessionID, RemoteDescription, mediaStreamList, null, _rtpExtensionsUsed);
+            var input = SdpBuildInput.Take(LocalSdpSessionID, RemoteDescription, buildStreams, _rtpExtensionsUsed);
 
             var build = mode == SdpType.offer ?
                 SdpBuilder.BuildOffer(input, profile, logger) :
                 SdpBuilder.BuildAnswer(input, remoteDescription.sdp, profile, logger);
 
-            // The IDs and URIs the SDP gives the local tracks' header extensions are the ones they send with.
-            foreach (var choice in build.HeaderExtensions)
-            {
-                choice.Extension.Id = choice.Id;
-                choice.Extension.Uri = choice.Uri;
-            }
-            _rtpExtensionsUsed = build.HeaderExtensionIds;
+            created.HeaderExtensions = build.HeaderExtensions;
+            created.HeaderExtensionIds = build.HeaderExtensionIds;
 
             if (build.BundledMedia != null)
             {
