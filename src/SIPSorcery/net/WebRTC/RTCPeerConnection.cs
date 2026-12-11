@@ -925,7 +925,26 @@ namespace SIPSorcery.Net
         /// <param name="init">The answer/offer SDP from the remote party.</param>
         public SetDescriptionResultEnum setRemoteDescription(RTCSessionDescriptionInit init)
         {
-            SDP remoteSdp = SDP.ParseSDPDescription(init.sdp);
+            // The remote party's SDP failing to parse, or being empty, is a description that can't be used,
+            // like any other this method returns a result for. Throwing would leave every application that
+            // doesn't catch around this call open to whoever supplies the SDP.
+            SDP remoteSdp;
+
+            try
+            {
+                remoteSdp = SDP.ParseSDPDescription(init.sdp);
+            }
+            catch (Exception excp)
+            {
+                logger.LogWarning(excp, "The remote party's session description could not be parsed. {ErrorMessage}", excp.Message);
+                return SetDescriptionResultEnum.Error;
+            }
+
+            if (remoteSdp == null)
+            {
+                logger.LogWarning("The remote party's session description was empty.");
+                return SetDescriptionResultEnum.NoRemoteMedia;
+            }
 
             // The remote DTLS fingerprint is checked before any session state is updated. Once the DTLS
             // handshake has completed the remote peer's certificate is pinned for the lifetime of the
@@ -1794,6 +1813,10 @@ namespace SIPSorcery.Net
                 {
                     ann.IceRole = answerRole;
                 }
+
+                // After the ICE role, which a rejected m= line has no use for, and outside the BUNDLE group, which a
+                // rejected one mustn't be in (RFC 8843).
+                answerSdp.AddRejectedMedia(remoteDescription.sdp);
 
                 SetSdpAnnouncementVersion(answerSdp);
 

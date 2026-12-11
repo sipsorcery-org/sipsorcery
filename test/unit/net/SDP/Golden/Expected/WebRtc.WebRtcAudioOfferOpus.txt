@@ -1,0 +1,38 @@
+# WebRtcAudioOfferOpus (RTCPeerConnection)
+
+## start
+remote description: none, renegotiation needed: yes
+signalling state: closed, local description: none, remote description: none
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: S10 W3C WebRTC section 4.4.1.1: signalingState starts closed, not stable.
+
+## their offer
+result: AudioIncompatible
+remote description event: not raised
+remote description: none, renegotiation needed: yes
+signalling state: closed, local description: none, remote description: offer
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: S3 RFC 3264 section 6, RFC 9429 section 5.3.1: a stream with no format in common fails the whole offer (AudioIncompatible) rather than being rejected with port 0.
+standards: S1 RFC 3261 section 14.1, RFC 9429 section 5.9: the description failed and changed the session:
+  was: signalling state: closed, local description: none, remote description: none
+  now: signalling state: closed, local description: none, remote description: offer

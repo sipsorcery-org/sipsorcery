@@ -883,5 +883,160 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Contains("m=video 5002 RTP/AVPF 97 96" + CRLF, sdp.ToString());
             Assert.Equal(sdp.ToString(), reparsed.ToString());
         }
+
+        /// <summary>
+        /// Tests that an rtpmap whose payload type doesn't fit in the 7 bits RTP has for it (RFC 3550 5.1) is
+        /// skipped rather than failing the whole description. It used to throw out of the parser, and from
+        /// the SIP user agent's handlers that end the process.
+        /// </summary>
+        [Theory]
+        [InlineData("128")]
+        [InlineData("-1")]
+        [InlineData("2147483647")]
+        public void RtpmapPayloadTypeOutOfRangeIsSkipped(string payloadType)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                "m=audio 40002 RTP/AVP 0 101" + CRLF +
+                $"a=rtpmap:{payloadType} opus/48000/2" + CRLF +
+                "a=rtpmap:0 PCMU/8000" + CRLF +
+                "a=rtpmap:101 telephone-event/8000" + CRLF +
+                "a=fmtp:101 0-16" + CRLF +
+                "a=sendrecv" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            Assert.Equal(new[] { 0, 101 }, sdp.Media[0].MediaFormats.Keys);
+            Assert.Equal("0-16", sdp.Media[0].MediaFormats[101].Fmtp);
+        }
+
+        /// <summary>
+        /// Tests that an application media line listing the same format twice keeps it once instead of
+        /// throwing on the duplicate dictionary key.
+        /// </summary>
+        [Fact]
+        public void ApplicationFormatListedTwiceIsKeptOnce()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                "m=application 9 UDP/DTLS/SCTP webrtc-datachannel webrtc-datachannel" + CRLF +
+                "a=sctp-port:5000" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            Assert.Equal(new[] { "webrtc-datachannel" }, sdp.Media[0].ApplicationMediaFormats.Keys);
+        }
+
+        /// <summary>
+        /// Tests that a crypto attribute with a value its setters reject (a tag of 0 or over 9 digits, a KDR
+        /// over 24 or a WSH under 64) is skipped like any other crypto attribute that can't be parsed. The
+        /// setters' exceptions used to come out of TryParse, and out of the SDP parser.
+        /// </summary>
+        [Theory]
+        [InlineData("0 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz")]
+        [InlineData("1000000000 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz")]
+        [InlineData("1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz KDR=25")]
+        [InlineData("1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz WSH=63")]
+        public void CryptoAttributeOutOfRangeIsSkipped(string cryptoValue)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            Assert.False(SDPSecurityDescription.TryParse($"a=crypto:{cryptoValue}", out _));
+            Assert.False(SDPSecurityDescription.TryParse($"a=crypto:{cryptoValue}".AsSpan(), out _));
+
+            var sdpText = SessionHeader +
+                "m=audio 40002 RTP/SAVP 0" + CRLF +
+                $"a=crypto:{cryptoValue}" + CRLF +
+                "a=crypto:2 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Single(sdp.Media);
+            var securityDescription = Assert.Single(sdp.Media[0].SecurityDescriptions);
+            Assert.Equal(2u, securityDescription.Tag);
+        }
+
+        /// <summary>
+        /// Tests that an m= line whose media type isn't one this library knows is kept, as an invalid one that is
+        /// written back with its type, and that the m= lines after it keep their places. The parser used to throw
+        /// on one, and to take a number, or a list of names, as one of the types it knows.
+        /// </summary>
+        [Theory]
+        [InlineData("audio-1")]
+        [InlineData("4294967296")]
+        [InlineData("7")]
+        [InlineData("audio,video")]
+        [InlineData("foo")]
+        public void UnknownMediaTypeIsKept(string mediaType)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m={mediaType} 49170 RTP/AVP 0" + CRLF +
+                "m=audio 49172 RTP/AVP 0" + CRLF +
+                "a=rtpmap:0 PCMU/8000" + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Equal(2, sdp.Media.Count);
+            Assert.Equal(SDPMediaTypesEnum.invalid, sdp.Media[0].Media);
+            Assert.Equal(SDPMediaTypesEnum.audio, sdp.Media[1].Media);
+            Assert.Equal(1, sdp.Media[1].MLineIndex);
+            Assert.Contains($"m={mediaType} 49170 RTP/AVP 0" + CRLF, sdp.ToString());
+            Assert.False(SDPMediaTypes.TryGetSDPMediaType(mediaType.AsSpan(), out _));
+        }
+
+        /// <summary>
+        /// Tests that an msrp: path that isn't in the "//&lt;ip&gt;:&lt;port&gt;/&lt;endpoint&gt;" form is kept as an
+        /// extra attribute, as one with another scheme is. The parser used to throw on one.
+        /// </summary>
+        [Theory]
+        [InlineData("a=path:msrp:")]
+        [InlineData("a=path:msrp://x")]
+        [InlineData("a=path:msrp://x:")]
+        [InlineData("a=path:msrp:x:7654/jshA7weztas;tcp")]
+        public void MalformedMsrpPathIsKeptAsExtraAttribute(string attribute)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m=message 7654 TCP/MSRP *{CRLF}" +
+                attribute + CRLF;
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Null(sdp.Media[0].MessageMediaFormat.Endpoint);
+            Assert.Equal(new[] { attribute }, sdp.Media[0].ExtraMediaAttributes);
+            Assert.Contains(attribute + CRLF, sdp.ToString());
+        }
+
+        /// <summary>
+        /// Tests that a received msrp: path on an m= line with no connection of its own, using the session's, is
+        /// written with the host it gave. Writing it used to throw.
+        /// </summary>
+        [Fact]
+        public void MsrpPathWithoutMediaConnectionIsWritten()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sdpText = SessionHeader +
+                $"m=message 7654 TCP/MSRP *{CRLF}" +
+                $"a=path:msrp://192.168.0.105:7654/jshA7weztas;tcp{CRLF}";
+
+            var sdp = SDP.ParseSDPDescription(sdpText);
+
+            Assert.Null(sdp.Media[0].Connection);
+            Assert.Contains($"a=path:msrp://192.168.0.105:7654/jshA7weztas;tcp{CRLF}", sdp.ToString());
+        }
     }
 }

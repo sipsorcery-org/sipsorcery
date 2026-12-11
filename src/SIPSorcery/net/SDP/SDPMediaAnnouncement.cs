@@ -127,6 +127,25 @@ namespace SIPSorcery.Net
         public string MediaID;
 
         /// <summary>
+        /// The media type of a received m= line that <see cref="SDPMediaTypesEnum"/> has no value for, e.g. "foo"
+        /// in "m=foo 49170 RTP/AVP 0". <see cref="Media"/> is invalid for one. The m= line is written with it, so
+        /// that an answer can reject the line as it was offered.
+        /// </summary>
+        internal string UnknownMediaType;
+
+        /// <summary>
+        /// The format list of a received m= line as it was given, e.g. "0 8 101" in "m=audio 49170 RTP/AVP 0 8 101".
+        /// Only some media types keep their formats, so this is what an answer rejecting the line lists.
+        /// </summary>
+        internal string ReceivedFormatList;
+
+        /// <summary>
+        /// For an answer's m= line that rejects an offered one, the offered format list, written in place of this
+        /// announcement's formats.
+        /// </summary>
+        private string _rejectedFormatList;
+
+        /// <summary>
         /// The "ssrc" attributes group ID as specified in RFC5576.
         /// </summary>
         public string SsrcGroupID;
@@ -281,8 +300,12 @@ namespace SIPSorcery.Net
 
                 if (Media == SDPMediaTypesEnum.application)
                 {
+                    // A format listed twice is kept once, as the audio and video ones are.
                     var formatID = formatIDSpan.ToString();
-                    ApplicationMediaFormats.Add(formatID, new SDPApplicationMediaFormat(formatID));
+                    if (!ApplicationMediaFormats.ContainsKey(formatID))
+                    {
+                        ApplicationMediaFormats.Add(formatID, new SDPApplicationMediaFormat(formatID));
+                    }
                 }
                 else if (Media == SDPMediaTypesEnum.message)
                 {
@@ -329,7 +352,7 @@ namespace SIPSorcery.Net
         {
             builder
                 .Append("m=")
-                .Append(GetMediaTypeName(Media))
+                .Append(Media == SDPMediaTypesEnum.invalid && UnknownMediaType != null ? UnknownMediaType : GetMediaTypeName(Media))
                 .Append(' ')
                 .Append(Port)
                 .Append(' ')
@@ -501,9 +524,30 @@ namespace SIPSorcery.Net
             };
         }
 
+        /// <summary>
+        /// Creates the m= line an answer rejects an offered one with: the same media type and transport, port zero
+        /// (RFC 3264 section 6), and the offered formats. They're ignored, but an m= line has to list at least one.
+        /// </summary>
+        /// <param name="offered">The offer's m= line.</param>
+        /// <returns>The answer's m= line.</returns>
+        internal static SDPMediaAnnouncement CreateRejected(SDPMediaAnnouncement offered)
+        {
+            return new SDPMediaAnnouncement
+            {
+                Media = offered.Media,
+                UnknownMediaType = offered.UnknownMediaType,
+                Port = 0,
+                Transport = offered.Transport,
+                MLineIndex = offered.MLineIndex,
+                MediaID = offered.MediaID,
+                _rejectedFormatList = offered.ReceivedFormatList ?? offered.GetFormatListToString()
+            };
+        }
+
         public string GetFormatListToString()
         {
-            if (Media != SDPMediaTypesEnum.application &&
+            if (_rejectedFormatList == null &&
+                Media != SDPMediaTypesEnum.application &&
                 Media != SDPMediaTypesEnum.message &&
                 MediaFormats.Count == 0)
             {
@@ -517,7 +561,11 @@ namespace SIPSorcery.Net
 
         public void WriteFormatListString(StringBuilder builder)
         {
-            if (Media == SDPMediaTypesEnum.application)
+            if (_rejectedFormatList != null)
+            {
+                builder.Append(_rejectedFormatList);
+            }
+            else if (Media == SDPMediaTypesEnum.application)
             {
                 var writeSparator = false;
                 foreach (var appFormat in ApplicationMediaFormats)
@@ -599,9 +647,12 @@ namespace SIPSorcery.Net
                     builder.Append(m_CRLF);
                 }
 
-                if (mediaFormat.Endpoint != null)
+                // A received m= line can have no connection of its own, using the session's: the host is then the
+                // one its path gave.
+                var host = Connection?.ConnectionAddress ?? mediaFormat.IP;
+                if (mediaFormat.Endpoint != null && host != null)
                 {
-                    builder.Append(MEDIA_FORMAT_PATH_MSRP_PREFIX).Append("//").Append(Connection.ConnectionAddress).Append(':')
+                    builder.Append(MEDIA_FORMAT_PATH_MSRP_PREFIX).Append("//").Append(host).Append(':')
                         .Append(Port).Append('/').Append(mediaFormat.Endpoint).Append(m_CRLF);
                 }
             }

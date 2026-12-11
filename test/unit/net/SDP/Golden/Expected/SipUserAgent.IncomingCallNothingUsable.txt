@@ -1,0 +1,8 @@
+# SIPUserAgent: an incoming call with no codec in common (RTPSession)
+
+## INVITE: GSM only
+answered: False
+response: SIP/2.0 406 AudioIncompatible
+no sdp
+standards: S8 RFC 3261 sections 13.3.1.3 and 14.2: rejected with 406, which is about the Accept header (section 21.4.7), not 488 with a Warning.
+media session closed: True

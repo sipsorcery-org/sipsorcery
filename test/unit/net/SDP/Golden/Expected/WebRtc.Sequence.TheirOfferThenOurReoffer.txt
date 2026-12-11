@@ -1,0 +1,154 @@
+# Their offer, our answer, our re-offer (RTCPeerConnection)
+
+## start
+remote description: none, renegotiation needed: yes
+signalling state: closed, local description: none, remote description: none
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 0 PCMU/8000
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: S10 W3C WebRTC section 4.4.1.1: signalingState starts closed, not stable.
+
+## their offer
+result: OK
+remote description event: raised
+remote description: version 0, renegotiation needed: no
+signalling state: have_remote_offer, local description: none, remote description: offer
+audio[0] mid 0, local SendRecv, remote SendRecv
+  agreed: 9 G722/8000/1; 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-15
+  telephone-event: negotiated 101, offered 0
+  send: 9 G722/8000/1
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+video[0] mid 1, local SendRecv, remote SendRecv
+  agreed: 120 VP8/90000 fmtp max-fs=12288;max-fr=60 fb [nack, nack pli, ccm fir, transport-cc]; 126 H264/90000 fmtp profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1 fb [nack, nack pli, ccm fir, transport-cc]; 97 H264/90000 fmtp profile-level-id=42e01f;level-asymmetry-allowed=1 fb [nack, nack pli, ccm fir, transport-cc]
+  send: 120 VP8/90000 fmtp max-fs=12288;max-fr=60 fb [nack, nack pli, ccm fir, transport-cc]
+  security: waiting for keys, fec: off, rtcp: open
+  destination: none, control: none
+standards: no conflict found
+
+## our answer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+t=0 0
+a=group:BUNDLE 0 1
+m=audio <PORT> UDP/TLS/RTP/SAVP 9 0 8 101
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:0
+a=rtpmap:9 G722/8000/1
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+m=video <PORT> UDP/TLS/RTP/SAVP 120 126 97
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:active
+a=ice-options:ice2 trickle
+a=mid:1
+a=rtpmap:120 VP8/90000
+a=rtcp-fb:120 nack
+a=rtcp-fb:120 nack pli
+a=rtcp-fb:120 ccm fir
+a=rtcp-fb:120 transport-cc
+a=fmtp:120 max-fs=12288;max-fr=60
+a=rtpmap:126 H264/90000
+a=rtcp-fb:126 nack
+a=rtcp-fb:126 nack pli
+a=rtcp-fb:126 ccm fir
+a=rtcp-fb:126 transport-cc
+a=fmtp:126 profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1
+a=rtpmap:97 H264/90000
+a=rtcp-fb:97 nack
+a=rtcp-fb:97 nack pli
+a=rtcp-fb:97 ccm fir
+a=rtcp-fb:97 transport-cc
+a=fmtp:97 profile-level-id=42e01f;level-asymmetry-allowed=1
+a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: S4 RFC 9429 section 5.3.1: m= line 0 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+standards: S4 RFC 9429 section 5.3.1: m= line 1 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+
+## our re-offer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+t=0 0
+a=group:BUNDLE 0 1
+m=audio <PORT> UDP/TLS/RTP/SAVP 9 0 8 101
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:actpass
+a=ice-options:ice2 trickle
+a=mid:0
+a=rtpmap:9 G722/8000/1
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+m=video <PORT> UDP/TLS/RTP/SAVP 120 126 97
+c=IN IP4 <IP>
+a=ice-ufrag:<UFRAG>
+a=ice-pwd:<PWD>
+a=fingerprint:sha-256 <HASH>
+a=setup:actpass
+a=ice-options:ice2 trickle
+a=mid:1
+a=rtpmap:120 VP8/90000
+a=rtcp-fb:120 nack
+a=rtcp-fb:120 nack pli
+a=rtcp-fb:120 ccm fir
+a=rtcp-fb:120 transport-cc
+a=fmtp:120 max-fs=12288;max-fr=60
+a=rtpmap:126 H264/90000
+a=rtcp-fb:126 nack
+a=rtcp-fb:126 nack pli
+a=rtcp-fb:126 ccm fir
+a=rtcp-fb:126 transport-cc
+a=fmtp:126 profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1
+a=rtpmap:97 H264/90000
+a=rtcp-fb:97 nack
+a=rtcp-fb:97 nack pli
+a=rtcp-fb:97 ccm fir
+a=rtcp-fb:97 transport-cc
+a=fmtp:97 profile-level-id=42e01f;level-asymmetry-allowed=1
+a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
+a=rtcp-mux
+a=rtcp:<PORT> IN IP4 <IP>
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: session id same, version +1
+standards: no conflict found

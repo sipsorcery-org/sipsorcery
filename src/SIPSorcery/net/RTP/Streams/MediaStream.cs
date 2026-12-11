@@ -740,6 +740,9 @@ namespace SIPSorcery.Net
             return true;
         }
 
+        /// <summary>The stream's SDES handler, or null if it has none. Doesn't create one.</summary>
+        internal SrtpHandler CurrentSrtpHandler => SrtpHandler;
+
         public SrtpHandler GetOrCreateSrtpHandler()
         {
             if (SrtpHandler == null)
@@ -2062,6 +2065,13 @@ namespace SIPSorcery.Net
             DestinationEndPoint = rtpEndPoint;
             ControlDestinationEndPoint = rtcpEndPoint;
         }
+
+        /// <summary>
+        /// Has the next send pick its format again, from what the latest offer/answer exchange
+        /// agreed (RFC 3264 section 7). Each stream type keeps the format it picks on its first send.
+        /// </summary>
+        internal virtual void ResetSendingFormat()
+        { }
 
         /// <summary>
         /// Attempts to get the highest priority sending format for the remote call party.

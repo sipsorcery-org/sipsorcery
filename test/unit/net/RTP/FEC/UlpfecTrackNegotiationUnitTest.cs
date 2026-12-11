@@ -77,7 +77,7 @@ namespace SIPSorcery.Net.UnitTests
             var allocator = new RtpFecPayloadTypes();
 
             Assert.Throws<InvalidOperationException>(() => allocator.PrepareOffer(new MediaStream[] { stream }, false));
-            Assert.Throws<InvalidOperationException>(() => allocator.GetNegotiationCapabilities(stream, PeerFormats(), true));
+            Assert.Throws<InvalidOperationException>(() => allocator.GetNegotiationCapabilities(stream, stream.LocalTrack.Capabilities, PeerFormats(), true));
 
             Assert.Equal(before, Snapshot(stream));
         }
@@ -415,7 +415,7 @@ namespace SIPSorcery.Net.UnitTests
             var allocator = new RtpFecPayloadTypes();
             var before = Snapshot(stream);
 
-            var matching = allocator.GetNegotiationCapabilities(stream, PeerFormats(), true);
+            var matching = allocator.GetNegotiationCapabilities(stream, stream.LocalTrack.Capabilities, PeerFormats(), true);
             var compatible = SDPAudioVideoMediaFormat.GetCompatibleFormats(PeerFormats(), matching);
 
             Assert.Equal(114, Assert.Single(compatible, format => format.IsRed).ID);
@@ -470,7 +470,7 @@ namespace SIPSorcery.Net.UnitTests
             var allocator = new RtpFecPayloadTypes();
             allocator.PrepareOffer(new MediaStream[] { stream }, false);
 
-            var matching = allocator.GetNegotiationCapabilities(stream, PeerFormats(), false);
+            var matching = allocator.GetNegotiationCapabilities(stream, stream.LocalTrack.Capabilities, PeerFormats(), false);
 
             Assert.DoesNotContain(matching, format => format.IsRed || format.IsUlpfec);
             AssertPair(stream, 97, 98);
@@ -484,7 +484,7 @@ namespace SIPSorcery.Net.UnitTests
             allocator.PrepareOffer(new MediaStream[] { stream }, false);
             var answer = new List<SDPAudioVideoMediaFormat>(stream.LocalTrack.Capabilities);
 
-            var matching = allocator.GetNegotiationCapabilities(stream, answer, false);
+            var matching = allocator.GetNegotiationCapabilities(stream, stream.LocalTrack.Capabilities, answer, false);
 
             Assert.Equal(97, Assert.Single(matching, format => format.IsRed).ID);
             Assert.Equal(98, Assert.Single(matching, format => format.IsUlpfec).ID);

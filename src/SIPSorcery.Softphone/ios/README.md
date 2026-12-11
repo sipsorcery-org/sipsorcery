@@ -22,7 +22,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 |---|---|
 | [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
-| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
+| `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone, camera and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
 | `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
 | `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. While a call is on the earpiece the proximity sensor turns the screen off at the ear, so a cheek can't press Mute or End. |
 | `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
@@ -31,7 +31,11 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one. Logs the levels and the I/O's regularity every 5 s. |
 | `ClockSender.cs` | When the microphone gives nothing for 250 ms (none allowed, the engine restarting or given up), the send thread sends silence or the test tone by the clock, so the far end always gets audio. |
 | `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
-| `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. |
+| `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. With video, H.264 offered too. |
+| `VideoCall.cs` | A call's video (**Video** on the screen) and what's measured of it, to the log every 5 s and for the whole call at its end. Phase 2 chose native video over a page in a WKWebView fed by the desktop's relay (PLAN.md section 2); the page path is in the history of PR 2001. |
+| `FrameTimes.cs`, `DesktopClock.cs` | Their frames arriving and being shown, matched by RTP timestamp, against the audio's time from arriving to being heard, for lip sync; and the desktop's clock from its RTCP sender reports, shown beside their video (**Desktop clock**), so a screenshot beside the test pattern's clock gives the glass-to-glass delay. |
+| `NativeReceive.cs`, `NativeSend.cs`, `NativeVideo.cs` | Their H.264 decoded by VideoToolbox and shown on an `AVSampleBufferDisplayLayer` as soon as it's decoded; our front camera from `AVCaptureSession` through VideoToolbox's encoder (Constrained Baseline, low-latency rate control); Picture in Picture for the video call on leaving the app. |
+| `SystemCpu.cs` | The whole phone's CPU (`host_processor_info`), since Apple's media services capture, encode and decode in other processes. |
 | `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. When the speaker side stops for a while (a route change), it drops what piled up at once. |
 | `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
@@ -75,8 +79,9 @@ carries on, and the lock screen's call screen has mute, the speaker and End.
 
 - **On Windows**, `dotnet build -c Release -r ios-arm64` in this folder compiles the C#, which
   catches most mistakes, but makes no app: that needs Xcode.
-- **On GitHub**, the `softphone-ios` workflow runs on every push that changes this folder (and, once
-  it's on master, from the Actions tab: *Run workflow*). It runs on GitHub's `xcode-27` macOS
+- **On GitHub**, the `softphone-ios` workflow runs on every push to a branch that changes this
+  folder, except master (a merge there would upload over the branch being tried) and tags, and from
+  the Actions tab: *Run workflow*, for any branch. It runs on GitHub's `xcode-27` macOS
   runner, free for this public repository. With the secrets below it builds in Release for the
   phone, signs for the App Store and uploads to TestFlight. Without them it builds for the
   simulator, which still checks that the app and SIPSorcery compile and link for iOS.

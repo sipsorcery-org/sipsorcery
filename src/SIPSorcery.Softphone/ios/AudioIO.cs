@@ -138,12 +138,14 @@ public sealed unsafe class AudioIO
 
     /// <summary>
     /// The audio session for a call: play and record, voice chat (which the voice processing
-    /// expects), Bluetooth headsets allowed. CallKit activates it; this only sets it up.
+    /// expects; video chat for a video call, which starts on the speaker), Bluetooth headsets
+    /// allowed. CallKit activates it; this only sets it up.
     /// </summary>
-    public static void ConfigureSession()
+    public static void ConfigureSession(bool video = false)
     {
         var session = AVAudioSession.SharedInstance();
-        var error = session.SetCategory(AVAudioSessionCategory.PlayAndRecord, AVAudioSessionMode.VoiceChat, AVAudioSessionCategoryOptions.AllowBluetooth);
+        var error = session.SetCategory(AVAudioSessionCategory.PlayAndRecord, video ? AVAudioSessionMode.VideoChat : AVAudioSessionMode.VoiceChat,
+            AVAudioSessionCategoryOptions.AllowBluetooth);
         if (error != null) AppLog.Write($"audio: couldn't set the session's category: {error.LocalizedDescription}");
         if (!session.SetPreferredIOBufferDuration(IoBufferSeconds, out var bufferError))
             AppLog.Write($"audio: couldn't ask for {IoBufferSeconds * 1000:0} ms buffers: {bufferError?.LocalizedDescription}");

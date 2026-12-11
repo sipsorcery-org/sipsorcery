@@ -54,6 +54,13 @@ namespace SIPSorcery.Net
             SendTextFrame(NegotiatedFormat.ID, sample);
         }
 
+        internal override void ResetSendingFormat()
+        {
+            // NegotiatedFormat keeps its value until the next send replaces it, so a send already under
+            // way on another thread doesn't pick up an empty format.
+            sendingFormatFound = false;
+        }
+
         private void SendTextFrame(int payloadTypeID, byte[] buffer)
         {
             if (CheckIfCanSendRtpRaw())

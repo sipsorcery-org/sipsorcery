@@ -1084,7 +1084,7 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress);
+                return GetSessionDescription(mediaStreams, sdpConnectionAddress, offer);
             }
         }
 
@@ -1197,6 +1197,16 @@ namespace SIPSorcery.Net
         /// <param name="sessionDescription">The SDP that will be set as the remote description.</param>
         /// <returns>If successful an OK enum result. If not an enum result indicating the failure cause.</returns>
         /// <remarks>
+        /// A remote offer is negotiated against the formats each local track supports, and a remote
+        /// answer against the formats we offered. The formats agreed replace the track's
+        /// <see cref="MediaStreamTrack.Capabilities"/>; what the track supports stays as it was, so a
+        /// format or RTCP feedback type one exchange left out can be agreed again in the next.
+        /// A description that leaves a stream with no format in common is rejected
+        /// (<see cref="SetDescriptionResultEnum.AudioIncompatible"/>,
+        /// <see cref="SetDescriptionResultEnum.VideoIncompatible"/> or
+        /// <see cref="SetDescriptionResultEnum.TextIncompatible"/>) before anything is changed, so a
+        /// call goes on with the formats it had, as RFC 3261 section 14.1 requires after a rejected
+        /// re-INVITE.
         /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) setting a remote offer
         /// only takes the remote party's keys: the media streams' security contexts are ready once
         /// <see cref="CreateAnswer(IPAddress)"/> has added ours. Setting a remote answer completes
@@ -1214,6 +1224,49 @@ namespace SIPSorcery.Net
                 throw new ArgumentNullException("sessionDescription", "The session description cannot be null for SetRemoteDescription.");
             }
 
+            // Shadow mode, step 2 of the SDP negotiation refactor (docs/sdp-negotiation-refactor.md): the
+            // negotiator decides beside this method, and the two are compared. Off outside the test projects.
+            var prediction = SdpNegotiatorShadow.Enabled
+                ? SdpNegotiatorShadow.Predict(TakeNegotiationSnapshot, sdpType, sessionDescription)
+                : null;
+
+            var result = SetRemoteDescriptionCore(sdpType, sessionDescription);
+
+            if (prediction != null)
+            {
+                CheckNegotiatorShadow(prediction, result);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The disagreements shadow mode found between the negotiator and this session's own negotiation,
+        /// or null if there are none (or shadow mode is off).
+        /// </summary>
+        internal List<string> NegotiatorMismatches { get; private set; }
+
+        /// <summary>
+        /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
+        /// </summary>
+        internal SdpNegotiationSnapshot TakeNegotiationSnapshot() =>
+            SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+
+        private void CheckNegotiatorShadow(SdpNegotiatorShadow.Prediction prediction, SetDescriptionResultEnum result)
+        {
+            var diffs = SdpNegotiatorShadow.Compare(prediction, result, AudioStreamList, VideoStreamList, TextStreamList);
+
+            foreach (var diff in diffs)
+            {
+                var text = $"Remote {prediction.SdpType}: {diff}";
+                (NegotiatorMismatches ??= new List<string>()).Add(text);
+                logger.LogWarning("The SDP negotiator disagrees with the session. {Mismatch}", text);
+                SdpNegotiatorShadow.OnMismatch?.Invoke(text);
+            }
+        }
+
+        private SetDescriptionResultEnum SetRemoteDescriptionCore(SdpType sdpType, SDP sessionDescription)
+        {
             try
             {
                 if (sessionDescription.Media?.Count == 0)
@@ -1244,6 +1297,14 @@ namespace SIPSorcery.Net
                     connectionAddress = IPAddress.Parse(sessionDescription.Connection.ConnectionAddress);
                 }
 
+                // A description that leaves a stream with no format it can use is rejected before anything
+                // is changed, so the session goes on as it was (RFC 3261 section 14.1, RFC 9429 section 5.9).
+                var formatsResult = CheckRemoteFormats(sdpType, sessionDescription);
+                if (formatsResult != SetDescriptionResultEnum.OK)
+                {
+                    logger.LogWarning("Remote {SdpType} rejected, it has no formats in common with a local stream: {Result}.", sdpType, formatsResult);
+                    return formatsResult;
+                }
 
                 _fecPayloadTypes.SetNegotiationScope(sessionDescription.Media, rtpSessionConfig.IsMediaMultiplexed);
 
@@ -1411,18 +1472,18 @@ namespace SIPSorcery.Net
                         if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
                         {
                             capabilities = _fecPayloadTypes.GetNegotiationCapabilities(currentMediaStream,
-                                remoteTrack.Capabilities, sdpType == SdpType.offer);
+                                inactiveLocalTrack.Capabilities, remoteTrack.Capabilities, sdpType == SdpType.offer);
                             currentMediaStream.LocalTrack.Capabilities = capabilities;
                             remoteTrack.Capabilities = capabilities;
                         }
                     }
                     else
                     {
-                        var localCapabilities = currentMediaStream.LocalTrack.Capabilities;
+                        var localCapabilities = GetLocalNegotiationFormats(currentMediaStream.LocalTrack, sdpType);
                         if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
                         {
                             localCapabilities = _fecPayloadTypes.GetNegotiationCapabilities(currentMediaStream,
-                                remoteTrack.Capabilities, sdpType == SdpType.offer);
+                                localCapabilities, remoteTrack.Capabilities, sdpType == SdpType.offer);
                         }
                         capabilities = SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteTrack.Capabilities, localCapabilities);
                         if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
@@ -1583,30 +1644,17 @@ namespace SIPSorcery.Net
                         {
                             currentMediaStream.DisableUlpfec("Video track did not negotiate active RED and ULPFEC protection.");
                         }
-                        ((VideoStream)currentMediaStream).ResetSendingFormat();
                     }
 
-                    if (currentMediaStream.MediaType == SDPMediaTypesEnum.audio)
+                    // The next send picks its format from what this exchange agreed (RFC 3264 section 7).
+                    currentMediaStream.ResetSendingFormat();
+
+                    // CheckRemoteFormats has already rejected a description this would fail for, before
+                    // anything was changed. This stays in case the two ever disagree.
+                    var agreedResult = CheckAgreedFormats(currentMediaStream.MediaType, capabilities);
+                    if (agreedResult != SetDescriptionResultEnum.OK)
                     {
-                        if (capabilities?.Where(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)).Count() == 0)
-                        {
-                            return SetDescriptionResultEnum.AudioIncompatible;
-                        }
-                    }
-                    else if (currentMediaStream.MediaType == SDPMediaTypesEnum.text)
-                    {
-                        if (capabilities?.Count == 0 || (currentMediaStream.LocalTrack != null && currentMediaStream.LocalTrack.Capabilities?.Count == 0))
-                        {
-                            return SetDescriptionResultEnum.TextIncompatible;
-                        }
-                    }
-                    else if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
-                    {
-                        if (capabilities?.Any(format => format.IsVideoMediaCodec) != true ||
-                            currentMediaStream.LocalTrack?.Capabilities?.Any(format => format.IsVideoMediaCodec) != true)
-                        {
-                            return SetDescriptionResultEnum.VideoIncompatible;
-                        }
+                        return agreedResult;
                     }
                 }
 
@@ -1703,6 +1751,100 @@ namespace SIPSorcery.Net
             {
                 logger.LogError(excp, "Exception in RTPSession SetRemoteDescription. {ErrorMessage}.", excp.Message);
                 return SetDescriptionResultEnum.Error;
+            }
+        }
+
+        /// <summary>
+        /// The local formats a remote description's m= line is negotiated against. A remote offer is
+        /// negotiated against what the track supports, so a format or RTCP feedback type an earlier exchange
+        /// left out can be agreed again (RFC 3264 section 8, RFC 4585 section 4.2). A remote answer is
+        /// negotiated against what we offered, the formats the track holds from the last exchange.
+        /// </summary>
+        private static List<SDPAudioVideoMediaFormat> GetLocalNegotiationFormats(MediaStreamTrack localTrack, SdpType sdpType)
+            => sdpType == SdpType.offer ? localTrack.SupportedCapabilities : localTrack.Capabilities;
+
+        /// <summary>
+        /// Checks, without changing anything, that each audio, video and text m= line of a remote description
+        /// leaves the stream it's matched to with a format it can use. It matches m= lines to streams and works
+        /// out the formats the way <see cref="SetRemoteDescription(SdpType, SDP)"/> does. Video FEC formats are
+        /// left out: whether a video stream has a codec doesn't depend on them.
+        /// </summary>
+        /// <returns>OK, or AudioIncompatible, VideoIncompatible or TextIncompatible for the first m= line
+        /// that has no format in common with its stream.</returns>
+        private SetDescriptionResultEnum CheckRemoteFormats(SdpType sdpType, SDP sessionDescription)
+        {
+            int audioIndex = 0;
+            int videoIndex = 0;
+            int textIndex = 0;
+
+            foreach (var announcement in sessionDescription.Media)
+            {
+                MediaStream stream;
+
+                switch (announcement.Media)
+                {
+                    case SDPMediaTypesEnum.audio:
+                        stream = audioIndex < AudioStreamList.Count ? AudioStreamList[audioIndex] : null;
+                        audioIndex++;
+                        break;
+                    case SDPMediaTypesEnum.video:
+                        stream = videoIndex < VideoStreamList.Count ? VideoStreamList[videoIndex] : null;
+                        videoIndex++;
+                        break;
+                    case SDPMediaTypesEnum.text:
+                        stream = textIndex < TextStreamList.Count ? TextStreamList[textIndex] : null;
+                        textIndex++;
+                        break;
+                    default:
+                        continue;
+                }
+
+                var localTrack = stream?.LocalTrack;
+                var remoteFormats = announcement.MediaFormats.Values.ToList();
+
+                if (localTrack != null && announcement.Port == 0 && !rtpSessionConfig.IsMediaMultiplexed)
+                {
+                    // Declined, so no formats are negotiated for it.
+                    continue;
+                }
+
+                // A stream with no local track takes the remote formats, on an inactive local track.
+                var agreed = localTrack == null
+                    ? remoteFormats
+                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, GetLocalNegotiationFormats(localTrack, sdpType));
+
+                var result = CheckAgreedFormats(announcement.Media, agreed);
+                if (result != SetDescriptionResultEnum.OK)
+                {
+                    return result;
+                }
+            }
+
+            return SetDescriptionResultEnum.OK;
+        }
+
+        /// <summary>
+        /// Checks the formats agreed for a stream leave it something to send and receive: an audio codec
+        /// other than telephone-event, a video codec, or any text format.
+        /// </summary>
+        private static SetDescriptionResultEnum CheckAgreedFormats(SDPMediaTypesEnum kind, List<SDPAudioVideoMediaFormat> agreed)
+        {
+            switch (kind)
+            {
+                case SDPMediaTypesEnum.audio:
+                    return agreed?.Any(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)) == true
+                        ? SetDescriptionResultEnum.OK
+                        : SetDescriptionResultEnum.AudioIncompatible;
+                case SDPMediaTypesEnum.video:
+                    return agreed?.Any(x => x.IsVideoMediaCodec) == true
+                        ? SetDescriptionResultEnum.OK
+                        : SetDescriptionResultEnum.VideoIncompatible;
+                case SDPMediaTypesEnum.text:
+                    return agreed?.Count > 0
+                        ? SetDescriptionResultEnum.OK
+                        : SetDescriptionResultEnum.TextIncompatible;
+                default:
+                    return SetDescriptionResultEnum.OK;
             }
         }
 
@@ -2375,8 +2517,10 @@ namespace SIPSorcery.Net
         /// the SDP Connection address. If not specified the Internet facing address will
         /// be used. IPAddress.Any and IPAddress. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used.</param>
+        /// <param name="offer">For an answer, the offer it answers. Each of its m= lines that none of the media
+        /// streams is for is rejected in the answer.</param>
         /// <returns>A session description payload.</returns>
-        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress)
+        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
         {
             IPAddress localAddress = connectionAddress;
 
@@ -2645,6 +2789,11 @@ namespace SIPSorcery.Net
                 }
 
                 sdp.Media.Add(announcement);
+            }
+
+            if (offer != null)
+            {
+                sdp.AddRejectedMedia(offer);
             }
 
             SetSdpAnnouncementVersion(sdp);

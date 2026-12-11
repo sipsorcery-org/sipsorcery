@@ -57,6 +57,25 @@ namespace SIPSorcery.Net
         private bool _scopeBundled;
 
         /// <summary>
+        /// A copy with the same bindings and scope, for negotiating a description without changing
+        /// these (<see cref="SdpNegotiator"/>). The streams are the same objects; their states are copies.
+        /// </summary>
+        internal RtpFecPayloadTypes Clone()
+        {
+            var clone = new RtpFecPayloadTypes();
+            lock (_lock)
+            {
+                foreach (var state in _states)
+                {
+                    clone._states.Add(state.Key, state.Value.Clone());
+                }
+                clone._negotiationScope = _negotiationScope.ToList();
+                clone._scopeBundled = _scopeBundled;
+            }
+            return clone;
+        }
+
+        /// <summary>
         /// Captures the incoming SDP namespace before negotiation changes local codec IDs.
         /// No auxiliary formats are allocated or advertised by this operation.
         /// </summary>
@@ -201,14 +220,16 @@ namespace SIPSorcery.Net
         /// Returns temporary local matching capabilities. Offers use the peer's complete
         /// pair; answers may only retain the exact auxiliary pair we actually offered.
         /// </summary>
+        /// <param name="localFormats">The local formats to negotiate from: the ones the track supports
+        /// for a remote offer, the ones we offered for a remote answer.</param>
         internal List<SDPAudioVideoMediaFormat> GetNegotiationCapabilities(MediaStream stream,
-            List<SDPAudioVideoMediaFormat> remoteFormats, bool remoteOffer)
+            List<SDPAudioVideoMediaFormat> localFormats, List<SDPAudioVideoMediaFormat> remoteFormats, bool remoteOffer)
         {
             if (stream == null) { throw new ArgumentNullException(nameof(stream)); }
             var track = stream.LocalTrack;
             if (track == null) { return new List<SDPAudioVideoMediaFormat>(); }
             track.ValidateRedundancy();
-            var formats = GetOrdinaryCapabilities(track);
+            var formats = GetOrdinaryCapabilities(track, localFormats);
             if (track.Kind != SDPMediaTypesEnum.video || !IsEnabled(track) || remoteFormats == null ||
                 !SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, formats).Any(format => format.IsVideoMediaCodec))
             {
@@ -281,7 +302,10 @@ namespace SIPSorcery.Net
             media == SDPMediaTypesEnum.video || media == SDPMediaTypesEnum.text;
 
         private static List<SDPAudioVideoMediaFormat> GetOrdinaryCapabilities(MediaStreamTrack track)
-            => (track.Capabilities ?? new List<SDPAudioVideoMediaFormat>())
+            => GetOrdinaryCapabilities(track, track.Capabilities);
+
+        private static List<SDPAudioVideoMediaFormat> GetOrdinaryCapabilities(MediaStreamTrack track, List<SDPAudioVideoMediaFormat> formats)
+            => (formats ?? new List<SDPAudioVideoMediaFormat>())
                 .Where(format => track.Kind != SDPMediaTypesEnum.video || (!format.IsRed && !format.IsUlpfec))
                 .ToList();
 
