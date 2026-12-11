@@ -310,8 +310,8 @@ namespace SIPSorcery.SIP.App
         /// handler for <see cref="ClientCallRinging"/>, <see cref="ClientCallAnswered"/> or
         /// <see cref="ClientCallFailed"/>. The attempt is ended, cancelled before an answer and hungup after one,
         /// and <see cref="ClientCallFailed"/> follows. A call placed with Call() also throws the exception from
-        /// its task. An SDP from the remote party that can't be parsed is not an exception here: it fails the
-        /// call attempt like any other description that can't be used.
+        /// its task, once all that is done. An SDP from the remote party that can't be parsed is not an exception
+        /// here: it fails the call attempt like any other description that can't be used.
         /// </summary>
         public event Action<ISIPClientUserAgent, Exception> ClientCallException;
 
@@ -577,7 +577,8 @@ namespace SIPSorcery.SIP.App
         /// <param name="ringTimeout">Optional. If non-zero will be treated as the number of seconds to let the call
         /// ring for before giving up and cancelling.</param>
         /// <returns>True if the call was answered. False if it failed, including the case where this user
-        /// agent already has a call in place.</returns>
+        /// agent already has a call in place. The task completes once the response that settles the attempt has
+        /// been handled: its events raised and, for an attempt that failed, the call ended.</returns>
         /// <exception cref="Exception">Whatever handling a response to the call threw, from the media session
         /// or an application's event handler. The call attempt has been ended; see <see cref="ClientCallException"/>.</exception>
         public Task<bool> Call(string dst, string username, string password, IMediaSession mediaSession, int ringTimeout = 0)
@@ -628,7 +629,8 @@ namespace SIPSorcery.SIP.App
         /// <param name="ringTimeout">Optional. If non-zero will be treated as the number of seconds to let the call
         /// ring for before giving up and cancelling.</param>
         /// <returns>True if the call was answered. False if it failed, including the case where this user
-        /// agent already has a call in place.</returns>
+        /// agent already has a call in place. The task completes once the response that settles the attempt has
+        /// been handled: its events raised and, for an attempt that failed, the call ended.</returns>
         /// <exception cref="Exception">Whatever handling a response to the call threw, from the media session
         /// or an application's event handler. The call attempt has been ended; see <see cref="ClientCallException"/>.</exception>
         public Task<bool> Call(SIPCallDescriptor callDescriptor, IMediaSession mediaSession, int ringTimeout = 0)
@@ -649,16 +651,54 @@ namespace SIPSorcery.SIP.App
         /// call being replaced once this one is answered.</param>
         private async Task<bool> Call(SIPCallDescriptor callDescriptor, IMediaSession mediaSession, int ringTimeout, bool isTransfer)
         {
-            TaskCompletionSource<bool> callResult = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var attempt = new CallAttempt();
 
-            ClientCallAnswered += (uac, resp) => callResult.TrySetResult(true);
-            ClientCallFailed += (uac, errorMessage, result) => callResult.TrySetResult(false);
-            // Raised before ClientCallFailed, so the exception is what this call's task ends with.
-            ClientCallException += (uac, excp) => callResult.TrySetException(excp);
+            await InitiateCallAsync(callDescriptor, mediaSession, ringTimeout, isTransfer, attempt).ConfigureAwait(false);
 
-            await InitiateCallAsync(callDescriptor, mediaSession, ringTimeout, isTransfer).ConfigureAwait(false);
+            return await attempt.Result.ConfigureAwait(false);
+        }
 
-            return await callResult.Task.ConfigureAwait(false);
+        /// <summary>
+        /// The outcome of a call attempt placed with Call(). The handlers for the attempt's responses complete it
+        /// once they have finished, the application's event handlers and the attempt's clean-up included. Taken
+        /// from the events instead, Call()'s caller carried on while the attempt was still being ended: an
+        /// answered call whose answer couldn't be handled was still active when Call() threw, and a call placed
+        /// straight away raced the clean-up and could take the attempt's events as its own.
+        /// </summary>
+        private class CallAttempt
+        {
+            private readonly TaskCompletionSource<bool> m_result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            private Exception m_exception;
+
+            /// <summary>
+            /// True if the call was answered, false if the attempt failed, or the first exception from handling
+            /// the attempt's responses.
+            /// </summary>
+            public Task<bool> Result => m_result.Task;
+
+            /// <summary>
+            /// Records an exception from handling one of the attempt's responses, for Call() to throw once the
+            /// attempt is over. The first one is kept.
+            /// </summary>
+            public void SetException(Exception excp) => Interlocked.CompareExchange(ref m_exception, excp, null);
+
+            /// <summary>
+            /// The attempt is over: completes the result with the recorded exception if there is one, otherwise
+            /// with whether the call was answered. Only the first completion counts.
+            /// </summary>
+            public void Complete(bool answered)
+            {
+                var excp = Volatile.Read(ref m_exception);
+
+                if (excp != null)
+                {
+                    m_result.TrySetException(excp);
+                }
+                else
+                {
+                    m_result.TrySetResult(answered);
+                }
+            }
         }
 
         /// <summary>
@@ -674,7 +714,7 @@ namespace SIPSorcery.SIP.App
         /// ring for before giving up and cancelling.</param>
         public Task InitiateCallAsync(SIPCallDescriptor sipCallDescriptor, IMediaSession mediaSession, int ringTimeout = 0)
         {
-            return InitiateCallAsync(sipCallDescriptor, mediaSession, ringTimeout, false);
+            return InitiateCallAsync(sipCallDescriptor, mediaSession, ringTimeout, false, null);
         }
 
         /// <summary>
@@ -688,7 +728,9 @@ namespace SIPSorcery.SIP.App
         /// <param name="isTransfer">If true the call is to the Refer-To destination of a transfer request that
         /// this user agent has accepted. It is the only case where a new call is allowed to replace an established
         /// one since the application has explicitly confirmed transfers are supported by this point.</param>
-        private async Task InitiateCallAsync(SIPCallDescriptor sipCallDescriptor, IMediaSession mediaSession, int ringTimeout, bool isTransfer)
+        /// <param name="attempt">For a call placed with Call(), its outcome, completed once the attempt is over.
+        /// Null otherwise.</param>
+        private async Task InitiateCallAsync(SIPCallDescriptor sipCallDescriptor, IMediaSession mediaSession, int ringTimeout, bool isTransfer, CallAttempt attempt)
         {
             if (m_sipDialogue != null && !isTransfer)
             {
@@ -696,6 +738,7 @@ namespace SIPSorcery.SIP.App
                 // any new calls.
                 logger.LogWarning("The call could not be placed as this user agent already has a call in place on dialog {DialogCallID}.", m_sipDialogue.CallId);
                 ClientCallFailed?.Invoke(m_uac, "The user agent already has a call in place.", null);
+                attempt?.Complete(false);
 
                 return;
             }
@@ -707,9 +750,9 @@ namespace SIPSorcery.SIP.App
             m_uac = new SIPClientUserAgent(m_transport, m_outboundProxy);
             m_uac.PrackSupported = PrackSupported;
             m_uac.CallTrying += ClientCallTryingHandler;
-            m_uac.CallRinging += ClientCallRingingHandler;
-            m_uac.CallAnswered += ClientCallAnsweredHandler;
-            m_uac.CallFailed += ClientCallFailedHandler;
+            m_uac.CallRinging += (uac, resp) => ClientCallRingingHandler(uac, resp, attempt);
+            m_uac.CallAnswered += (uac, resp) => ClientCallAnsweredHandler(uac, resp, attempt);
+            m_uac.CallFailed += (uac, errorMessage, resp) => ClientCallFailedHandler(uac, errorMessage, resp, attempt);
 
             // There can be DNS lookups involved in getting the call destination so don't block the thread.
             SIPEndPoint serverEndPoint = await m_uac.GetCallDestination(sipCallDescriptor).ConfigureAwait(false);
@@ -730,6 +773,7 @@ namespace SIPSorcery.SIP.App
                     {
                         ClientCallFailed?.Invoke(m_uac, $"Could not generate an offer.", null);
                         CallEnded(m_callDescriptor.CallId);
+                        attempt?.Complete(false);
                         return;
                     }
                     sipCallDescriptor.Content = sdp.ToString();
@@ -749,6 +793,7 @@ namespace SIPSorcery.SIP.App
             {
                 ClientCallFailed?.Invoke(m_uac, $"Could not resolve destination when placing call to {sipCallDescriptor.Uri}.", null);
                 CallEnded(sipCallDescriptor.CallId);
+                attempt?.Complete(false);
             }
         }
 
@@ -2127,7 +2172,8 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="uac">The client user agent used to initiate the call.</param>
         /// <param name="sipResponse">The INVITE ringing response.</param>
-        private async void ClientCallRingingHandler(ISIPClientUserAgent uac, SIPResponse sipResponse)
+        /// <param name="attempt">For a call placed with Call(), its outcome. Null otherwise.</param>
+        private async void ClientCallRingingHandler(ISIPClientUserAgent uac, SIPResponse sipResponse, CallAttempt attempt)
         {
             // This handler is async void, so nothing above it can catch an exception: every one is caught here
             // and passed to the application.
@@ -2162,7 +2208,10 @@ namespace SIPSorcery.SIP.App
             {
                 logger.LogError(excp, "Exception handling the {ShortDescription} response to the call attempt, the call will be cancelled. {ErrorMessage}", sipResponse.ShortDescription, excp.Message);
 
-                // Before the cancel, whose ClientCallFailed would otherwise be what Call() returns.
+                // What Call() throws once the cancel has ended the attempt.
+                attempt?.SetException(excp);
+
+                // Before the cancel and its ClientCallFailed.
                 RaiseClientCallException(uac, excp);
 
                 try
@@ -2173,6 +2222,9 @@ namespace SIPSorcery.SIP.App
                 {
                     logger.LogError(cancelExcp, "The call attempt could not be cancelled. {ErrorMessage}", cancelExcp.Message);
                 }
+
+                // The cancel's failure handler has completed the attempt, unless the cancel didn't get that far.
+                attempt?.Complete(false);
             }
         }
 
@@ -2181,19 +2233,28 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="uac">The client user agent used to initiate the call.</param>
         /// <param name="errorMessage">An error message indicating the reason for the failure.</param>
-        private void ClientCallFailedHandler(ISIPClientUserAgent uac, string errorMessage, SIPResponse sipResponse)
+        /// <param name="attempt">For a call placed with Call(), its outcome. Null otherwise.</param>
+        private void ClientCallFailedHandler(ISIPClientUserAgent uac, string errorMessage, SIPResponse sipResponse, CallAttempt attempt)
         {
-            logger.LogWarning("Call attempt to {Uri} failed with {ErrorMessage}.", uac.CallDescriptor?.Uri, errorMessage);
+            try
+            {
+                logger.LogWarning("Call attempt to {Uri} failed with {ErrorMessage}.", uac.CallDescriptor?.Uri, errorMessage);
 
-            _ringTimeout?.Dispose();
+                _ringTimeout?.Dispose();
 
-            ClientCallFailed?.Invoke(uac, errorMessage, sipResponse);
+                ClientCallFailed?.Invoke(uac, errorMessage, sipResponse);
 
-            // The attempt is over (cancelled, timed out, ...): end it as a turned-down one is in
-            // ClientCallAnsweredHandler. Otherwise its client user agent and descriptor stay as this
-            // user agent's, and a call it answers next is hungup on them: no BYE gets sent, and a BYE
-            // from the caller doesn't end it (issue #1572).
-            CallEnded(uac.CallDescriptor?.CallId, raiseHungup: false);
+                // The attempt is over (cancelled, timed out, ...): end it as a turned-down one is in
+                // ClientCallAnsweredHandler. Otherwise its client user agent and descriptor stay as this
+                // user agent's, and a call it answers next is hungup on them: no BYE gets sent, and a BYE
+                // from the caller doesn't end it (issue #1572).
+                CallEnded(uac.CallDescriptor?.CallId, raiseHungup: false);
+            }
+            finally
+            {
+                // Once the attempt has been ended, so Call()'s caller doesn't race the clean-up.
+                attempt?.Complete(false);
+            }
         }
 
         /// <summary>
@@ -2201,19 +2262,25 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="uac">The client user agent used to initiate the call.</param>
         /// <param name="sipResponse">The INVITE final response.</param>
-        private async void ClientCallAnsweredHandler(ISIPClientUserAgent uac, SIPResponse sipResponse)
+        /// <param name="attempt">For a call placed with Call(), its outcome. Null otherwise.</param>
+        private async void ClientCallAnsweredHandler(ISIPClientUserAgent uac, SIPResponse sipResponse, CallAttempt attempt)
         {
+            bool answered = false;
+
             // This handler is async void, so nothing above it can catch an exception: every one is caught here
             // and passed to the application, and the call attempt is ended.
             try
             {
-                await HandleClientCallAnswered(uac, sipResponse).ConfigureAwait(false);
+                answered = await HandleClientCallAnswered(uac, sipResponse).ConfigureAwait(false);
             }
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception handling the {ShortDescription} response to the call attempt, the call will be ended. {ErrorMessage}", sipResponse.ShortDescription, excp.Message);
 
-                // Before ClientCallFailed, which would otherwise be what Call() returns.
+                // What Call() throws once the call has been ended below.
+                attempt?.SetException(excp);
+
+                // Before ClientCallFailed, as for an exception before an answer.
                 RaiseClientCallException(uac, excp);
 
                 try
@@ -2240,6 +2307,11 @@ namespace SIPSorcery.SIP.App
                     logger.LogError(endExcp, "The call attempt could not be ended. {ErrorMessage}", endExcp.Message);
                 }
             }
+            finally
+            {
+                // Once the answer has been handled, its events raised and, if it failed, the call ended.
+                attempt?.Complete(answered);
+            }
         }
 
         /// <summary>
@@ -2248,7 +2320,8 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="uac">The client user agent used to initiate the call.</param>
         /// <param name="sipResponse">The INVITE final response.</param>
-        private async Task HandleClientCallAnswered(ISIPClientUserAgent uac, SIPResponse sipResponse)
+        /// <returns>True if the call was set up, false if it was ended.</returns>
+        private async Task<bool> HandleClientCallAnswered(ISIPClientUserAgent uac, SIPResponse sipResponse)
         {
             _ringTimeout?.Dispose();
 
@@ -2270,7 +2343,7 @@ namespace SIPSorcery.SIP.App
                     if (confirmResult != SetDescriptionResultEnum.OK)
                     {
                         HandleErrorDuringAnswer(confirmResult, "error occurred taking the early media's answer as the answer");
-                        return;
+                        return false;
                     }
 
                     m_sipDialogue = uac.SIPDialogue;
@@ -2279,10 +2352,12 @@ namespace SIPSorcery.SIP.App
                     logger.LogInformation("Call attempt to {Uri} was answered; no media update from early media.", uac.CallDescriptor.Uri);
 
                     ClientCallAnswered?.Invoke(uac, sipResponse);
+                    return true;
                 }
                 else if (string.IsNullOrWhiteSpace(sipResponse.Body))
                 {
                     HandleErrorDuringAnswer(SetDescriptionResultEnum.NoRemoteMedia, "The remote party did not provide an SDP answer.");
+                    return false;
                 }
                 else
                 {
@@ -2301,10 +2376,12 @@ namespace SIPSorcery.SIP.App
                         logger.LogInformation("Call attempt to {URI} was answered.", uac.CallDescriptor.Uri);
 
                         ClientCallAnswered?.Invoke(uac, sipResponse);
+                        return true;
                     }
                     else
                     {
                         HandleErrorDuringAnswer(setDescriptionResult, "error occurred setting the remote description");
+                        return false;
                     }
                 }
             }
@@ -2313,6 +2390,7 @@ namespace SIPSorcery.SIP.App
                 logger.LogWarning("Call attempt was answered with failure response {ShortDescription}.", sipResponse.ShortDescription);
                 ClientCallFailed?.Invoke(uac, sipResponse.ReasonPhrase, sipResponse);
                 CallEnded(sipResponse.Header.CallId);
+                return false;
             }
 
             void HandleErrorDuringAnswer(SetDescriptionResultEnum setDescriptionResult, string errorText)
