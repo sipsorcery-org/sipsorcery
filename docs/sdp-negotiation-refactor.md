@@ -748,7 +748,9 @@ in `have-remote-offer` or `have-local-pranswer`; a remote offer in `stable`, `ha
 nothing once closed. `onsignalingstatechange` fires only when the state changes.
 
 `setLocalDescription` returns `Task<SetDescriptionResultEnum>`, here and on `IRTCPeerConnection`
-(source compatible, binary breaking). An offer has to be the SDP `createOffer` last returned, and an
+(source compatible, binary breaking: applications built against an earlier package must be
+recompiled). Package validation's entries for it are in `src/SIPSorcery/CompatibilitySuppressions.xml`,
+to go once the baseline is a release that has the change. An offer has to be the SDP `createOffer` last returned, and an
 answer or provisional answer the SDP `createAnswer` last returned; anything else is
 `LocalDescriptionModified` (W3C §4.4.2, `InvalidModificationError`). An empty SDP stands for a new
 offer or answer, and a null description for whichever the state calls for. A local offer takes the
