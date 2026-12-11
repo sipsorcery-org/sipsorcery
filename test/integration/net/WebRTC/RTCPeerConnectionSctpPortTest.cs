@@ -54,8 +54,11 @@ namespace SIPSorcery.Net.IntegrationTests
                 var bobOpened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 bob.ondatachannel += _ => bobOpened.TrySetResult(true);
 
-                var offer = WithSctpPort(alice.createOffer(), 0);
-                await alice.setLocalDescription(offer);
+                // Alice sets the offer she created: SDP can't be changed between createOffer and
+                // setLocalDescription (W3C WebRTC section 4.4.2). Bob gets it with port zero.
+                var created = alice.createOffer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await alice.setLocalDescription(created));
+                var offer = WithSctpPort(created, 0);
                 Assert.Equal(SetDescriptionResultEnum.OK, bob.setRemoteDescription(offer));
                 var answer = bob.createAnswer();
                 Assert.Contains("a=sctp-port:0", answer.sdp);
@@ -108,8 +111,10 @@ namespace SIPSorcery.Net.IntegrationTests
                 var offer = alice.createOffer();
                 await alice.setLocalDescription(offer);
                 Assert.Equal(SetDescriptionResultEnum.OK, bob.setRemoteDescription(offer));
-                var answer = WithSctpPort(bob.createAnswer(), 0);
-                await bob.setLocalDescription(answer);
+                // Bob sets the answer he created; Alice gets it with port zero.
+                var created = bob.createAnswer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await bob.setLocalDescription(created));
+                var answer = WithSctpPort(created, 0);
                 Assert.Equal(SetDescriptionResultEnum.OK, alice.setRemoteDescription(answer));
 
                 Assert.True(aliceClosed.Task.IsCompleted);

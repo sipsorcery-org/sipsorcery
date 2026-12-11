@@ -456,7 +456,7 @@ namespace SIPSorcery.Net
         //IRTCPeerConnection(RTCConfiguration configuration = null);
         RTCSessionDescriptionInit createOffer(RTCOfferOptions options = null);
         RTCSessionDescriptionInit createAnswer(RTCAnswerOptions options = null);
-        Task setLocalDescription(RTCSessionDescriptionInit description);
+        Task<SetDescriptionResultEnum> setLocalDescription(RTCSessionDescriptionInit description);
         RTCSessionDescription localDescription { get; }
         RTCSessionDescription currentLocalDescription { get; }
         RTCSessionDescription pendingLocalDescription { get; }

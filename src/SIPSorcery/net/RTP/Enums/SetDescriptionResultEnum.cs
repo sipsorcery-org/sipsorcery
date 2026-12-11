@@ -83,7 +83,9 @@ public enum SetDescriptionResultEnum
     DataChannelTransportNotSupported,
 
     /// <summary>
-    /// An SDP offer was received when the local agent had already entered have local offer state.
+    /// An SDP offer was received when the local agent had already entered have local offer state. No longer
+    /// returned: a remote offer while ours is outstanding rolls ours back first (W3C WebRTC section 4.4.2),
+    /// and one in a state where that can't be done is <see cref="WrongSignalingState"/>.
     /// </summary>
     WrongSdpTypeOfferAfterOffer,
 
@@ -119,4 +121,25 @@ public enum SetDescriptionResultEnum
     /// and 5.11).
     /// </summary>
     AnswerDoesNotMatchOffer,
+
+    /// <summary>
+    /// A WebRTC description of a type the signalling state doesn't allow, such as an answer with no offer
+    /// outstanding, or any description once the peer connection is closed (RFC 9429 section 5.6; an
+    /// InvalidStateError in the W3C WebRTC API). Nothing is changed.
+    /// </summary>
+    WrongSignalingState,
+
+    /// <summary>
+    /// A local WebRTC description whose SDP isn't the one the peer connection last created: an offer has to be
+    /// the last from createOffer, and an answer or provisional answer the last from createAnswer (an
+    /// InvalidModificationError in the W3C WebRTC API, section 4.4.2). Nothing is changed.
+    /// </summary>
+    LocalDescriptionModified,
+
+    /// <summary>
+    /// A rollback of a remote WebRTC offer. A remote offer is applied to the session when it's set, and that
+    /// can't be undone, so the offer stays: answer it, or close the peer connection. A rollback of our own
+    /// offer is supported.
+    /// </summary>
+    RemoteOfferRollbackNotSupported,
 }

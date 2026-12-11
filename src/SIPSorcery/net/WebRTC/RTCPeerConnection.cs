@@ -308,19 +308,61 @@ namespace SIPSorcery.Net
 
         public bool IsDtlsNegotiationComplete { get; private set; } = false;
 
-        public RTCSessionDescription localDescription { get; private set; }
+        private RTCSessionDescription _pendingLocalDescription;
+        private RTCSessionDescription _currentLocalDescription;
+        private RTCSessionDescription _pendingRemoteDescription;
+        private RTCSessionDescription _currentRemoteDescription;
 
-        public RTCSessionDescription remoteDescription { get; private set; }
+        /// <summary>
+        /// The SDP of the last offer and answer created, which setLocalDescription has to be given (W3C WebRTC
+        /// section 4.4.2: [[LastCreatedOffer]] and [[LastCreatedAnswer]]).
+        /// </summary>
+        private string _lastCreatedOffer;
+        private string _lastCreatedAnswer;
 
-        public RTCSessionDescription currentLocalDescription => localDescription;
+        /// <summary>
+        /// Set when a remote offer has rolled our offer back, for the change to stable to be raised once the
+        /// offer is applied, ahead of the change to have-remote-offer.
+        /// </summary>
+        private bool _isOfferRolledBackForRemoteOffer;
 
-        public RTCSessionDescription pendingLocalDescription => null;
+        /// <summary>
+        /// The local description: the pending one while there is one, otherwise the current one (W3C WebRTC
+        /// section 4.4.1).
+        /// </summary>
+        public RTCSessionDescription localDescription => _pendingLocalDescription ?? _currentLocalDescription;
 
-        public RTCSessionDescription currentRemoteDescription => remoteDescription;
+        /// <summary>
+        /// The remote description: the pending one while there is one, otherwise the current one (W3C WebRTC
+        /// section 4.4.1).
+        /// </summary>
+        public RTCSessionDescription remoteDescription => _pendingRemoteDescription ?? _currentRemoteDescription;
 
-        public RTCSessionDescription pendingRemoteDescription => null;
+        /// <summary>
+        /// The local description of the last offer/answer exchange that completed, or null before one has.
+        /// </summary>
+        public RTCSessionDescription currentLocalDescription => _currentLocalDescription;
 
-        public RTCSignalingState signalingState { get; private set; } = RTCSignalingState.closed;
+        /// <summary>
+        /// Our offer or provisional answer while it's outstanding, otherwise null.
+        /// </summary>
+        public RTCSessionDescription pendingLocalDescription => _pendingLocalDescription;
+
+        /// <summary>
+        /// The remote description of the last offer/answer exchange that completed, or null before one has.
+        /// </summary>
+        public RTCSessionDescription currentRemoteDescription => _currentRemoteDescription;
+
+        /// <summary>
+        /// The remote offer or provisional answer while it's outstanding, otherwise null.
+        /// </summary>
+        public RTCSessionDescription pendingRemoteDescription => _pendingRemoteDescription;
+
+        /// <summary>
+        /// Where the offer/answer exchange is (RFC 9429 section 3.2): stable to start with and once an exchange
+        /// completes, closed once the peer connection is.
+        /// </summary>
+        public RTCSignalingState signalingState { get; private set; } = RTCSignalingState.stable;
 
         public RTCIceGatheringState iceGatheringState
         {
@@ -874,35 +916,174 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sets the local SDP.
+        /// Sets the local SDP: an offer from createOffer, an answer or provisional answer from createAnswer, or
+        /// a rollback of our outstanding offer.
         /// </summary>
         /// <remarks>
-        /// As specified in https://www.w3.org/TR/webrtc/#dom-peerconnection-setlocaldescription.
+        /// As specified in https://www.w3.org/TR/webrtc/#dom-peerconnection-setlocaldescription. The type has to
+        /// suit the signalling state (RFC 9429 section 5.6), and the SDP has to be the one last created. A
+        /// description that fails changes nothing.
         /// </remarks>
-        /// <param name="init">Optional. The session description to set as 
-        /// local description. If not supplied then an offer or answer will be created as required.
-        /// </param>
-        public Task setLocalDescription(RTCSessionDescriptionInit init)
+        /// <param name="init">The description. An empty SDP stands for a new offer or answer, as the type says.
+        /// Null stands for whichever of an offer or an answer the signalling state calls for.</param>
+        /// <returns>OK, or why the description wasn't set: <see cref="SetDescriptionResultEnum.WrongSignalingState"/>,
+        /// <see cref="SetDescriptionResultEnum.LocalDescriptionModified"/> or
+        /// <see cref="SetDescriptionResultEnum.RemoteOfferRollbackNotSupported"/>.</returns>
+        public Task<SetDescriptionResultEnum> setLocalDescription(RTCSessionDescriptionInit init)
         {
-            localDescription = new RTCSessionDescription { type = init.type, sdp = SDP.ParseSDPDescription(init.sdp) };
+            return Task.FromResult(SetLocalDescription(init));
+        }
 
-            if (init.type == RTCSdpType.offer)
+        private SetDescriptionResultEnum SetLocalDescription(RTCSessionDescriptionInit init)
+        {
+            if (IsClosed || signalingState == RTCSignalingState.closed)
             {
-                SetInitialIceRole(true);
+                logger.LogWarning("The local description can't be set, the peer connection is closed.");
+                return SetDescriptionResultEnum.WrongSignalingState;
             }
 
-            if (signalingState == RTCSignalingState.have_remote_offer)
+            RTCSdpType type = init?.type ??
+                (signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer
+                    ? RTCSdpType.answer : RTCSdpType.offer);
+
+            if (type == RTCSdpType.rollback)
             {
-                signalingState = RTCSignalingState.stable;
+                return Rollback();
+            }
+
+            bool isOffer = type == RTCSdpType.offer;
+            bool allowed = isOffer
+                ? signalingState == RTCSignalingState.stable || signalingState == RTCSignalingState.have_local_offer
+                : signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer;
+
+            if (!allowed)
+            {
+                logger.LogWarning("A local {Type} can't be set in signalling state {SignalingState} (RFC 9429 section 5.6).", type, signalingState);
+                return SetDescriptionResultEnum.WrongSignalingState;
+            }
+
+            string sdp = init?.sdp;
+            if (string.IsNullOrEmpty(sdp))
+            {
+                sdp = (isOffer ? createOffer() : createAnswer()).sdp;
+            }
+            else if (sdp != (isOffer ? _lastCreatedOffer : _lastCreatedAnswer))
+            {
+                logger.LogWarning("The local {Type} isn't the one last created by {Method}, and SDP can't be changed between the two (W3C WebRTC section 4.4.2).",
+                    type, isOffer ? nameof(createOffer) : nameof(createAnswer));
+                return SetDescriptionResultEnum.LocalDescriptionModified;
+            }
+
+            var description = new RTCSessionDescription { type = type, sdp = SDP.ParseSDPDescription(sdp) };
+            var stateBefore = signalingState;
+
+            switch (type)
+            {
+                case RTCSdpType.offer:
+                    SetInitialIceRole(true);
+                    _pendingLocalDescription = description;
+                    signalingState = RTCSignalingState.have_local_offer;
+                    break;
+
+                case RTCSdpType.pranswer:
+                    _pendingLocalDescription = description;
+                    signalingState = RTCSignalingState.have_local_pranswer;
+                    break;
+
+                default:
+                    _currentLocalDescription = description;
+                    _currentRemoteDescription = _pendingRemoteDescription ?? _currentRemoteDescription;
+                    _pendingLocalDescription = null;
+                    _pendingRemoteDescription = null;
+                    signalingState = RTCSignalingState.stable;
+                    break;
+            }
+
+            if (signalingState != stateBefore)
+            {
                 onsignalingstatechange?.Invoke();
+            }
+
+            return SetDescriptionResultEnum.OK;
+        }
+
+        /// <summary>
+        /// Sets a SIP provisional response's answer, early media, as a provisional answer (RFC 9429 section
+        /// 4.1.10.1): the final response's answer completes the exchange.
+        /// </summary>
+        internal override SetDescriptionResultEnum SetRemoteProvisionalAnswer(SDP sessionDescription)
+        {
+            if (sessionDescription == null)
+            {
+                logger.LogWarning("The remote party's session description was empty.");
+                return SetDescriptionResultEnum.NoRemoteMedia;
+            }
+
+            return SetRemoteDescription(RTCSdpType.pranswer, sessionDescription);
+        }
+
+        /// <summary>
+        /// Takes the provisional answer as the answer, for a SIP final response without SDP after early media.
+        /// </summary>
+        internal override SetDescriptionResultEnum ConfirmProvisionalAnswer()
+        {
+            if (signalingState == RTCSignalingState.have_remote_pranswer && _pendingRemoteDescription?.sdp != null)
+            {
+                return SetRemoteDescription(RTCSdpType.answer, _pendingRemoteDescription.sdp);
+            }
+
+            return SetDescriptionResultEnum.OK;
+        }
+
+        /// <summary>
+        /// Rolls our outstanding offer back once its SIP re-INVITE has failed (RFC 3261 section 14.1).
+        /// </summary>
+        internal override void RollbackLocalOffer()
+        {
+            if (signalingState == RTCSignalingState.have_local_offer)
+            {
+                Rollback();
+            }
+        }
+
+        /// <summary>
+        /// Rolls our outstanding offer back, back to stable and the descriptions of the last exchange (RFC 9429
+        /// section 5.7). Our offer isn't applied to anything until its answer is, so withdrawing it only clears
+        /// it, and the ICE role it took if it was the first. A remote offer is applied when it's set, so isn't
+        /// rolled back. Called for a rollback from either side, and for a remote offer while ours is outstanding.
+        /// </summary>
+        /// <param name="raiseEvent">False to leave raising the change of state to the caller.</param>
+        private SetDescriptionResultEnum Rollback(bool raiseEvent = true)
+        {
+            if (signalingState == RTCSignalingState.have_local_offer)
+            {
+                _pendingLocalDescription = null;
+
+                if (_currentLocalDescription == null && _currentRemoteDescription == null)
+                {
+                    // The initial offerer controls ICE (RFC 8445 section 6.1.1); with that offer withdrawn, the
+                    // role goes to whichever offer is taken next.
+                    _iceRoleDetermined = false;
+                    _rtpIceChannel.IsController = false;
+                }
+
+                signalingState = RTCSignalingState.stable;
+                if (raiseEvent)
+                {
+                    onsignalingstatechange?.Invoke();
+                }
+                return SetDescriptionResultEnum.OK;
+            }
+            else if (signalingState == RTCSignalingState.have_remote_offer)
+            {
+                logger.LogWarning("A rollback of the remote offer isn't supported: it has been applied. Answer it, or close the peer connection.");
+                return SetDescriptionResultEnum.RemoteOfferRollbackNotSupported;
             }
             else
             {
-                signalingState = RTCSignalingState.have_local_offer;
-                onsignalingstatechange?.Invoke();
+                logger.LogWarning("A rollback can't be done in signalling state {SignalingState}, only with an offer outstanding.", signalingState);
+                return SetDescriptionResultEnum.WrongSignalingState;
             }
-
-            return Task.CompletedTask;
         }
 
         /// <summary>
@@ -935,6 +1116,18 @@ namespace SIPSorcery.Net
         /// <param name="init">The answer/offer SDP from the remote party.</param>
         public SetDescriptionResultEnum setRemoteDescription(RTCSessionDescriptionInit init)
         {
+            // A rollback has no SDP (RFC 9429 section 4.1.10.2).
+            if (init.type == RTCSdpType.rollback)
+            {
+                if (IsClosed || signalingState == RTCSignalingState.closed)
+                {
+                    logger.LogWarning("The remote description can't be set, the peer connection is closed.");
+                    return SetDescriptionResultEnum.WrongSignalingState;
+                }
+
+                return Rollback();
+            }
+
             // The remote party's SDP failing to parse, or being empty, is a description that can't be used,
             // like any other this method returns a result for. Throwing would leave every application that
             // doesn't catch around this call open to whoever supplies the SDP.
@@ -966,12 +1159,39 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Sets <see cref="remoteDescription"/> and records the remote header extension IDs once the base
-        /// session has applied the description, before it raises its event, so a handler can answer.
+        /// session has applied the description, before it raises its event, so a handler can answer. A remote
+        /// offer while ours is outstanding rolls ours back first (W3C WebRTC section 4.4.2).
         /// </summary>
         private protected override void OnRemoteDescriptionApplied(SDP sessionDescription)
         {
-            remoteDescription = _remoteDescriptionBeingSet ??
+            var description = _remoteDescriptionBeingSet ??
                 new RTCSessionDescription { type = RTCSdpType.offer, sdp = sessionDescription };
+
+            switch (description.type)
+            {
+                case RTCSdpType.offer:
+                    if (signalingState == RTCSignalingState.have_local_offer)
+                    {
+                        // The change of state is raised once the offer is applied: a handler that throws
+                        // can't stop it half way.
+                        logger.LogInformation("A remote offer arrived while ours was outstanding, ours is rolled back.");
+                        Rollback(raiseEvent: false);
+                        _isOfferRolledBackForRemoteOffer = true;
+                    }
+                    _pendingRemoteDescription = description;
+                    break;
+
+                case RTCSdpType.pranswer:
+                    _pendingRemoteDescription = description;
+                    break;
+
+                default:
+                    _currentRemoteDescription = description;
+                    _currentLocalDescription = _pendingLocalDescription ?? _currentLocalDescription;
+                    _pendingLocalDescription = null;
+                    _pendingRemoteDescription = null;
+                    break;
+            }
 
             _rtpExtensionsUsed ??= new Dictionary<string, int>();
             foreach (var ann in sessionDescription.Media)
@@ -999,17 +1219,34 @@ namespace SIPSorcery.Net
         {
             SdpType sdpType = (type == RTCSdpType.offer) ? SdpType.offer : SdpType.answer;
 
+            if (IsClosed || signalingState == RTCSignalingState.closed)
+            {
+                logger.LogWarning("The remote description can't be set, the peer connection is closed.");
+                return SetDescriptionResultEnum.WrongSignalingState;
+            }
+
+            // RFC 9429 section 5.6: an offer in stable or have-remote-offer, and in have-local-offer too, where
+            // it rolls ours back (W3C WebRTC section 4.4.2); an answer or provisional answer to our offer.
+            bool allowed = type == RTCSdpType.offer
+                ? signalingState == RTCSignalingState.stable || signalingState == RTCSignalingState.have_remote_offer ||
+                    signalingState == RTCSignalingState.have_local_offer
+                : signalingState == RTCSignalingState.have_local_offer || signalingState == RTCSignalingState.have_remote_pranswer;
+
+            if (type == RTCSdpType.rollback)
+            {
+                return Rollback();
+            }
+            else if (!allowed)
+            {
+                logger.LogWarning("A remote {Type} can't be set in signalling state {SignalingState} (RFC 9429 section 5.6).", type, signalingState);
+                return SetDescriptionResultEnum.WrongSignalingState;
+            }
+
             // A description the parser couldn't read all of is rejected whole (RFC 9429 section 5.8).
             if (remoteSdp.Unreadable?.Count > 0)
             {
                 logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", remoteSdp.Unreadable));
                 return SetDescriptionResultEnum.MalformedDescription;
-            }
-
-            if (signalingState == RTCSignalingState.have_local_offer && sdpType == SdpType.offer)
-            {
-                logger.LogWarning("RTCPeerConnection received an SDP offer but was already in {SignalingState} state. Remote offer rejected.", signalingState);
-                return SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer;
             }
 
             // The remote DTLS fingerprint is checked before any session state is updated. Once the DTLS
@@ -1052,12 +1289,12 @@ namespace SIPSorcery.Net
 
             if (type == RTCSdpType.answer || type == RTCSdpType.pranswer)
             {
-                // An answer has to match our offer, line for line (RFC 9429 sections 5.8.3 and 5.11). The offer is
-                // the local description set with it; with none set (an IMediaSession caller), it isn't checked.
-                if (signalingState == RTCSignalingState.have_local_offer &&
-                    localDescription?.type == RTCSdpType.offer && localDescription.sdp != null)
+                // An answer has to match our offer, line for line (RFC 9429 sections 5.8.3 and 5.11): the pending
+                // local description, in have-local-offer and have-remote-pranswer.
+                var ourOffer = _pendingLocalDescription;
+                if (ourOffer?.type == RTCSdpType.offer && ourOffer.sdp != null)
                 {
-                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(localDescription.sdp, remoteSdp);
+                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(ourOffer.sdp, remoteSdp);
                     if (mismatch != null)
                     {
                         logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
@@ -1078,6 +1315,7 @@ namespace SIPSorcery.Net
 
             SetDescriptionResultEnum setResult;
             _remoteDescriptionBeingSet = new RTCSessionDescription { type = type, sdp = remoteSdp };
+            _isOfferRolledBackForRemoteOffer = false;
             try
             {
                 setResult = base.SetRemoteDescription(sdpType, remoteSdp);
@@ -1117,9 +1355,9 @@ namespace SIPSorcery.Net
 
                 SdpSessionID = remoteSdp.SessionId;
 
-                SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || type == RTCSdpType.answer);
+                SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || type != RTCSdpType.offer);
 
-                NegotiateDtlsRole(type, remoteIceRole);
+                NegotiateDtlsRole(type == RTCSdpType.offer ? RTCSdpType.offer : RTCSdpType.answer, remoteIceRole);
 
                 // The DTLS role is now known, so the transport can be created. This is done before
                 // the remote ICE credentials are set, which is the point connectivity checks can
@@ -1194,14 +1432,20 @@ namespace SIPSorcery.Net
 
                 UpdateSctpTransportFromRemoteDescription();
 
-                if (type == RTCSdpType.offer)
+                if (_isOfferRolledBackForRemoteOffer)
                 {
-                    signalingState = RTCSignalingState.have_remote_offer;
+                    // Our offer's rollback, to stable (W3C WebRTC section 4.4.2).
+                    _isOfferRolledBackForRemoteOffer = false;
                     onsignalingstatechange?.Invoke();
                 }
-                else
+
+                var stateBefore = signalingState;
+                signalingState = type == RTCSdpType.offer ? RTCSignalingState.have_remote_offer
+                    : type == RTCSdpType.pranswer ? RTCSignalingState.have_remote_pranswer
+                    : RTCSignalingState.stable;
+
+                if (signalingState != stateBefore)
                 {
-                    signalingState = RTCSignalingState.stable;
                     onsignalingstatechange?.Invoke();
                 }
 
@@ -1390,6 +1634,9 @@ namespace SIPSorcery.Net
 
                 base.Close(reason); // Here Audio and/or Video Streams are closed
 
+                // W3C WebRTC section 4.4.1.3: no signalingstatechange event for this one.
+                signalingState = RTCSignalingState.closed;
+
                 connectionState = RTCPeerConnectionState.closed;
                 onconnectionstatechange?.Invoke(RTCPeerConnectionState.closed);
             }
@@ -1539,21 +1786,32 @@ namespace SIPSorcery.Net
                 sdp = offerSdp.ToString()
             };
 
+            _lastCreatedOffer = initDescription.sdp;
             return initDescription;
         }
 
         /// <summary>
-        /// Convenience overload to suit SIP/VoIP callers.
-        /// TODO: Consolidate with createAnswer.
+        /// Convenience overload to suit SIP/VoIP callers: createOffer, and the offer set as the local
+        /// description, so its answer is checked against it and moves the signalling state on. With a remote
+        /// offer outstanding the offer is only created.
         /// </summary>
         /// <param name="connectionAddress">Not used.</param>
-        /// <returns>An SDP payload to answer an offer from the remote party.</returns>
+        /// <returns>An SDP offer for the remote party.</returns>
         public override SDP CreateOffer(IPAddress connectionAddress)
         {
             var result = createOffer(null);
 
             if (result?.sdp != null)
             {
+                if (signalingState == RTCSignalingState.stable || signalingState == RTCSignalingState.have_local_offer)
+                {
+                    SetLocalDescription(result);
+                }
+                else
+                {
+                    logger.LogDebug("The offer isn't set as the local description in signalling state {SignalingState}.", signalingState);
+                }
+
                 return SDP.ParseSDPDescription(result.sdp);
             }
 
@@ -1561,8 +1819,9 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Convenience overload to suit SIP/VoIP callers.
-        /// TODO: Consolidate with createAnswer.
+        /// Convenience overload to suit SIP/VoIP callers: createAnswer, and the answer set as the local
+        /// description, which completes the exchange. With no remote offer outstanding, as when a transfer
+        /// answers the old call's re-INVITE, the answer is only created.
         /// </summary>
         /// <param name="connectionAddress">Not used.</param>
         /// <returns>An SDP payload to answer an offer from the remote party.</returns>
@@ -1572,6 +1831,15 @@ namespace SIPSorcery.Net
 
             if (result?.sdp != null)
             {
+                if (signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer)
+                {
+                    SetLocalDescription(result);
+                }
+                else
+                {
+                    logger.LogDebug("The answer isn't set as the local description in signalling state {SignalingState}.", signalingState);
+                }
+
                 return SDP.ParseSDPDescription(result.sdp);
             }
 
@@ -1635,6 +1903,7 @@ namespace SIPSorcery.Net
                     sdp = answerSdp.ToString()
                 };
 
+                _lastCreatedAnswer = initDescription.sdp;
                 return initDescription;
             }
         }

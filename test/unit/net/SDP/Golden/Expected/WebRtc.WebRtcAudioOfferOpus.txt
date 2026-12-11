@@ -2,7 +2,7 @@
 
 ## start
 remote description: none, renegotiation needed: yes
-signalling state: closed, local description: none, remote description: none
+signalling state: stable, local description: none, remote description: none
 audio[0] mid none, local SendRecv, remote none
   agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
   telephone-event: negotiated 101, offered 0
@@ -14,13 +14,12 @@ video[0] mid none, local SendRecv, remote none
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
-standards: S10 W3C WebRTC section 4.4.1.1: signalingState starts closed, not stable.
 
 ## their offer
 result: OK
 remote description event: raised
 remote description: version 0, renegotiation needed: no
-signalling state: have_remote_offer, local description: none, remote description: offer
+signalling state: have_remote_offer, local description: none, remote description: pending offer
 audio[0] mid 0, local Inactive, remote Inactive
   agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
   telephone-event: negotiated 101, offered 0
@@ -35,6 +34,8 @@ video[0] mid none, local SendRecv, remote none
 standards: no conflict found
 
 ## our answer
+signalling state: stable
+standards: no conflict found
 sdp:
 v=0
 o=- <SID> <SVER> IN IP4 127.0.0.1

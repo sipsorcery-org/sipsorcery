@@ -22,8 +22,11 @@ the offer, answers have the offer's m-lines, protocols and BUNDLE rules, and SDP
 read, or a WebRTC answer that doesn't match our offer, is rejected (S2 to S6, S11, S14, S16).
 Step 6 (WebRTC checks first, and the callers) done: `RTCPeerConnection` makes every check before
 anything is applied (S1), takes a parsed SDP as it is, and rejects a fingerprint that isn't hex
-(S15); `SIPUserAgent` rejects an offer with 488 and a Warning (S8). Step 7 (WebRTC signalling) is
-next.
+(S15); `SIPUserAgent` rejects an offer with 488 and a Warning (S8). Step 7 (WebRTC signalling)
+done: `RTCPeerConnection` starts in `stable`, checks every description type against the signalling
+state, takes provisional answers and rollbacks, rolls our offer back for a remote one, keeps the
+pending and current descriptions, and refuses a local description that isn't the one last created
+(S10). Step 8 (clean-up) is next.
 
 ## Summary
 
@@ -228,7 +231,7 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S7 | Audio and text keep sending the payload type of the first negotiation after a renegotiation changes it (1.4). | RFC 3264 §7: the offerer "MUST send using a media format listed in the answer"; §5.1 and §6.1: with the payload type numbers from the answer (offerer) or the offer (answerer). | 0 |
 | S8 | `SIPUserAgent` rejects an offer it can't accept with 406 and no Warning. | RFC 3261 §13.3.1.3: a UAS rejecting an offer "SHOULD return a 488 (Not Acceptable Here)" with a Warning explaining why (§20.43: 304 media type, 305 media format); §14.2 the same for re-INVITEs. 406 is about the Accept header (§21.4.7). | 6 (done) |
 | S9 | For an INVITE without SDP, the answer in the ACK is applied as an offer. | RFC 3261 §13.2.1: "the offer is in the 2xx, and the answer is in the ACK". | 3 (done) |
-| S10 | WebRTC signalling: `signalingState` starts as `closed`; an answer is accepted in `stable`; `pranswer` and `rollback` are treated as answers; a remote offer in `have-local-offer` is refused; `setLocalDescription` accepts any SDP and applies none of it; `pendingLocalDescription` and `pendingRemoteDescription` are always null. | W3C WebRTC §4.4.1.1: starts "stable"; §4.4.2: an offer invalid for the state rolls back the local one first, SDP that differs from the last one created is an `InvalidModificationError`, pending and current descriptions as defined there. RFC 9429 §5.6: an answer only in `have-local-offer` or `have-remote-pranswer`; §5.7: rollback. | 7 |
+| S10 | WebRTC signalling: `signalingState` starts as `closed`; an answer is accepted in `stable`; `pranswer` and `rollback` are treated as answers; a remote offer in `have-local-offer` is refused; `setLocalDescription` accepts any SDP and applies none of it; `pendingLocalDescription` and `pendingRemoteDescription` are always null. | W3C WebRTC §4.4.1.1: starts "stable"; §4.4.2: an offer invalid for the state rolls back the local one first, SDP that differs from the last one created is an `InvalidModificationError`, pending and current descriptions as defined there. RFC 9429 §5.6: an answer only in `have-local-offer` or `have-remote-pranswer`; §5.7: rollback. | 7 (done) |
 | S11 | A remote WebRTC answer is not checked against the offer: its m-line count, media types, and feedback the offer didn't have (to check in step 1). | RFC 9429 §5.8.3: count, media type and protocol "MUST exactly match", else "processing MUST stop and an error MUST be returned"; §5.11: unoffered RTCP feedback "MUST result in an error". | 5 (done) |
 | S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 |
 | S13 | Nothing checks that a payload type number keeps one codec through a session. | RFC 3264 §8.3.2: the mapping "MUST NOT change for the duration of a session". | 1 (checked by the golden sequences), 4 |
@@ -734,6 +737,65 @@ created (`InvalidModificationError` in the W3C API; a result here). `pendingLoca
 explicit offer/answer state (steps 3 and 4) is what makes this small: the pending description is the
 state the next answer is negotiated against.
 
+As built: `signalingState` starts at `stable` and `close` sets `closed`, with no event (W3C §4.4.1.3).
+The descriptions are kept as W3C §4.4.1 has them: an offer or provisional answer is pending until the
+exchange completes, an answer makes both sides current, and `localDescription` and
+`remoteDescription` are the pending one if there is one, else the current one. Every description
+is checked against the state first, and one the state doesn't allow is `WrongSignalingState`,
+which changes nothing: a local offer in `stable` or `have-local-offer`, a local answer or `pranswer`
+in `have-remote-offer` or `have-local-pranswer`; a remote offer in `stable`, `have-remote-offer` or
+`have-local-offer`, a remote answer or `pranswer` in `have-local-offer` or `have-remote-pranswer`;
+nothing once closed. `onsignalingstatechange` fires only when the state changes.
+
+`setLocalDescription` returns `Task<SetDescriptionResultEnum>`, here and on `IRTCPeerConnection`
+(source compatible, binary breaking: applications built against an earlier package must be
+recompiled). Package validation's entries for it are in `src/SIPSorcery/CompatibilitySuppressions.xml`,
+to go once the baseline is a release that has the change. An offer has to be the SDP `createOffer` last returned, and an
+answer or provisional answer the SDP `createAnswer` last returned; anything else is
+`LocalDescriptionModified` (W3C §4.4.2, `InvalidModificationError`). An empty SDP stands for a new
+offer or answer, and a null description for whichever the state calls for. A local offer takes the
+controlling ICE role, as before.
+
+A rollback, set as either description, withdraws our outstanding offer: back to `stable` and the
+descriptions of the last exchange. Our offer isn't applied to anything until its answer is, so
+there's nothing else to undo, except the controlling ICE role when it was the first offer. A
+remote offer in `have-local-offer` does that rollback first and is then taken (W3C §4.4.2); the
+rollback happens only once the offer is known to be good, and its change to `stable` is raised after
+the offer is applied, just before the change to `have-remote-offer`, so a handler that throws can't
+stop the apply half way. A rollback of a remote offer is
+`RemoteOfferRollbackNotSupported`: a remote offer is applied to the session when it's set, so the
+offer stays, to be answered. A rollback with no offer outstanding is `WrongSignalingState`.
+`WrongSdpTypeOfferAfterOffer` is no longer returned.
+
+A remote `pranswer` is negotiated and applied as an answer, and checked against our offer (S11),
+which stays pending under it; the final answer completes the exchange. The SIP side uses that for
+early media (RFC 9429 §4.1.10.1), through three internal hooks on `RTPSession` that
+`RTCPeerConnection` overrides: `SIPUserAgent` sets a 18x's SDP with `SetRemoteProvisionalAnswer`
+(an answer for `RTPSession`, a `pranswer` for a peer connection), a 2xx without SDP after early
+media calls `ConfirmProvisionalAnswer`, and a re-INVITE that fails, or whose answer can't be used,
+calls `RollbackLocalOffer` (RFC 3261 §14.1). The `IMediaSession` `CreateOffer` and `CreateAnswer`
+of a peer connection set what they create as the local description where the state allows, so
+SIP's answers are checked against SIP's offers; with no remote offer outstanding, as when a
+transfer answers the old call's re-INVITE, the answer is only created.
+
+The WebSocket signalling peers send ICE candidates once there's a remote description, since
+`stable` no longer means one has been exchanged. The Janus example sets the offer `createOffer`
+returned instead of a re-serialised copy.
+
+Golden transcripts: every WebRTC one starts in `stable` and shows the pending and current
+descriptions. `AnswerWithoutOffer` is `WrongSignalingState`; in `TheirOfferWhileOursOutstanding`
+their offer rolls ours back and is answered, and the answer to our withdrawn offer is
+`WrongSignalingState`. Three sequences are new: `OurOfferProvisionalAnswer`, `OurOfferRolledBack`
+and `TheirOfferRolledBack`. The harness checks the state for every remote description, the pending
+and current descriptions after every step, and a failed rollback for changes. No marks are left
+for S10.
+
+Not done here: a rollback of a remote offer (it would mean undoing what applying it did to the
+streams, SRTP and RTCP); `createAnswer` isn't checked against the state, so SIP can still create an
+answer with no offer outstanding; the final answer after a provisional one is negotiated against
+the capabilities the provisional one left, as SIP's two answers were. Not checked against a browser
+or a SIP phone.
+
 **Step 8 – clean-up.** Remove what's left of the old paths, replace the `RequireRenegotiation`
 inference with explicit offer/answer state, update the XML docs and this plan.
 
@@ -792,8 +854,9 @@ check specific lines and results; none snapshots a whole SDP.
 - **Applications and peers that rely on non-conforming behaviour.** By the rule in 1.6 the
   standard wins, so this is a matter of telling people, not of keeping the old behaviour. Each of
   S1–S16 goes in the release notes of the version that changes it, with the clause and what to
-  do instead: make a new offer to add a stream, expect 488 rather than 406, call rollback
-  rather than handling `WrongSdpTypeOfferAfterOffer`, send well-formed SDP. Peers that sent
+  do instead: make a new offer to add a stream, expect 488 rather than 406, expect a remote offer
+  to roll ours back rather than `WrongSdpTypeOfferAfterOffer`, pass `setLocalDescription` the SDP
+  `createOffer` or `createAnswer` returned, send well-formed SDP. Peers that sent
   malformed SDP or mismatched answers and got away with it will now fail; the golden corpus
   should include real-world SDP from the peers we know of, to find any before users do.
 

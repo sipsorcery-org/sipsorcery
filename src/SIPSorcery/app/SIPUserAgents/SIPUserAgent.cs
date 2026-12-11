@@ -2036,8 +2036,10 @@ namespace SIPSorcery.SIP.App
                     else
                     {
                         // The session carries on as it was before the re-INVITE: a failed description changes
-                        // nothing. It's up to the application whether to try again or hang up.
+                        // nothing, and our offer is withdrawn. It's up to the application whether to try again or
+                        // hang up.
                         logger.LogWarning("The answer to our re-INVITE could not be used, {SetDescriptionResult}. The session is unchanged.", setDescriptionResult);
+                        (MediaSession as RTPSession)?.RollbackLocalOffer();
                     }
                 }
             }
@@ -2054,7 +2056,9 @@ namespace SIPSorcery.SIP.App
             }
             else
             {
+                // The session goes on as it was before the re-INVITE (RFC 3261 section 14.1).
                 logger.LogWarning("Re-INVITE request failed with response {ShortDescription}.", sipResponse.ShortDescription);
+                (MediaSession as RTPSession)?.RollbackLocalOffer();
             }
 
             return SocketError.Success;
@@ -2133,8 +2137,9 @@ namespace SIPSorcery.SIP.App
                     sipResponse.StatusCode < 200 &&
                     sipResponse.Body != null)
                 {
-                    // Early media that can't be used leaves the call ringing: the answer can still have an SDP.
-                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
+                    // Early media that can't be used leaves the call ringing: the answer can still have an SDP. A
+                    // WebRTC media session takes it as a provisional answer, which the final answer completes.
+                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body, provisional: true);
                     logger.LogDebug("Set remote description for early media result {SetDescriptionResult}.", setDescriptionResult);
 
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
@@ -2260,6 +2265,14 @@ namespace SIPSorcery.SIP.App
                     // BUT an SDP answer was supplied in a 183 Session Progress response. 
                     // TODO: Find the specification that details this behaviour.
                     // See https://github.com/sipsorcery-org/sipsorcery/issues/414.
+                    // A WebRTC media session took the early media's SDP as a provisional answer: it's the answer now.
+                    var confirmResult = (MediaSession as RTPSession).ConfirmProvisionalAnswer();
+                    if (confirmResult != SetDescriptionResultEnum.OK)
+                    {
+                        HandleErrorDuringAnswer(confirmResult, "error occurred taking the early media's answer as the answer");
+                        return;
+                    }
+
                     m_sipDialogue = uac.SIPDialogue;
                     m_sipDialogue.DialogueState = SIPDialogueStateEnum.Confirmed;
 
@@ -2374,9 +2387,10 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="sdpType">Whether the SDP is an offer or an answer.</param>
         /// <param name="sdpBody">The SDP from the remote party's request or response.</param>
+        /// <param name="provisional">An answer from a provisional response (early media).</param>
         /// <returns>The result of setting the remote description, NoRemoteMedia if there was no SDP, or
         /// Error if it couldn't be parsed.</returns>
-        private SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody)
+        private SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody, bool provisional = false)
         {
             SDP remoteSdp;
 
@@ -2396,7 +2410,9 @@ namespace SIPSorcery.SIP.App
                 return SetDescriptionResultEnum.NoRemoteMedia;
             }
 
-            return MediaSession.SetRemoteDescription(sdpType, remoteSdp);
+            return provisional && MediaSession is RTPSession rtpSession
+                ? rtpSession.SetRemoteProvisionalAnswer(remoteSdp)
+                : MediaSession.SetRemoteDescription(sdpType, remoteSdp);
         }
 
         /// <summary>

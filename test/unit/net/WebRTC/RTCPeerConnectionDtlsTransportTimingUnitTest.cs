@@ -20,6 +20,7 @@
 //-----------------------------------------------------------------------------
 
 using System.Reflection;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net.UnitTests.Helpers;
 using Xunit;
@@ -72,12 +73,13 @@ namespace SIPSorcery.Net.UnitTests
         /// The same must hold for the offerer once it receives the answer.
         /// </summary>
         [Fact]
-        public void AfterRemoteAnswer_DtlsTransportCreated()
+        public async Task AfterRemoteAnswer_DtlsTransportCreated()
         {
             using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             {
                 var offer = offerer.createOffer(new RTCOfferOptions());
+                await offerer.setLocalDescription(offer);
                 answerer.setRemoteDescription(offer);
                 var answer = answerer.createAnswer();
 
@@ -112,12 +114,13 @@ namespace SIPSorcery.Net.UnitTests
         /// offerer takes passive and is the DTLS server.
         /// </summary>
         [Fact]
-        public void DtlsRole_MatchesIceRole()
+        public async Task DtlsRole_MatchesIceRole()
         {
             using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             {
                 var offer = offerer.createOffer(new RTCOfferOptions());
+                await offerer.setLocalDescription(offer);
                 answerer.setRemoteDescription(offer);
                 offerer.setRemoteDescription(answerer.createAnswer());
 

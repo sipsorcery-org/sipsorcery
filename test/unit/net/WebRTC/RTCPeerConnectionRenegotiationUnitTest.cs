@@ -15,6 +15,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
@@ -41,7 +42,7 @@ namespace SIPSorcery.Net.UnitTests
         /// nulled, falling back to insertion-order indices).
         /// </summary>
         [Fact]
-        public void RenegotiationOfferPreservesVideoMLineAndAppendsAudio()
+        public async Task RenegotiationOfferPreservesVideoMLineAndAppendsAudio()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
             logger.BeginScope(TestHelper.GetCurrentMethodName());
@@ -58,6 +59,7 @@ namespace SIPSorcery.Net.UnitTests
             // Initial offer — video only.
             var initialOffer = offerer.createOffer(new RTCOfferOptions());
             Assert.NotNull(initialOffer?.sdp);
+            await offerer.setLocalDescription(initialOffer);
             var initialOfferSdp = SDP.ParseSDPDescription(initialOffer.sdp);
             Assert.Single(initialOfferSdp.Media);
             Assert.Equal(SDPMediaTypesEnum.video, initialOfferSdp.Media[0].Media);
@@ -190,7 +192,7 @@ namespace SIPSorcery.Net.UnitTests
         /// offer falls back to sequential indices (wrong order).
         /// </summary>
         [Fact]
-        public void RemoteDescriptionPreservedAfterAddTrack()
+        public async Task RemoteDescriptionPreservedAfterAddTrack()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
             logger.BeginScope(TestHelper.GetCurrentMethodName());
@@ -204,6 +206,7 @@ namespace SIPSorcery.Net.UnitTests
                 }));
 
             var offer = offerer.createOffer(new RTCOfferOptions());
+            await offerer.setLocalDescription(offer);
 
             RTCPeerConnection answerer = new RTCPeerConnection(null);
             answerer.addTrack(new MediaStreamTrack(

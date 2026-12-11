@@ -125,8 +125,9 @@ namespace SIPSorcery.Net
 
             _pc.onicecandidate += (iceCandidate) =>
             {
+                // Once the remote peer has a description to add them to: not in stable before the first exchange.
                 if (_pc.signalingState == RTCSignalingState.have_remote_offer ||
-                    _pc.signalingState == RTCSignalingState.stable)
+                    (_pc.signalingState == RTCSignalingState.stable && _pc.remoteDescription != null))
                 {
                     Context.WebSocket.Send(iceCandidate.toJSON());
                 }

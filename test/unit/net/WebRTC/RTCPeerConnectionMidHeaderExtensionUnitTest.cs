@@ -117,13 +117,19 @@ namespace SIPSorcery.Net.UnitTests
             using var bob = new PeerConnectionBuilder().WithAudioTrack().WithVideoTrack().Build();
 
             var offer = alice.createOffer();
+            await alice.setLocalDescription(offer);
             if (offerId != null)
             {
-                offer.sdp = Regex.Replace(offer.sdp, @"a=extmap:\d+ " + Regex.Escape(SdesMidExtension.RTP_HEADER_EXTENSION_URI), $"a=extmap:{offerId} {SdesMidExtension.RTP_HEADER_EXTENSION_URI}");
+                // What Bob gets has the MID extension at another ID. Alice's own offer can't be changed
+                // between createOffer and setLocalDescription (W3C WebRTC section 4.4.2).
+                offer = new RTCSessionDescriptionInit
+                {
+                    type = offer.type,
+                    sdp = Regex.Replace(offer.sdp, @"a=extmap:\d+ " + Regex.Escape(SdesMidExtension.RTP_HEADER_EXTENSION_URI), $"a=extmap:{offerId} {SdesMidExtension.RTP_HEADER_EXTENSION_URI}")
+                };
             }
             int id = MidExtensionIds(offer.sdp).First();
             Assert.NotEqual(0, id);
-            await alice.setLocalDescription(offer);
 
             Assert.Equal(SetDescriptionResultEnum.OK, bob.setRemoteDescription(offer));
             var answer = bob.createAnswer();

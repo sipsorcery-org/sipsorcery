@@ -1548,6 +1548,30 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Sets an answer from a SIP provisional response, such as a 183 Session Progress with early media. This
+        /// session takes it as the answer; a WebRTC peer connection takes it as a provisional answer (RFC 9429
+        /// section 4.1.10.1), which the final response's answer then completes.
+        /// </summary>
+        /// <param name="sessionDescription">The SDP from the provisional response.</param>
+        internal virtual SetDescriptionResultEnum SetRemoteProvisionalAnswer(SDP sessionDescription)
+            => SetRemoteDescription(SdpType.answer, sessionDescription);
+
+        /// <summary>
+        /// Takes the provisional answer as the answer, for a final response without SDP after one with early
+        /// media. Nothing to do here, where the provisional answer was taken as the answer.
+        /// </summary>
+        internal virtual SetDescriptionResultEnum ConfirmProvisionalAnswer() => SetDescriptionResultEnum.OK;
+
+        /// <summary>
+        /// Withdraws our offer once its re-INVITE has failed, or its answer couldn't be used: the session goes on
+        /// as before the re-INVITE (RFC 3261 section 14.1). Nothing to do here, where an offer is only an SDP;
+        /// a WebRTC peer connection rolls its outstanding offer back.
+        /// </summary>
+        internal virtual void RollbackLocalOffer()
+        {
+        }
+
+        /// <summary>
         /// Called once a remote description has been applied, after <see cref="RemoteDescription"/> is set and
         /// before <see cref="OnRemoteDescriptionChanged"/> is raised, so a handler of that event sees the
         /// whole of it. Not called for a description that fails, which changes nothing.

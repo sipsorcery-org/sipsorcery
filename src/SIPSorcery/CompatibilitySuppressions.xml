@@ -6,8 +6,8 @@
   EnablePackageValidation in SIPSorcery.csproj makes "dotnet pack" diff the packed
   assemblies against PackageValidationBaselineVersion (the last package published to
   nuget.org) so that an accidental binary-breaking change fails the build. Every entry
-  in this file is a deliberate change that was already shipped or is inherent to
-  multi-targeting; each group below says which, and why it is safe to suppress.
+  in this file is a deliberate change: already shipped, decided on for the next release,
+  or inherent to multi-targeting; each group below says which, and why.
 
   Adding an entry here is a decision to break binary compatibility. Do not regenerate
   this file wholesale (-p:ApiCompatGenerateSuppressionFile=true) just to get a green
@@ -17,12 +17,37 @@
 -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
 
-  <!-- None needed against the 10.0.20-pre baseline. The entries that used to be here were
-       breaks against the 10.0.18-pre baseline: the RTSP classes removed as unmaintained in
-       #1863 (commit 8148557), and the vendored DTLS-SRTP (SharpSRTP) types,
-       BouncyCastleExtensions and the DtlsSrtpTransport members made internal with them.
-       10.0.20-pre already shipped without them, so package validation reports those entries
-       as unnecessary (an error); they were deleted when the baseline moved up. This file's
-       history has the reasoning behind each. -->
+  <!-- Decided on for the next release (SDP negotiation refactor step 7, #2013):
+       RTCPeerConnection.setLocalDescription and IRTCPeerConnection.setLocalDescription return
+       Task<SetDescriptionResultEnum> instead of Task. setLocalDescription now checks the
+       description against the signalling state and against the last offer or answer created,
+       as the W3C API does, and the result says why one was refused, the way
+       setRemoteDescription already reports. Source that awaits it still compiles. An
+       application built against an earlier package must be recompiled, and a class of its own
+       that implements IRTCPeerConnection must change the method's return type. Each entry
+       names no Left/Right, so it covers every target framework. Delete these once the
+       baseline is a release that has the change. -->
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:SIPSorcery.Net.RTCPeerConnection.setLocalDescription(SIPSorcery.Net.RTCSessionDescriptionInit)</Target>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:SIPSorcery.Net.IRTCPeerConnection.setLocalDescription(SIPSorcery.Net.RTCSessionDescriptionInit)</Target>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0006</DiagnosticId>
+    <Target>M:SIPSorcery.Net.IRTCPeerConnection.setLocalDescription(SIPSorcery.Net.RTCSessionDescriptionInit)</Target>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+
+  <!-- The entries that used to be here were breaks against the 10.0.18-pre baseline: the
+       RTSP classes removed as unmaintained in #1863 (commit 8148557), and the vendored
+       DTLS-SRTP (SharpSRTP) types, BouncyCastleExtensions and the DtlsSrtpTransport members
+       made internal with them. 10.0.20-pre already shipped without them, so package
+       validation reported those entries as unnecessary (an error); they were deleted when
+       the baseline moved up. This file's history has the reasoning behind each. -->
 
 </Suppressions>

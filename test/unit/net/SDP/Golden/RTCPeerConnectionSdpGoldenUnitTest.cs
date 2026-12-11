@@ -270,7 +270,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// Their offer while ours is outstanding (S10), then their answer to ours.
+        /// Their offer while ours is outstanding rolls ours back (S10), so an answer to ours is refused,
+        /// and we answer theirs.
         /// </summary>
         [Fact]
         public void TheirOfferWhileOursOutstanding()
@@ -280,8 +281,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
             using (var golden = new SdpGoldenSession("Their offer while ours is outstanding", CreatePeerConnection(WebRtcSession.AudioVideo)))
             {
                 golden.Offer();
-                golden.Remote("their offer (glare)", SdpType.offer, SdpCorpus.ChromeOffer);
-                golden.Remote("their answer", SdpType.answer, SdpCorpus.ChromeAnswer);
+                golden.Remote("their offer (glare): ours is rolled back", SdpType.offer, SdpCorpus.ChromeOffer);
+                golden.Remote("their answer to our rolled back offer", SdpType.answer, SdpCorpus.ChromeAnswer);
+                golden.Answer();
 
                 golden.Verify("WebRtc.Sequence.TheirOfferWhileOursOutstanding");
             }
@@ -300,6 +302,67 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 golden.Remote("their answer", SdpType.answer, SdpCorpus.ChromeAnswer);
 
                 golden.Verify("WebRtc.Sequence.AnswerWithoutOffer");
+            }
+        }
+
+        /// <summary>
+        /// Our offer, a provisional answer, then the final answer (S10): SIP early media in WebRTC terms
+        /// (RFC 9429 section 4.1.10.1).
+        /// </summary>
+        [Fact]
+        public void OurOfferProvisionalAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our offer, a provisional answer, then the answer", CreatePeerConnection(WebRtcSession.AudioVideo)))
+            {
+                golden.Offer();
+                golden.Remote("their provisional answer", RTCSdpType.pranswer, SdpCorpus.ChromeAnswer);
+                golden.Remote("their answer", RTCSdpType.answer, SdpCorpus.ChromeAnswer);
+                golden.Offer("our re-offer");
+
+                golden.Verify("WebRtc.Sequence.OurOfferProvisionalAnswer");
+            }
+        }
+
+        /// <summary>
+        /// Our offer rolled back (S10): back to stable with nothing set, so an answer is refused, and the
+        /// next offer is the first again.
+        /// </summary>
+        [Fact]
+        public void OurOfferRolledBack()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our offer rolled back", CreatePeerConnection(WebRtcSession.AudioVideo)))
+            {
+                golden.Offer();
+                golden.LocalRollback();
+                golden.Remote("their answer to our rolled back offer", SdpType.answer, SdpCorpus.ChromeAnswer);
+                golden.Remote("their offer", SdpType.offer, SdpCorpus.ChromeOffer);
+                golden.Answer();
+
+                golden.Verify("WebRtc.Sequence.OurOfferRolledBack");
+            }
+        }
+
+        /// <summary>
+        /// A rollback of their offer, which isn't supported: it's applied when it's set (S10). The offer
+        /// stays, to be answered.
+        /// </summary>
+        [Fact]
+        public void TheirOfferRolledBack()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("A rollback of their offer", CreatePeerConnection(WebRtcSession.AudioVideo)))
+            {
+                golden.Remote("their offer", SdpType.offer, SdpCorpus.ChromeOffer);
+                golden.Note("W3C WebRTC section 4.4.1.4 allows this rollback; it isn't supported, as the offer has been applied.");
+                golden.Remote("their rollback", RTCSdpType.rollback, null);
+                golden.Answer();
+
+                golden.Verify("WebRtc.Sequence.TheirOfferRolledBack");
             }
         }
 

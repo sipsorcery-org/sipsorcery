@@ -97,8 +97,9 @@ public class WebRTCWebSocketPeerAspNet
         {
             _logger.LogDebug("Got local ICE candidate, {Candidate}.", iceCandidate.candidate);
 
+            // Once the remote peer has a description to add them to: not in stable before the first exchange.
             if (_pc.signalingState == RTCSignalingState.have_remote_offer ||
-                _pc.signalingState == RTCSignalingState.stable)
+                (_pc.signalingState == RTCSignalingState.stable && _pc.remoteDescription != null))
             {
                 await SendMessageAsync(iceCandidate.toJSON());
             }

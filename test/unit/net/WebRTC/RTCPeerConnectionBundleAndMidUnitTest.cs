@@ -20,6 +20,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorceryMedia.Abstractions;
@@ -195,7 +196,7 @@ a=rtpmap:96 VP8/90000";
         /// note in RTCPeerConnection.createBaseSdp.
         /// </summary>
         [Fact]
-        public void RenegotiationWithNewVideoTrack_AppendsMidAtEnd()
+        public async Task RenegotiationWithNewVideoTrack_AppendsMidAtEnd()
         {
             // Round one: audio only on both sides.
             using (var offerer = new PeerConnectionBuilder()
@@ -206,6 +207,7 @@ a=rtpmap:96 VP8/90000";
                 .Build())
             {
                 var firstOffer = offerer.createOffer(new RTCOfferOptions());
+                await offerer.setLocalDescription(firstOffer);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     answerer.setRemoteDescription(firstOffer));
                 var firstAnswer = answerer.createAnswer();
