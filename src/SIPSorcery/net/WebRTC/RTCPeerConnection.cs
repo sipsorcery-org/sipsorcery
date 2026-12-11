@@ -366,6 +366,13 @@ namespace SIPSorcery.Net
         private bool _isRemoteSctpPortZero;
 
         /// <summary>
+        /// Set while the remote description has application m-lines but no data channel that's taken: each
+        /// is declined (port 0), on a transport we don't have, or, in a remote offer, rejected by our
+        /// answer. There's no SCTP association then either.
+        /// </summary>
+        private bool _isRemoteDataChannelRejected;
+
+        /// <summary>
         /// Set when DTLS connected while the remote SCTP port was zero, so the SCTP transport wasn't
         /// started. A later remote description with a non-zero port starts it.
         /// </summary>
@@ -906,29 +913,20 @@ namespace SIPSorcery.Net
         /// <summary>
         /// This set remote description overload is a convenience method for SIP/VoIP callers
         /// instead of WebRTC callers. The method signature better matches what the SIP
-        /// user agent is expecting.
-        /// TODO: Using two very similar overloads could cause confusion. Possibly
-        /// consolidate.
+        /// user agent is expecting. The SDP is used as it is, not written out and parsed again.
         /// </summary>
         /// <param name="sdpType">Whether the remote SDP is an offer or answer.</param>
         /// <param name="sessionDescription">The SDP from the remote party.</param>
         /// <returns>The result of attempting to set the remote description.</returns>
         public override SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
         {
-            // What the parser couldn't read is lost when the SDP is written out again below, so it's checked here.
-            if (sessionDescription?.Unreadable?.Count > 0)
+            if (sessionDescription == null)
             {
-                logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", sessionDescription.Unreadable));
-                return SetDescriptionResultEnum.MalformedDescription;
+                logger.LogWarning("The remote party's session description was empty.");
+                return SetDescriptionResultEnum.NoRemoteMedia;
             }
 
-            RTCSessionDescriptionInit init = new RTCSessionDescriptionInit
-            {
-                sdp = sessionDescription.ToString(),
-                type = (sdpType == SdpType.answer) ? RTCSdpType.answer : RTCSdpType.offer
-            };
-
-            return setRemoteDescription(init);
+            return SetRemoteDescription(sdpType == SdpType.answer ? RTCSdpType.answer : RTCSdpType.offer, sessionDescription);
         }
 
         /// <summary>
@@ -958,11 +956,60 @@ namespace SIPSorcery.Net
                 return SetDescriptionResultEnum.NoRemoteMedia;
             }
 
+            return SetRemoteDescription(init.type, remoteSdp);
+        }
+
+        /// <summary>
+        /// The description being set, for <see cref="OnRemoteDescriptionApplied(SDP)"/>.
+        /// </summary>
+        private RTCSessionDescription _remoteDescriptionBeingSet;
+
+        /// <summary>
+        /// Sets <see cref="remoteDescription"/> and records the remote header extension IDs once the base
+        /// session has applied the description, before it raises its event, so a handler can answer.
+        /// </summary>
+        private protected override void OnRemoteDescriptionApplied(SDP sessionDescription)
+        {
+            remoteDescription = _remoteDescriptionBeingSet ??
+                new RTCSessionDescription { type = RTCSdpType.offer, sdp = sessionDescription };
+
+            _rtpExtensionsUsed ??= new Dictionary<string, int>();
+            foreach (var ann in sessionDescription.Media)
+            {
+                if ((ann.Media == SDPMediaTypesEnum.audio) || (ann.Media == SDPMediaTypesEnum.video))
+                {
+                    var extensions = ann.HeaderExtensions?.Values;
+                    if (extensions != null)
+                    {
+                        foreach (var extension in extensions)
+                        {
+                            logger.LogDebug("[setRemoteDescription] - Extension:[{Id} - {Uri}]", extension.Id, extension.Uri);
+                            _rtpExtensionsUsed[extension.Uri] = extension.Id;
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets a parsed remote description. Every check comes first, and a description that fails one, or
+        /// the negotiation, changes nothing (RFC 9429 section 5.9, RFC 3261 section 14.1).
+        /// </summary>
+        private SetDescriptionResultEnum SetRemoteDescription(RTCSdpType type, SDP remoteSdp)
+        {
+            SdpType sdpType = (type == RTCSdpType.offer) ? SdpType.offer : SdpType.answer;
+
             // A description the parser couldn't read all of is rejected whole (RFC 9429 section 5.8).
             if (remoteSdp.Unreadable?.Count > 0)
             {
                 logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", remoteSdp.Unreadable));
                 return SetDescriptionResultEnum.MalformedDescription;
+            }
+
+            if (signalingState == RTCSignalingState.have_local_offer && sdpType == SdpType.offer)
+            {
+                logger.LogWarning("RTCPeerConnection received an SDP offer but was already in {SignalingState} state. Remote offer rejected.", signalingState);
+                return SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer;
             }
 
             // The remote DTLS fingerprint is checked before any session state is updated. Once the DTLS
@@ -983,8 +1030,16 @@ namespace SIPSorcery.Net
                 logger.LogWarning("The remote party's session description contained media announcements with different DTLS fingerprints. Remote description rejected.");
                 return SetDescriptionResultEnum.DtlsFingerprintConflict;
             }
-            else if (!RTCDtlsFingerprint.TryParse(remoteFingerprintAttribute.Trim().ToLower(), out remoteFingerprint))
+            else if (!RTCDtlsFingerprint.TryParse(remoteFingerprintAttribute.Trim().ToLower(), out remoteFingerprint, out bool isHashSupported))
             {
+                if (isHashSupported)
+                {
+                    // RFC 8122 section 5: hex bytes separated by colons. SDP that isn't well formed is
+                    // rejected (RFC 9429 section 5.8).
+                    logger.LogWarning("The DTLS fingerprint {Fingerprint} isn't hex bytes. Remote description rejected.", remoteFingerprintAttribute.Trim());
+                    return SetDescriptionResultEnum.MalformedDescription;
+                }
+
                 logger.LogWarning("The DTLS fingerprint was invalid or not supported.");
                 return SetDescriptionResultEnum.DtlsFingerprintDigestNotSupported;
             }
@@ -995,50 +1050,42 @@ namespace SIPSorcery.Net
                 return SetDescriptionResultEnum.DtlsFingerprintChanged;
             }
 
-            // An answer has to match our offer, line for line (RFC 9429 sections 5.8.3 and 5.11). The offer is the
-            // local description set with it; with none set (an IMediaSession caller), it isn't checked.
-            if ((init.type == RTCSdpType.answer || init.type == RTCSdpType.pranswer) &&
-                signalingState == RTCSignalingState.have_local_offer &&
-                localDescription?.type == RTCSdpType.offer && localDescription.sdp != null)
+            if (type == RTCSdpType.answer || type == RTCSdpType.pranswer)
             {
-                var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(localDescription.sdp, remoteSdp);
-                if (mismatch != null)
+                // An answer has to match our offer, line for line (RFC 9429 sections 5.8.3 and 5.11). The offer is
+                // the local description set with it; with none set (an IMediaSession caller), it isn't checked.
+                if (signalingState == RTCSignalingState.have_local_offer &&
+                    localDescription?.type == RTCSdpType.offer && localDescription.sdp != null)
                 {
-                    logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
-                    return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
-                }
-            }
-
-            remoteDescription = new RTCSessionDescription { type = init.type, sdp = remoteSdp };
-
-            // Need to store uri/id of know extensions
-            _rtpExtensionsUsed ??= new Dictionary<string, int>();
-            foreach (var ann in remoteSdp.Media)
-            {
-                if ((ann.Media == SDPMediaTypesEnum.audio) || (ann.Media == SDPMediaTypesEnum.video))
-                {
-                    var extensions = ann.HeaderExtensions?.Values;
-                    if (extensions != null)
+                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(localDescription.sdp, remoteSdp);
+                    if (mismatch != null)
                     {
-                        foreach (var extension in extensions)
-                        {
-                            logger.LogDebug("[setRemoteDescription] - Extension:[{Id} - {Uri}]", extension.Id, extension.Uri);
-                            _rtpExtensionsUsed[extension.Uri] = extension.Id;
-                        }
+                        logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
+                        return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
                     }
                 }
+
+                // An answer can't take a data channel on a transport we don't have. An offer's m-line like that
+                // is rejected in our answer instead (WebRtcSdpProfile.GetDataChannel).
+                var unsupported = remoteSdp.Media.FirstOrDefault(x => x.Media == SDPMediaTypesEnum.application &&
+                    !WebRtcSdpProfile.IsDtlsDataChannel(x) && !SdpNegotiator.IsDeclined(x, remoteSdp, true));
+                if (unsupported != null)
+                {
+                    logger.LogWarning("The remote party's answer has a data channel on {Transport}, which isn't supported. Remote description rejected.", unsupported.Transport);
+                    return SetDescriptionResultEnum.DataChannelTransportNotSupported;
+                }
             }
 
-            SdpType sdpType = (init.type == RTCSdpType.offer) ? SdpType.offer : SdpType.answer;
-
-            switch (signalingState)
+            SetDescriptionResultEnum setResult;
+            _remoteDescriptionBeingSet = new RTCSessionDescription { type = type, sdp = remoteSdp };
+            try
             {
-                case var sigState when sigState == RTCSignalingState.have_local_offer && sdpType == SdpType.offer:
-                    logger.LogWarning("RTCPeerConnection received an SDP offer but was already in {SignalingState} state. Remote offer rejected.", sigState);
-                    return SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer;
+                setResult = base.SetRemoteDescription(sdpType, remoteSdp);
             }
-
-            var setResult = base.SetRemoteDescription(sdpType, remoteSdp);
+            finally
+            {
+                _remoteDescriptionBeingSet = null;
+            }
 
             if (setResult == SetDescriptionResultEnum.OK)
             {
@@ -1066,30 +1113,13 @@ namespace SIPSorcery.Net
                         remoteIcePassword = remoteIcePassword ?? ann.IcePwd;
                         remoteIceRole = remoteIceRole ?? ann.IceRole;
                     }
-
-                    // Check for data channel announcements.
-                    if (ann.Media == SDPMediaTypesEnum.application &&
-                        ann.MediaFormats.Count() == 1 &&
-                        ann.ApplicationMediaFormats.Single().Key == SDP_DATACHANNEL_FORMAT_ID)
-                    {
-                        if (ann.Transport == RTP_MEDIA_DATACHANNEL_DTLS_PROFILE ||
-                            ann.Transport == RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE)
-                        {
-                            remoteIceRole = remoteIceRole ?? remoteSdp.IceRole;
-                        }
-                        else
-                        {
-                            logger.LogWarning("The remote SDP requested an unsupported data channel transport of {Transport}.", ann.Transport);
-                            return SetDescriptionResultEnum.DataChannelTransportNotSupported;
-                        }
-                    }
                 }
 
                 SdpSessionID = remoteSdp.SessionId;
 
-                SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || init.type == RTCSdpType.answer);
+                SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || type == RTCSdpType.answer);
 
-                NegotiateDtlsRole(init.type, remoteIceRole);
+                NegotiateDtlsRole(type, remoteIceRole);
 
                 // The DTLS role is now known, so the transport can be created. This is done before
                 // the remote ICE credentials are set, which is the point connectivity checks can
@@ -1099,7 +1129,7 @@ namespace SIPSorcery.Net
 
                 if (remoteIceUser != null && remoteIcePassword != null)
                 {
-                    if (init.type == RTCSdpType.offer && IsIceRestart(remoteIceUser, remoteIcePassword))
+                    if (type == RTCSdpType.offer && IsIceRestart(remoteIceUser, remoteIcePassword))
                     {
                         // New ICE credentials in an offer are the remote peer starting an ICE restart
                         // (RFC 9429 Section 5.10). The answer has to carry new credentials of its own
@@ -1164,7 +1194,7 @@ namespace SIPSorcery.Net
 
                 UpdateSctpTransportFromRemoteDescription();
 
-                if (init.type == RTCSdpType.offer)
+                if (type == RTCSdpType.offer)
                 {
                     signalingState = RTCSignalingState.have_remote_offer;
                     onsignalingstatechange?.Invoke();
@@ -1970,22 +2000,29 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// An SCTP port of zero means there is to be no SCTP association (RFC 8841 Sections 9.3, 10.3
         /// and 10.4): one that hasn't started isn't, and one that has is closed. A closed association
-        /// isn't replaced by a later non-zero port, and nor is one whose remote port changes.
+        /// isn't replaced by a later non-zero port, and nor is one whose remote port changes. The same
+        /// goes for a description whose application m-lines are all declined or rejected
+        /// (<see cref="WebRtcSdpProfile.GetDataChannel(SDP)"/>); one with none leaves SCTP as it was.
         /// </remarks>
         private void UpdateSctpTransportFromRemoteDescription()
         {
-            var sctpAnn = RemoteDescription.Media.Where(x => x.Media == SDPMediaTypesEnum.application).FirstOrDefault();
+            // With no application m-line at all, SCTP is left as it was: listening, for the remote party.
+            var sctpAnn = WebRtcSdpProfile.GetDataChannel(RemoteDescription);
+            bool isRejected = sctpAnn == null && RemoteDescription.Media.Any(x => x.Media == SDPMediaTypesEnum.application);
 
-            if (sctpAnn?.SctpPort == 0)
+            if (sctpAnn?.SctpPort == 0 || isRejected)
             {
+                string reason = isRejected ? "no data channel m-line that's taken" : "an SCTP port of zero";
+
                 lock (_sctpStartLock)
                 {
-                    _isRemoteSctpPortZero = true;
+                    _isRemoteSctpPortZero = !isRejected;
+                    _isRemoteDataChannelRejected = isRejected;
                 }
 
                 if (sctp.IsStarted && !sctp.IsClosed)
                 {
-                    logger.LogInformation("The remote description has an SCTP port of zero, closing the SCTP association and its data channels.");
+                    logger.LogInformation("The remote description has {Reason}, closing the SCTP association and its data channels.", reason);
                     _isSctpClosedForZeroPort = true;
 
                     foreach (var dataChannel in DataChannels)
@@ -1997,7 +2034,7 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    logger.LogDebug("The remote description has an SCTP port of zero, no SCTP association will be established.");
+                    logger.LogDebug("The remote description has {Reason}, no SCTP association will be established.", reason);
                 }
 
                 return;
@@ -2007,6 +2044,7 @@ namespace SIPSorcery.Net
             lock (_sctpStartLock)
             {
                 _isRemoteSctpPortZero = false;
+                _isRemoteDataChannelRejected = false;
                 startHeldBack = _isSctpStartHeldBack;
                 _isSctpStartHeldBack = false;
             }
@@ -2110,10 +2148,11 @@ namespace SIPSorcery.Net
         {
             lock (_sctpStartLock)
             {
-                if (_isRemoteSctpPortZero)
+                if (_isRemoteSctpPortZero || _isRemoteDataChannelRejected)
                 {
-                    // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero.
-                    logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero.");
+                    // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero, nor
+                    // without a data channel m-line that's taken.
+                    logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero or no data channel that's taken.");
                     _isSctpStartHeldBack = true;
                     return;
                 }

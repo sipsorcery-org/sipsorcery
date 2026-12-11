@@ -20,7 +20,10 @@ making every offer and answer as before except the WebRTC text stream's place. S
 walk the offer) done: an offer's m-line we can't take is rejected with port 0 rather than failing
 the offer, answers have the offer's m-lines, protocols and BUNDLE rules, and SDP the parser couldn't
 read, or a WebRTC answer that doesn't match our offer, is rejected (S2 to S6, S11, S14, S16).
-Step 6 (WebRTC checks first, and the callers) is next.
+Step 6 (WebRTC checks first, and the callers) done: `RTCPeerConnection` makes every check before
+anything is applied (S1), takes a parsed SDP as it is, and rejects a fingerprint that isn't hex
+(S15); `SIPUserAgent` rejects an offer with 488 and a Warning (S8). Step 7 (WebRTC signalling) is
+next.
 
 ## Summary
 
@@ -216,21 +219,21 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 
 | # | Today | The standard | Step |
 |---|---|---|---|
-| S1 | A remote description that fails leaves the session changed (1.2). | RFC 3261 §14.1: after a non-2xx to a re-INVITE "the session parameters MUST remain unchanged". RFC 9429 §5.9: "the session MUST be restored to the state it was in before". | 0 (codecs), 3, 6 |
+| S1 | A remote description that fails leaves the session changed (1.2). | RFC 3261 §14.1: after a non-2xx to a re-INVITE "the session parameters MUST remain unchanged". RFC 9429 §5.9: "the session MUST be restored to the state it was in before". | 0 (codecs), 3, 6 (done) |
 | S2 | Answers don't have one m-line per offer m-line in the offer's order: WebRTC answers add streams the offer didn't have, and a line the parser dropped gets none. (Lines no stream answers have been rejected since #1996.) | RFC 3264 §6: "The answer MUST contain exactly the same number of "m=" lines as the offer", matched "based on their order"; §6.1: the media type "MUST match that of the offer". RFC 9429 §5.3.1. | 5 (done) |
 | S3 | WebRTC answers never reject a stream's own line with port 0; since #1996 only lines no stream answers are rejected, as a patch after the answer is built. | RFC 3264 §6: to reject, the port "MUST be set to zero", and of the formats "At least one MUST be present". RFC 9429 §5.3.1: no common format means the section "is rejected". | 5 (done) |
 | S4 | WebRTC answers use our configured protocol (`UDP/TLS/RTP/SAVP` or `SAVPF`, `UDP/DTLS/SCTP`) whatever the offer had (RTCPeerConnection.cs:219–238, 1980, 2023; from reading). | RFC 9429 §5.3.1: "the `<proto>` field MUST be set to exactly match" the offer's. | 5 (done) |
 | S5 | `a=group:BUNDLE` with an empty mid when an offer line has no `a=mid`; rejected lines left in the group. | RFC 5888 §6: if any m line has no mid "the application MUST NOT perform any grouping". RFC 9143 §7.3.3: a rejected section's tag "MUST NOT" be placed in the BUNDLE group. RFC 9429 §5.3.1: an answer has `a=mid` "if and only if present in the offer". | 5 (done) |
 | S6 | A malformed m-line is dropped and the rest of the description accepted. Since #1996 a payload type out of range is skipped the same way, and a description that doesn't parse at all is a result rather than an exception (which stays). | RFC 9429 §5.8: "the parser MUST stop with an error and reject the session description". W3C WebRTC §4.4.1.4: invalid SDP syntax rejects. | 5 (done) |
 | S7 | Audio and text keep sending the payload type of the first negotiation after a renegotiation changes it (1.4). | RFC 3264 §7: the offerer "MUST send using a media format listed in the answer"; §5.1 and §6.1: with the payload type numbers from the answer (offerer) or the offer (answerer). | 0 |
-| S8 | `SIPUserAgent` rejects an offer it can't accept with 406 and no Warning. | RFC 3261 §13.3.1.3: a UAS rejecting an offer "SHOULD return a 488 (Not Acceptable Here)" with a Warning explaining why (§20.43: 304 media type, 305 media format); §14.2 the same for re-INVITEs. 406 is about the Accept header (§21.4.7). | 6 |
+| S8 | `SIPUserAgent` rejects an offer it can't accept with 406 and no Warning. | RFC 3261 §13.3.1.3: a UAS rejecting an offer "SHOULD return a 488 (Not Acceptable Here)" with a Warning explaining why (§20.43: 304 media type, 305 media format); §14.2 the same for re-INVITEs. 406 is about the Accept header (§21.4.7). | 6 (done) |
 | S9 | For an INVITE without SDP, the answer in the ACK is applied as an offer. | RFC 3261 §13.2.1: "the offer is in the 2xx, and the answer is in the ACK". | 3 (done) |
 | S10 | WebRTC signalling: `signalingState` starts as `closed`; an answer is accepted in `stable`; `pranswer` and `rollback` are treated as answers; a remote offer in `have-local-offer` is refused; `setLocalDescription` accepts any SDP and applies none of it; `pendingLocalDescription` and `pendingRemoteDescription` are always null. | W3C WebRTC §4.4.1.1: starts "stable"; §4.4.2: an offer invalid for the state rolls back the local one first, SDP that differs from the last one created is an `InvalidModificationError`, pending and current descriptions as defined there. RFC 9429 §5.6: an answer only in `have-local-offer` or `have-remote-pranswer`; §5.7: rollback. | 7 |
 | S11 | A remote WebRTC answer is not checked against the offer: its m-line count, media types, and feedback the offer didn't have (to check in step 1). | RFC 9429 §5.8.3: count, media type and protocol "MUST exactly match", else "processing MUST stop and an error MUST be returned"; §5.11: unoffered RTCP feedback "MUST result in an error". | 5 (done) |
 | S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 |
 | S13 | Nothing checks that a payload type number keeps one codec through a session. | RFC 3264 §8.3.2: the mapping "MUST NOT change for the duration of a session". | 1 (checked by the golden sequences), 4 |
 | S14 | A session without SDES answers an `RTP/SAVP` offer with `a=crypto` as `RTP/AVP` with no crypto, rather than rejecting the stream (found in step 1). | RFC 4568 §7.1.2: the answerer "MUST either accept one (and only one) of the crypto lines for that media stream, or it MUST reject the media stream"; §5.1.2 the same. | 5 (done) |
-| S15 | A DTLS fingerprint that isn't hex bytes is accepted; only the hash name is checked (`RTCDtlsFingerprint.TryParse`; found in step 1). | RFC 8122 §5: `fingerprint = 2UHEX *(":" 2UHEX)`. RFC 9429 §5.8: SDP that isn't well formed is rejected. | 6 |
+| S15 | A DTLS fingerprint that isn't hex bytes is accepted; only the hash name is checked (`RTCDtlsFingerprint.TryParse`; found in step 1). | RFC 8122 §5: `fingerprint = 2UHEX *(":" 2UHEX)`. RFC 9429 §5.8: SDP that isn't well formed is rejected. | 6 (done) |
 | S16 | When an offer lists `telephone-event/48000` before `telephone-event/8000` (Chrome, Safari, FreeSWITCH), the answer agrees on the 48 kHz one beside 8 kHz codecs (found in step 1). | RFC 4733 §2.1: events "MUST use the same sequence number and timestamp base as the regular audio channel". The RFC has no rule on the rate itself; a 48 kHz event clock can't share an 8 kHz audio stream's timestamps. | 5 (done) |
 
 Two places where the standards differ, and which one wins:
@@ -676,6 +679,50 @@ again. The callers in 1.5 are fixed: `SIPUserAgent` rejects an offer it can't ta
 and a Warning (304 or 305) instead of 406 (S8) and logs a failed answer to its re-INVITE;
 `WebRTCWebSocketClient` stops after a failed set. (The ACK's SDP as an answer, S9, went in with
 step 3.)
+
+As built: `RTCPeerConnection`'s two ways in share one method: `setRemoteDescription` parses the
+string, and `SetRemoteDescription(SdpType, SDP)`, the one `SIPUserAgent` uses, takes the SDP as it
+is (a null one returns `NoRemoteMedia`, where it threw). Before anything is applied it checks, in
+order: SDP the parser couldn't read (`MalformedDescription`), an offer in `have-local-offer`
+(`WrongSdpTypeOfferAfterOffer`), the DTLS fingerprints, an answer against our offer (S11), and an
+answer's data channel on a transport we don't have (`DataChannelTransportNotSupported`, which now
+fires; an offer's is rejected in the answer, as in step 5). `remoteDescription` and the remote
+header extension IDs are set from a new hook, `RTPSession.OnRemoteDescriptionApplied`, called once
+the base session has applied the description and before it raises `OnRemoteDescriptionChanged`.
+So a description that fails leaves both as they were (S1), and a handler of the event can answer.
+
+A DTLS fingerprint has to be hex bytes separated by colons, `2UHEX *(":" 2UHEX)` in either case
+(RFC 8122 §5). `RTCDtlsFingerprint.TryParse` checks it, and a description with one that isn't is
+`MalformedDescription` (S15); a hash function we don't have is still
+`DtlsFingerprintDigestNotSupported`.
+
+The data channel m-line is one rule, `WebRtcSdpProfile.GetDataChannel`: the first application
+m-line on `UDP/DTLS/SCTP` or `DTLS/SCTP` that isn't declined (port 0 outside the BUNDLE group).
+The answer takes that line and rejects the others, so a declined one is answered with port 0
+where it used to be taken. SCTP isn't started while the remote description has application
+m-lines but takes none of them, as for an SCTP port of 0, and an association that's up is
+closed; a description with no application m-line leaves SCTP as it was. `SdpBuilder.BuildOffer`
+and the BUNDLE rejection find the remote description's m-lines by position, not `MLineIndex`, since
+an SDP built in code and passed in as it is needn't number them.
+
+`SIPUserAgent` answers an INVITE or re-INVITE whose offer it can't take with 488 and a Warning
+(S8): the RFC 3261 §20.43 code for the result (304 media type, 305 media format, 302 transport,
+306 attribute, 307 SDP it couldn't read, 399 for the rest), our host and port from the request
+URI, and the result's name, as in `Warning: 305 192.168.0.1:5060 "Incompatible media format:
+AudioIncompatible"`. The re-INVITE handler's other two 406s went too: one it can't answer during
+a transfer is a 488, and one the media session threw on is a 500, which fails only the re-INVITE
+(RFC 3261 §14.1). A 200 to our re-INVITE whose answer can't be used is logged and leaves the
+session, and the dialogue's remote SDP, as they were. `WebRTCWebSocketClient` sends no answer to
+an offer it couldn't set.
+
+Golden transcripts: the S1, S8 and S15 marks are gone, and none is new.
+`TheirOfferWhileOursOutstanding` keeps no remote description from the offer it refused;
+`ChromeAudioVideoWebRtcOfferBadFingerprint` is `MalformedDescription`; the SIP rejections are 488
+with their Warning. The marks left are S10's, for step 7.
+
+Not done here: a re-INVITE without SDP is still rejected, now with 488 and 399, where RFC 3261
+§14.2 has the UAS make an offer in its 2xx (a TODO in `SIPUserAgent`). Not checked against a
+browser or a SIP phone, like step 5.
 
 **Step 7 – WebRTC signalling per the W3C API (S10).** `signalingState` starts at `stable`.
 Every description type is checked against the state (RFC 9429 §5.6), `pranswer` included, and

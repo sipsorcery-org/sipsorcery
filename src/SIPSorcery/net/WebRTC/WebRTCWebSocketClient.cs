@@ -148,11 +148,11 @@ namespace SIPSorcery.Net
                 var result = pc.setRemoteDescription(descriptionInit);
                 if (result != SetDescriptionResultEnum.OK)
                 {
+                    // There's nothing to answer: the peer connection is closed and no answer is sent.
                     logger.LogWarning("Failed to set remote description, {Result}.", result);
                     pc.Close("failed to set remote description");
                 }
-
-                if (descriptionInit.type == RTCSdpType.offer)
+                else if (descriptionInit.type == RTCSdpType.offer)
                 {
                     var answerSdp = pc.createAnswer(null);
                     await pc.setLocalDescription(answerSdp).ConfigureAwait(false);

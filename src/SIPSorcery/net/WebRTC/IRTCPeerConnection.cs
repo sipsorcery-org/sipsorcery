@@ -185,10 +185,17 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="str">The string to parse from.</param>
         /// <param name="fingerprint">If successful a fingerprint object.</param>
-        /// <returns>True if a fingerprint was successfully parsed. False if not.</returns>
-        public static bool TryParse(string str, out RTCDtlsFingerprint fingerprint)
+        /// <returns>True if a fingerprint was successfully parsed: a supported hash function, a space, and
+        /// hex bytes separated by colons (RFC 8122 section 5, in either case). False if not.</returns>
+        public static bool TryParse(string str, out RTCDtlsFingerprint fingerprint) => TryParse(str, out fingerprint, out _);
+
+        /// <inheritdoc cref="TryParse(string, out RTCDtlsFingerprint)"/>
+        /// <param name="isHashSupported">Whether the hash function is supported, so a false result with it
+        /// true is a value that isn't hex bytes.</param>
+        internal static bool TryParse(string str, out RTCDtlsFingerprint fingerprint, out bool isHashSupported)
         {
             fingerprint = null;
+            isHashSupported = false;
 
             if (string.IsNullOrEmpty(str))
             {
@@ -210,6 +217,13 @@ namespace SIPSorcery.Net
                     {
                         return false;
                     }
+
+                    isHashSupported = true;
+
+                    if (!IsHexBytes(val))
+                    {
+                        return false;
+                    }
                     else
                     {
                         fingerprint = new RTCDtlsFingerprint
@@ -221,6 +235,30 @@ namespace SIPSorcery.Net
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether a fingerprint value is hex bytes separated by colons: <c>2UHEX *(":" 2UHEX)</c> (RFC 8122
+        /// section 5). Lower case is taken too.
+        /// </summary>
+        private static bool IsHexBytes(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length % 3 != 2)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                bool ok = i % 3 == 2 ? c == ':' : (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 

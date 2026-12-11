@@ -72,7 +72,7 @@ standards: no conflict found
 result: WrongSdpTypeOfferAfterOffer
 remote description event: not raised
 remote description: none, renegotiation needed: yes
-signalling state: have_local_offer, local description: offer, remote description: offer
+signalling state: have_local_offer, local description: offer, remote description: none
 audio[0] mid none, local SendRecv, remote none
   agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
   telephone-event: negotiated 101, offered 0
@@ -85,9 +85,6 @@ video[0] mid none, local SendRecv, remote none
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
 standards: S10 W3C WebRTC section 4.4.2: an offer in have-local-offer is refused rather than rolling back our offer first.
-standards: S1 RFC 3261 section 14.1, RFC 9429 section 5.9: the description failed and changed the session:
-  was: signalling state: have_local_offer, local description: offer, remote description: none
-  now: signalling state: have_local_offer, local description: offer, remote description: offer
 
 ## their answer
 result: OK

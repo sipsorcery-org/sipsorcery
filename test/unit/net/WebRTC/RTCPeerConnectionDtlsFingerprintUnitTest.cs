@@ -371,13 +371,20 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Tests inputs that cannot identify a supported fingerprint algorithm and value.
+        /// Tests inputs that cannot identify a supported fingerprint algorithm and value: the value has to be
+        /// hex bytes separated by colons (RFC 8122 section 5).
         /// </summary>
         [Theory]
         [InlineData(null)]
         [InlineData("")]
         [InlineData("sha-256")]
         [InlineData("sha-999 AA:BB")]
+        [InlineData("sha-256 ")]
+        [InlineData("sha-256 zz:bb")]
+        [InlineData("sha-256 aa:b")]
+        [InlineData("sha-256 aabb")]
+        [InlineData("sha-256 aa:bb:")]
+        [InlineData("sha-256 aa-bb")]
         public void TryParseInvalidDtlsFingerprintUnitTest(string value)
         {
             Assert.False(RTCDtlsFingerprint.TryParse(value, out var fingerprint));
@@ -393,6 +400,9 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(RTCDtlsFingerprint.TryParse("sha-256 aa:bb", out var fingerprint));
             Assert.Equal("sha-256", fingerprint.algorithm);
             Assert.Equal("aa:bb", fingerprint.value);
+
+            Assert.True(RTCDtlsFingerprint.TryParse("sha-256 0F:A9", out fingerprint));
+            Assert.Equal("0F:A9", fingerprint.value);
         }
 
         /// <summary>

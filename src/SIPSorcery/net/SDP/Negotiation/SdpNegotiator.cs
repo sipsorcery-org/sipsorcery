@@ -476,8 +476,12 @@ namespace SIPSorcery.Net
         /// 6). A BUNDLE description's declined m-line is outside the group (sections 7.3.3 and 7.5.3).
         /// </summary>
         private static bool IsDeclined(SDPMediaAnnouncement announcement, SDP remote, SdpNegotiationSnapshot ours)
+            => IsDeclined(announcement, remote, ours.IsMediaMultiplexed);
+
+        /// <inheritdoc cref="IsDeclined(SDPMediaAnnouncement, SDP, SdpNegotiationSnapshot)"/>
+        internal static bool IsDeclined(SDPMediaAnnouncement announcement, SDP remote, bool multiplexed)
             => announcement.Port == 0 &&
-                (!ours.IsMediaMultiplexed || GetBundleTags(remote)?.Contains(announcement.MediaID) != true);
+                (!multiplexed || GetBundleTags(remote)?.Contains(announcement.MediaID) != true);
 
         /// <summary>
         /// The identification tags of a description's BUNDLE group (RFC 9143), or null if it has none.

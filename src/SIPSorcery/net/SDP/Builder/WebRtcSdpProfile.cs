@@ -97,32 +97,43 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// The data channel, for the offer's first application m-line on SCTP over DTLS, if there's a data
-        /// channel m-line at all. Any other is rejected: a second data channel, or one on a transport we don't
-        /// have, such as SCTP over plain UDP.
+        /// The data channel, for the offer's data channel m-line that <see cref="GetDataChannel"/> takes. Any
+        /// other application m-line is rejected.
         /// </summary>
-        public SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDPMediaAnnouncement offered, ILogger logger)
+        public SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDP offer, SDPMediaAnnouncement offered, ILogger logger)
         {
             if (offered.Media != SDPMediaTypesEnum.application || !IncludeDataChannel)
             {
                 return null;
             }
 
-            if (offered.Transport != RTCPeerConnection.RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE &&
-                offered.Transport != RTCPeerConnection.RTP_MEDIA_DATACHANNEL_DTLS_PROFILE)
+            if (offered != GetDataChannel(offer))
             {
-                logger.LogWarning("The offer's data channel m-line on {Transport} is rejected: SCTP is only supported over DTLS.", offered.Transport);
-                return null;
-            }
+                if (!SdpNegotiator.IsDeclined(offered, offer, true))
+                {
+                    logger.LogWarning("The offer's application m-line on {Transport} is rejected: a peer connection has one data channel m-line, with SCTP over DTLS.", offered.Transport);
+                }
 
-            if (answer.Media.Any(x => x.Media == SDPMediaTypesEnum.application && x.Port != 0))
-            {
-                logger.LogWarning("The offer's second data channel m-line is rejected: a peer connection has one SCTP association.");
                 return null;
             }
 
             return CreateDataChannel(offered.MLineIndex, offered.MediaID, offered.Transport);
         }
+
+        /// <summary>
+        /// A description's data channel m-line: its first application m-line on SCTP over DTLS that isn't
+        /// declined (port 0 outside the BUNDLE group, RFC 9143 section 7.5.3), or null if it has none. A peer
+        /// connection has one SCTP association, so a second one is rejected, as is one on a transport we don't
+        /// have, such as SCTP over plain UDP.
+        /// </summary>
+        internal static SDPMediaAnnouncement GetDataChannel(SDP description)
+            => description?.Media.FirstOrDefault(x => x.Media == SDPMediaTypesEnum.application &&
+                IsDtlsDataChannel(x) && !SdpNegotiator.IsDeclined(x, description, true));
+
+        /// <summary>Whether an application m-line is a data channel on SCTP over DTLS (RFC 8841).</summary>
+        internal static bool IsDtlsDataChannel(SDPMediaAnnouncement announcement)
+            => announcement.Transport == RTCPeerConnection.RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE ||
+                announcement.Transport == RTCPeerConnection.RTP_MEDIA_DATACHANNEL_DTLS_PROFILE;
 
         public void Finish(SDP sdp, SdpType mode, SDP remoteDescription, int streamCount, SdpBuildResult result, ILogger logger)
         {
@@ -243,8 +254,10 @@ namespace SIPSorcery.Net
 
         private static void RejectGroupWithRejectedTag(SDP sdp, SDP offer, List<string> offerTags)
         {
-            var tagged = offer.Media.FirstOrDefault(x => x.MediaID == offerTags[0]);
-            var answeredTag = tagged == null ? null : sdp.Media.FirstOrDefault(x => x.MLineIndex == tagged.MLineIndex);
+            // The answer has the offer's m-lines in its order, so they're matched by position.
+            int taggedIndex = offer.Media.FindIndex(x => x.MediaID == offerTags[0]);
+            var tagged = taggedIndex < 0 ? null : offer.Media[taggedIndex];
+            var answeredTag = taggedIndex < 0 || taggedIndex >= sdp.Media.Count ? null : sdp.Media[taggedIndex];
 
             bool isRtp = tagged?.Media == SDPMediaTypesEnum.audio || tagged?.Media == SDPMediaTypesEnum.video || tagged?.Media == SDPMediaTypesEnum.text;
             if (!isRtp || tagged.Port == 0 || answeredTag == null || answeredTag.Port != 0)
@@ -252,13 +265,14 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            for (int i = 0; i < sdp.Media.Count; i++)
+            for (int i = 0; i < sdp.Media.Count && i < offer.Media.Count; i++)
             {
                 var answered = sdp.Media[i];
                 if (answered.Port != 0 && offerTags.Contains(answered.MediaID))
                 {
-                    var offered = offer.Media.First(x => x.MLineIndex == answered.MLineIndex);
-                    sdp.Media[i] = SdpBuilder.CreateRejectedLine(sdp, offered);
+                    var rejected = SdpBuilder.CreateRejectedLine(sdp, offer.Media[i]);
+                    rejected.MLineIndex = answered.MLineIndex;
+                    sdp.Media[i] = rejected;
                 }
             }
         }

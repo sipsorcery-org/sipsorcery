@@ -963,7 +963,8 @@ namespace SIPSorcery.SIP.App
                     if (setRemoteResult != SetDescriptionResultEnum.OK)
                     {
                         logger.LogWarning("Error setting remote description from INVITE {SetRemoteResult}.", setRemoteResult);
-                        uas.Reject(SIPResponseStatusCodesEnum.NotAcceptable, setRemoteResult.ToString());
+                        uas.Reject(SIPResponseStatusCodesEnum.NotAcceptableHere, null,
+                            new[] { $"{SIPHeaders.SIP_HEADER_WARNING}: {GetOfferWarning(sipRequest, setRemoteResult)}" });
                         MediaSession.Close("sdp offer not acceptable");
                         Hangup();
 
@@ -1362,7 +1363,8 @@ namespace SIPSorcery.SIP.App
                         else
                         {
                             logger.LogWarning("Unable to create an answer for the re-INVITE request.");
-                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptable, "Unable to create an answer.");
+                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptableHere, null);
+                            notAcceptableResponse.Header.Warning = GetOfferWarning(sipRequest, SetDescriptionResultEnum.Error);
                             reInviteTransaction.SendFinalResponse(notAcceptableResponse);
                         }
                     }
@@ -1385,7 +1387,9 @@ namespace SIPSorcery.SIP.App
                         {
                             logger.LogWarning("Unable to set remote description from reINVITE request {SetRemoteResult}", setRemoteResult);
 
-                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptable, setRemoteResult.ToString());
+                            // RFC 3261 section 14.2: the session carries on as it was.
+                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptableHere, null);
+                            notAcceptableResponse.Header.Warning = GetOfferWarning(sipRequest, setRemoteResult);
                             reInviteTransaction.SendFinalResponse(notAcceptableResponse);
                         }
                         else
@@ -1438,10 +1442,10 @@ namespace SIPSorcery.SIP.App
 
                     if (OnReinviteRequest == null)
                     {
-                        // The application isn't prepared to accept re-INVITE requests and we can't work out what it was for. 
-                        // We'll reject as gently as we can to try and not lose the call.
-                        SIPResponse notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptable, null);
-                        reInviteTransaction.SendFinalResponse(notAcceptableResponse);
+                        // The application isn't prepared to accept re-INVITE requests and we can't work out what it was for.
+                        // A 500 fails the re-INVITE and nothing else: the call carries on (RFC 3261 section 14.1).
+                        SIPResponse errorResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.InternalServerError, null);
+                        reInviteTransaction.SendFinalResponse(errorResponse);
                     }
                     else
                     {
@@ -2019,14 +2023,21 @@ namespace SIPSorcery.SIP.App
                 }
                 else
                 {
-                    // Update the remote party's SDP.
-                    m_sipDialogue.RemoteSDP = sipResponse.Body;
                     var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
                     if (setDescriptionResult == SetDescriptionResultEnum.OK)
                     {
+                        // Update the remote party's SDP.
+                        m_sipDialogue.RemoteSDP = sipResponse.Body;
+
                         // When we receive OK for re-INVITE request, we need to start media streams that are not yet started
                         // i.e added video stream, sent re-INVITE and other party accepts our request to add video.
                         await MediaSession.Start().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // The session carries on as it was before the re-INVITE: a failed description changes
+                        // nothing. It's up to the application whether to try again or hang up.
+                        logger.LogWarning("The answer to our re-INVITE could not be used, {SetDescriptionResult}. The session is unchanged.", setDescriptionResult);
                     }
                 }
             }
@@ -2300,6 +2311,59 @@ namespace SIPSorcery.SIP.App
                 uac.SIPDialogue?.Hangup(this.m_transport, this.m_outboundProxy);
                 CallEnded(sipResponse.Header.CallId);
             }
+        }
+
+        /// <summary>
+        /// The Warning header value for a 488 (Not Acceptable Here) to an offer we can't take: RFC 3261 sections
+        /// 13.3.1.3 and 14.2 say such a response should say why, with the warning codes in section 20.43.
+        /// </summary>
+        /// <param name="request">The INVITE whose offer is rejected. Its URI's host and port name us.</param>
+        /// <param name="result">Why the offer couldn't be taken.</param>
+        internal static string GetOfferWarning(SIPRequest request, SetDescriptionResultEnum result)
+        {
+            int code;
+            string text;
+
+            switch (result)
+            {
+                case SetDescriptionResultEnum.AudioIncompatible:
+                case SetDescriptionResultEnum.VideoIncompatible:
+                case SetDescriptionResultEnum.TextIncompatible:
+                    code = 305;
+                    text = "Incompatible media format";
+                    break;
+                case SetDescriptionResultEnum.NoMatchingMediaType:
+                case SetDescriptionResultEnum.NoLocalMedia:
+                case SetDescriptionResultEnum.NoRemoteMedia:
+                    code = 304;
+                    text = "Media type not available";
+                    break;
+                case SetDescriptionResultEnum.DataChannelTransportNotSupported:
+                    code = 302;
+                    text = "Incompatible transport protocol";
+                    break;
+                case SetDescriptionResultEnum.CryptoNegotiationFailed:
+                case SetDescriptionResultEnum.DtlsFingerprintDigestNotSupported:
+                    code = 306;
+                    text = "Attribute not understood";
+                    break;
+                case SetDescriptionResultEnum.MalformedDescription:
+                    code = 307;
+                    text = "Session description parameter not understood";
+                    break;
+                default:
+                    code = 399;
+                    text = "Miscellaneous warning";
+                    break;
+            }
+
+            string agent = request?.URI?.Host;
+            if (string.IsNullOrWhiteSpace(agent))
+            {
+                agent = "sipsorcery";
+            }
+
+            return $"{code} {agent} \"{text}: {result}\"";
         }
 
         /// <summary>

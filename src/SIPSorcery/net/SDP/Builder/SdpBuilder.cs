@@ -74,7 +74,8 @@ namespace SIPSorcery.Net
                 }
                 mediaIndex++;
 
-                var previous = remote?.Media.FirstOrDefault(a => a.MLineIndex == mindex);
+                // By position: an SDP built in code needn't number its m-lines.
+                var previous = remote != null && mindex >= 0 && mindex < remote.Media.Count ? remote.Media[mindex] : null;
                 sdp.Media.Add(CreateStreamLine(stream, SdpType.offer, mindex, midTag, previous, offerMidExtensionId, profile, result, logger));
             }
 
@@ -122,7 +123,7 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    answered = profile.AnswerOtherMedia(sdp, offered, logger);
+                    answered = profile.AnswerOtherMedia(sdp, offer, offered, logger);
                 }
 
                 if (answered == null)

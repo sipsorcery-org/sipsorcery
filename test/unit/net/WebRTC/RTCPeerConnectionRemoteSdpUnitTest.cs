@@ -4,7 +4,8 @@
 // Description: Unit tests for setRemoteDescription given an SDP that is empty,
 // that has a line the parser can't use, or that is an answer not matching our
 // offer. Each comes back as a result instead of an exception the application
-// has to catch.
+// has to catch, and changes nothing. Also the parsed-SDP overload, and when
+// the description is set for an event handler.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -198,6 +199,195 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
             Assert.Equal(RTCSignalingState.stable, offerer.signalingState);
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that the SetRemoteDescription(SdpType, SDP) overload uses the SDP it's given, without writing
+        /// it out and parsing it again, and that a null one returns NoRemoteMedia.
+        /// </summary>
+        [Fact]
+        public void ParsedOfferIsUsedAsItIs()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            var answerer = CreateAudioPeerConnection();
+
+            Assert.Equal(SetDescriptionResultEnum.NoRemoteMedia, answerer.SetRemoteDescription(SdpType.offer, null));
+
+            var parsed = SDP.ParseSDPDescription(offerer.createOffer(new RTCOfferOptions()).sdp);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, parsed));
+            Assert.Same(parsed, answerer.remoteDescription.sdp);
+            Assert.Same(parsed, answerer.RemoteDescription);
+            Assert.Equal(RTCSignalingState.have_remote_offer, answerer.signalingState);
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that remoteDescription is set when OnRemoteDescriptionChanged is raised, so a handler can
+        /// answer from it.
+        /// </summary>
+        [Fact]
+        public void HandlerOfRemoteDescriptionChangedCanAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            var answerer = CreateAudioPeerConnection();
+
+            RTCSessionDescription seen = null;
+            RTCSessionDescriptionInit answer = null;
+            answerer.OnRemoteDescriptionChanged += sdp =>
+            {
+                seen = answerer.remoteDescription;
+                answer = answerer.createAnswer(new RTCAnswerOptions());
+            };
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offerer.createOffer(new RTCOfferOptions())));
+
+            Assert.NotNull(seen);
+            Assert.Equal(RTCSdpType.offer, seen.type);
+            Assert.Same(answerer.RemoteDescription, seen.sdp);
+            Assert.NotNull(answer);
+            Assert.Contains("m=audio", answer.sdp);
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that a DTLS fingerprint that isn't hex bytes separated by colons is rejected (RFC 8122
+        /// section 5, RFC 9429 section 5.8) and changes nothing.
+        /// </summary>
+        [Theory]
+        [InlineData("ZZ")]
+        [InlineData("A")]
+        [InlineData("AABB")]
+        public void FingerprintThatIsNotHexBytesIsRejected(string firstByte)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            var answerer = CreateAudioPeerConnection();
+
+            var offer = offerer.createOffer(new RTCOfferOptions()).sdp;
+            var broken = Regex.Replace(offer, @"(a=fingerprint:sha-256 )[0-9A-F]{2}", "${1}" + firstByte);
+            Assert.NotEqual(offer, broken);
+
+            var result = answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = broken });
+
+            Assert.Equal(SetDescriptionResultEnum.MalformedDescription, result);
+            Assert.Null(answerer.remoteDescription);
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer }));
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that an answer taking a data channel on a transport we don't have is rejected before
+        /// anything is applied. It's checked when there's no offer to match the answer against, as for an
+        /// IMediaSession caller that doesn't set the local description.
+        /// </summary>
+        [Fact]
+        public async Task AnswerWithDataChannelOnAnotherTransportIsRejected()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            await offerer.createDataChannel("dc");
+            var answerer = CreateAudioPeerConnection();
+
+            var offer = offerer.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            var answer = answerer.createAnswer(new RTCAnswerOptions());
+            Assert.Matches(@"m=application [1-9]\d* UDP/DTLS/SCTP webrtc-datachannel", answer.sdp);
+
+            var broken = Regex.Replace(answer.sdp, @"(m=application \d+) UDP/DTLS/SCTP", "$1 UDP/SCTP");
+            var result = offerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.answer, sdp = broken });
+
+            Assert.Equal(SetDescriptionResultEnum.DataChannelTransportNotSupported, result);
+            Assert.Null(offerer.remoteDescription);
+            Assert.Null(offerer.RemoteDescription);
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that SCTP is held back when our answer rejects the offer's data channel m-line, here one on
+        /// SCTP over plain UDP, and released by a later offer with a data channel we take.
+        /// </summary>
+        [Fact]
+        public async Task RejectedDataChannelHoldsSctpBack()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            await offerer.createDataChannel("dc");
+            var answerer = CreateAudioPeerConnection();
+            var rejected = typeof(RTCPeerConnection).GetField("_isRemoteDataChannelRejected",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            Assert.NotNull(rejected);
+
+            var offer = offerer.createOffer(new RTCOfferOptions()).sdp;
+            var plainUdp = Regex.Replace(offer, @"(m=application \d+) UDP/DTLS/SCTP", "$1 UDP/SCTP");
+            Assert.NotEqual(offer, plainUdp);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = plainUdp }));
+            Assert.Contains("m=application 0 UDP/SCTP", answerer.createAnswer(new RTCAnswerOptions()).sdp);
+            Assert.True((bool)rejected.GetValue(answerer));
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer }));
+            Assert.False((bool)rejected.GetValue(answerer));
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Verifies that the web socket signalling client sends no answer to an offer it couldn't set, and
+        /// answers one it could.
+        /// </summary>
+        [Fact]
+        public async Task WebSocketClientDoesNotAnswerAnOfferThatFailed()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreateAudioPeerConnection();
+            var offer = offerer.createOffer(new RTCOfferOptions());
+            var broken = new RTCSessionDescriptionInit
+            {
+                type = RTCSdpType.offer,
+                sdp = Regex.Replace(offer.sdp, @"(a=fingerprint:sha-256 )[0-9A-F]{2}", "${1}ZZ")
+            };
+
+            var client = new WebRTCWebSocketClient("ws://127.0.0.1:1", () => Task.FromResult(CreateAudioPeerConnection()));
+            var onMessage = typeof(WebRTCWebSocketClient).GetMethod("OnMessage",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            Assert.NotNull(onMessage);
+
+            var failed = CreateAudioPeerConnection();
+            Assert.Null(await (Task<string>)onMessage.Invoke(client, new object[] { broken.toJSON(), failed }));
+            Assert.True(failed.IsClosed);
+
+            var answerer = CreateAudioPeerConnection();
+            var answer = await (Task<string>)onMessage.Invoke(client, new object[] { offer.toJSON(), answerer });
+            Assert.True(RTCSessionDescriptionInit.TryParse(answer, out var answerInit));
+            Assert.Equal(RTCSdpType.answer, answerInit.type);
 
             offerer.close();
             answerer.close();
