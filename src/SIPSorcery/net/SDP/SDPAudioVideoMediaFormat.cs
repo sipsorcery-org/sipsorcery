@@ -515,6 +515,19 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Collapses internal white space so "nack  pli" and "nack pli" compare equal.
         /// </summary>
+        /// <summary>
+        /// Gets the RTCP feedback types this format lists and the other doesn't.
+        /// </summary>
+        internal List<string> GetRtcpFeedbackMessagesNotIn(SDPAudioVideoMediaFormat other)
+        {
+            var otherFeedback = other.SupportedRtcpFeedbackMessages.Select(NormaliseRtcpFeedback).ToList();
+            return SupportedRtcpFeedbackMessages
+                .Select(NormaliseRtcpFeedback)
+                .Where(x => !otherFeedback.Contains(x, StringComparer.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         private static string NormaliseRtcpFeedback(string feedback) =>
             string.Join(" ", feedback.Split(new[] { ' ', '	' }, StringSplitOptions.RemoveEmptyEntries));
 

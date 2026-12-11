@@ -69,24 +69,22 @@ o=: first
 standards: no conflict found
 
 ## their answer: SAVPF, goog-remb
-result: OK
-remote description event: raised
-remote description: version 2, renegotiation needed: no
-signalling state: stable, local description: offer, remote description: answer
-audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 0 PCMU/8000; 101 telephone-event/8000
+result: AnswerDoesNotMatchOffer
+remote description event: not raised
+remote description: none, renegotiation needed: yes
+signalling state: have_local_offer, local description: offer, remote description: none
+audio[0] mid none, local SendRecv, remote none
+  agreed: 0 PCMU/8000; 8 PCMA/8000; 9 G722/8000; 101 telephone-event/8000 fmtp 0-16
   telephone-event: negotiated 101, offered 0
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
-video[0] mid 1, local SendRecv, remote SendRecv
-  agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
-  send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
+video[0] mid none, local SendRecv, remote none
+  agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
-standards: S11 RFC 9429 section 5.8.3: m= line 0 has protocol UDP/TLS/RTP/SAVPF in the answer, UDP/TLS/RTP/SAVP in our offer, and it was accepted.
-standards: S11 RFC 9429 section 5.8.3: m= line 1 has protocol UDP/TLS/RTP/SAVPF in the answer, UDP/TLS/RTP/SAVP in our offer, and it was accepted.
-standards: S11 RFC 9429 section 5.11: m= line 1 answers VP8/90000 with feedback our offer didn't have (goog-remb), and it was accepted.
+standards: no conflict found
 
 ## our re-offer
 sdp:
@@ -95,7 +93,7 @@ o=- <SID> <SVER> IN IP4 127.0.0.1
 s=sipsorcery
 t=0 0
 a=group:BUNDLE 0 1
-m=audio <PORT> UDP/TLS/RTP/SAVP 0 101
+m=audio <PORT> UDP/TLS/RTP/SAVP 0 8 9 101
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -104,13 +102,16 @@ a=setup:actpass
 a=ice-options:ice2 trickle
 a=mid:0
 a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:9 G722/8000
 a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
 a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
-m=video <PORT> UDP/TLS/RTP/SAVP 96
+m=video <PORT> UDP/TLS/RTP/SAVP 96 100
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -119,14 +120,20 @@ a=setup:actpass
 a=ice-options:ice2 trickle
 a=mid:1
 a=rtpmap:96 VP8/90000
-a=rtcp-fb:96 transport-cc
-a=rtcp-fb:96 ccm fir
 a=rtcp-fb:96 nack
 a=rtcp-fb:96 nack pli
+a=rtcp-fb:96 ccm fir
+a=rtcp-fb:96 transport-cc
+a=rtpmap:100 H264/90000
+a=rtcp-fb:100 nack
+a=rtcp-fb:100 nack pli
+a=rtcp-fb:100 ccm fir
+a=rtcp-fb:100 transport-cc
+a=fmtp:100 packetization-mode=1;profile-level-id=42e01f
 a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
-o=: session id same, version +1
+o=: session id same, version +0
 standards: no conflict found

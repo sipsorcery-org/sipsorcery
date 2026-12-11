@@ -59,15 +59,72 @@ namespace SIPSorcery.Net
             return Context.UnprotectRtcp(payload, length, out outputBufferLength);
         }
 
+        /// <summary>
+        /// Whether a new description's crypto lines keep the remote keys already agreed: it has a line
+        /// for the agreed suite, the same as the one agreed. A description without a line for that
+        /// suite changes the keys (RFC 4568 section 7.1.4 lets a re-offer change suite).
+        /// </summary>
         public bool RemoteSecurityDescriptionUnchanged(List<SDPSecurityDescription> securityDescriptions)
+            => IsRemoteSecurityDescriptionUnchanged(LocalSecurityDescription, RemoteSecurityDescription, securityDescriptions);
+
+        internal static bool IsRemoteSecurityDescriptionUnchanged(
+            SDPSecurityDescription local,
+            SDPSecurityDescription remote,
+            IEnumerable<SDPSecurityDescription> securityDescriptions)
         {
-            if (LocalSecurityDescription == null || RemoteSecurityDescription == null)
+            if (local == null || remote == null || securityDescriptions == null)
             {
                 return false;
             }
 
-            var remoteCryptoSuite = securityDescriptions.FirstOrDefault(x => x.CryptoSuite == LocalSecurityDescription.CryptoSuite);
-            return remoteCryptoSuite.ToString() == RemoteSecurityDescription.ToString();
+            var remoteCryptoSuite = securityDescriptions.FirstOrDefault(x => x.CryptoSuite == local.CryptoSuite);
+            return remoteCryptoSuite != null && remoteCryptoSuite.ToString() == remote.ToString();
+        }
+
+        /// <summary>
+        /// Chooses the keys for a remote answer to our offer: the answer's first crypto line, and our line
+        /// for the same suite, which has to have the same tag (RFC 4568 section 7.1.2: an answer accepts
+        /// one of the offer's lines). Changes nothing.
+        /// </summary>
+        /// <param name="local">The crypto lines we offered.</param>
+        /// <param name="answer">The answer's crypto lines. Must not be empty.</param>
+        /// <returns>True if the answer accepts one of our lines.</returns>
+        internal static bool TrySelectAnswerKeys(
+            IReadOnlyList<SDPSecurityDescription> local,
+            IReadOnlyList<SDPSecurityDescription> answer,
+            out SDPSecurityDescription localChoice,
+            out SDPSecurityDescription remoteChoice)
+        {
+            var remoteFirst = remoteChoice = answer[0];
+            localChoice = local.FirstOrDefault(x => x.CryptoSuite == remoteFirst.CryptoSuite);
+            return localChoice != null && localChoice.Tag == remoteChoice.Tag;
+        }
+
+        /// <summary>
+        /// Takes the crypto lines of a remote offer. The keys are completed by our answer
+        /// (<see cref="SetupLocal"/>); until then the stream keeps any it had.
+        /// </summary>
+        internal void AcceptRemoteOffer(List<SDPSecurityDescription> securityDescriptions)
+        {
+            _remoteSecurityDescriptions = securityDescriptions;
+            IsNegotiationComplete = false;
+        }
+
+        /// <summary>
+        /// Installs the keys of a remote answer to our offer, chosen by <see cref="TrySelectAnswerKeys"/>
+        /// with a context made by <see cref="CreateSessionContext"/>. Can't fail.
+        /// </summary>
+        internal void AcceptRemoteAnswer(
+            List<SDPSecurityDescription> securityDescriptions,
+            SDPSecurityDescription localChoice,
+            SDPSecurityDescription remoteChoice,
+            SrtpSessionContext context)
+        {
+            _remoteSecurityDescriptions = securityDescriptions;
+            LocalSecurityDescription = localChoice;
+            RemoteSecurityDescription = remoteChoice;
+            IsNegotiationComplete = true;
+            Context = new ThreadSafeSrtpSessionContext(context);
         }
 
         public bool SetupLocal(List<SDPSecurityDescription> securityDescriptions, SdpType sdpType)
@@ -111,11 +168,11 @@ namespace SIPSorcery.Net
 
             if (sdpType == SdpType.offer)
             {
-                IsNegotiationComplete = false;
+                AcceptRemoteOffer(securityDescriptions);
                 return true;
             }
 
-            if (_localSecurityDescriptions.Count == 0)
+            if (_localSecurityDescriptions == null || _localSecurityDescriptions.Count == 0)
             {
                 throw new ApplicationException("Setup remote crypto failed. No cryto attribute in offer.");
             }
@@ -125,22 +182,22 @@ namespace SIPSorcery.Net
                 throw new ApplicationException("Setup remote crypto failed. No cryto attribute in answer.");
             }
 
-            var remoteSecurityDescription = RemoteSecurityDescription = _remoteSecurityDescriptions.First();
-            var localSecurityDescription = LocalSecurityDescription = _localSecurityDescriptions.FirstOrDefault(x => x.CryptoSuite == remoteSecurityDescription.CryptoSuite);
-
-            if (localSecurityDescription != null && localSecurityDescription.Tag == remoteSecurityDescription.Tag)
+            if (TrySelectAnswerKeys(_localSecurityDescriptions, _remoteSecurityDescriptions, out var localChoice, out var remoteChoice))
             {
-                IsNegotiationComplete = true;
-
-                Context = new ThreadSafeSrtpSessionContext(CreateSessionContext(localSecurityDescription, remoteSecurityDescription));
-
+                AcceptRemoteAnswer(securityDescriptions, localChoice, remoteChoice, CreateSessionContext(localChoice, remoteChoice));
                 return true;
             }
 
+            RemoteSecurityDescription = remoteChoice;
+            LocalSecurityDescription = localChoice;
             return false;
         }
 
-        private SrtpSessionContext CreateSessionContext(SDPSecurityDescription localSecurityDescription, SDPSecurityDescription remoteSecurityDescription, byte[] mki = null)
+        /// <summary>
+        /// The SRTP contexts for a pair of crypto lines: ours to protect what we send, the remote party's
+        /// to unprotect what we receive. Changes nothing; throws if a line's suite or key can't be used.
+        /// </summary>
+        internal static SrtpSessionContext CreateSessionContext(SDPSecurityDescription localSecurityDescription, SDPSecurityDescription remoteSecurityDescription, byte[] mki = null)
         {
             // TODO: not tested
             var localProtectionProfile = SrtpProtocol.SrtpCryptoSuites[localSecurityDescription.CryptoSuite.ToString()];

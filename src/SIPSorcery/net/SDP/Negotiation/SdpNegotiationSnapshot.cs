@@ -22,6 +22,14 @@ namespace SIPSorcery.Net
     /// </summary>
     internal sealed class SdpNegotiationSnapshot
     {
+        /// <summary>
+        /// A WebRTC session (<see cref="RTCPeerConnection"/>), negotiating by RFC 9429 (JSEP): an offer's m-line
+        /// it can't take is rejected in the answer however many there are, and DTLS-SRTP keys every m-line, so
+        /// SDES crypto lines aren't ours to answer. A SIP session fails an offer it can take none of, for a
+        /// 488 (RFC 3261 section 13.3.1.3), and rejects an RTP/SAVP m-line with crypto when it has no SDES.
+        /// </summary>
+        public bool IsWebRtc { get; set; }
+
         public bool IsMediaMultiplexed { get; set; }
 
         public bool IsRtcpMultiplexed { get; set; }

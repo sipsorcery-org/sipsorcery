@@ -74,6 +74,17 @@ namespace SIPSorcery.SIP
         protected Socket m_channelSocket;
 
         /// <summary>
+        /// Raised, on the channel's accept thread, each time accepting a connection on the listening socket fails.
+        /// The parameters are the channel, the exception and how many accepts in a row have now failed.
+        /// The channel keeps trying. It retries a single failure at once, since accept can fail for one connection,
+        /// for example a client that aborted before it was accepted. After each further failure in a row it waits
+        /// longer, doubling up to a second. A successful accept starts the count again. A listener that keeps
+        /// failing may never recover on its own, for example once iOS has reclaimed the sockets of a suspended app:
+        /// close the channel and create a new one.
+        /// </summary>
+        public event Action<SIPTCPChannel, Exception, int> AcceptFailed;
+
+        /// <summary>
         /// List of sockets that are in the process of being connected to. 
         /// Needed to avoid SIP re-transmits initiating multiple connect attempts.
         /// </summary>
@@ -179,48 +190,123 @@ namespace SIPSorcery.SIP
         {
             logger.LogDebug("SIP {ProtDescr} Channel socket on {ListeningSIPEndPoint} accept connections thread started.", ProtDescr, ListeningSIPEndPoint);
 
+            int consecutiveFailures = 0;
+
             while (!Closed)
             {
+                Socket clientSocket;
+
                 try
                 {
-                    Socket clientSocket = m_channelSocket.Accept();
-
-                    if (!Closed)
-                    {
-                        var remoteEndPoint = new SIPEndPoint(SIPProtocol, clientSocket.RemoteEndPoint as IPEndPoint);
-
-                        logger.LogDebug("SIP {ProtDescr} Channel connection accepted from {RemoteEndPoint} by {ListeningSIPEndPoint}.", ProtDescr, remoteEndPoint, ListeningSIPEndPoint);
-
-                        clientSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                        clientSocket.LingerState = new LingerOption(true, 0);
-
-                        SIPStreamConnection sipStmConn = new SIPStreamConnection(clientSocket,  SIPEncoding,SIPBodyEncoding,remoteEndPoint, SIPProtocol);
-                        sipStmConn.SIPMessageReceived += SIPTCPMessageReceived;
-
-                        m_connections.TryAdd(sipStmConn.ConnectionID, sipStmConn);
-
-                        OnAccept(sipStmConn);
-                    }
+                    clientSocket = m_channelSocket.Accept();
                 }
-                catch (ObjectDisposedException)
+                catch (Exception) when (Closed || m_cts.IsCancellationRequested)
                 {
-                    // This is a result of the transport channel being closed. Safe to ignore.
-                    //logger.LogDebug(excp, "SIP {ProtDescr} Channel accepts for {ListeningEndPoint} cancelled.", ProtDescr, ListeningEndPoint);
-                }
-                catch (SocketException acceptSockExcp) when (acceptSockExcp.SocketErrorCode == SocketError.Interrupted)
-                {
-                    // This is a result of the transport channel being closed and WSACancelBlockingCall being called in WinSock2. Safe to ignore.
-                    //logger.LogDebug(excp, "SIP {ProtDescr} Channel accepts for {ListeningEndPoint} cancelled.", ProtDescr, ListeningEndPoint);
-                }
-                catch (System.AggregateException)
-                {
-                    // This is a result of the transport channel being closed. Safe to ignore.
+                    // The channel was closed, which shuts the listening socket down under the accept. Depending on the
+                    // platform that shows up as an ObjectDisposedException or a SocketException (Interrupted with WinSock2).
+                    break;
                 }
                 catch (Exception acceptExcp)
                 {
-                    // This exception gets thrown if the remote end disconnects during the socket accept.
-                    logger.LogWarning(acceptExcp, "Exception SIP {ProtDescr} Channel accepting socket ({AcceptExcpType}). {AcceptExcpMessage}", ProtDescr, acceptExcp.GetType(), acceptExcp.Message);
+                    // A listener that has died, for example one whose socket iOS reclaimed while the app was suspended,
+                    // fails every accept at once. Retrying with no wait spins a core and floods the log, so each further
+                    // failure in a row waits longer before the next try. The wait ends early if the channel is closed.
+                    consecutiveFailures = AcceptRetryBackoff.AddFailure(consecutiveFailures);
+
+                    int retryDelay = AcceptRetryBackoff.GetDelayMilliseconds(consecutiveFailures);
+                    ReportAcceptFailure(acceptExcp, consecutiveFailures, retryDelay);
+
+                    if (retryDelay > 0)
+                    {
+                        m_cts.Token.WaitHandle.WaitOne(retryDelay);
+                    }
+
+                    continue;
                 }
+
+                if (consecutiveFailures > 0)
+                {
+                    logger.LogInformation("SIP {ProtDescr} Channel listener on {ListeningSIPEndPoint} accepted a connection after {AcceptFailures} failed accepts in a row.", ProtDescr, ListeningSIPEndPoint, consecutiveFailures);
+                    consecutiveFailures = 0;
+                }
+
+                if (Closed)
+                {
+                    CloseAcceptedSocket(clientSocket);
+                    break;
+                }
+
+                SIPStreamConnection sipStmConn = null;
+
+                try
+                {
+                    var remoteEndPoint = new SIPEndPoint(SIPProtocol, clientSocket.RemoteEndPoint as IPEndPoint);
+
+                    logger.LogDebug("SIP {ProtDescr} Channel connection accepted from {RemoteEndPoint} by {ListeningSIPEndPoint}.", ProtDescr, remoteEndPoint, ListeningSIPEndPoint);
+
+                    clientSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    clientSocket.LingerState = new LingerOption(true, 0);
+
+                    sipStmConn = new SIPStreamConnection(clientSocket, SIPEncoding, SIPBodyEncoding, remoteEndPoint, SIPProtocol);
+                    sipStmConn.SIPMessageReceived += SIPTCPMessageReceived;
+
+                    m_connections.TryAdd(sipStmConn.ConnectionID, sipStmConn);
+
+                    OnAccept(sipStmConn);
+                }
+                catch (Exception setupExcp)
+                {
+                    // The listener is fine: this one connection failed between its accept and its first receive,
+                    // for example because the client disconnected straight away.
+                    logger.LogWarning(setupExcp, "Exception SIP {ProtDescr} Channel setting up a connection accepted by {ListeningSIPEndPoint} ({ExcpType}). {ExcpMessage}", ProtDescr, ListeningSIPEndPoint, setupExcp.GetType(), setupExcp.Message);
+
+                    if (sipStmConn != null)
+                    {
+                        m_connections.TryRemove(sipStmConn.ConnectionID, out _);
+                    }
+
+                    CloseAcceptedSocket(clientSocket);
+                }
+            }
+
+            logger.LogDebug("SIP {ProtDescr} Channel socket on {ListeningSIPEndPoint} accept connections thread halted.", ProtDescr, ListeningSIPEndPoint);
+        }
+
+        /// <summary>
+        /// Logs a failed accept and hands it to the application through <see cref="AcceptFailed"/>. A run of failures
+        /// is logged twice: a warning for its first failure, which on its own is usually one client's connection,
+        /// and an error once the retries have slowed to their longest wait, after which it's left to the event.
+        /// </summary>
+        private void ReportAcceptFailure(Exception acceptExcp, int consecutiveFailures, int retryDelay)
+        {
+            if (consecutiveFailures == 1)
+            {
+                logger.LogWarning(acceptExcp, "Exception SIP {ProtDescr} Channel accepting socket on {ListeningSIPEndPoint} ({AcceptExcpType}), retrying. {AcceptExcpMessage}", ProtDescr, ListeningSIPEndPoint, acceptExcp.GetType(), acceptExcp.Message);
+            }
+            else if (AcceptRetryBackoff.IsFirstAtMaxDelay(consecutiveFailures))
+            {
+                logger.LogError(acceptExcp, "SIP {ProtDescr} Channel listener on {ListeningSIPEndPoint} has failed {AcceptFailures} accepts in a row ({AcceptExcpType}), retrying every {RetryDelayMilliseconds} ms until one succeeds or the channel is closed. {AcceptExcpMessage}", ProtDescr, ListeningSIPEndPoint, consecutiveFailures, acceptExcp.GetType(), retryDelay, acceptExcp.Message);
+            }
+
+            try
+            {
+                AcceptFailed?.Invoke(this, acceptExcp, consecutiveFailures);
+            }
+            catch (Exception handlerExcp)
+            {
+                logger.LogError(handlerExcp, "Exception SIP {ProtDescr} Channel AcceptFailed handler. {ErrorMessage}", ProtDescr, handlerExcp.Message);
+            }
+        }
+
+        private void CloseAcceptedSocket(Socket clientSocket)
+        {
+            try
+            {
+                clientSocket.Close();
+            }
+            catch (Exception closeExcp)
+            {
+                logger.LogWarning(closeExcp, "Exception SIP {ProtDescr} Channel closing an accepted socket. {ErrorMessage}", ProtDescr, closeExcp.Message);
             }
         }
 

@@ -1016,7 +1016,7 @@ namespace SIPSorcery.Net
 
                 var sdpConnectionAddress = GetSdpConnectionAddress(connectionAddress, null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress);
+                return BuildSessionDescription(SdpType.offer, mediaStreams, sdpConnectionAddress);
             }
         }
 
@@ -1084,7 +1084,7 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                return GetSessionDescription(mediaStreams, sdpConnectionAddress, offer);
+                return BuildSessionDescription(SdpType.answer, mediaStreams, sdpConnectionAddress, offer);
             }
         }
 
@@ -1201,16 +1201,20 @@ namespace SIPSorcery.Net
         /// answer against the formats we offered. The formats agreed replace the track's
         /// <see cref="MediaStreamTrack.Capabilities"/>; what the track supports stays as it was, so a
         /// format or RTCP feedback type one exchange left out can be agreed again in the next.
-        /// A description that leaves a stream with no format in common is rejected
+        /// A description that fails changes nothing in the media streams, so a call goes on as it was, as
+        /// RFC 3261 section 14.1 requires after a rejected re-INVITE. That includes
+        /// one that leaves a stream with no format in common
         /// (<see cref="SetDescriptionResultEnum.AudioIncompatible"/>,
         /// <see cref="SetDescriptionResultEnum.VideoIncompatible"/> or
-        /// <see cref="SetDescriptionResultEnum.TextIncompatible"/>) before anything is changed, so a
-        /// call goes on with the formats it had, as RFC 3261 section 14.1 requires after a rejected
-        /// re-INVITE.
+        /// <see cref="SetDescriptionResultEnum.TextIncompatible"/>), SDES crypto that can't be used
+        /// (<see cref="SetDescriptionResultEnum.CryptoNegotiationFailed"/>), and a connection address or
+        /// FEC payload types that don't fit (<see cref="SetDescriptionResultEnum.Error"/>), whichever
+        /// m-line it's on. Nothing is applied until the whole description has been checked.
         /// With SDES (<see cref="RtpSessionConfig.UseSdpCryptoNegotiation"/>) setting a remote offer
         /// only takes the remote party's keys: the media streams' security contexts are ready once
         /// <see cref="CreateAnswer(IPAddress)"/> has added ours. Setting a remote answer completes
-        /// the exchange, since our keys went in the offer.
+        /// the exchange, since our keys went in the offer. A re-offer may change the keys or the crypto
+        /// suite (RFC 4568 section 7.1.4).
         /// An audio stream that can send DTMF keeps a telephone-event format after negotiation even
         /// when the remote party didn't list one, so it's ready to send DTMF and offers it again on
         /// a re-offer. An answer may list a format the offer didn't (RFC 3264 section 6.1). It isn't
@@ -1224,629 +1228,362 @@ namespace SIPSorcery.Net
                 throw new ArgumentNullException("sessionDescription", "The session description cannot be null for SetRemoteDescription.");
             }
 
-            // Shadow mode, step 2 of the SDP negotiation refactor (docs/sdp-negotiation-refactor.md): the
-            // negotiator decides beside this method, and the two are compared. Off outside the test projects.
-            var prediction = SdpNegotiatorShadow.Enabled
-                ? SdpNegotiatorShadow.Predict(TakeNegotiationSnapshot, sdpType, sessionDescription)
-                : null;
+            // Negotiate, then apply (docs/sdp-negotiation-refactor.md, section 2.1). Everything that can make
+            // the description fail is decided first, against a snapshot of the streams, so a description that
+            // fails changes nothing (RFC 3261 section 14.1, RFC 9429 section 5.9).
+            SdpNegotiationResult negotiation;
 
-            var result = SetRemoteDescriptionCore(sdpType, sessionDescription);
-
-            if (prediction != null)
-            {
-                CheckNegotiatorShadow(prediction, result);
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// The disagreements shadow mode found between the negotiator and this session's own negotiation,
-        /// or null if there are none (or shadow mode is off).
-        /// </summary>
-        internal List<string> NegotiatorMismatches { get; private set; }
-
-        /// <summary>
-        /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
-        /// </summary>
-        internal SdpNegotiationSnapshot TakeNegotiationSnapshot() =>
-            SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
-
-        private void CheckNegotiatorShadow(SdpNegotiatorShadow.Prediction prediction, SetDescriptionResultEnum result)
-        {
-            var diffs = SdpNegotiatorShadow.Compare(prediction, result, AudioStreamList, VideoStreamList, TextStreamList);
-
-            foreach (var diff in diffs)
-            {
-                var text = $"Remote {prediction.SdpType}: {diff}";
-                (NegotiatorMismatches ??= new List<string>()).Add(text);
-                logger.LogWarning("The SDP negotiator disagrees with the session. {Mismatch}", text);
-                SdpNegotiatorShadow.OnMismatch?.Invoke(text);
-            }
-        }
-
-        private SetDescriptionResultEnum SetRemoteDescriptionCore(SdpType sdpType, SDP sessionDescription)
-        {
             try
             {
-                if (sessionDescription.Media?.Count == 0)
-                {
-                    return SetDescriptionResultEnum.NoRemoteMedia;
-                }
-                else if (sessionDescription.Media?.Count == 1)
-                {
-                    var remoteMediaType = sessionDescription.Media.First().Media;
-                    if (remoteMediaType == SDPMediaTypesEnum.audio && ((AudioStream == null) || (AudioStream.LocalTrack == null)))
-                    {
-                        return SetDescriptionResultEnum.NoMatchingMediaType;
-                    }
-                    else if (remoteMediaType == SDPMediaTypesEnum.video && ((VideoStream == null) || (VideoStream.LocalTrack == null)))
-                    {
-                        return SetDescriptionResultEnum.NoMatchingMediaType;
-                    }
-                    else if (remoteMediaType == SDPMediaTypesEnum.text && ((TextStream == null) || (TextStream.LocalTrack == null)))
-                    {
-                        return SetDescriptionResultEnum.NoMatchingMediaType;
-                    }
-                }
-
-                // Pre-flight checks have passed. Move onto matching up the local and remote media streams.
-                IPAddress connectionAddress = null;
-                if (sessionDescription.Connection != null && !string.IsNullOrEmpty(sessionDescription.Connection.ConnectionAddress))
-                {
-                    connectionAddress = IPAddress.Parse(sessionDescription.Connection.ConnectionAddress);
-                }
-
-                // A description that leaves a stream with no format it can use is rejected before anything
-                // is changed, so the session goes on as it was (RFC 3261 section 14.1, RFC 9429 section 5.9).
-                var formatsResult = CheckRemoteFormats(sdpType, sessionDescription);
-                if (formatsResult != SetDescriptionResultEnum.OK)
-                {
-                    logger.LogWarning("Remote {SdpType} rejected, it has no formats in common with a local stream: {Result}.", sdpType, formatsResult);
-                    return formatsResult;
-                }
-
-                _fecPayloadTypes.SetNegotiationScope(sessionDescription.Media, rtpSessionConfig.IsMediaMultiplexed);
-
-                //Remove Remote Tracks before add new one (this was added to implement renegotiation logic)
-                foreach (var audioStream in AudioStreamList)
-                {
-                    audioStream.RemoteTrack = null;
-                }
-
-                foreach (var videoStream in VideoStreamList)
-                {
-                    videoStream.RemoteTrack = null;
-                }
-
-                foreach (var textStream in TextStreamList)
-                {
-                    textStream.RemoteTrack = null;
-                }
-
-                int currentAudioStreamCount = 0;
-                int currentVideoStreamCount = 0;
-                int currentTextStreamCount = 0;
-                MediaStream currentMediaStream;
-                var declinedStreams = new HashSet<MediaStream>();
-
-                foreach (var announcement in sessionDescription.Media.Where(x => x.Media == SDPMediaTypesEnum.audio || x.Media == SDPMediaTypesEnum.video || x.Media == SDPMediaTypesEnum.text))
-                {
-                    if (announcement.Media == SDPMediaTypesEnum.audio)
-                    {
-                        currentMediaStream = GetOrCreateAudioStream(currentAudioStreamCount++);
-                        if (currentMediaStream == null)
-                        {
-                            return SetDescriptionResultEnum.Error;
-                        }
-                    }
-                    else if (announcement.Media == SDPMediaTypesEnum.text)
-                    {
-                        currentMediaStream = GetOrCreateTextStream(currentTextStreamCount++);
-                        if (currentMediaStream == null)
-                        {
-                            return SetDescriptionResultEnum.Error;
-                        }
-                    }
-                    else
-                    {
-                        currentMediaStream = GetOrCreateVideoStream(currentVideoStreamCount++);
-                        if (currentMediaStream == null)
-                        {
-                            return SetDescriptionResultEnum.Error;
-                        }
-                    }
-
-                    MediaStreamStatusEnum mediaStreamStatus = announcement.MediaStreamStatus.HasValue ? announcement.MediaStreamStatus.Value : MediaStreamStatusEnum.SendRecv;
-                    var remoteTrack = new MediaStreamTrack(announcement.Media, true, announcement.MediaFormats.Values.ToList(), mediaStreamStatus, announcement.SsrcAttributes, announcement.HeaderExtensions);
-
-                    currentMediaStream.RemoteTrack = remoteTrack;
-                    currentMediaStream.MediaID = announcement.MediaID;
-
-                    // RFC 3264 section 6: a port of zero declines this one stream and the rest of
-                    // the session goes ahead, e.g. a phone without real-time text answering
-                    // "m=text 0 RTP/AVP 100". The formats on a declined line mean nothing (often
-                    // there's no rtpmap for them), so don't match codecs or fail the session over
-                    // them. Our local formats are kept, so a later offer (a re-INVITE) can offer
-                    // the stream again (RFC 3264 section 8). Not for multiplexed (BUNDLE)
-                    // sessions, where port zero can mean bundle-only.
-                    if (announcement.Port == 0 && !rtpSessionConfig.IsMediaMultiplexed && currentMediaStream.LocalTrack != null)
-                    {
-                        logger.LogDebug("Remote party declined the {MediaType} stream (port 0).", currentMediaStream.MediaType);
-                        remoteTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                        if (sdpType == SdpType.offer)
-                        {
-                            // Remembered, so an offer that brings the stream back is answered as before.
-                            currentMediaStream.LocalTrack.RestoreStreamStatusBeforeAnswer();
-                            currentMediaStream.LocalTrack.NarrowStreamStatusForAnswer(MediaStreamStatusEnum.Inactive);
-                        }
-                        else
-                        {
-                            currentMediaStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                        }
-                        declinedStreams.Add(currentMediaStream);
-
-                        if (currentMediaStream.RtcpSession != null && !currentMediaStream.RtcpSession.IsClosed)
-                        {
-                            currentMediaStream.RtcpSession.Close(null);
-                        }
-
-                        if (currentMediaStream is VideoStream declinedVideo)
-                        {
-                            declinedVideo.DisableUlpfec("Remote party declined the video stream.");
-                        }
-
-                        continue;
-                    }
-
-                    // Best-effort SDES: SRTP if the far end has a crypto line we can use, otherwise plain
-                    // RTP, except on RTP/SAVP, which has to be SRTP. An answer to an offer of ours that
-                    // had no crypto (the stream had already settled on plain RTP) stays plain.
-                    bool useSdes = rtpSessionConfig.UseSdpCryptoNegotiation;
-                    if (rtpSessionConfig.UseSdpCryptoBestEffort)
-                    {
-                        bool isSavp = announcement.Transport == RTP_SECUREMEDIA_PROFILE;
-                        bool hasUsableCrypto = announcement.SecurityDescriptions.Any(s => SrtpCryptoSuites.Contains(s.CryptoSuite));
-                        bool weOfferedPlain = sdpType == SdpType.answer && currentMediaStream.IsPlainRtpAgreed;
-
-                        if (isSavp && !hasUsableCrypto)
-                        {
-                            logger.LogError("Error negotiating secure media. RTP/SAVP with no compatible crypto suite.");
-                            return SetDescriptionResultEnum.CryptoNegotiationFailed;
-                        }
-                        else if (hasUsableCrypto && (isSavp || !weOfferedPlain))
-                        {
-                            currentMediaStream.UseSrtp();
-                            currentMediaStream.UsesSecureProfile = isSavp;
-                            useSdes = true;
-                        }
-                        else
-                        {
-                            currentMediaStream.UsePlainRtp();
-                            DrainPendingSecurePackets();
-                        }
-                    }
-
-                    if (useSdes)
-                    {
-                        if (rtpSessionConfig.UseSdpCryptoNegotiation && announcement.Transport != RTP_SECUREMEDIA_PROFILE)
-                        {
-                            logger.LogError("Error negotiating secure media. Invalid Transport {Transport}.", announcement.Transport);
-                            return SetDescriptionResultEnum.CryptoNegotiationFailed;
-                        }
-
-                        if (announcement.SecurityDescriptions.Count(s => SrtpCryptoSuites.Contains(s.CryptoSuite)) > 0)
-                        {
-                            // Setup the appropriate srtp handler
-                            var mediaType = announcement.Media;
-                            var srtpHandler = currentMediaStream.GetOrCreateSrtpHandler();
-                            if (!(srtpHandler.IsNegotiationComplete && srtpHandler.RemoteSecurityDescriptionUnchanged(announcement.SecurityDescriptions)))
-                            {
-                                if (!srtpHandler.SetupRemote(announcement.SecurityDescriptions, sdpType))
-                                {
-                                    logger.LogError("Error negotiating secure media for type {MediaType}. Incompatible crypto parameter.", mediaType);
-                                    return SetDescriptionResultEnum.CryptoNegotiationFailed;
-                                }
-
-                                if (srtpHandler.IsNegotiationComplete)
-                                {
-                                    currentMediaStream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
-                                    DrainPendingSecurePackets();
-                                }
-                            }
-                        }
-                        // If we had no crypto but we were definetely expecting something since we had a port value
-                        else if (announcement.Port != 0)
-                        {
-                            logger.LogError("Error negotiating secure media. No compatible crypto suite.");
-                            return SetDescriptionResultEnum.CryptoNegotiationFailed;
-                        }
-                    }
-
-                    List<SDPAudioVideoMediaFormat> capabilities = null;
-                    if (currentMediaStream.LocalTrack == null)
-                    {
-                        capabilities = remoteTrack.Capabilities;
-                        var inactiveLocalTrack = new MediaStreamTrack(currentMediaStream.MediaType, false, remoteTrack.Capabilities, MediaStreamStatusEnum.Inactive);
-                        currentMediaStream.LocalTrack = inactiveLocalTrack;
-                        if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
-                        {
-                            capabilities = _fecPayloadTypes.GetNegotiationCapabilities(currentMediaStream,
-                                inactiveLocalTrack.Capabilities, remoteTrack.Capabilities, sdpType == SdpType.offer);
-                            currentMediaStream.LocalTrack.Capabilities = capabilities;
-                            remoteTrack.Capabilities = capabilities;
-                        }
-                    }
-                    else
-                    {
-                        var localCapabilities = GetLocalNegotiationFormats(currentMediaStream.LocalTrack, sdpType);
-                        if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
-                        {
-                            localCapabilities = _fecPayloadTypes.GetNegotiationCapabilities(currentMediaStream,
-                                localCapabilities, remoteTrack.Capabilities, sdpType == SdpType.offer);
-                        }
-                        capabilities = SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteTrack.Capabilities, localCapabilities);
-                        if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
-                        {
-                            // Generic codec matching intentionally ignores payload IDs. FEC
-                            // must keep the exact pair selected for this offer/answer.
-                            capabilities.RemoveAll(format => (format.IsRed || format.IsUlpfec) &&
-                                !localCapabilities.Any(candidate => candidate.ID == format.ID &&
-                                    candidate.Kind == format.Kind &&
-                                    string.Equals(candidate.Rtpmap?.Trim(), format.Rtpmap?.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                                    string.Equals(candidate.Fmtp?.Trim() ?? string.Empty, format.Fmtp?.Trim() ?? string.Empty, StringComparison.Ordinal)));
-                            if (!capabilities.Any(format => format.IsRed) || !capabilities.Any(format => format.IsUlpfec))
-                            {
-                                capabilities.RemoveAll(format => format.IsRed || format.IsUlpfec);
-                            }
-                        }
-
-                        // The offerer gets to set the codec priority.
-                        // When receiving an offer: the REMOTE party is the offerer, so their Capabilities are the priority key.
-                        // When receiving an answer: LOCAL is the offerer (we sent the offer), so our Capabilities are the priority key.
-                        SDPAudioVideoMediaFormat.SortMediaCapability(capabilities,
-                            sdpType == SdpType.offer ? currentMediaStream.RemoteTrack?.Capabilities : currentMediaStream.LocalTrack?.Capabilities);
-
-                        if (currentMediaStream.MediaType == SDPMediaTypesEnum.video && announcement.Port != 0)
-                        {
-                            // Validate the selected FEC bindings before installing a new
-                            // capability list or changing an existing stream's runtime state.
-                            _fecPayloadTypes.RecordNegotiatedFormats(currentMediaStream, capabilities, rtpSessionConfig.IsMediaMultiplexed);
-                        }
-
-                        // If we made the offer, note the telephone-event payload ID we advertised before the
-                        // local capabilities are replaced with the negotiated ones (which carry the answerer's IDs).
-                        // RFC 3264 has the answerer send its RTP events to us on the payload ID we offered.
-                        var offeredRtpEventFormat = sdpType == SdpType.answer && currentMediaStream.MediaType == SDPMediaTypesEnum.audio
-                            ? SDPAudioVideoMediaFormat.GetFormatForName(currentMediaStream.LocalTrack.Capabilities, SDP.TELEPHONE_EVENT_ATTRIBUTE)
-                            : SDPAudioVideoMediaFormat.Empty;
-
-                        currentMediaStream.LocalTrack.Capabilities = capabilities;
-                        currentMediaStream.RemoteTrack.Capabilities = capabilities;
-
-                        // The reporting session needs the RTP clock rate to pair the NTP and RTP
-                        // timestamps in its sender reports and to measure jitter in RTP units.
-                        currentMediaStream.SetRtcpRtpClockRate(capabilities);
-                        currentMediaStream.ConfigureResendBuffer(capabilities);
-
-                        if (currentMediaStream.MediaType == SDPMediaTypesEnum.audio)
-                        {
-                            // Adjust the local track's RTP event capability if the remote party has specified a different payload ID.
-                            var currentLocalTrackCapabilities = currentMediaStream.LocalTrack.Capabilities;
-                            SDPAudioVideoMediaFormat? localRTPEventCapabilities = null;
-                            if (currentMediaStream.LocalTrack.NoDtmfSupport)
-                            {
-                                // The application opted out of DTMF: no telephone-event, whatever the remote party supports.
-                            }
-                            else if (currentLocalTrackCapabilities.Any(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                localRTPEventCapabilities = currentLocalTrackCapabilities.First(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
-                            }
-                            else
-                            {
-                                // None in common: keep ours, so the stream is ready to send DTMF and offers it
-                                // again on a re-offer. An answer may list formats the offer didn't (RFC 3264
-                                // section 6.1).
-                                localRTPEventCapabilities = MediaStream.DefaultRTPEventFormat;
-                            }
-
-                            currentMediaStream.LocalTrack.Capabilities = capabilities.Where(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)).ToList();
-                            if (localRTPEventCapabilities != null)
-                            {
-                                currentMediaStream.LocalTrack.Capabilities.Add(localRTPEventCapabilities.Value);
-                            }
-
-                            // Check whether RTP events can be supported and adjust our parameters to match the remote party if we can.
-                            SDPAudioVideoMediaFormat commonEventFormat = SDPAudioVideoMediaFormat.GetCommonRtpEventFormat(announcement.MediaFormats.Values.ToList(), currentMediaStream.LocalTrack.Capabilities);
-                            if (!commonEventFormat.IsEmpty())
-                            {
-                                currentMediaStream.LocalTrack.Capabilities.RemoveAll(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
-                                currentMediaStream.LocalTrack.Capabilities.Add(commonEventFormat);
-                            }
-                            else if (localRTPEventCapabilities is { } keptEventFormat &&
-                                currentMediaStream.LocalTrack.Capabilities.Any(x => x.ID == keptEventFormat.ID &&
-                                    !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                // The remote party has no telephone-event and uses its payload ID for a codec, so
-                                // there's no ID to send or recognise RTP events on.
-                                currentMediaStream.LocalTrack.Capabilities.RemoveAll(x => string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase));
-                            }
-
-                            // RTP events are sent, and recognised, on the telephone-event format the stream is
-                            // left with. Zero for none: a payload ID left over from the default or an earlier
-                            // negotiation would take a codec's packets for RTP events.
-                            var negotiatedEventFormat = SDPAudioVideoMediaFormat.GetFormatForName(currentMediaStream.LocalTrack.Capabilities, SDP.TELEPHONE_EVENT_ATTRIBUTE);
-                            currentMediaStream.NegotiatedRtpEventPayloadID = negotiatedEventFormat.IsEmpty() ? 0 : negotiatedEventFormat.ID;
-
-                            // Also accept RTP events on the payload ID we offered when the answer used a different one,
-                            // unless the answer uses that ID for another negotiated format.
-                            currentMediaStream.OfferedRtpEventPayloadID =
-                                !offeredRtpEventFormat.IsEmpty() &&
-                                offeredRtpEventFormat.ID != currentMediaStream.NegotiatedRtpEventPayloadID &&
-                                !capabilities.Any(x => x.ID == offeredRtpEventFormat.ID)
-                                    ? offeredRtpEventFormat.ID
-                                    : 0;
-                        }
-
-                        IPEndPoint remoteRtpEP = GetAnnouncementRTPDestination(announcement, connectionAddress);
-                        SetLocalTrackStreamStatus(currentMediaStream.LocalTrack, remoteTrack.StreamStatus, remoteRtpEP, sdpType);
-
-                        // RFC 3264 Section 8.2: "Removal of a media stream implies that media is
-                        // no longer sent for that stream [...] In the case of RTP, RTCP transmission
-                        // also ceases, as does processing of any received RTCP packets."
-                        // When the remote party rejects a stream (e.g. m=video 0) the local track
-                        // becomes Inactive. Close the RTCP session so its inactivity timer does not
-                        // fire a timeout that tears down the entire call. Closing also sends an RTCP
-                        // BYE per RFC 3550 Section 6.3.7 to allow the remote side to clean up state.
-                        if (currentMediaStream.LocalTrack.StreamStatus == MediaStreamStatusEnum.Inactive
-                            && currentMediaStream.RtcpSession != null
-                            && !currentMediaStream.RtcpSession.IsClosed)
-                        {
-                            logger.LogDebug("Closing RTCP session for {MediaType} after remote party set stream to inactive.", currentMediaStream.MediaType);
-                            currentMediaStream.RtcpSession.Close(null);
-                        }
-
-                        IPEndPoint remoteRtcpEP = null;
-                        if (remoteTrack.StreamStatus != MediaStreamStatusEnum.Inactive && currentMediaStream.LocalTrack.StreamStatus != MediaStreamStatusEnum.Inactive)
-                        {
-                            remoteRtcpEP = rtpSessionConfig.IsRtcpMultiplexed ? remoteRtpEP : new IPEndPoint(remoteRtpEP.Address, remoteRtpEP.Port + 1);
-                        }
-
-                        // When ICE manages the transport (WebRTC/multiplexed), the ICE layer
-                        // sets DestinationEndPoint via SetGlobalDestination when the connection
-                        // is established. Don't overwrite it from SDP during renegotiation.
-                        // For non-ICE (SIP), the SDP address IS the destination.
-                        if (!rtpSessionConfig.IsMediaMultiplexed || currentMediaStream.DestinationEndPoint == null)
-                        {
-                            currentMediaStream.DestinationEndPoint = (remoteRtpEP != null && remoteRtpEP.Port != SDP.IGNORE_RTP_PORT_NUMBER) ? remoteRtpEP : currentMediaStream.DestinationEndPoint;
-                            currentMediaStream.ControlDestinationEndPoint = (remoteRtcpEP != null && remoteRtcpEP.Port != SDP.IGNORE_RTP_PORT_NUMBER) ? remoteRtcpEP : currentMediaStream.ControlDestinationEndPoint;
-                        }
-
-                        logger.LogDebug("Setting remote {SdpMediaType} track with sdp destination {DestinationEndPoint} and control destination {ControlDestinationEndPoint}.", currentMediaStream.MediaType, currentMediaStream.DestinationEndPoint, currentMediaStream.ControlDestinationEndPoint);
-                    }
-
-                    if (currentMediaStream.MediaType == SDPMediaTypesEnum.video)
-                    {
-                        currentMediaStream.LocalTrack.ValidateRedundancy();
-                        bool requested = currentMediaStream.LocalTrack.Redundancy != RtpRedundancyOptions.None;
-                        var primaryVideoFmt = capabilities.FirstOrDefault(format => format.IsVideoMediaCodec);
-                        var redFmt = capabilities.FirstOrDefault(format => format.IsRed);
-                        var ulpfecFmt = capabilities.FirstOrDefault(format => format.IsUlpfec);
-                        bool active = announcement.Port != 0 &&
-                            currentMediaStream.LocalTrack.StreamStatus != MediaStreamStatusEnum.Inactive &&
-                            remoteTrack.StreamStatus != MediaStreamStatusEnum.Inactive;
-
-                        if (requested && active && primaryVideoFmt.IsVideoMediaCodec && redFmt.IsRed && ulpfecFmt.IsUlpfec)
-                        {
-                            currentMediaStream.EnableUlpfec(redFmt.ID, ulpfecFmt.ID, primaryVideoFmt.ID, currentMediaStream.LocalTrack.FecConfig);
-                        }
-                        else
-                        {
-                            currentMediaStream.DisableUlpfec("Video track did not negotiate active RED and ULPFEC protection.");
-                        }
-                    }
-
-                    // The next send picks its format from what this exchange agreed (RFC 3264 section 7).
-                    currentMediaStream.ResetSendingFormat();
-
-                    // CheckRemoteFormats has already rejected a description this would fail for, before
-                    // anything was changed. This stays in case the two ever disagree.
-                    var agreedResult = CheckAgreedFormats(currentMediaStream.MediaType, capabilities);
-                    if (agreedResult != SetDescriptionResultEnum.OK)
-                    {
-                        return agreedResult;
-                    }
-                }
-
-                // RFC 3264 section 6: an answer has an m-line for each of the offer's, declining one
-                // with port zero. Some leave the line out instead (LiveKit's SIP answers an audio and
-                // text offer with audio alone), so a stream of ours the answer doesn't mention is
-                // declined, as with port zero. Otherwise, with SDES, the left-out stream waits for
-                // keys that never come, and the session holds back everything it receives, the
-                // other streams' media included. Not for multiplexed (BUNDLE) sessions, as above.
-                if (sdpType == SdpType.answer && !rtpSessionConfig.IsMediaMultiplexed)
-                {
-                    var omitted = AudioStreamList.Skip(currentAudioStreamCount)
-                        .Concat<MediaStream>(VideoStreamList.Skip(currentVideoStreamCount))
-                        .Concat(TextStreamList.Skip(currentTextStreamCount))
-                        .Where(s => s.LocalTrack != null && s.LocalTrack.StreamStatus != MediaStreamStatusEnum.Inactive)
-                        .ToList();
-
-                    foreach (var omittedStream in omitted)
-                    {
-                        logger.LogWarning("Remote party's answer left out the {MediaType} stream, taken as declined.", omittedStream.MediaType);
-                        omittedStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                        declinedStreams.Add(omittedStream);
-
-                        if (omittedStream.RtcpSession != null && !omittedStream.RtcpSession.IsClosed)
-                        {
-                            omittedStream.RtcpSession.Close(null);
-                        }
-                    }
-
-                    if (omitted.Count > 0)
-                    {
-                        DrainPendingSecurePackets();
-                    }
-                }
-
-                //Close old RTCPSessions opened
-                foreach (var audioStream in AudioStreamList)
-                {
-                    if (audioStream.RtcpSession != null && audioStream.RemoteTrack == null && audioStream.LocalTrack == null)
-                    {
-                        audioStream.RtcpSession.Close(null);
-                    }
-                }
-
-                //Close old RTCPSessions opened
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (videoStream.RemoteTrack == null)
-                    {
-                        videoStream.DisableUlpfec("Remote description omitted the video stream.");
-                        videoStream.ResetSendingFormat();
-                    }
-                    if (videoStream.RtcpSession != null && videoStream.RemoteTrack == null && videoStream.LocalTrack == null)
-                    {
-                        videoStream.RtcpSession.Close(null);
-                    }
-                }
-
-                //Close old RTCPSessions opened
-                foreach (var textStream in TextStreamList)
-                {
-                    if (textStream.RtcpSession != null && textStream.RemoteTrack == null && textStream.LocalTrack == null)
-                    {
-                        textStream.RtcpSession.Close(null);
-                    }
-                }
-
-                // A declined stream agreed no formats, so it doesn't report any.
-                foreach (var audioStream in AudioStreamList.Where(s => !declinedStreams.Contains(s)))
-                {
-                    audioStream.CheckAudioFormatsNegotiation();
-                }
-
-                foreach (var videoStream in VideoStreamList.Where(s => !declinedStreams.Contains(s)))
-                {
-                    videoStream.CheckVideoFormatsNegotiation();
-                }
-
-                foreach (var textStream in TextStreamList.Where(s => !declinedStreams.Contains(s)))
-                {
-                    textStream.CheckTextFormatsNegotiation();
-                }
-
-                // If we get to here then the remote description was compatible with the local media tracks.
-                // Set the remote description and end points.
-                RequireRenegotiation = false;
-                RemoteDescription = sessionDescription;
-
-                OnRemoteDescriptionChanged?.Invoke(RemoteDescription);
-
-                return SetDescriptionResultEnum.OK;
+                negotiation = SdpNegotiator.Negotiate(sdpType, sessionDescription, TakeNegotiationSnapshot());
             }
             catch (Exception excp)
             {
+                logger.LogError(excp, "Exception negotiating the remote {SdpType}. {ErrorMessage}", sdpType, excp.Message);
+                return SetDescriptionResultEnum.Error;
+            }
+
+            if (!negotiation.Succeeded)
+            {
+                logger.LogWarning("Remote {SdpType} rejected with {Result}: {Reason}", sdpType, negotiation.Result, negotiation.FailureReason);
+                return negotiation.Result;
+            }
+
+            try
+            {
+                return ApplyNegotiation(sdpType, sessionDescription, negotiation);
+            }
+            catch (Exception excp)
+            {
+                // Nothing the remote party sent makes applying fail: the negotiator has checked it. This is for
+                // a fault, or an exception from an application's handler for one of the events raised.
                 logger.LogError(excp, "Exception in RTPSession SetRemoteDescription. {ErrorMessage}.", excp.Message);
                 return SetDescriptionResultEnum.Error;
             }
         }
 
         /// <summary>
-        /// The local formats a remote description's m= line is negotiated against. A remote offer is
-        /// negotiated against what the track supports, so a format or RTCP feedback type an earlier exchange
-        /// left out can be agreed again (RFC 3264 section 8, RFC 4585 section 4.2). A remote answer is
-        /// negotiated against what we offered, the formats the track holds from the last exchange.
+        /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
         /// </summary>
-        private static List<SDPAudioVideoMediaFormat> GetLocalNegotiationFormats(MediaStreamTrack localTrack, SdpType sdpType)
-            => sdpType == SdpType.offer ? localTrack.SupportedCapabilities : localTrack.Capabilities;
+        internal SdpNegotiationSnapshot TakeNegotiationSnapshot()
+        {
+            var snapshot = SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+            snapshot.IsWebRtc = NegotiatesAsWebRtc;
+            return snapshot;
+        }
 
         /// <summary>
-        /// Checks, without changing anything, that each audio, video and text m= line of a remote description
-        /// leaves the stream it's matched to with a format it can use. It matches m= lines to streams and works
-        /// out the formats the way <see cref="SetRemoteDescription(SdpType, SDP)"/> does. Video FEC formats are
-        /// left out: whether a video stream has a codec doesn't depend on them.
+        /// Whether descriptions are negotiated by WebRTC's rules (RFC 9429) rather than SIP's: see
+        /// <see cref="SdpNegotiationSnapshot.IsWebRtc"/>.
         /// </summary>
-        /// <returns>OK, or AudioIncompatible, VideoIncompatible or TextIncompatible for the first m= line
-        /// that has no format in common with its stream.</returns>
-        private SetDescriptionResultEnum CheckRemoteFormats(SdpType sdpType, SDP sessionDescription)
+        private protected virtual bool NegotiatesAsWebRtc => false;
+
+        /// <summary>
+        /// Installs a negotiation that succeeded, in the order of section 2.1 of
+        /// docs/sdp-negotiation-refactor.md: the streams, remote tracks and MIDs; each stream's formats,
+        /// RTP event IDs, direction, destinations and FEC, and the format it sends; the video FEC payload
+        /// types; SDES keys; RTCP for the streams no longer used; then the remote description and the events.
+        /// </summary>
+        private SetDescriptionResultEnum ApplyNegotiation(SdpType sdpType, SDP sessionDescription, SdpNegotiationResult negotiation)
         {
-            int audioIndex = 0;
-            int videoIndex = 0;
-            int textIndex = 0;
+            // The stream for each m-line, made for one that's new, before anything else changes.
+            var streams = new List<MediaStream>(negotiation.Media.Count);
 
-            foreach (var announcement in sessionDescription.Media)
+            foreach (var media in negotiation.Media)
             {
-                MediaStream stream;
+                var stream = GetOrCreateMediaStream(media.Kind, media.StreamIndex);
 
-                switch (announcement.Media)
+                // An application adding a track between the snapshot and here.
+                bool changed = media.Stream == null
+                    ? stream?.LocalTrack != null
+                    : !ReferenceEquals(stream, media.Stream.Stream);
+
+                if (stream == null || changed)
                 {
-                    case SDPMediaTypesEnum.audio:
-                        stream = audioIndex < AudioStreamList.Count ? AudioStreamList[audioIndex] : null;
-                        audioIndex++;
-                        break;
-                    case SDPMediaTypesEnum.video:
-                        stream = videoIndex < VideoStreamList.Count ? VideoStreamList[videoIndex] : null;
-                        videoIndex++;
-                        break;
-                    case SDPMediaTypesEnum.text:
-                        stream = textIndex < TextStreamList.Count ? TextStreamList[textIndex] : null;
-                        textIndex++;
-                        break;
-                    default:
-                        continue;
+                    logger.LogError("The {MediaType} stream {Index} changed while the remote {SdpType} was being negotiated.", media.Kind, media.StreamIndex, sdpType);
+                    return SetDescriptionResultEnum.Error;
                 }
 
-                var localTrack = stream?.LocalTrack;
-                var remoteFormats = announcement.MediaFormats.Values.ToList();
+                streams.Add(stream);
+            }
 
-                if (localTrack != null && announcement.Port == 0 && !rtpSessionConfig.IsMediaMultiplexed)
+            // Remote tracks and MIDs. A stream no m-line is matched to has no remote track.
+            var matched = new HashSet<MediaStream>(streams);
+            foreach (var stream in GetAllMediaStreams().Where(s => !matched.Contains(s)))
+            {
+                stream.RemoteTrack = null;
+                stream.RejectedInAnswer = false;
+            }
+
+            for (int i = 0; i < streams.Count; i++)
+            {
+                var media = negotiation.Media[i];
+                var announcement = sessionDescription.Media[media.RemoteIndex];
+
+                var remoteTrack = new MediaStreamTrack(media.Kind, true, announcement.MediaFormats.Values.ToList(),
+                    announcement.MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv, announcement.SsrcAttributes, announcement.HeaderExtensions);
+                remoteTrack.Capabilities = media.RemoteFormats;
+                remoteTrack.StreamStatus = media.RemoteStatus;
+
+                streams[i].RemoteTrack = remoteTrack;
+                streams[i].MediaID = media.MediaID;
+                streams[i].RejectedInAnswer = media.Rejected || media.Declined;
+            }
+
+            // Each stream's formats, RTP event IDs, direction, destinations and FEC, then the format it sends.
+            var declined = new HashSet<MediaStream>();
+
+            for (int i = 0; i < streams.Count; i++)
+            {
+                var media = negotiation.Media[i];
+                var stream = streams[i];
+
+                if (media.Declined || media.Rejected)
                 {
-                    // Declined, so no formats are negotiated for it.
+                    // RFC 3264 section 6: port zero declines the stream, the remote party's or ours in the
+                    // answer. Its formats are kept, so a later offer can offer it again (RFC 3264 section 8).
+                    if (media.Declined)
+                    {
+                        logger.LogDebug("Remote party declined the {MediaType} stream (port 0).", stream.MediaType);
+                    }
+                    else
+                    {
+                        logger.LogWarning("The remote offer's {MediaType} m-line can't be taken ({Reason}), so the answer rejects it.", stream.MediaType, media.RejectReason);
+                    }
+
+                    if (media.CreatesLocalTrack)
+                    {
+                        stream.LocalTrack = new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), MediaStreamStatusEnum.Inactive);
+                    }
+
+                    SetLocalStatus(stream.LocalTrack, media);
+                    declined.Add(stream);
+
+                    if (stream.MediaType == SDPMediaTypesEnum.video)
+                    {
+                        stream.DisableUlpfec(media.Declined ? "Remote party declined the video stream." : "The video stream is rejected.");
+                    }
+
                     continue;
                 }
 
-                // A stream with no local track takes the remote formats, on an inactive local track.
-                var agreed = localTrack == null
-                    ? remoteFormats
-                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, GetLocalNegotiationFormats(localTrack, sdpType));
-
-                var result = CheckAgreedFormats(announcement.Media, agreed);
-                if (result != SetDescriptionResultEnum.OK)
+                if (media.CreatesLocalTrack)
                 {
-                    return result;
+                    stream.LocalTrack = new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), MediaStreamStatusEnum.Inactive);
+                }
+                else
+                {
+                    stream.LocalTrack.Capabilities = media.LocalFormats;
+
+                    // The reporting session needs the RTP clock rate to pair the NTP and RTP timestamps in its
+                    // sender reports and to measure jitter in RTP units.
+                    stream.SetRtcpRtpClockRate(media.RemoteFormats);
+                    stream.ConfigureResendBuffer(media.RemoteFormats);
+
+                    if (media.NegotiatedRtpEventPayloadID.HasValue)
+                    {
+                        stream.NegotiatedRtpEventPayloadID = media.NegotiatedRtpEventPayloadID.Value;
+                    }
+
+                    if (media.OfferedRtpEventPayloadID.HasValue)
+                    {
+                        stream.OfferedRtpEventPayloadID = media.OfferedRtpEventPayloadID.Value;
+                    }
+
+                    SetLocalStatus(stream.LocalTrack, media);
+
+                    var announcement = sessionDescription.Media[media.RemoteIndex];
+                    if (announcement.Port < IPEndPoint.MinPort || announcement.Port > IPEndPoint.MaxPort)
+                    {
+                        // The destination's port is left as "9", ignore, to be set some other way, such as by ICE
+                        // or the first RTP packet received.
+                        logger.LogWarning("Remote {SdpMediaType} announcement contained an invalid port number {Port}.", media.Kind, announcement.Port);
+                    }
+
+                    // With ICE the ICE layer sets the destination once it's connected, and the negotiator leaves
+                    // it alone on renegotiation. For SIP the SDP's address is the destination.
+                    if (media.DestinationEndPoint != null)
+                    {
+                        stream.DestinationEndPoint = media.DestinationEndPoint;
+                    }
+
+                    if (media.ControlDestinationEndPoint != null)
+                    {
+                        stream.ControlDestinationEndPoint = media.ControlDestinationEndPoint;
+                    }
+
+                    logger.LogDebug("Setting remote {SdpMediaType} track with sdp destination {DestinationEndPoint} and control destination {ControlDestinationEndPoint}.", stream.MediaType, stream.DestinationEndPoint, stream.ControlDestinationEndPoint);
+                }
+
+                if (stream.MediaType == SDPMediaTypesEnum.video)
+                {
+                    if (media.Fec != null)
+                    {
+                        stream.EnableUlpfec(media.Fec.RedPayloadType, media.Fec.UlpfecPayloadType, media.Fec.MediaPayloadType, stream.LocalTrack.FecConfig);
+                    }
+                    else
+                    {
+                        stream.DisableUlpfec("Video track did not negotiate active RED and ULPFEC protection.");
+                    }
+                }
+
+                // The next send picks its format from what this exchange agreed (RFC 3264 section 7).
+                stream.ResetSendingFormat();
+            }
+
+            // A video stream the description doesn't have stops FEC and picks its send format again.
+            foreach (var videoStream in VideoStreamList.Where(s => s.RemoteTrack == null))
+            {
+                videoStream.DisableUlpfec("Remote description omitted the video stream.");
+                videoStream.ResetSendingFormat();
+            }
+
+            // The video FEC payload types the negotiation checked and recorded.
+            _fecPayloadTypes.Adopt(negotiation.Fec);
+
+            // SDES (RFC 4568). For a remote offer the keys are completed by our answer.
+            bool drainPendingPackets = false;
+
+            for (int i = 0; i < streams.Count; i++)
+            {
+                var crypto = negotiation.Media[i].Crypto;
+                var stream = streams[i];
+
+                if (crypto.Mode == SdpCryptoMode.PlainRtp)
+                {
+                    stream.UsePlainRtp();
+                    drainPendingPackets = true;
+                }
+                else if (crypto.Mode == SdpCryptoMode.Srtp)
+                {
+                    stream.UseSrtp();
+                    stream.UsesSecureProfile = crypto.UsesSecureProfile;
+                }
+
+                if (crypto.TakesRemoteKeys)
+                {
+                    var securityDescriptions = sessionDescription.Media[negotiation.Media[i].RemoteIndex].SecurityDescriptions;
+                    var srtpHandler = stream.GetOrCreateSrtpHandler();
+
+                    if (sdpType == SdpType.offer)
+                    {
+                        srtpHandler.AcceptRemoteOffer(securityDescriptions);
+                    }
+                    else
+                    {
+                        srtpHandler.AcceptRemoteAnswer(securityDescriptions, crypto.Local, crypto.Remote, crypto.Context);
+                        stream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
+                        drainPendingPackets = true;
+                    }
                 }
             }
+
+            // RFC 3264 section 8.2: "Removal of a media stream implies that media is no longer sent for that
+            // stream [...] In the case of RTP, RTCP transmission also ceases, as does processing of any
+            // received RTCP packets." A declined or inactive stream's RTCP session is closed, so its
+            // inactivity timer doesn't end the whole call. Closing sends an RTCP BYE (RFC 3550 section 6.3.7).
+            for (int i = 0; i < streams.Count; i++)
+            {
+                if (negotiation.Media[i].CloseRtcp)
+                {
+                    CloseRtcpSession(streams[i]);
+                }
+            }
+
+            // RFC 3264 section 6: an answer has an m-line for each of the offer's, declining one with port
+            // zero. Some leave the line out instead (LiveKit's SIP answers an audio and text offer with audio
+            // alone), so a stream of ours the answer doesn't mention is declined, as with port zero.
+            // Otherwise, with SDES, the left-out stream waits for keys that never come, and the session holds
+            // back everything it receives, the other streams' media included.
+            foreach (var omitted in negotiation.Omitted)
+            {
+                var stream = omitted.Stream;
+                logger.LogWarning("Remote party's answer left out the {MediaType} stream, taken as declined.", stream.MediaType);
+
+                if (stream.LocalTrack != null)
+                {
+                    stream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
+                }
+
+                declined.Add(stream);
+                CloseRtcpSession(stream);
+                drainPendingPackets = true;
+            }
+
+            // A stream with neither track has nothing to report on.
+            foreach (var stream in GetAllMediaStreams().Where(s => s.RemoteTrack == null && s.LocalTrack == null))
+            {
+                CloseRtcpSession(stream);
+            }
+
+            if (drainPendingPackets)
+            {
+                DrainPendingSecurePackets();
+            }
+
+            // The remote description, then the events. A declined stream agreed no formats, so it doesn't
+            // report any.
+            RequireRenegotiation = false;
+            RemoteDescription = sessionDescription;
+
+            foreach (var audioStream in AudioStreamList.Where(s => !declined.Contains(s)))
+            {
+                audioStream.CheckAudioFormatsNegotiation();
+            }
+
+            foreach (var videoStream in VideoStreamList.Where(s => !declined.Contains(s)))
+            {
+                videoStream.CheckVideoFormatsNegotiation();
+            }
+
+            foreach (var textStream in TextStreamList.Where(s => !declined.Contains(s)))
+            {
+                textStream.CheckTextFormatsNegotiation();
+            }
+
+            OnRemoteDescriptionChanged?.Invoke(RemoteDescription);
 
             return SetDescriptionResultEnum.OK;
         }
 
         /// <summary>
-        /// Checks the formats agreed for a stream leave it something to send and receive: an audio codec
-        /// other than telephone-event, a video codec, or any text format.
+        /// Sets a local track's direction, and the one it had before an answer narrowed it, as negotiated.
         /// </summary>
-        private static SetDescriptionResultEnum CheckAgreedFormats(SDPMediaTypesEnum kind, List<SDPAudioVideoMediaFormat> agreed)
+        private static void SetLocalStatus(MediaStreamTrack localTrack, SdpMediaNegotiation media)
+        {
+            if (localTrack != null)
+            {
+                localTrack.StreamStatus = media.LocalStatus;
+                localTrack.StreamStatusBeforeAnswer = media.LocalStatusBeforeAnswer;
+            }
+        }
+
+        private void CloseRtcpSession(MediaStream stream)
+        {
+            if (stream.RtcpSession != null && !stream.RtcpSession.IsClosed)
+            {
+                logger.LogDebug("Closing RTCP session for {MediaType} stream {Index}, which the remote description doesn't use.", stream.MediaType, stream.Index);
+                stream.RtcpSession.Close(null);
+            }
+        }
+
+        private MediaStream GetOrCreateMediaStream(SDPMediaTypesEnum kind, int index)
         {
             switch (kind)
             {
                 case SDPMediaTypesEnum.audio:
-                    return agreed?.Any(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)) == true
-                        ? SetDescriptionResultEnum.OK
-                        : SetDescriptionResultEnum.AudioIncompatible;
+                    return GetOrCreateAudioStream(index);
                 case SDPMediaTypesEnum.video:
-                    return agreed?.Any(x => x.IsVideoMediaCodec) == true
-                        ? SetDescriptionResultEnum.OK
-                        : SetDescriptionResultEnum.VideoIncompatible;
+                    return GetOrCreateVideoStream(index);
                 case SDPMediaTypesEnum.text:
-                    return agreed?.Count > 0
-                        ? SetDescriptionResultEnum.OK
-                        : SetDescriptionResultEnum.TextIncompatible;
+                    return GetOrCreateTextStream(index);
                 default:
-                    return SetDescriptionResultEnum.OK;
+                    return null;
             }
         }
+
+        private IEnumerable<MediaStream> GetAllMediaStreams() =>
+            AudioStreamList.Concat<MediaStream>(VideoStreamList).Concat(TextStreamList);
 
         /// <summary>
         /// Sets the stream status on the primary local audio or primary video media track.
@@ -1897,38 +1634,6 @@ namespace SIPSorcery.Net
                 m_lastSdpContent = content;
                 sdp.AnnouncementVersion = m_sdpAnnouncementVersion;
             }
-        }
-
-        /// <summary>
-        /// Gets the RTP end point for an SDP media announcement from the remote peer.
-        /// </summary>
-        /// <param name="announcement">The media announcement to get the connection address for.</param>
-        /// <param name="connectionAddress">The remote SDP session level connection address. Will be null if not available.</param>
-        /// <returns>An IP end point for an SDP media announcement from the remote peer.</returns>
-        private IPEndPoint GetAnnouncementRTPDestination(SDPMediaAnnouncement announcement, IPAddress connectionAddress)
-        {
-            SDPMediaTypesEnum kind = announcement.Media;
-            IPEndPoint rtpEndPoint = null;
-
-            var remoteAddr = (announcement.Connection != null) ? IPAddress.Parse(announcement.Connection.ConnectionAddress) : connectionAddress;
-
-            if (remoteAddr != null)
-            {
-                if (announcement.Port < IPEndPoint.MinPort || announcement.Port > IPEndPoint.MaxPort)
-                {
-                    logger.LogWarning("Remote {SdpMediaType} announcement contained an invalid port number {Port}.", kind, announcement.Port);
-
-                    // Set the remote port number to "9" which means ignore and wait for it be set some other way
-                    // such as when a remote RTP packet or arrives or ICE negotiation completes.
-                    rtpEndPoint = new IPEndPoint(remoteAddr, SDP.IGNORE_RTP_PORT_NUMBER);
-                }
-                else
-                {
-                    rtpEndPoint = new IPEndPoint(remoteAddr, announcement.Port);
-                }
-            }
-
-            return rtpEndPoint;
         }
 
         /// <summary>
@@ -2423,69 +2128,6 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Adjust the stream status of the local media tracks based on the remote tracks.
-        /// </summary>
-        /// <remarks>
-        /// For an offer the local track takes the direction of the answer, RFC 3264 section 6.1: a
-        /// sendonly offer is answered recvonly, a recvonly offer sendonly and an inactive offer
-        /// inactive, and never more than the track had (a recvonly track answers a sendrecv offer
-        /// recvonly). What it had is kept on the track, so the next offer, a re-INVITE taking a call
-        /// off hold say, is answered from that and not from the narrowed direction.
-        /// </remarks>
-        private void SetLocalTrackStreamStatus(MediaStreamTrack localTrack, MediaStreamStatusEnum remoteTrackStatus, IPEndPoint remoteRTPEndPoint, SdpType sdpType)
-        {
-            if (localTrack != null)
-            {
-                if (sdpType == SdpType.offer)
-                {
-                    localTrack.RestoreStreamStatusBeforeAnswer();
-                }
-
-                if (localTrack.StreamStatus == MediaStreamStatusEnum.Inactive)
-                {
-                    localTrack.StreamStatus = localTrack.DefaultStreamStatus;
-                }
-
-                var status = sdpType == SdpType.offer ?
-                    MediaStreamStatusType.GetAnswerMediaStreamStatus(remoteTrackStatus, localTrack.StreamStatus) :
-                    localTrack.StreamStatus;
-
-                if (remoteTrackStatus == MediaStreamStatusEnum.Inactive)
-                {
-                    // The remote party does not support this media type. Set the local stream status to inactive.
-                    status = MediaStreamStatusEnum.Inactive;
-                }
-                else if (remoteRTPEndPoint != null)
-                {
-                    if (IPAddress.Any.Equals(remoteRTPEndPoint.Address) || IPAddress.IPv6Any.Equals(remoteRTPEndPoint.Address))
-                    {
-                        // A connection address of 0.0.0.0 or [::], which is unreachable, means the media is inactive, except
-                        // if a special port number is used (defined as "9") which indicates that the media announcement is not 
-                        // responsible for setting the remote end point for the audio stream. Instead it's most likely being set 
-                        // using ICE.
-                        if (remoteRTPEndPoint.Port != SDP.IGNORE_RTP_PORT_NUMBER)
-                        {
-                            status = MediaStreamStatusEnum.Inactive;
-                        }
-                    }
-                    else if (remoteRTPEndPoint.Port == 0)
-                    {
-                        status = MediaStreamStatusEnum.Inactive;
-                    }
-                }
-
-                if (sdpType == SdpType.offer)
-                {
-                    localTrack.NarrowStreamStatusForAnswer(status);
-                }
-                else
-                {
-                    localTrack.StreamStatus = status;
-                }
-            }
-        }
-
-        /// <summary>
         /// Attempts to get the first relay end point from any of the media streams. A media stream will have a relay end point
         /// set if is using TURN.
         /// </summary>
@@ -2510,17 +2152,87 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Generates a session description from the provided list of MediaStream.
+        /// Builds an offer or answer from the provided list of media streams (docs/sdp-negotiation-refactor.md,
+        /// section 2.1), then sets up the SDES keys it has.
         /// </summary>
-        /// <param name="mediaStreamList">The list of tracks to generate the session description for.</param>
-        /// <param name="connectionAddress">Optional. If set this address will be used as 
+        /// <param name="mode">Whether it's an offer or an answer.</param>
+        /// <param name="mediaStreamList">The media streams, each with a local track.</param>
+        /// <param name="connectionAddress">Optional. If set this address will be used as
         /// the SDP Connection address. If not specified the Internet facing address will
         /// be used. IPAddress.Any and IPAddress. Any and IPv6Any are special cases. If they are set the respective
         /// Internet facing IPv4 or IPv6 address will be used.</param>
         /// <param name="offer">For an answer, the offer it answers. Each of its m= lines that none of the media
         /// streams is for is rejected in the answer.</param>
         /// <returns>A session description payload.</returns>
-        private SDP GetSessionDescription(List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
+        private SDP BuildSessionDescription(SdpType mode, List<MediaStream> mediaStreamList, IPAddress connectionAddress, SDP offer = null)
+        {
+            var profile = new SipSdpProfile
+            {
+                ConnectionAddress = GetSdpLocalAddress(connectionAddress),
+                UseSdpCryptoNegotiation = rtpSessionConfig.UseSdpCryptoNegotiation,
+                UseSdpCryptoBestEffort = rtpSessionConfig.UseSdpCryptoBestEffort,
+                SrtpCryptoSuites = SrtpCryptoSuites?.ToList() ?? new List<SDPSecurityDescription.CryptoSuites>(),
+            };
+
+            var input = SdpBuildInput.Take(m_sdpSessionID, RemoteDescription, mediaStreamList, GetRtpPortForSessionDescription, null);
+
+            var build = mode == SdpType.offer ?
+                SdpBuilder.BuildOffer(input, profile, logger) :
+                SdpBuilder.BuildAnswer(input, offer, profile, logger);
+
+            InstallLocalKeys(build);
+
+            SetSdpAnnouncementVersion(build.Sdp);
+
+            return build.Sdp;
+        }
+
+        /// <summary>
+        /// The port a stream's m-line has in our SDP when it's accepted: the multiplexed one, its own, or 0
+        /// for a stream without an RTP channel, whose media type isn't supported.
+        /// </summary>
+        private int GetRtpPortForSessionDescription(MediaStream mediaStream)
+        {
+            if (rtpSessionConfig.IsMediaMultiplexed)
+            {
+                return m_primaryStream?.GetRtpPortForSessionDescription() ?? 0;
+            }
+
+            return mediaStream.HasRtpChannel() ? mediaStream.GetRtpPortForSessionDescription() : 0;
+        }
+
+        /// <summary>
+        /// Sets up the SDES keys of ours an offer or answer has: for each stream, its SRTP handler takes
+        /// any new keys, and once it has both sides' keys the stream gets its security context.
+        /// </summary>
+        private void InstallLocalKeys(SdpBuildResult build)
+        {
+            foreach (var keys in build.LocalKeys)
+            {
+                var srtpHandler = keys.Stream.GetOrCreateSrtpHandler();
+
+                if (keys.SecurityDescriptions != null)
+                {
+                    srtpHandler.SetupLocal(keys.SecurityDescriptions, keys.Type);
+                }
+
+                if (srtpHandler.IsNegotiationComplete)
+                {
+                    keys.Stream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
+                    DrainPendingSecurePackets();
+                }
+            }
+        }
+
+        /// <summary>
+        /// The address for an SDP's c= line.
+        /// </summary>
+        /// <param name="connectionAddress">Optional. If set this address is used. If not, or if it's
+        /// IPAddress.Any or IPv6Any: the bind address; else, from the first audio, video or text stream with a
+        /// destination, that address if it's Any or IPv6Any (the far end has the stream inactive) or the local
+        /// address the OS routes to it by; else the Internet facing address (IPv6 if IPv6Any was asked for and
+        /// there's one).</param>
+        private IPAddress GetSdpLocalAddress(IPAddress connectionAddress)
         {
             IPAddress localAddress = connectionAddress;
 
@@ -2608,197 +2320,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            SDP sdp = new SDP(IPAddress.Loopback);
-            sdp.SessionId = m_sdpSessionID;
-
-            sdp.Connection = new SDPConnectionInformation(localAddress);
-
-            int mediaIndex = 0;
-            int audioMediaIndex = 0;
-            int videoMediaIndex = 0;
-            int textMediaIndex = 0;
-            int nextMediaIndex = RemoteDescription?.Media.Count ?? 0;
-
-            foreach (var mediaStream in mediaStreamList)
-            {
-                int mindex = 0;
-                string midTag = "0";
-
-                if (RemoteDescription == null)
-                {
-                    mindex = mediaIndex;
-                    midTag = mediaIndex.ToString();
-                }
-                else
-                {
-                    if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.audio)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, audioMediaIndex);
-                        audioMediaIndex++;
-                    }
-                    else if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.video)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, videoMediaIndex);
-                        videoMediaIndex++;
-                    }
-                    else if (mediaStream.LocalTrack.Kind == SDPMediaTypesEnum.text)
-                    {
-                        (mindex, midTag) = RemoteDescription.GetIndexForMediaType(mediaStream.LocalTrack.Kind, textMediaIndex);
-                        textMediaIndex++;
-                    }
-
-                    // New media streams must follow the existing SDP media sections (RFC 3264 section 8.1).
-                    if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
-                    {
-                        mindex = nextMediaIndex++;
-                    }
-                }
-                mediaIndex++;
-
-                bool isAnswer = RemoteDescription != null && !RequireRenegotiation;
-
-                // Port zero rejects the stream (RFC 3264 section 6), so it's only for one we can't take:
-                // no formats in common, a placeholder track (created inactive) for media we don't have,
-                // or a stream the offer declined with port zero (section 8.2). An inactive stream, a
-                // call on hold, is still accepted: it's answered on our port, marked inactive
-                // (section 6.1).
-                bool isDeclined = mediaStream.LocalTrack.Capabilities == null || mediaStream.LocalTrack.Capabilities.Count() == 0 ||
-                    mediaStream.LocalTrack.DefaultStreamStatus == MediaStreamStatusEnum.Inactive ||
-                    (isAnswer && RemoteDescription.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.Port == 0);
-
-                int rtpPort = 0;
-                if (!isDeclined)
-                {
-                    if (rtpSessionConfig.IsMediaMultiplexed)
-                    {
-                        rtpPort = m_primaryStream.GetRtpPortForSessionDescription();
-                    }
-                    else if (mediaStream.HasRtpChannel())
-                    {
-                        // If media stream does not have a Rtp channel it means this media type is not supported and rtpPort will remain zero.
-                        rtpPort = mediaStream.GetRtpPortForSessionDescription();
-                    }
-                }
-
-                SDPMediaAnnouncement announcement = new SDPMediaAnnouncement(mediaStream.LocalTrack.Kind, rtpPort, mediaStream.LocalTrack.Capabilities);
-
-                // Best-effort SDES: crypto on every stream that hasn't settled on plain RTP, on
-                // RTP/AVP so a far end without SRTP can ignore it, unless the far end uses RTP/SAVP.
-                // Mandatory SDES: crypto on every stream, except a declined one (port zero) in an
-                // answer: the offer's line for it often has no keys to answer, and a stream that
-                // carries no media needs none. E.g. MicroSIP declines our real-time text, then puts
-                // the call on hold (as it does before an attended transfer) with "m=text 0 RTP/SAVP"
-                // and no crypto.
-                bool offerSdes = (rtpSessionConfig.UseSdpCryptoNegotiation && !(isAnswer && rtpPort == 0)) ||
-                    (rtpSessionConfig.UseSdpCryptoBestEffort && !mediaStream.IsPlainRtpAgreed && rtpPort != 0);
-                announcement.Transport = rtpSessionConfig.UseSdpCryptoNegotiation || (offerSdes && mediaStream.UsesSecureProfile) ?
-                    RTP_SECUREMEDIA_PROFILE : RTP_MEDIA_PROFILE;
-                announcement.MediaStreamStatus = mediaStream.LocalTrack.StreamStatus;
-                announcement.MediaID = midTag;
-                announcement.MLineIndex = mindex;
-
-                if (mediaStream.LocalTrack.MaximumBandwidth > 0)
-                {
-                    announcement.TIASBandwidth = mediaStream.LocalTrack.MaximumBandwidth;
-                }
-
-                if (mediaStream.LocalTrack.Ssrc != 0)
-                {
-                    string trackCname = mediaStream.RtcpSession?.Cname;
-
-                    if (trackCname != null)
-                    {
-                        announcement.SsrcAttributes.Add(new SDPSsrcAttribute(mediaStream.LocalTrack.Ssrc, trackCname, null));
-                    }
-                }
-
-                if (offerSdes)
-                {
-                    var sdpType = RemoteDescription == null || RequireRenegotiation ? SdpType.offer : SdpType.answer;
-                    var srtpHandler = mediaStream.GetOrCreateSrtpHandler();
-
-                    if (sdpType == SdpType.offer)
-                    {
-                        if (srtpHandler.LocalSecurityDescription == null)
-                        {
-                            // first time security negotiation in SDP offer
-                            uint tag = 1;
-                            foreach (SDPSecurityDescription.CryptoSuites cryptoSuite in SrtpCryptoSuites)
-                            {
-                                announcement.SecurityDescriptions.Add(SDPSecurityDescription.CreateNew(tag, cryptoSuite));
-                                tag++;
-                            }
-
-                            srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                        }
-                        else
-                        {
-                            // reuse negotiated security in SDP offer
-                            announcement.SecurityDescriptions.Add(srtpHandler.LocalSecurityDescription);
-                        }
-                    }
-                    else
-                    {
-                        if (srtpHandler.LocalSecurityDescription != null)
-                        {
-                            // try to reuse security negotiation in SDP answer
-                            var sec = RemoteDescription?.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.SecurityDescriptions
-                                                          .FirstOrDefault(s => s.Tag == srtpHandler.LocalSecurityDescription.Tag && s.CryptoSuite == srtpHandler.LocalSecurityDescription.CryptoSuite);
-                            if (sec == null)
-                            {
-                                throw new ApplicationException("Error reusing crypto attribute for SDP answer. No compatible offer.");
-                            }
-                            else
-                            {
-                                announcement.SecurityDescriptions.Add(srtpHandler.LocalSecurityDescription);
-
-                                // The offer's keys changed (setRemoteDescription's SetupRemote then left
-                                // the negotiation open): a far end that rekeyed, or another one taking the
-                                // call over (an INVITE with Replaces, after an attended transfer). Build
-                                // the contexts again with their new key, or what they send can't be
-                                // decrypted. An offer with the same keys (hold, say) keeps the contexts,
-                                // and with them the rollover counters.
-                                if (!srtpHandler.IsNegotiationComplete)
-                                {
-                                    srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            // first time security negotiation in SDP answer
-                            var sec = RemoteDescription?.Media.FirstOrDefault(a => a.MLineIndex == mindex)?.SecurityDescriptions
-                                                              .FirstOrDefault(s => SrtpCryptoSuites.Contains(s.CryptoSuite));
-                            if (sec == null)
-                            {
-                                throw new ApplicationException("Error creating crypto attribute for SDP answer. No compatible offer.");
-                            }
-                            else
-                            {
-                                announcement.SecurityDescriptions.Add(SDPSecurityDescription.CreateNew(sec.Tag, sec.CryptoSuite));
-                                srtpHandler.SetupLocal(announcement.SecurityDescriptions, sdpType);
-                            }
-                        }
-                    }
-
-                    if (srtpHandler.IsNegotiationComplete)
-                    {
-                        mediaStream.SetSecurityContext(srtpHandler.ProtectRTP, srtpHandler.UnprotectRTP, srtpHandler.ProtectRTCP, srtpHandler.UnprotectRTCP);
-                        DrainPendingSecurePackets();
-                    }
-                }
-
-                sdp.Media.Add(announcement);
-            }
-
-            if (offer != null)
-            {
-                sdp.AddRejectedMedia(offer);
-            }
-
-            SetSdpAnnouncementVersion(sdp);
-
-            return sdp;
+            return localAddress;
         }
 
         /// <summary>

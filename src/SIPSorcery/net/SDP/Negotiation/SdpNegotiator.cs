@@ -2,10 +2,9 @@
 // Filename: SdpNegotiator.cs
 //
 // Description: Negotiates a remote SDP offer or answer against a snapshot of our
-// media streams, without changing anything. Step 2 of the SDP negotiation
-// refactor (docs/sdp-negotiation-refactor.md): it decides what
-// RTPSession.SetRemoteDescription decides, and in shadow mode the session checks
-// the two agree.
+// media streams, without changing anything. RTPSession.SetRemoteDescription
+// negotiates with it, then applies a result that succeeded (steps 2 and 3 of
+// docs/sdp-negotiation-refactor.md).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -22,10 +21,11 @@ namespace SIPSorcery.Net
     /// <summary>
     /// Negotiates a remote description against a snapshot of our media streams. It changes nothing:
     /// the result says what each audio, video and text m-line does to the stream it's matched to, or
-    /// why the description fails. It follows <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>
-    /// decision for decision, including the order its checks fail in, so the two can be compared
-    /// (<see cref="SdpNegotiatorShadow"/>). Where that method's behaviour breaks a standard (section
-    /// 1.6 of the refactor plan) this does the same, until the step that fixes it.
+    /// why the description fails. Everything that can make a description fail is checked here, so
+    /// <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/> applies a result that succeeded
+    /// without failing part way, and one that failed leaves the session as it was (RFC 3261 section
+    /// 14.1, RFC 9429 section 5.9). Where the session's behaviour still breaks a standard (section 1.6
+    /// of docs/sdp-negotiation-refactor.md) this decides the same way, until the step that fixes it.
     /// </summary>
     internal static class SdpNegotiator
     {
@@ -53,6 +53,13 @@ namespace SIPSorcery.Net
                 return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, "The description has no media list.");
             }
 
+            // A description the parser couldn't read all of isn't the one the remote party sent, so it's rejected
+            // whole rather than used without what couldn't be read (RFC 9429 section 5.8).
+            if (remote.Unreadable?.Count > 0)
+            {
+                return SdpNegotiationResult.Failed(SetDescriptionResultEnum.MalformedDescription, string.Join(" ", remote.Unreadable));
+            }
+
             if (remote.Media.Count == 0)
             {
                 return SdpNegotiationResult.Failed(SetDescriptionResultEnum.NoRemoteMedia, "The description has no m-lines.");
@@ -78,12 +85,16 @@ namespace SIPSorcery.Net
                 return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, $"The session connection address {remote.Connection.ConnectionAddress} isn't an IP address.");
             }
 
-            // A description that leaves a stream with no format it can use is rejected before anything
-            // else (RFC 3261 section 14.1, RFC 9429 section 5.9).
-            var formatsResult = CheckRemoteFormats(sdpType, remote, ours);
-            if (formatsResult != SetDescriptionResultEnum.OK)
+            // An answer that leaves a stream with no format it can use is rejected before anything else: it
+            // doesn't answer our offer (RFC 3264 section 6.1). An offer's m-line like that is rejected on its
+            // own, below.
+            if (sdpType == SdpType.answer)
             {
-                return SdpNegotiationResult.Failed(formatsResult, "A stream has no format in common with the description.");
+                var formatsResult = CheckRemoteFormats(sdpType, remote, ours);
+                if (formatsResult != SetDescriptionResultEnum.OK)
+                {
+                    return SdpNegotiationResult.Failed(formatsResult, "A stream has no format in common with the description.");
+                }
             }
 
             var fec = ours.Fec;
@@ -125,17 +136,33 @@ namespace SIPSorcery.Net
                     Stream = stream,
                     MediaID = announcement.MediaID,
                     RemoteStatus = announcement.MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv,
-                    DestinationEndPoint = stream?.DestinationEndPoint,
-                    ControlDestinationEndPoint = stream?.ControlDestinationEndPoint,
                 };
 
-                var failure = NegotiateMedia(sdpType, announcement, connectionAddress, ours, fec, media);
+                var failure = NegotiateMedia(sdpType, remote, announcement, connectionAddress, ours, fec, media);
                 if (failure != null)
                 {
                     return failure;
                 }
 
                 result.Media.Add(media);
+            }
+
+            if (sdpType == SdpType.offer && ours.IsWebRtc)
+            {
+                RejectBundleGroupWithItsTag(remote, result);
+            }
+
+            // A SIP offer we can take none of fails, so it's answered with a 488 (RFC 3261 section 13.3.1.3),
+            // and a re-offer leaves the call as it was (section 14.1), rather than being answered with every
+            // m-line rejected. WebRTC answers it that way (RFC 9429 section 5.3.1).
+            if (sdpType == SdpType.offer && !ours.IsWebRtc)
+            {
+                var rejected = result.Media.Where(x => x.Rejected).ToList();
+                if (rejected.Count > 0 && !result.Media.Any(x => !x.Rejected && !x.Declined))
+                {
+                    var reason = rejected.Select(x => x.RejectReason).Where(IsFormatFailure).DefaultIfEmpty(rejected[0].RejectReason).First();
+                    return SdpNegotiationResult.Failed(reason, "No m-line of the offer can be taken.");
+                }
             }
 
             // RFC 3264 section 6: an answer has an m-line for each of the offer's. Some leave one out
@@ -153,11 +180,71 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Checks a WebRTC answer against our offer (RFC 9429 section 5.8.3): the same number of m-lines, each
+        /// with the offer's media type and protocol; and no RTCP feedback type on an accepted m-line's format
+        /// that the offer's format didn't have (section 5.11). New formats and header extensions are allowed.
+        /// </summary>
+        /// <returns>Null if it matches, otherwise why not.</returns>
+        public static string CheckAnswerMatchesOffer(SDP offer, SDP answer)
+        {
+            if (answer.Media.Count != offer.Media.Count)
+            {
+                return $"The answer has {answer.Media.Count} m-lines, our offer {offer.Media.Count}.";
+            }
+
+            for (int i = 0; i < answer.Media.Count; i++)
+            {
+                var offered = offer.Media[i];
+                var answered = answer.Media[i];
+
+                if (answered.Media != offered.Media || answered.UnknownMediaType != offered.UnknownMediaType)
+                {
+                    return $"m-line {i} is {answered.UnknownMediaType ?? answered.Media.ToString()} in the answer, {offered.UnknownMediaType ?? offered.Media.ToString()} in our offer.";
+                }
+
+                if (answered.Transport != offered.Transport)
+                {
+                    return $"m-line {i} has protocol {answered.Transport} in the answer, {offered.Transport} in our offer.";
+                }
+
+                if (answered.Port == 0)
+                {
+                    continue;
+                }
+
+                foreach (var format in answered.MediaFormats.Values)
+                {
+                    // The offer's format: the one with its payload type, or another of the same codec.
+                    if (!offered.MediaFormats.TryGetValue(format.ID, out var ours) || !SDPAudioVideoMediaFormat.AreMatch(ours, format))
+                    {
+                        var sameCodec = offered.MediaFormats.Values.Where(x => SDPAudioVideoMediaFormat.AreMatch(x, format)).ToList();
+                        if (sameCodec.Count == 0)
+                        {
+                            // A format our offer didn't have: allowed, and there's no feedback of ours to compare.
+                            continue;
+                        }
+
+                        ours = sameCodec[0];
+                    }
+
+                    var extra = format.GetRtcpFeedbackMessagesNotIn(ours);
+                    if (extra.Count > 0)
+                    {
+                        return $"m-line {i} answers {format.Rtpmap ?? format.ID.ToString()} with RTCP feedback our offer didn't have ({string.Join(", ", extra)}).";
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// Negotiates one audio, video or text m-line, filling in <paramref name="media"/>.
         /// </summary>
         /// <returns>Null, or the failure the line causes.</returns>
         private static SdpNegotiationResult NegotiateMedia(
             SdpType sdpType,
+            SDP remote,
             SDPMediaAnnouncement announcement,
             IPAddress connectionAddress,
             SdpNegotiationSnapshot ours,
@@ -170,38 +257,20 @@ namespace SIPSorcery.Net
 
             // RFC 3264 section 6: a port of zero declines this one stream and the rest of the session goes
             // ahead. The formats on a declined line mean nothing, so they aren't matched. Our formats are
-            // kept, so a later offer can offer the stream again (RFC 3264 section 8). Not for multiplexed
-            // (BUNDLE) sessions, where port zero can mean bundle-only.
-            if (announcement.Port == 0 && !ours.IsMediaMultiplexed && local != null)
+            // kept, so a later offer can offer the stream again (RFC 3264 section 8). In a multiplexed
+            // (BUNDLE) session port zero on an m-line in the BUNDLE group means bundle-only (RFC 9143 section
+            // 6); one outside it is declined (section 7.5.3).
+            if (local != null && IsDeclined(announcement, remote, ours))
             {
                 media.Declined = true;
-                media.RemoteStatus = MediaStreamStatusEnum.Inactive;
-                media.RemoteFormats = remoteFormats;
-                media.LocalFormats = local.Capabilities;
-                media.CloseRtcp = true;
-
-                var status = local.StreamStatus;
-                var before = local.StreamStatusBeforeAnswer;
-                if (sdpType == SdpType.offer)
-                {
-                    // Remembered, so an offer that brings the stream back is answered as before.
-                    Restore(ref status, ref before);
-                    Narrow(ref status, ref before, MediaStreamStatusEnum.Inactive);
-                }
-                else
-                {
-                    status = MediaStreamStatusEnum.Inactive;
-                }
-
-                media.LocalStatus = status;
-                media.LocalStatusBeforeAnswer = before;
+                SetUnused(sdpType, media, local, remoteFormats);
                 return null;
             }
 
             var cryptoFailure = NegotiateCrypto(sdpType, announcement, ours, media);
             if (cryptoFailure != null)
             {
-                return cryptoFailure;
+                return RejectOrFail(sdpType, media, local, remoteFormats, cryptoFailure);
             }
 
             List<SDPAudioVideoMediaFormat> agreed;
@@ -210,20 +279,30 @@ namespace SIPSorcery.Net
             {
                 // No local track: an inactive one takes the remote party's formats. Without FEC of its own,
                 // a video track keeps none of the remote RED and ULPFEC formats, and an audio track gets the
-                // default telephone-event unless a format has its payload ID.
+                // default telephone-event unless a format has its payload ID (as the stream's LocalTrack
+                // setter adds it). The remote track keeps the remote party's own.
                 agreed = remoteFormats;
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     agreed = agreed.Where(format => !format.IsRed && !format.IsUlpfec).ToList();
                 }
-                else if (announcement.Media == SDPMediaTypesEnum.audio && !agreed.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
+
+                var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
+                if (agreedResult != SetDescriptionResultEnum.OK)
                 {
-                    agreed.Add(MediaStream.DefaultRTPEventFormat);
+                    return RejectOrFail(sdpType, media, local, remoteFormats,
+                        SdpNegotiationResult.Failed(agreedResult, $"The {announcement.Media} m-line has no format a stream can use."));
+                }
+
+                var localFormats = agreed.ToList();
+                if (announcement.Media == SDPMediaTypesEnum.audio && !localFormats.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
+                {
+                    localFormats.Add(MediaStream.DefaultRTPEventFormat);
                 }
 
                 media.CreatesLocalTrack = true;
                 media.RemoteFormats = agreed;
-                media.LocalFormats = agreed;
+                media.LocalFormats = localFormats;
                 media.LocalStatus = MediaStreamStatusEnum.Inactive;
                 media.LocalStatusBeforeAnswer = null;
             }
@@ -254,6 +333,15 @@ namespace SIPSorcery.Net
 
                 // The offerer sets the codec priority: the remote party for a remote offer, us for a remote answer.
                 SDPAudioVideoMediaFormat.SortMediaCapability(agreed, sdpType == SdpType.offer ? remoteFormats : local.Capabilities);
+
+                // No format in common: a remote offer's m-line is rejected, a remote answer fails (RFC 3264
+                // section 6.1). Checked before the FEC payload types are recorded.
+                var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
+                if (agreedResult != SetDescriptionResultEnum.OK)
+                {
+                    return RejectOrFail(sdpType, media, local, remoteFormats,
+                        SdpNegotiationResult.Failed(agreedResult, $"The {announcement.Media} stream has no format in common with the description."));
+                }
 
                 if (announcement.Media == SDPMediaTypesEnum.video && announcement.Port != 0)
                 {
@@ -350,13 +438,126 @@ namespace SIPSorcery.Net
                 }
             }
 
-            var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
-            if (agreedResult != SetDescriptionResultEnum.OK)
+            return null;
+        }
+
+        /// <summary>
+        /// Rejects every m-line of an offer's BUNDLE group when its offerer-tagged m-line, the first in the
+        /// group, is rejected for want of a format in common (RFC 9429 section 5.3.1, RFC 9143 section 7.3.3).
+        /// An m-line rejected for another reason, a media type we don't know, say, isn't one of JSEP's, and the
+        /// answer's group goes on from the next tag instead (RFC 9143 section 7.3.1); the builder does that.
+        /// </summary>
+        private static void RejectBundleGroupWithItsTag(SDP offer, SdpNegotiationResult result)
+        {
+            var tags = GetBundleTags(offer);
+            if (tags == null || tags.Count == 0 || offer.Media.Any(x => string.IsNullOrEmpty(x.MediaID)))
             {
-                return SdpNegotiationResult.Failed(agreedResult, $"The {announcement.Media} stream has no format in common with the description.");
+                // RFC 5888 section 6: no grouping at all.
+                return;
             }
 
+            var tagged = result.Media.FirstOrDefault(x => x.MediaID == tags[0]);
+            if (tagged == null || !tagged.Rejected || !IsFormatFailure(tagged.RejectReason))
+            {
+                return;
+            }
+
+            foreach (var media in result.Media.Where(x => x != tagged && !x.Rejected && !x.Declined && tags.Contains(x.MediaID)))
+            {
+                var remoteFormats = offer.Media[media.RemoteIndex].MediaFormats.Values.ToList();
+                RejectOrFail(SdpType.offer, media, media.Stream?.LocalTrack, remoteFormats,
+                    SdpNegotiationResult.Failed(tagged.RejectReason, $"The BUNDLE group's tagged {tagged.Kind} m-line is rejected."));
+            }
+        }
+
+        /// <summary>
+        /// Whether a remote m-line declines its stream: port zero (RFC 3264 section 6), except in a multiplexed
+        /// session on an m-line in the description's BUNDLE group, where it means bundle-only (RFC 9143 section
+        /// 6). A BUNDLE description's declined m-line is outside the group (sections 7.3.3 and 7.5.3).
+        /// </summary>
+        private static bool IsDeclined(SDPMediaAnnouncement announcement, SDP remote, SdpNegotiationSnapshot ours)
+            => announcement.Port == 0 &&
+                (!ours.IsMediaMultiplexed || GetBundleTags(remote)?.Contains(announcement.MediaID) != true);
+
+        /// <summary>
+        /// The identification tags of a description's BUNDLE group (RFC 9143), or null if it has none.
+        /// </summary>
+        internal static List<string> GetBundleTags(SDP sdp)
+        {
+            var group = sdp?.Group;
+            if (group == null || !group.StartsWith(RTCPeerConnection.BUNDLE_ATTRIBUTE))
+            {
+                return null;
+            }
+
+            return group.Substring(RTCPeerConnection.BUNDLE_ATTRIBUTE.Length)
+                .Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .ToList();
+        }
+
+        /// <summary>
+        /// A failure on one m-line: a remote offer's m-line is rejected in our answer (RFC 3264 section 6, RFC
+        /// 9429 section 5.3.1) and the rest of the offer goes ahead; a remote answer fails.
+        /// </summary>
+        /// <returns>Null for a rejected m-line, or the failure.</returns>
+        private static SdpNegotiationResult RejectOrFail(SdpType sdpType, SdpMediaNegotiation media, SdpTrackSnapshot local,
+            List<SDPAudioVideoMediaFormat> remoteFormats, SdpNegotiationResult failure)
+        {
+            if (sdpType != SdpType.offer)
+            {
+                return failure;
+            }
+
+            media.Rejected = true;
+            media.RejectReason = failure.Result;
+            media.Crypto = new SdpCryptoChoice();
+            media.Fec = null;
+            media.NegotiatedRtpEventPayloadID = null;
+            media.OfferedRtpEventPayloadID = null;
+            media.DestinationEndPoint = null;
+            media.ControlDestinationEndPoint = null;
+            SetUnused(sdpType, media, local, remoteFormats);
+
             return null;
+        }
+
+        /// <summary>
+        /// A stream whose m-line is declined (port 0) or rejected: no media either way, and its RTCP closed
+        /// (RFC 3264 section 8.2). Our formats are kept, so a later offer can offer the stream again (section
+        /// 8). A stream with no local track gets an inactive one with the remote party's formats.
+        /// </summary>
+        private static void SetUnused(SdpType sdpType, SdpMediaNegotiation media, SdpTrackSnapshot local, List<SDPAudioVideoMediaFormat> remoteFormats)
+        {
+            media.RemoteStatus = MediaStreamStatusEnum.Inactive;
+            media.RemoteFormats = remoteFormats;
+            media.CloseRtcp = true;
+
+            if (local == null)
+            {
+                media.CreatesLocalTrack = true;
+                media.LocalFormats = remoteFormats;
+                media.LocalStatus = MediaStreamStatusEnum.Inactive;
+                media.LocalStatusBeforeAnswer = null;
+                return;
+            }
+
+            media.LocalFormats = local.Capabilities;
+
+            var status = local.StreamStatus;
+            var before = local.StreamStatusBeforeAnswer;
+            if (sdpType == SdpType.offer)
+            {
+                // Remembered, so an offer that brings the stream back is answered as before.
+                Restore(ref status, ref before);
+                Narrow(ref status, ref before, MediaStreamStatusEnum.Inactive);
+            }
+            else
+            {
+                status = MediaStreamStatusEnum.Inactive;
+            }
+
+            media.LocalStatus = status;
+            media.LocalStatusBeforeAnswer = before;
         }
 
         /// <summary>
@@ -370,6 +571,14 @@ namespace SIPSorcery.Net
             var srtp = stream?.Srtp;
             var descriptions = announcement.SecurityDescriptions ?? new List<SDPSecurityDescription>();
             bool useSdes = ours.UseSdpCryptoNegotiation;
+
+            // RFC 4568 section 7.1.2: an RTP/SAVP m-line with crypto lines is answered with one of them, or
+            // rejected. A SIP session without SDES can't do the first. (WebRTC keys every m-line with DTLS-SRTP.)
+            if (sdpType == SdpType.offer && !ours.IsWebRtc && !ours.UseSdpCryptoNegotiation && !ours.UseSdpCryptoBestEffort &&
+                IsSecureRtpProfile(announcement.Transport) && descriptions.Count > 0)
+            {
+                return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"{announcement.Transport} with crypto, and the session has no SDES.");
+            }
 
             // Best-effort SDES: SRTP if the far end has a crypto line we can use, otherwise plain RTP, except
             // on RTP/SAVP, which has to be SRTP. An answer to an offer of ours that had no crypto (the
@@ -410,24 +619,15 @@ namespace SIPSorcery.Net
 
             if (descriptions.Any(s => ours.SrtpCryptoSuites.Contains(s.CryptoSuite)))
             {
-                // Without a handler the stream gets a new one, with no keys of ours yet.
-                bool complete = srtp != null && srtp.IsNegotiationComplete;
-
-                if (complete && srtp.LocalSecurityDescription != null && srtp.RemoteSecurityDescription != null)
+                // Keys already agreed stay if the far end's line for the agreed suite hasn't changed. A
+                // description with new keys, or with no line for that suite, rekeys the stream: RFC 4568
+                // section 7.1.4 lets a re-offer change keys and suite. Without a handler the stream gets a
+                // new one, with no keys of ours yet.
+                if (srtp != null && srtp.IsNegotiationComplete &&
+                    SrtpHandler.IsRemoteSecurityDescriptionUnchanged(srtp.LocalSecurityDescription, srtp.RemoteSecurityDescription, descriptions))
                 {
-                    // Keys already agreed: they stay if the far end's line for our suite hasn't changed.
-                    var sameSuite = descriptions.FirstOrDefault(x => x.CryptoSuite == srtp.LocalSecurityDescription.CryptoSuite);
-                    if (sameSuite == null)
-                    {
-                        // SrtpHandler.RemoteSecurityDescriptionUnchanged throws on this.
-                        return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, "No crypto line for the suite already agreed.");
-                    }
-
-                    if (sameSuite.ToString() == srtp.RemoteSecurityDescription.ToString())
-                    {
-                        crypto.NegotiationComplete = true;
-                        return null;
-                    }
+                    crypto.NegotiationComplete = true;
+                    return null;
                 }
 
                 crypto.TakesRemoteKeys = true;
@@ -439,19 +639,27 @@ namespace SIPSorcery.Net
                     return null;
                 }
 
-                // An answer: the far end's first crypto line has to match one of ours by suite and tag.
+                // An answer: its first crypto line has to accept one of ours (RFC 4568 section 7.1.2).
                 var locals = srtp?.LocalSecurityDescriptions;
                 if (locals == null || locals.Count == 0)
                 {
-                    // SrtpHandler.SetupRemote throws on this.
-                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, "An answer with crypto to an offer of ours without any.");
+                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The answer has crypto for {announcement.Media}, and our offer had none.");
                 }
 
-                var remoteChoice = descriptions.First();
-                var localChoice = locals.FirstOrDefault(x => x.CryptoSuite == remoteChoice.CryptoSuite);
-                if (localChoice == null || localChoice.Tag != remoteChoice.Tag)
+                if (!SrtpHandler.TrySelectAnswerKeys(locals, descriptions, out var localChoice, out var remoteChoice))
                 {
                     return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The answer's crypto line doesn't match one of ours for {announcement.Media}.");
+                }
+
+                // The contexts are made here, so keys that can't be used are a result and installing them
+                // can't fail.
+                try
+                {
+                    crypto.Context = SrtpHandler.CreateSessionContext(localChoice, remoteChoice);
+                }
+                catch (Exception excp)
+                {
+                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The {announcement.Media} crypto keys can't be used: {excp.Message}");
                 }
 
                 crypto.NegotiationComplete = true;
@@ -503,7 +711,7 @@ namespace SIPSorcery.Net
                 localFormats.Add(keptEventFormat.Value);
             }
 
-            var commonEventFormat = SDPAudioVideoMediaFormat.GetCommonRtpEventFormat(remoteFormats, localFormats);
+            var commonEventFormat = GetCommonRtpEventFormat(remoteFormats, localFormats, agreed);
             if (!commonEventFormat.IsEmpty())
             {
                 localFormats.RemoveAll(IsTelephoneEvent);
@@ -528,6 +736,50 @@ namespace SIPSorcery.Net
                 !agreed.Any(x => x.ID == offeredEventFormat.ID)
                     ? offeredEventFormat.ID
                     : 0;
+        }
+
+        /// <summary>
+        /// The remote party's telephone-event format to use, if both sides have one: the first at the clock
+        /// rate of the codec that's sent (the first agreed), since events use the audio's timestamps (RFC 4733
+        /// section 2.1), otherwise its first.
+        /// </summary>
+        private static SDPAudioVideoMediaFormat GetCommonRtpEventFormat(
+            List<SDPAudioVideoMediaFormat> remoteFormats,
+            List<SDPAudioVideoMediaFormat> localFormats,
+            List<SDPAudioVideoMediaFormat> agreed)
+        {
+            var common = SDPAudioVideoMediaFormat.GetCommonRtpEventFormat(remoteFormats, localFormats);
+            var codecs = agreed.Where(x => !IsTelephoneEvent(x)).ToList();
+
+            if (common.IsEmpty() || codecs.Count == 0)
+            {
+                return common;
+            }
+
+            int clockRate = GetRtpClockRate(codecs[0]);
+            foreach (var eventFormat in remoteFormats.Where(IsTelephoneEvent))
+            {
+                if (GetRtpClockRate(eventFormat) == clockRate)
+                {
+                    return eventFormat;
+                }
+            }
+
+            return common;
+        }
+
+        /// <summary>
+        /// A format's RTP clock rate, from its rtpmap (G.722's is 8000, not its sample rate).
+        /// </summary>
+        private static int GetRtpClockRate(SDPAudioVideoMediaFormat format)
+        {
+            var fields = format.Rtpmap?.Split('/');
+            if (fields != null && fields.Length > 1 && int.TryParse(fields[1].Trim(), out int clockRate))
+            {
+                return clockRate;
+            }
+
+            return format.ClockRate();
         }
 
         /// <summary>
@@ -636,8 +888,8 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Checks, before anything else, that each audio, video and text m-line leaves the stream it's
-        /// matched to with a format it can use. Video FEC formats don't count.
+        /// Checks, before anything else, that each audio, video and text m-line of a remote answer leaves the
+        /// stream it's matched to with a format it can use. Video FEC formats don't count.
         /// </summary>
         private static SetDescriptionResultEnum CheckRemoteFormats(SdpType sdpType, SDP remote, SdpNegotiationSnapshot ours)
         {
@@ -667,7 +919,7 @@ namespace SIPSorcery.Net
                 var local = index < streams.Count ? streams[index].LocalTrack : null;
                 var remoteFormats = announcement.MediaFormats.Values.ToList();
 
-                if (local != null && announcement.Port == 0 && !ours.IsMediaMultiplexed)
+                if (local != null && IsDeclined(announcement, remote, ours))
                 {
                     // Declined, so no formats are negotiated for it.
                     continue;
@@ -714,5 +966,13 @@ namespace SIPSorcery.Net
 
         private static bool IsTelephoneEvent(SDPAudioVideoMediaFormat format)
             => string.Equals(format.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsSecureRtpProfile(string transport)
+            => transport == RTPSession.RTP_SECUREMEDIA_PROFILE || transport == RTPSession.RTP_SECUREMEDIA_PROFILE + "F";
+
+        private static bool IsFormatFailure(SetDescriptionResultEnum result)
+            => result == SetDescriptionResultEnum.AudioIncompatible ||
+               result == SetDescriptionResultEnum.VideoIncompatible ||
+               result == SetDescriptionResultEnum.TextIncompatible;
     }
 }

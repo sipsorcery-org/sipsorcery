@@ -76,6 +76,38 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Takes over the bindings and scope of a copy (<see cref="Clone"/>) that a negotiation has checked
+        /// and recorded its bindings in, once the description it was negotiated for is applied. Validating
+        /// and recording on the copy, then adopting it, means a description that fails leaves these alone.
+        /// </summary>
+        internal void Adopt(RtpFecPayloadTypes negotiated)
+        {
+            if (negotiated == null) { throw new ArgumentNullException(nameof(negotiated)); }
+            if (ReferenceEquals(negotiated, this)) { return; }
+
+            Dictionary<MediaStream, State> states;
+            List<SDPAudioVideoMediaFormat> scope;
+            bool bundled;
+            lock (negotiated._lock)
+            {
+                states = negotiated._states.ToDictionary(item => item.Key, item => item.Value.Clone());
+                scope = negotiated._negotiationScope.ToList();
+                bundled = negotiated._scopeBundled;
+            }
+
+            lock (_lock)
+            {
+                _states.Clear();
+                foreach (var state in states)
+                {
+                    _states.Add(state.Key, state.Value);
+                }
+                _negotiationScope = scope;
+                _scopeBundled = bundled;
+            }
+        }
+
+        /// <summary>
         /// Captures the incoming SDP namespace before negotiation changes local codec IDs.
         /// No auxiliary formats are allocated or advertised by this operation.
         /// </summary>

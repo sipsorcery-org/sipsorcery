@@ -1004,11 +1004,12 @@ namespace SIPSorcery.SIP.App
                     if (MediaSession.RemoteDescription == null)
                     {
                         // If the initial INVITE did not contain an offer then the remote description will not yet be set.
+                        // The offer was in our 2xx, so the SDP in the ACK is the answer (RFC 3261 section 13.2.1).
                         SetDescriptionResultEnum setRemoteResult;
 
                         try
                         {
-                            setRemoteResult = SetRemoteSdp(SdpType.offer, m_sipDialogue.RemoteSDP);
+                            setRemoteResult = SetRemoteSdp(SdpType.answer, m_sipDialogue.RemoteSDP);
                         }
                         catch
                         {

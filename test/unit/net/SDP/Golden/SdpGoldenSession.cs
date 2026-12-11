@@ -65,6 +65,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
             _transcript.Step(heading);
 
             var before = SdpGolden.Snapshot(Session);
+            var ids = new SessionState.ObjectIds();
+            var streamsBefore = SessionState.Capture(Session, ids);
             var changes = _remoteDescriptionChanges;
             var stateBefore = PeerConnection?.signalingState;
 
@@ -76,8 +78,11 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 })
                 : Session.SetRemoteDescription(type, SDP.ParseSDPDescription(sdp));
 
-            // Step 2: the negotiator, run beside the session in shadow mode, decides as the session did.
-            AssertNegotiatorAgrees(Session);
+            // Step 3: a description that fails leaves the streams as they were, down to the objects they hold.
+            if (result != SetDescriptionResultEnum.OK)
+            {
+                AssertUnchanged(streamsBefore, SessionState.Capture(Session, ids), $"{heading} ({result})");
+            }
 
             var after = SdpGolden.Snapshot(Session);
 
@@ -253,18 +258,27 @@ namespace SIPSorcery.Net.UnitTests.Golden
         public void Note(string text) => _transcript.Line(text);
 
         /// <summary>
-        /// Checks the transcript against Expected/{name}.txt.
+        /// Records the session's state as it is now.
         /// </summary>
-        /// <summary>
-        /// Fails if shadow mode found the negotiator disagreeing with the session (step 2 of the refactor).
-        /// </summary>
-        public static void AssertNegotiatorAgrees(RTPSession session)
+        public void State(string heading)
         {
-            Assert.True(SdpNegotiatorShadow.Enabled, "Shadow mode for the SDP negotiator isn't on in the test project.");
-            Assert.True(session.NegotiatorMismatches == null,
-                "The SDP negotiator disagrees with the session:\n" + string.Join("\n", session.NegotiatorMismatches ?? new List<string>()));
+            _transcript.Step(heading);
+            _transcript.Block(SdpGolden.Snapshot(Session));
         }
 
+        /// <summary>
+        /// Fails if a remote description that failed changed the session's streams (S1, RFC 3261 section
+        /// 14.1, RFC 9429 section 5.9).
+        /// </summary>
+        public static void AssertUnchanged(string before, string after, string what)
+        {
+            Assert.True(before == after,
+                $"The remote description {what} failed and changed the session.\nBefore:\n{before}\nAfter:\n{after}");
+        }
+
+        /// <summary>
+        /// Checks the transcript against Expected/{name}.txt.
+        /// </summary>
         public void Verify(string name) => SdpGolden.AssertMatches(name, _transcript.ToString());
 
         public void Dispose()

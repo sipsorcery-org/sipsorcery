@@ -25,6 +25,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
@@ -86,7 +87,6 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: no SDP", null);
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: resume (sendrecv)", SdpCorpus.AsteriskResumeOffer);
 
-                SdpGoldenSession.AssertNegotiatorAgrees(mediaSession);
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallReInvites", transcript.ToString());
             }
             finally
@@ -127,8 +127,60 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await RecordResponseAsync(transcript, channel, callId, 1);
                 transcript.Line($"media session closed: {mediaSession.IsClosed}");
 
-                SdpGoldenSession.AssertNegotiatorAgrees(mediaSession);
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallNothingUsable", transcript.ToString());
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close("test done");
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// An INVITE without SDP: our offer goes in the 200 OK and the answer comes in the ACK (RFC 3261
+        /// section 13.2.1), which is applied as an answer since step 3 (S9). With SDES the ACK's keys
+        /// complete the exchange; applied as an offer, as before, they waited for an answer of ours that
+        /// never came.
+        /// </summary>
+        [Fact]
+        public async Task IncomingCallWithoutOffer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6305);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = RTPSessionSdpGoldenUnitTest.CreateSession(RTPSessionSdpGoldenUnitTest.SipSession.AudioSdes);
+            var transcript = new SdpGoldenTranscript("SIPUserAgent: an incoming call without an offer, with SDES (RTPSession)");
+
+            try
+            {
+                transcript.Step("INVITE: no SDP");
+                var incoming = new TaskCompletionSource<SIPRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+                agent.OnIncomingCall += (ua, req) => incoming.TrySetResult(req);
+                string callId = CallProperties.CreateNewCallId();
+                var invite = CreateInvite(callId, channelEndPoint, null);
+                Inject(channel, channelEndPoint, invite);
+                Assert.True(await Task.WhenAny(incoming.Task, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == incoming.Task, "OnIncomingCall did not fire.");
+
+                var uas = agent.AcceptCall(await incoming.Task);
+                var answering = agent.Answer(uas, mediaSession);
+
+                transcript.Step("200 OK: our offer");
+                await RecordResponseAsync(transcript, channel, callId, 1);
+                var ok = channel.AllSentMessages.First(m => m.StartsWith("SIP/2.0 200", StringComparison.Ordinal) && m.Contains(callId));
+                var toTag = Regex.Match(ok, @"(?im)^To:.*;tag=([^;\s]+)").Groups[1].Value;
+
+                transcript.Step("ACK: pjsip's answer");
+                Inject(channel, channelEndPoint, CreateAck(invite, toTag, channelEndPoint, SdpCorpus.PjsipSavpAnswer));
+                Assert.True(await Task.WhenAny(answering, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == answering, "Answer did not complete after the ACK.");
+                transcript.Line($"answered: {await answering}");
+                transcript.Block(SdpGolden.Snapshot(mediaSession));
+
+                SdpGolden.AssertMatches("SipUserAgent.IncomingCallWithoutOffer", transcript.ToString());
             }
             finally
             {
@@ -144,6 +196,8 @@ namespace SIPSorcery.SIP.App.UnitTests
             transcript.Step(heading);
 
             var before = SdpGolden.Snapshot(mediaSession);
+            var ids = new SessionState.ObjectIds();
+            var streamsBefore = SessionState.Capture(mediaSession, ids);
             var reInvite = CreateReInvite(agent.Dialogue, cseq, channelEndPoint, sdp);
             Inject(channel, channelEndPoint, reInvite);
 
@@ -153,6 +207,8 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             if (status != 200)
             {
+                SdpGoldenSession.AssertUnchanged(streamsBefore, SessionState.Capture(mediaSession, ids), heading);
+
                 var diff = SnapshotDiff.Changes(before, after);
                 if (diff.Count > 0)
                 {
@@ -227,8 +283,34 @@ namespace SIPSorcery.SIP.App.UnitTests
             header.CSeqMethod = SIPMethodsEnum.INVITE;
             header.Vias.PushViaHeader(new SIPViaHeader(channelEndPoint, CallProperties.CreateBranchId()));
             header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, uri) };
-            header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
             header.MaxForwards = 70;
+
+            if (sdp != null)
+            {
+                header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+                request.Body = sdp;
+            }
+
+            return request;
+        }
+
+        /// <summary>
+        /// The ACK for our 2xx to an INVITE, in the same dialogue (Call-ID, tags and CSeq), carrying an SDP.
+        /// </summary>
+        private static SIPRequest CreateAck(SIPRequest invite, string toTag, IPEndPoint channelEndPoint, string sdp)
+        {
+            var uri = SIPURI.ParseSIPURI($"sip:user@{channelEndPoint}");
+            var request = new SIPRequest(SIPMethodsEnum.ACK, uri);
+            var header = new SIPHeader(
+                new SIPFromHeader(null, invite.Header.From.FromURI, invite.Header.From.FromTag),
+                new SIPToHeader(null, uri, toTag),
+                invite.Header.CSeq,
+                invite.Header.CallId);
+            request.Header = header;
+            header.CSeqMethod = SIPMethodsEnum.ACK;
+            header.Vias.PushViaHeader(new SIPViaHeader(channelEndPoint, CallProperties.CreateBranchId()));
+            header.MaxForwards = 70;
+            header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
             request.Body = sdp;
             return request;
         }

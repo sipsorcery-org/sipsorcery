@@ -19,8 +19,8 @@ result: OK
 remote description event: raised
 remote description: version 1733800001, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv
-  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 102 telephone-event/48000 fmtp 0-16
-  telephone-event: negotiated 102, offered 0
+  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
   send: 9 G722/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.30:25360, control: 192.0.2.30:25361
@@ -38,13 +38,13 @@ o=- <SID> <SVER> IN IP4 127.0.0.1
 s=sipsorcery
 c=IN IP4 <IP>
 t=0 0
-m=audio <PORT> RTP/AVP 9 0 8 102
+m=audio <PORT> RTP/AVP 9 0 8 101
 a=rtpmap:9 G722/8000
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
-a=rtpmap:102 telephone-event/48000
-a=fmtp:102 0-16
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
 o=: first
-standards: S16 RFC 4733 section 2.1: m= line 0 answers telephone-event/48000 with G722/8000 first; events 'MUST use the same ... timestamp base as the regular audio channel'.
+standards: no conflict found

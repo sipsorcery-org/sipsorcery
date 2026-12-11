@@ -442,14 +442,12 @@ a=sendrecv");
         }
 
         /// <summary>
-        /// Multi-media offer where one m-line uses RTP/SAVP+crypto but
-        /// the other uses plain RTP/AVP (non-secure): the SAVP guard
-        /// fires for the non-secure m-line and the whole negotiation
-        /// fails. Locks down the "all-or-nothing transport" behaviour
-        /// of the SDES branch.
+        /// Multi-media offer where one m-line uses RTP/SAVP+crypto and the other plain RTP/AVP, to a session
+        /// with mandatory SDES: the plain m-line is rejected in the answer with port 0 (RFC 3264 section 6),
+        /// and the audio goes ahead with its keys. Before step 5 of the SDP refactor the whole offer failed.
         /// </summary>
         [Fact]
-        public void MultiMediaOffer_OneNonSecureMediaLine_FailsEntireNegotiation()
+        public void MultiMediaOffer_OneNonSecureMediaLine_RejectsThatLine()
         {
             using (var session = new RtpSessionBuilder()
                 .WithSdpCryptoNegotiation()
@@ -466,6 +464,49 @@ t=0 0
 m=audio 20030 RTP/SAVP 0
 a=rtpmap:0 PCMU/8000
 a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32
+a=sendrecv
+m=video 20032 RTP/AVP 96
+a=rtpmap:96 VP8/90000
+a=sendrecv");
+
+                var result = session.SetRemoteDescription(SdpType.offer, offer);
+                Assert.Equal(SetDescriptionResultEnum.OK, result);
+
+                var answer = session.CreateAnswer(IPAddress.Loopback);
+
+                Assert.Equal(2, answer.Media.Count);
+                Assert.NotEqual(0, answer.Media[0].Port);
+                Assert.Single(answer.Media[0].SecurityDescriptions);
+                Assert.True(session.AudioStream.IsSecurityContextReady());
+
+                Assert.Equal(SDPMediaTypesEnum.video, answer.Media[1].Media);
+                Assert.Equal(0, answer.Media[1].Port);
+                Assert.Equal("RTP/AVP", answer.Media[1].Transport);
+                Assert.Empty(answer.Media[1].SecurityDescriptions);
+            }
+        }
+
+        /// <summary>
+        /// The same with both m-lines plain RTP/AVP: no m-line can be taken, so the offer fails, for a 488
+        /// (RFC 3261 section 13.3.1.3), rather than being answered with both rejected.
+        /// </summary>
+        [Fact]
+        public void MultiMediaOffer_NoSecureMediaLine_FailsEntireNegotiation()
+        {
+            using (var session = new RtpSessionBuilder()
+                .WithSdpCryptoNegotiation()
+                .WithAudioTrack()
+                .WithVideoTrack()
+                .Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(
+@"v=0
+o=- 5000 0 IN IP4 192.0.2.10
+s=-
+c=IN IP4 192.0.2.10
+t=0 0
+m=audio 20030 RTP/AVP 0
+a=rtpmap:0 PCMU/8000
 a=sendrecv
 m=video 20032 RTP/AVP 96
 a=rtpmap:96 VP8/90000
