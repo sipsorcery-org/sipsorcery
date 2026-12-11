@@ -24,6 +24,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net.UnitTests.Helpers;
@@ -191,13 +192,12 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A local track explicitly set to Inactive is reverted to its
-        /// DefaultStreamStatus when createAnswer runs (mirroring the
-        /// same behaviour in createOffer). Easy to lose in a refactor of
-        /// the loop at the top of createAnswer.
+        /// A local track left inactive is answered in its DefaultStreamStatus (as createOffer offers it), and
+        /// goes back to it when the answer is set as the local description, not when it's created (RFC 9429
+        /// section 4.1.9).
         /// </summary>
         [Fact]
-        public void InactiveLocalTrack_RevertsToDefaultStreamStatusOnAnswer()
+        public async Task InactiveLocalTrack_IsAnsweredInDefaultDirection_AndRevertsWhenSet()
         {
             using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
@@ -206,11 +206,17 @@ namespace SIPSorcery.Net.UnitTests
                 answerer.setRemoteDescription(offer);
 
                 answerer.AudioStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                Assert.Equal(MediaStreamStatusEnum.Inactive, answerer.AudioStream.LocalTrack.StreamStatus);
 
-                answerer.createAnswer();
+                var answer = answerer.createAnswer();
+
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, SdpAssert.Parse(answer.sdp).Media.Single().MediaStreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, answerer.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(RTCSignalingState.have_remote_offer, answerer.signalingState);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
 
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, answerer.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(RTCSignalingState.stable, answerer.signalingState);
             }
         }
 

@@ -61,6 +61,28 @@ namespace SIPSorcery.Net
                 HeaderExtensionIds = headerExtensionIds == null ? null : new Dictionary<string, int>(headerExtensionIds),
             };
         }
+
+        /// <summary>
+        /// Takes streams already copied, each with the local track it has in the SDP.
+        /// </summary>
+        /// <param name="sessionId">The SDP session ID.</param>
+        /// <param name="remoteDescription">The last remote description, or null.</param>
+        /// <param name="streams">The streams, copied.</param>
+        /// <param name="headerExtensionIds">The header extension IDs used so far, or null.</param>
+        public static SdpBuildInput Take(
+            string sessionId,
+            SDP remoteDescription,
+            List<SdpBuildStream> streams,
+            Dictionary<string, int> headerExtensionIds)
+        {
+            return new SdpBuildInput
+            {
+                SessionId = sessionId,
+                RemoteDescription = remoteDescription,
+                Streams = streams,
+                HeaderExtensionIds = headerExtensionIds == null ? null : new Dictionary<string, int>(headerExtensionIds),
+            };
+        }
     }
 
     /// <summary>
@@ -117,9 +139,14 @@ namespace SIPSorcery.Net
         /// <summary>The ID of the MID header extension in the remote description's m-line, or 0.</summary>
         public int RemoteMidHeaderExtensionId { get; set; }
 
-        public static SdpBuildStream Take(MediaStream stream, int rtpPort)
+        public static SdpBuildStream Take(MediaStream stream, int rtpPort) => Take(stream, stream.LocalTrack, rtpPort);
+
+        /// <summary>
+        /// Copies a stream with the local track it has in the SDP, which can be one that isn't the stream's
+        /// yet.
+        /// </summary>
+        public static SdpBuildStream Take(MediaStream stream, MediaStreamTrack track, int rtpPort)
         {
-            var track = stream.LocalTrack;
             var handler = stream.CurrentSrtpHandler;
 
             return new SdpBuildStream

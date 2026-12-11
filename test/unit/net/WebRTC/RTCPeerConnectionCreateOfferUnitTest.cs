@@ -19,6 +19,9 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorceryMedia.Abstractions;
@@ -267,24 +270,142 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A track explicitly set to Inactive (via DefaultStreamStatus) is
-        /// reverted to its default direction when createOffer runs. The
-        /// current implementation does this on line 840 of RTCPeerConnection,
-        /// which is easy to lose track of in a refactor.
+        /// A track an earlier exchange left inactive is offered in its default direction, and goes back to it
+        /// when the offer is set as the local description, not when it's created (RFC 9429 section 4.1.8).
         /// </summary>
         [Fact]
-        public void InactiveLocalTrack_RevertsToDefaultStreamStatusOnOffer()
+        public async Task InactiveLocalTrack_IsOfferedInDefaultDirection_AndRevertsWhenSet()
         {
             using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
             {
                 // Force the audio track inactive after addTrack.
                 pc.AudioStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                Assert.Equal(MediaStreamStatusEnum.Inactive, pc.AudioStream.LocalTrack.StreamStatus);
 
-                pc.createOffer(new RTCOfferOptions());
+                var offer = pc.createOffer(new RTCOfferOptions());
 
                 // DefaultStreamStatus for a builder-created audio track is SendRecv.
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, SdpAssert.Parse(offer.sdp).Media.Single().MediaStreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, pc.AudioStream.LocalTrack.StreamStatus);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(offer));
+
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, pc.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// createOffer changes nothing (RFC 9429 section 4.1.8): not the signalling state or the local
+        /// description, nor the video track's formats, whose RED and ULPFEC payload types the offer has. They
+        /// become the track's when the offer is set.
+        /// </summary>
+        [Fact]
+        public async Task CreateOffer_ChangesNothingUntilSet()
+        {
+            var h264 = new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "H264", 90000, 0,
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+            var videoTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false,
+                new List<SDPAudioVideoMediaFormat> { h264 }, MediaStreamStatusEnum.SendRecv);
+            videoTrack.Redundancy = RtpRedundancyOptions.Red | RtpRedundancyOptions.Ulpfec;
+
+            using (var pc = new PeerConnectionBuilder().WithTrack(videoTrack).Build())
+            {
+                var offer = pc.createOffer(new RTCOfferOptions());
+
+                var offeredFormats = SdpAssert.Parse(offer.sdp).Media.Single().MediaFormats.Values.ToList();
+                Assert.Contains(offeredFormats, format => format.Name() == "red");
+                Assert.Contains(offeredFormats, format => format.Name() == "ulpfec");
+
+                Assert.Equal(RTCSignalingState.stable, pc.signalingState);
+                Assert.Null(pc.localDescription);
+                Assert.Equal(96, Assert.Single(pc.VideoStream.LocalTrack.Capabilities).ID);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(offer));
+
+                Assert.Equal(RTCSignalingState.have_local_offer, pc.signalingState);
+                Assert.Equal(
+                    offeredFormats.Select(format => format.ID).OrderBy(id => id),
+                    pc.VideoStream.LocalTrack.Capabilities.Select(format => format.ID).OrderBy(id => id));
+            }
+        }
+
+        /// <summary>
+        /// A stream whose local track was removed after an exchange is offered inactive, with a new local
+        /// track that becomes the stream's when the offer is set, not when it's created. The track has its own
+        /// formats: the remote track's are left as they were.
+        /// </summary>
+        [Fact]
+        public async Task RemovedTrack_GetsInactiveLocalTrack_WhenOfferIsSet()
+        {
+            using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                var offer = offerer.createOffer(new RTCOfferOptions());
+                Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(offer));
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+                var answer = answerer.createAnswer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+
+                var audioStream = offerer.AudioStream;
+                Assert.NotNull(audioStream.RemoteTrack);
+                Assert.True(offerer.removeTrack(audioStream.LocalTrack));
+                var remoteFormats = audioStream.RemoteTrack.Capabilities.Select(format => format.ID).ToList();
+
+                var reoffer = offerer.createOffer(new RTCOfferOptions());
+
+                Assert.Equal(MediaStreamStatusEnum.Inactive, SdpAssert.Parse(reoffer.sdp).Media.Single().MediaStreamStatus);
+                Assert.Null(audioStream.LocalTrack);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(reoffer));
+
+                Assert.NotNull(audioStream.LocalTrack);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, audioStream.LocalTrack.StreamStatus);
+                Assert.NotSame(audioStream.RemoteTrack.Capabilities, audioStream.LocalTrack.Capabilities);
+                Assert.Equal(remoteFormats, audioStream.RemoteTrack.Capabilities.Select(format => format.ID));
+            }
+        }
+
+        /// <summary>
+        /// An answer completing an exchange forgets the offer created before it (W3C WebRTC section 4.4.1.4):
+        /// setting that offer after it is refused, rather than applying what it was created from.
+        /// </summary>
+        [Fact]
+        public async Task OfferCreatedBeforeAnExchange_CantBeSetAfterIt()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var remote = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                var staleOffer = pc.createOffer(new RTCOfferOptions());
+
+                var remoteOffer = remote.createOffer(new RTCOfferOptions());
+                Assert.Equal(SetDescriptionResultEnum.OK, await remote.setLocalDescription(remoteOffer));
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(remoteOffer));
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(pc.createAnswer()));
+
+                Assert.Equal(SetDescriptionResultEnum.LocalDescriptionModified, await pc.setLocalDescription(staleOffer));
+                Assert.Equal(RTCSignalingState.stable, pc.signalingState);
+            }
+        }
+
+        /// <summary>
+        /// A direction the application sets between createOffer and setLocalDescription is kept: the offer
+        /// doesn't put the one it had back, and the next offer has the application's.
+        /// </summary>
+        [Fact]
+        public async Task DirectionSetAfterCreateOffer_IsKeptWhenOfferIsSet()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                pc.AudioStream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
+
+                var offer = pc.createOffer(new RTCOfferOptions());
+                pc.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(offer));
+
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, pc.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly,
+                    SdpAssert.Parse(pc.createOffer(new RTCOfferOptions()).sdp).Media.Single().MediaStreamStatus);
             }
         }
 

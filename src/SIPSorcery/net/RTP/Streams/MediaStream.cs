@@ -449,13 +449,22 @@ namespace SIPSorcery.Net
 
                     if (MediaType == SDPMediaTypesEnum.audio)
                     {
-                        if (m_localTrack.Capabilities != null && !m_localTrack.NoDtmfSupport &&
-                            !m_localTrack.Capabilities.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
-                        {
-                            m_localTrack.Capabilities.Add(DefaultRTPEventFormat);
-                        }
+                        AddDefaultRTPEventFormat(m_localTrack);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Adds telephone-event to a local audio track's formats, unless the track has no DTMF support or
+        /// already has the payload type, as a stream does with the local track it's given.
+        /// </summary>
+        internal static void AddDefaultRTPEventFormat(MediaStreamTrack audioTrack)
+        {
+            if (audioTrack.Capabilities != null && !audioTrack.NoDtmfSupport &&
+                !audioTrack.Capabilities.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
+            {
+                audioTrack.Capabilities.Add(DefaultRTPEventFormat);
             }
         }
 

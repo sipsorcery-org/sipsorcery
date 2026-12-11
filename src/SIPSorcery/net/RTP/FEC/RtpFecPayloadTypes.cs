@@ -16,7 +16,7 @@ namespace SIPSorcery.Net
     /// </summary>
     internal sealed class RtpFecPayloadTypes
     {
-        private sealed class Pair
+        internal sealed class Pair
         {
             internal readonly SDPAudioVideoMediaFormat Red;
             internal readonly SDPAudioVideoMediaFormat Ulpfec;
@@ -28,7 +28,7 @@ namespace SIPSorcery.Net
             }
         }
 
-        private sealed class State
+        internal sealed class State
         {
             internal readonly Dictionary<int, SDPAudioVideoMediaFormat> History = new Dictionary<int, SDPAudioVideoMediaFormat>();
             internal Pair Preferred;
@@ -42,13 +42,31 @@ namespace SIPSorcery.Net
             }
         }
 
-        private sealed class OfferTrack
+        internal sealed class OfferTrack
         {
             internal MediaStream Stream;
             internal MediaStreamTrack Track;
             internal List<SDPAudioVideoMediaFormat> Formats;
             internal State State;
             internal bool Enabled;
+        }
+
+        /// <summary>
+        /// An offer's video FEC payload types, worked out but not yet the session's: what
+        /// <see cref="CommitOffer"/> makes them once the offer is applied.
+        /// </summary>
+        internal sealed class OfferDraft
+        {
+            internal List<OfferTrack> Tracks;
+            internal List<SDPAudioVideoMediaFormat> Scope;
+            internal bool Bundled;
+
+            /// <summary>
+            /// The formats the offer has for a video track, with its RED and ULPFEC pair, or null for a track
+            /// whose formats the offer takes as they are.
+            /// </summary>
+            internal List<SDPAudioVideoMediaFormat> GetVideoFormats(MediaStreamTrack track)
+                => Tracks.FirstOrDefault(x => ReferenceEquals(x.Track, track) && x.State != null)?.Formats.ToList();
         }
 
         private readonly object _lock = new object();
@@ -137,10 +155,33 @@ namespace SIPSorcery.Net
             if (streams == null) { throw new ArgumentNullException(nameof(streams)); }
             lock (_lock)
             {
-                var tracks = new List<OfferTrack>();
-                foreach (var stream in streams.Where(stream => stream?.LocalTrack != null).Distinct())
+                var draft = DraftOffer(streams.Where(stream => stream?.LocalTrack != null).Select(stream => (stream, stream.LocalTrack)).ToList(), bundled);
+
+                // Do not commit a partial offer if a track was replaced while preparing it.
+                if (draft.Tracks.Any(track => !ReferenceEquals(track.Stream.LocalTrack, track.Track)))
                 {
-                    var track = stream.LocalTrack;
+                    throw new InvalidOperationException("A media track changed while allocating video FEC payload types.");
+                }
+
+                CommitOffer(draft);
+            }
+        }
+
+        /// <summary>
+        /// Works out an offer's payload types as <see cref="PrepareOffer"/> does, without changing anything:
+        /// neither the tracks' formats nor this session's FEC state. <see cref="CommitOffer"/> makes them the
+        /// session's once the offer is applied (RFC 9429 section 4.1.8: creating an offer changes nothing).
+        /// </summary>
+        /// <param name="streams">Each stream the offer has, with the local track it has in the offer.</param>
+        /// <param name="bundled">Whether the streams share one payload type space.</param>
+        internal OfferDraft DraftOffer(IReadOnlyList<(MediaStream Stream, MediaStreamTrack Track)> streams, bool bundled)
+        {
+            if (streams == null) { throw new ArgumentNullException(nameof(streams)); }
+            lock (_lock)
+            {
+                var tracks = new List<OfferTrack>();
+                foreach (var (stream, track) in streams.Where(x => x.Stream != null && x.Track != null).Distinct())
+                {
                     track.ValidateRedundancy();
                     bool video = track.Kind == SDPMediaTypesEnum.video;
                     var formats = GetOrdinaryCapabilities(track);
@@ -169,18 +210,32 @@ namespace SIPSorcery.Net
                     foreach (var track in tracks) { PrepareNamespace(new[] { track }); }
                 }
 
-                // Do not commit a partial offer if a track was replaced while preparing it.
-                if (tracks.Any(track => !ReferenceEquals(track.Stream.LocalTrack, track.Track)))
+                return new OfferDraft
                 {
-                    throw new InvalidOperationException("A media track changed while allocating video FEC payload types.");
-                }
-                foreach (var track in tracks.Where(track => track.State != null))
+                    Tracks = tracks,
+                    Scope = tracks.SelectMany(track => track.Formats).ToList(),
+                    Bundled = bundled,
+                };
+            }
+        }
+
+        /// <summary>
+        /// Makes a drafted offer's payload types the session's: each video track's formats, with its RED and
+        /// ULPFEC pair, and the FEC state they were worked out from. A track the application replaced since
+        /// the draft keeps its own formats.
+        /// </summary>
+        internal void CommitOffer(OfferDraft draft)
+        {
+            if (draft == null) { throw new ArgumentNullException(nameof(draft)); }
+            lock (_lock)
+            {
+                foreach (var track in draft.Tracks.Where(track => track.State != null && ReferenceEquals(track.Stream.LocalTrack, track.Track)))
                 {
-                    track.Track.Capabilities = track.Formats;
+                    track.Track.Capabilities = track.Formats.ToList();
                     _states[track.Stream] = track.State;
                 }
-                _negotiationScope = tracks.SelectMany(track => track.Formats).ToList();
-                _scopeBundled = bundled;
+                _negotiationScope = draft.Scope.ToList();
+                _scopeBundled = draft.Bundled;
             }
         }
 
