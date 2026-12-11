@@ -121,6 +121,7 @@ public sealed class Readings : IDisposable
             $"collections {GC.CollectionCount(0) - t.Gc0}/{GC.CollectionCount(1) - t.Gc1}/{GC.CollectionCount(2) - t.Gc2} (gen 0/1/2)");
         if (_threads != null && t.ByThread.Seconds > 0)
             AppLog.Write($"readings for the call by thread: {ThreadCpu.Describe(t.ByThread.Groups, t.ByThread.Seconds, t.ByThread.Callbacks, t.ByThread.Cpu)}");
+        AppLog.Write($"readings for the call by step: {Steps.Describe(t.StepsFrom, t.Seconds)}");
     }
 
     private void Tick()
@@ -176,7 +177,11 @@ public sealed class Readings : IDisposable
                 }
             }
             if (full != null)
+            {
                 AppLog.Detail($"readings: CPU by thread over {full.Seconds:0} s: {ThreadCpu.Describe(full.Groups, full.Seconds, full.Callbacks, full.Cpu)}");
+                AppLog.Detail($"readings: steps over {full.Seconds:0} s: {Steps.Describe(full.StepsFrom, full.Seconds)}");
+            }
+            if (_ticks % 10 == 0 && RuntimeCheck.Flush() is { } runtime) AppLog.Detail(runtime);
             if (inCall || _ticks % 10 == 0) AppLog.Detail($"readings: {line} · {place} · GC heap {GC.GetTotalMemory(false) / (1024 * 1024)} MB");
             Updated?.Invoke(line);
         }
@@ -239,15 +244,16 @@ public sealed class Readings : IDisposable
     // CPU by thread added up over a stretch of a call: the threads in each group are the most seen at once.
     private sealed class Window
     {
-        public readonly Dictionary<string, (double Cpu, int Threads)> Groups = new();
+        public readonly Dictionary<string, (double Cpu, double Kernel, int Threads)> Groups = new();
+        public readonly (long Ticks, long Count)[] StepsFrom = Steps.Snapshot();
         public double Seconds, Cpu, Callbacks;
 
-        public void Add(Dictionary<string, (double Cpu, int Threads)> sample, double seconds, double cpu, double callbacks)
+        public void Add(Dictionary<string, (double Cpu, double Kernel, int Threads)> sample, double seconds, double cpu, double callbacks)
         {
-            foreach (var (name, (c, n)) in sample)
+            foreach (var (name, (c, k, n)) in sample)
             {
-                var g = Groups.TryGetValue(name, out var v) ? v : (0, 0);
-                Groups[name] = (g.Cpu + c, Math.Max(g.Threads, n));
+                var g = Groups.TryGetValue(name, out var v) ? v : (0, 0, 0);
+                Groups[name] = (g.Cpu + c, g.Kernel + k, Math.Max(g.Threads, n));
             }
             Seconds += seconds;
             Cpu += cpu;
@@ -258,6 +264,7 @@ public sealed class Readings : IDisposable
     private sealed class CallTally(double startCpu, float startBattery)
     {
         public readonly Window ByThread = new();
+        public readonly (long Ticks, long Count)[] StepsFrom = Steps.Snapshot();
         public double StartCpu { get; } = startCpu;
         public float StartBattery { get; } = startBattery;
         public double Seconds;

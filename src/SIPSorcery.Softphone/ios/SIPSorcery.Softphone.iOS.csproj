@@ -30,6 +30,20 @@
     <ApplicationVersion>1</ApplicationVersion>
     <!-- Assets.xcassets/AppIcon.appiconset, made from ../desktop/softphone.svg by make-icon.py. -->
     <AppIcon>AppIcon</AppIcon>
+
+    <!-- The runtime's events, off by default on iOS, for the list of interpreted methods
+         (RuntimeCheck.cs). -->
+    <EventSourceSupport>true</EventSourceSupport>
+    <!-- Which runtime: coreclr (ReadyToRun and the interpreter, the default) or nativeaot. Set
+         here rather than as PublishAot on the command line, which would reach the netstandard
+         libraries too and fail their restore (NETSDK1207). Mono isn't an option: .NET 11 refuses
+         it for iOS (NETSDK1242). PLAN.md section 2 has what each costs. -->
+    <SoftphoneRuntime Condition="'$(SoftphoneRuntime)' == ''">coreclr</SoftphoneRuntime>
+    <PublishAot Condition="'$(SoftphoneRuntime)' == 'nativeaot'">true</PublishAot>
+    <!-- Each trim warning in the build log, not one line for each assembly. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- For RuntimeCheck.cs to say which it is. -->
+    <DefineConstants Condition="'$(SoftphoneRuntime)' == 'nativeaot'">$(DefineConstants);SOFTPHONE_NATIVEAOT</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

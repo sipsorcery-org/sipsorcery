@@ -17,7 +17,7 @@ public class MainViewController : UIViewController
 
     private readonly ConcurrentQueue<string> _pending = new();
     private UITextField _address = null!;
-    private UIButton _call = null!, _end = null!, _share = null!, _mute = null!, _speaker = null!;
+    private UIButton _call = null!, _end = null!, _share = null!, _bench = null!, _mute = null!, _speaker = null!;
     private UISegmentedControl _codec = null!, _videoMode = null!;
     private UISwitch _tone = null!, _clockSwitch = null!;
     // Phase 2's video: their picture, our camera's button, and the
@@ -29,6 +29,11 @@ public class MainViewController : UIViewController
     private DesktopClock? _shownClock;
     private CoreAnimation.CADisplayLink? _clockLink;
     private bool? _shownMuted, _shownSpeaker;
+    // What the controls and status show, so the timer's four updates a second during a call change
+    // only what changed: setting a button's state again, even to the same value, costs the main
+    // thread a layout and UIKit an animation.
+    private (bool InCall, bool Live)? _shownControls;
+    private string? _shownStatus;
     private bool _atEar;
     private UILabel _status = null!, _readings = null!;
     private UITextView _log = null!;
@@ -49,15 +54,18 @@ public class MainViewController : UIViewController
         };
         var version = new UILabel
         {
-            Text = $"{Info("CFBundleShortVersionString")} ({Info("CFBundleVersion")}) · SIPSorcery {LibraryVersion()}",
+            Text = $"{Info("CFBundleShortVersionString")} ({Info("CFBundleVersion")}) · SIPSorcery {LibraryVersion()} · {RuntimeCheck.Short}",
             Font = UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Caption1)!,
             TextColor = UIColor.SecondaryLabel,
             AdjustsFontForContentSizeCategory = true,
         };
         _share = Button("Share log", UIColor.SystemBlue, filled: false);
         _share.TouchUpInside += (_, _) => ShareLog();
+        _bench = Button("Bench", UIColor.SystemBlue, filled: false);
+        _bench.TouchUpInside += (_, _) => RunBench();
         var titles = new UIStackView([title, version]) { Axis = UILayoutConstraintAxis.Vertical, Spacing = 2 };
-        var header = new UIStackView([titles, _share]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
+        var actions = new UIStackView([_bench, _share]) { Axis = UILayoutConstraintAxis.Horizontal, Spacing = 0 };
+        var header = new UIStackView([titles, actions]) { Axis = UILayoutConstraintAxis.Horizontal, Alignment = UIStackViewAlignment.Center, Distribution = UIStackViewDistribution.EqualSpacing };
 
         _address = new UITextField
         {
@@ -230,16 +238,21 @@ public class MainViewController : UIViewController
     {
         var call = Phone.Shared.Call;
         bool inCall = Phone.Shared.InCall;
-        _call.Enabled = !inCall;
-        _end.Enabled = inCall;
-        _address.Enabled = !inCall;
-        _codec.Enabled = !inCall;
-        _videoMode.Enabled = !inCall;
+        // Only when the call's video starts or stops (ShowVideo does nothing otherwise).
         var video = Phone.Shared.Video;
         ShowVideo(video?.Path, video?.Clock);
         bool live = call is { State: not CallState.Ended };
-        _mute.Enabled = live;
-        _speaker.Enabled = live;
+        if (_shownControls != (inCall, live))
+        {
+            _shownControls = (inCall, live);
+            _call.Enabled = !inCall;
+            _end.Enabled = inCall;
+            _address.Enabled = !inCall;
+            _codec.Enabled = !inCall;
+            _videoMode.Enabled = !inCall;
+            _mute.Enabled = live;
+            _speaker.Enabled = live;
+        }
         bool muted = Phone.Shared.Muted && live, speaker = Phone.Shared.SpeakerOn && live;
         // On the earpiece the phone goes to an ear, where a cheek would press Mute or End: the
         // proximity sensor turns the screen (and its touches) off there, as in the Phone app.
@@ -263,13 +276,18 @@ public class MainViewController : UIViewController
             _shownSpeaker = speaker;
             _speaker.Configuration = Toggle("Speaker", speaker);
         }
-        _status.Text = call == null ? "Ready" : call.State switch
+        string status = call == null ? "Ready" : call.State switch
         {
             CallState.Calling => $"Calling {call.Destination}…",
             CallState.Ringing => "Ringing…",
             CallState.Connected => $"Connected {Duration(call)} · {call.Format?.FormatName} · {(call.Srtp ? "SRTP" : "not encrypted")}",
             _ => $"Ended: {call.EndReason}",
         };
+        if (status != _shownStatus)
+        {
+            _shownStatus = status;
+            _status.Text = status;
+        }
     }
 
     // Puts a call's video in the panel, or takes it away.
@@ -358,6 +376,32 @@ public class MainViewController : UIViewController
         if (took.TotalMilliseconds >= 10)
             AppLog.Detail($"ui: the log view took {took.TotalMilliseconds:0} ms to add {text.Length} characters " +
                 $"({edited.TotalMilliseconds:0} ms to edit, the rest to scroll; {storage.Length} characters in all)");
+    }
+
+    // Times each piece of the call's audio work on its own (Bench.cs), off the main thread; a
+    // few seconds. Not during a call, which it would compete with.
+    private void RunBench()
+    {
+        if (Phone.Shared.InCall)
+        {
+            AppLog.Write("bench: end the call first");
+            return;
+        }
+        _bench.Enabled = false;
+        AppLog.Write("bench: running (a few seconds)…");
+        Task.Run(() =>
+        {
+            try
+            {
+                foreach (var line in Bench.Run(LocalNetwork.Target()?.Target)) AppLog.Write(line);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write($"bench: failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            if (RuntimeCheck.Flush() is { } runtime) AppLog.Write(runtime);
+            BeginInvokeOnMainThread(() => _bench.Enabled = true);
+        });
     }
 
     private void ShareLog()

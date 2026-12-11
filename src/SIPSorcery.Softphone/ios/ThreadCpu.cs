@@ -47,8 +47,11 @@ public sealed unsafe class ThreadCpu
     private static extern uint mach_thread_self();
 
     private readonly uint _task, _main;
-    private Dictionary<ulong, ulong> _last = new();
+    private Dictionary<ulong, (ulong Total, ulong Kernel)> _last = new();
     private bool _failed;
+
+    /// <summary>Each thread's group, by its thread ID, as of the last sample (for <see cref="RuntimeCheck"/>'s lists).</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, string> Names = new();
 
     public ThreadCpu()
     {
@@ -62,14 +65,15 @@ public sealed unsafe class ThreadCpu
     }
 
     /// <summary>
-    /// The CPU seconds each group of threads used since the last sample, and how many threads it
-    /// had; empty once anything has failed (logged once).
+    /// The CPU seconds each group of threads used since the last sample, the part of them in the
+    /// kernel (system calls: the network stack, waits), and how many threads it had; empty once
+    /// anything has failed (logged once).
     /// </summary>
-    public Dictionary<string, (double Cpu, int Threads)> Sample()
+    public Dictionary<string, (double Cpu, double Kernel, int Threads)> Sample()
     {
-        var groups = new Dictionary<string, (double Cpu, int Threads)>();
+        var groups = new Dictionary<string, (double Cpu, double Kernel, int Threads)>();
         if (_failed) return groups;
-        var seen = new Dictionary<ulong, ulong>(_last.Count + 4);
+        var seen = new Dictionary<ulong, (ulong Total, ulong Kernel)>(_last.Count + 4);
         IntPtr list = IntPtr.Zero;
         uint count = 0;
         try
@@ -92,13 +96,15 @@ public sealed unsafe class ThreadCpu
                     continue;
                 }
 
-                ulong ns = info.UserTime + info.SystemTime;
-                seen[id.ThreadId] = ns;
+                ulong ns = info.UserTime + info.SystemTime, kernel = info.SystemTime;
+                seen[id.ThreadId] = (ns, kernel);
                 // A thread new since the last sample started in this interval.
-                ulong used = _last.TryGetValue(id.ThreadId, out var before) && ns >= before ? ns - before : ns;
+                bool known = _last.TryGetValue(id.ThreadId, out var before) && ns >= before.Total && kernel >= before.Kernel;
+                ulong used = known ? ns - before.Total : ns, usedKernel = known ? kernel - before.Kernel : kernel;
                 string group = Group(thread, System.Text.Encoding.UTF8.GetString(info.Name, Length(info.Name, 64)));
-                var g = groups.TryGetValue(group, out var v) ? v : (0, 0);
-                groups[group] = (g.Cpu + used / 1e9, g.Threads + 1);
+                Names[id.ThreadId] = group;
+                var g = groups.TryGetValue(group, out var v) ? v : (0, 0, 0);
+                groups[group] = (g.Cpu + used / 1e9, g.Kernel + usedKernel / 1e9, g.Threads + 1);
             }
             if (seen.Count == 0 && count > 0) throw new InvalidOperationException($"thread_info returned {lastError}");
             _last = seen;
@@ -137,10 +143,11 @@ public sealed unsafe class ThreadCpu
     }
 
     /// <summary>
-    /// "AURemoteIO::IOThread 5.1% (our callbacks 0.8%), audio send 1.9%, …": the groups by CPU,
-    /// as a share of a core over <paramref name="seconds"/>, with what's left as "other".
+    /// "AURemoteIO::IOThread 5.1% (our callbacks 0.8%), audio send 1.9% (kernel 0.6%), …": the
+    /// groups by CPU, as a share of a core over <paramref name="seconds"/>, with the kernel's part
+    /// where it's 0.1% or more, and what's left as "other".
     /// </summary>
-    public static string Describe(Dictionary<string, (double Cpu, int Threads)> groups, double seconds, double callbacks, double total)
+    public static string Describe(Dictionary<string, (double Cpu, double Kernel, int Threads)> groups, double seconds, double callbacks, double total)
     {
         if (seconds <= 0 || groups.Count == 0) return "?";
         string Pct(double cpu) => $"{cpu / seconds * 100:0.0}%";
@@ -148,7 +155,7 @@ public sealed unsafe class ThreadCpu
         double shown = 0, other = 0;
         int otherThreads = 0;
         bool callbacksShown = false;
-        foreach (var (name, (cpu, threads)) in groups.OrderByDescending(kv => kv.Value.Cpu))
+        foreach (var (name, (cpu, kernel, threads)) in groups.OrderByDescending(kv => kv.Value.Cpu))
         {
             if (cpu / seconds < 0.002 || parts.Count >= 8)
             {
@@ -158,6 +165,7 @@ public sealed unsafe class ThreadCpu
             }
             shown += cpu;
             var part = $"{name}{(threads > 1 ? $" ×{threads}" : "")} {Pct(cpu)}";
+            if (kernel / seconds >= 0.001) part += $" (kernel {Pct(kernel)})";
             if (!callbacksShown && name.Contains("IOThread", StringComparison.Ordinal))
             {
                 part += $" (our callbacks {Pct(callbacks)})";

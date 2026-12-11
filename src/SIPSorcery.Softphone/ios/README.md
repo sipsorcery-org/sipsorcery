@@ -41,7 +41,10 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
 | `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. Used when the audio engine won't start or there's no microphone. |
 | `AppLog.cs`, `Readings.cs` | The log, and the readings: CPU (`getrusage`), the thermal state, battery and memory each second, and a summary at the end of each call split by on screen, in the background and locked. |
-| `ThreadCpu.cs` | Each thread's CPU from Mach (`task_threads`, `thread_info`), added up by the thread's name, so the readings show where a call's CPU goes: every 10 s in the log file, and for the whole call at its end. Apple's audio I/O thread is shown with the time spent in our callbacks inside it. |
+| `ThreadCpu.cs` | Each thread's CPU from Mach (`task_threads`, `thread_info`), added up by the thread's name, so the readings show where a call's CPU goes: every 10 s in the log file, and for the whole call at its end, with the kernel's part. Apple's audio I/O thread is shown with the time spent in our callbacks inside it. |
+| `Steps.cs` | The time each step of the audio takes, as it runs in a call: resampling, encoding, sending (SRTP inside it), decoding, the jitter buffer, the speaker's reads. Logged every 10 s beside each thread's CPU, and for the whole call at its end. |
+| `RuntimeCheck.cs` | What the runtime runs our code with: the methods CoreCLR interprets (from its own events), the ReadyToRun methods it uses, and each thread's quality of service. Logged every 10 s and after the bench. |
+| `Bench.cs` | **Bench**: each step of a call timed on its own, in milliseconds per second of audio, hot and in bursts as a call does it, at three qualities of service (the performance cores, the call's own, the efficiency cores), with UDP sends over the loopback and to the LAN. The same file runs on a PC for comparison. |
 | `../desktop/LibraryLog.cs` | (Linked, not copied.) SIPSorcery's warnings into the log, as on the desktop. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
 | `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |
@@ -85,6 +88,20 @@ carries on, and the lock screen's call screen has mute, the speaker and End.
 
 The build number is the run number and attempt (`42.1`), since App Store Connect takes each number
 once. The version, `0.0.1`, is `ApplicationDisplayVersion` in the `.csproj`.
+
+A push builds on CoreCLR (ReadyToRun and the interpreter); *Run workflow* can pick NativeAOT
+instead, uploaded as `42.1.1` (locally, `-p:SoftphoneRuntime=nativeaot`). The screen shows which
+it is after the version. A call costs the same on both.
+
+## Measuring the CPU
+
+To see where a call's CPU goes: open the app, tap **Bench** (about 30 s; not during a call), then
+make a G.722 call to the desktop for a minute or so, end it and tap **Share log**. The log has the
+bench's lines (`bench:`), each step's time in the call (`readings: steps`, and `readings for the
+call by step` at the end), each thread's CPU with the kernel's part, and the methods the runtime
+interpreted (`runtime:`). PLAN.md section 2, *CPU and battery*, has what they showed. Compare the
+bench's paced lines with the call, not its hot ones: the phone runs a call's 20 ms bursts at a low
+clock.
 
 ## Setting up TestFlight
 

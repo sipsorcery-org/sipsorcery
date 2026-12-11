@@ -334,6 +334,56 @@ frame rates, with the same call in FaceTime as a reference. On the oldest iPhone
 With no Mac at hand (section 6), the app measures itself: its own CPU time (`getrusage`) and the
 thermal state logged every second, alongside the frame rates and the battery over the same call.
 
+**Where phase 1's CPU goes** (10 December 2026). A G.722 call on an iPhone 14 takes 12–15% of a
+core: the send thread 4.2–4.8%, the thread pool (what arrives) 3.3–6.5%, the main thread 1.9–2.4%,
+Apple's I/O thread 0.9%. That looked like 15 times the PC, whose harness timed the send thread's
+work at 0.3–0.45% of a core. It isn't our code, or the runtime: the phone runs work that comes in
+20 ms bursts at a low clock, and a UDP send to the Wi-Fi costs a lot of kernel time.
+
+- **Not the interpreter.** The same call on NativeAOT, where nothing can be interpreted, costs the
+  same (11.9% of a core, the send thread 4.7%, in build 14.2.1; 11.9% and 4.8% on CoreCLR in
+  build 12.1). crossgen2 run with the iOS build's options precompiles every method on the audio
+  path, and ReadyToRun code runs within about 25% of the JIT's best on a PC.
+- **Done all at once, our code runs as fast as on the PC.** The bench's send path at the
+  user-interactive quality of service: resampling 0.68, G.722 encode 1.89, SRTP 0.13, a UDP send
+  0.28 ms per second of audio. The PC's G.722 encode is 1.7.
+- **Done as a call does it, it's 8 times slower.** The same G.722 encode, one 20 ms frame every
+  20 ms, costs 14.5 ms/s on the phone even at user-interactive, 15.1 at default (the call's
+  threads' quality of service) and 31 at background (the efficiency cores). In the call it's 14.6.
+  On a PC the same pacing costs 3.7 against 1.7. Between bursts the phone drops its cores to a low
+  clock, and a burst of a few hundred microseconds ends before they speed up; work that runs
+  for a while gets the full clock, at any quality of service but background. This is iOS saving
+  battery, and it means "% of a core" on an iPhone measures time at a low clock, not energy. It's
+  not ours to fix. (The send thread could join the audio I/O thread's workgroup, which tells iOS
+  its deadline; that would make it faster, but not cheaper.)
+- **Half the send thread is the kernel sending to the Wi-Fi.** In the call, `SendAudio` takes 449
+  µs a packet, of which SRTP is 22 and the kernel about 400 (the send thread's kernel time is 2.0%
+  of a core of its 4.2%). The bench sending to the LAN a packet every 2 ms agrees: 17.5 ms/s at
+  default unconnected, 18.5 as SIPSorcery's `RTPChannel` does it (so the library adds nothing),
+  and 8.3 on a connected socket. A connected socket would save about 1% of a core in an audio call,
+  and more with video's packet rates; that's a change to `RTPChannel` (Darwin refuses `sendto` with
+  an address on a connected UDP socket, so it would have to `Send`).
+- **The rest.** The thread pool's RTP handler (decoding, the jitter buffer) is 1.4% of a core and
+  SRTP 0.1%; the remainder varied from 1.7% to 4.4% between calls and includes the readings' own
+  sampling, once a second. The main thread is about 2% even with the screen off at the ear;
+  changing only what changed on the screen four times a second (build 15.1.1) made no difference
+  that shows.
+
+| ms per second of audio (iPhone 14, NativeAOT) | user-interactive | default | background |
+|---|---|---|---|
+| G.722 encode, a second's worth at once | 1.89 | 1.88 | 18.0 |
+| G.722 encode, a frame every 20 ms | 14.5 | 15.1 | 31.0 |
+| UDP send to the LAN, a packet every 2 ms | 12.3 | 17.5 | 20.2 |
+| the same, as `RTPChannel` does it | 12.1 | 18.5 | 19.4 |
+| the same, on a connected socket | 4.6 | 8.3 | 9.1 |
+| a multiply-add chain, ns a step (the clock) | 0.97 | 0.97 | 4.63 |
+
+The app measures this itself: `Steps.cs` times each step of a call as it runs, `ThreadCpu.cs`
+splits each thread's CPU between our code and the kernel, `RuntimeCheck.cs` lists what CoreCLR
+interprets, and `Bench.cs` (the same file runs on a PC) times each step alone, at once and in
+bursts, at three qualities of service. README, *Measuring the CPU*, has the steps. Mono isn't an
+option on .NET 11 (NETSDK1242).
+
 ## 3. Incoming calls and the background
 
 ### The rules
@@ -439,7 +489,9 @@ Checked on this PC:
 What that doesn't show, and what needs work:
 
 - **The runtime on the phone.** The analysis was NativeAOT's. `net11.0-ios` runs CoreCLR with
-  ReadyToRun and an interpreter, so code that wasn't precompiled still runs, slowly (above). (On
+  ReadyToRun and an interpreter, so code that wasn't precompiled still runs, slowly (above). In
+  phase 1 none of the audio path is interpreted: a call costs the same on NativeAOT, which builds
+  too (`-p:SoftphoneRuntime=nativeaot`, an app of 13 MB against 27). (On
   `net10.0-ios`, Mono's full AOT would instead throw "Attempting to JIT compile method ... while
   running in aot-only mode" for a generic instantiation it missed.) Phase 1 runs a Release build on
   a device from its first day either way. BouncyCastle 2.7 isn't marked trimmable, so default
@@ -683,8 +735,10 @@ against the APNs sandbox.
 5. **Mobile networks.** Carrier NAT with no TURN or media relay, IPv6-only networks with the
    library's own DNS, and network changes mid-call. These won't show on home Wi-Fi.
 6. **A new runtime, and speed.** CoreCLR on iOS is a month old (.NET 11); Mono on `net10.0-ios` is
-   the fallback until its support ends in May 2027. Code left to the interpreter, and managed AES,
-   Opus and DTLS on a phone CPU, may be slow. Phase 1 runs Release on a device from the start.
+   the fallback until its support ends in May 2027, and NativeAOT builds too. Phase 1's audio
+   runs no interpreted code and costs the same on NativeAOT (section 2, CPU and battery). On the
+   phone, work in 20 ms bursts runs at a low clock and each UDP send costs about 0.4 ms of kernel
+   time, so video's packet rates will cost more than its codec work alone suggests.
 7. **Lip sync** if audio is native and video stays in the page.
 8. **Yearly churn.** Apple requires a new Xcode and SDK for uploads every spring, which brings a
    .NET for iOS update with it, and WebKit's WebRTC changes with each iOS release.
@@ -694,7 +748,8 @@ against the APNs sandbox.
 **Open questions** for the spikes: does the page's video keep going while CallKit holds the audio
 session; does the loopback link form on cellular alone and without local network permission; is
 720p30 smooth and cool on an older iPhone, relayed or native; how much do managed SRTP, Opus and the
-DTLS handshake cost; what does the interpreter end up running.
+DTLS handshake cost. (What the interpreter ends up running, asked here before phase 1: none of
+the audio path, section 2.)
 
 **Decisions that are yours:**
 
