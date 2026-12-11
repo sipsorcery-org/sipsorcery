@@ -2,8 +2,8 @@
 // Filename: SdpBuilder.cs
 //
 // Description: Builds our SDP offers and answers, for RTPSession (SIP) and
-// RTCPeerConnection (WebRTC), from a copy of the session's streams. Step 4 of
-// docs/sdp-negotiation-refactor.md.
+// RTCPeerConnection (WebRTC), from a copy of the session's streams (the design
+// is in docs/sdp-negotiation-refactor.md).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.

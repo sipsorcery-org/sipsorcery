@@ -26,7 +26,11 @@ anything is applied (S1), takes a parsed SDP as it is, and rejects a fingerprint
 done: `RTCPeerConnection` starts in `stable`, checks every description type against the signalling
 state, takes provisional answers and rollbacks, rolls our offer back for a remote one, keeps the
 pending and current descriptions, and refuses a local description that isn't the one last created
-(S10). Step 8 (clean-up) is next.
+(S10). Step 8 (clean-up) done: `CreateOffer` no longer sets `RequireRenegotiation`, which is now
+only the negotiation-needed flag; `SIPUserAgent` knows when its 2xx carried the offer instead of
+inferring it; `CreateAnswer` no longer creates streams; and the XML docs say what the code does.
+The refactor is complete. What it leaves for later is under "After the refactor" at the end of
+section 3.
 
 ## Summary
 
@@ -228,13 +232,13 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S4 | WebRTC answers use our configured protocol (`UDP/TLS/RTP/SAVP` or `SAVPF`, `UDP/DTLS/SCTP`) whatever the offer had (RTCPeerConnection.cs:219–238, 1980, 2023; from reading). | RFC 9429 §5.3.1: "the `<proto>` field MUST be set to exactly match" the offer's. | 5 (done) |
 | S5 | `a=group:BUNDLE` with an empty mid when an offer line has no `a=mid`; rejected lines left in the group. | RFC 5888 §6: if any m line has no mid "the application MUST NOT perform any grouping". RFC 9143 §7.3.3: a rejected section's tag "MUST NOT" be placed in the BUNDLE group. RFC 9429 §5.3.1: an answer has `a=mid` "if and only if present in the offer". | 5 (done) |
 | S6 | A malformed m-line is dropped and the rest of the description accepted. Since #1996 a payload type out of range is skipped the same way, and a description that doesn't parse at all is a result rather than an exception (which stays). | RFC 9429 §5.8: "the parser MUST stop with an error and reject the session description". W3C WebRTC §4.4.1.4: invalid SDP syntax rejects. | 5 (done) |
-| S7 | Audio and text keep sending the payload type of the first negotiation after a renegotiation changes it (1.4). | RFC 3264 §7: the offerer "MUST send using a media format listed in the answer"; §5.1 and §6.1: with the payload type numbers from the answer (offerer) or the offer (answerer). | 0 |
+| S7 | Audio and text keep sending the payload type of the first negotiation after a renegotiation changes it (1.4). | RFC 3264 §7: the offerer "MUST send using a media format listed in the answer"; §5.1 and §6.1: with the payload type numbers from the answer (offerer) or the offer (answerer). | 0 (done) |
 | S8 | `SIPUserAgent` rejects an offer it can't accept with 406 and no Warning. | RFC 3261 §13.3.1.3: a UAS rejecting an offer "SHOULD return a 488 (Not Acceptable Here)" with a Warning explaining why (§20.43: 304 media type, 305 media format); §14.2 the same for re-INVITEs. 406 is about the Accept header (§21.4.7). | 6 (done) |
 | S9 | For an INVITE without SDP, the answer in the ACK is applied as an offer. | RFC 3261 §13.2.1: "the offer is in the 2xx, and the answer is in the ACK". | 3 (done) |
 | S10 | WebRTC signalling: `signalingState` starts as `closed`; an answer is accepted in `stable`; `pranswer` and `rollback` are treated as answers; a remote offer in `have-local-offer` is refused; `setLocalDescription` accepts any SDP and applies none of it; `pendingLocalDescription` and `pendingRemoteDescription` are always null. | W3C WebRTC §4.4.1.1: starts "stable"; §4.4.2: an offer invalid for the state rolls back the local one first, SDP that differs from the last one created is an `InvalidModificationError`, pending and current descriptions as defined there. RFC 9429 §5.6: an answer only in `have-local-offer` or `have-remote-pranswer`; §5.7: rollback. | 7 (done) |
 | S11 | A remote WebRTC answer is not checked against the offer: its m-line count, media types, and feedback the offer didn't have (to check in step 1). | RFC 9429 §5.8.3: count, media type and protocol "MUST exactly match", else "processing MUST stop and an error MUST be returned"; §5.11: unoffered RTCP feedback "MUST result in an error". | 5 (done) |
-| S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 |
-| S13 | Nothing checks that a payload type number keeps one codec through a session. | RFC 3264 §8.3.2: the mapping "MUST NOT change for the duration of a session". | 1 (checked by the golden sequences), 4 |
+| S12 | A removed track's m-line can drop out of the next offer when its RTCP session isn't running (`GetMediaStreams`, RTPSession.cs:2705–2714; from reading). | RFC 3264 §8: "Deleted media streams from a previous SDP MUST NOT be removed in a new SDP"; §8.2: they stay with port zero. | 4 (done) |
+| S13 | Nothing checks that a payload type number keeps one codec through a session. | RFC 3264 §8.3.2: the mapping "MUST NOT change for the duration of a session". | 1 (checked by the golden sequences), 4 (done) |
 | S14 | A session without SDES answers an `RTP/SAVP` offer with `a=crypto` as `RTP/AVP` with no crypto, rather than rejecting the stream (found in step 1). | RFC 4568 §7.1.2: the answerer "MUST either accept one (and only one) of the crypto lines for that media stream, or it MUST reject the media stream"; §5.1.2 the same. | 5 (done) |
 | S15 | A DTLS fingerprint that isn't hex bytes is accepted; only the hash name is checked (`RTCDtlsFingerprint.TryParse`; found in step 1). | RFC 8122 §5: `fingerprint = 2UHEX *(":" 2UHEX)`. RFC 9429 §5.8: SDP that isn't well formed is rejected. | 6 (done) |
 | S16 | When an offer lists `telephone-event/48000` before `telephone-event/8000` (Chrome, Safari, FreeSWITCH), the answer agrees on the 48 kHz one beside 8 kHz codecs (found in step 1). | RFC 4733 §2.1: events "MUST use the same sequence number and timestamp base as the regular audio channel". The RFC has no rule on the rate itself; a 48 kHz event clock can't share an 8 kHz audio stream's timestamps. | 5 (done) |
@@ -438,7 +442,7 @@ Each step is one PR, and only the ones marked change behaviour.
 | 5 | Answers walk the offer, and SDP that breaks the rules is rejected | M | yes: bug 2, S2–S6, S11 |
 | 6 | `RTCPeerConnection.setRemoteDescription` checks first; the callers | S | yes: rejected descriptions leave nothing behind; 488 with a Warning (S8); the ACK as an answer (S9) |
 | 7 | WebRTC signalling per the W3C API | M | yes: S10 |
-| 8 | Clean-up | S | no |
+| 8 | Clean-up | S | only `RequireRenegotiation` after `CreateOffer` |
 
 **Step 0 – bugs 1 and 3 in place.** Add `SupportedCapabilities` to the track (2.3) and
 negotiate remote offers against it, passing it to `GetNegotiationCapabilities` for video. Before
@@ -798,6 +802,47 @@ or a SIP phone.
 
 **Step 8 – clean-up.** Remove what's left of the old paths, replace the `RequireRenegotiation`
 inference with explicit offer/answer state, update the XML docs and this plan.
+
+As built: step 4 had already stopped the builder inferring an offer from `RequireRenegotiation`.
+What was left of that inference is gone:
+
+- `RTPSession.CreateOffer` no longer sets `RequireRenegotiation`, which it did to mark the offer
+  for the builder. The flag is the negotiation-needed flag and nothing more: set when a track is
+  added or removed, cleared when a remote description is set. A SIP session that re-offers with
+  nothing changed now reads false until the answer, where it read true. `RTCPeerConnection` raises
+  `onnegotiationneeded` from it as before; it never went through `RTPSession.CreateOffer`.
+- `SIPUserAgent.Answer`, for an INVITE without an offer, remembers that its 2xx carried ours and
+  takes the ACK's SDP as the answer on that (RFC 3261 section 13.2.1). It inferred it from the
+  media session having no remote description, which a media session from an earlier call has.
+- `RTPSession.CreateAnswer` looks up the stream for each of the offer's m-lines instead of calling
+  `GetOrCreateAudioStream`/`Video`/`Text`: setting the offer made them, so only apply makes streams
+  (2.5).
+
+The XML docs say what the code now does: `IMediaSession.CreateOffer` and `CreateAnswer` no longer
+claim to change nothing (an offer puts inactive tracks back to their default direction, sets up
+SDES keys and, on a peer connection, the local description); `RemoteDescription` is the last
+remote description set, offer or answer; `RequireRenegotiation`, `OnRemoteDescriptionChanged` and
+`setRemoteDescription` say what they do and when; the negotiator and builder no longer point at
+steps. 1.6 marks S7, S12 and S13 done: step 0 resets every stream's send format, and the golden
+harness checks S12 and S13 on every sequence, with no marks. Nothing in the library was left
+without a caller. Golden transcripts are unchanged: they show `RequireRenegotiation` at the start
+and after each remote description, never straight after an offer.
+
+**After the refactor.** What the steps left, each its own change:
+
+- A re-INVITE without SDP is rejected with 488, where RFC 3261 section 14.2 says to answer with an
+  offer in the 2xx (step 6).
+- Rolling back a remote offer returns `RemoteOfferRollbackNotSupported`: it would mean undoing
+  what applying it did to the streams, SRTP and RTCP (step 7).
+- `createAnswer` isn't checked against the signalling state, and the final answer after a
+  provisional one is negotiated against what the provisional one left (step 7).
+- `onnegotiationneeded`: a track added while an offer is outstanding sets the flag, the answer
+  clears it, and the event never fires for the track; the W3C API checks again on the way
+  back to stable (from reading).
+- The immutable per-stream agreed state of 2.1, which would close the window the receive thread
+  can see a stream half applied in (section 5, "Threads").
+- Re-offers offering every supported format again (open question 1).
+- None of steps 5 to 7 has been tried against a browser or a SIP phone.
 
 ## 4. Testing
 

@@ -89,11 +89,12 @@ namespace SIPSorcery.SIP.App
         event Action<SDPMediaTypesEnum> OnTimeout;
 
         /// <summary>
-        /// Creates a new SDP offer based on the local media tracks in the session.
-        /// Calling this method does NOT change the state of the media tracks. It is
-        /// safe to call at any time if a session description of the local media state is
-        /// required.
-        /// </summary> 
+        /// Creates an SDP offer from the session's local media tracks. Make one to send it: it
+        /// isn't free of side effects. A local track an earlier exchange left inactive goes back
+        /// to its default direction, the SDP's version goes up when it differs from the last one
+        /// (RFC 3264 section 8), with SDES the offer's keys are set up, and a WebRTC peer
+        /// connection sets the offer as its local description.
+        /// </summary>
         /// <param name="connectionAddress">Optional. If set this address will be used
         /// as the Connection address in the SDP offer. If not set an attempt will be 
         /// made to determine the best matching address.</param>
@@ -101,9 +102,10 @@ namespace SIPSorcery.SIP.App
         SDP CreateOffer(IPAddress connectionAddress = null);
 
         /// <summary>
-        /// Sets the remote description. Calling this method can result in the local
-        /// media tracks being disabled if not supported or setting the RTP/RTCP end points
-        /// if they are.
+        /// Sets the remote party's offer or answer. The whole description is checked first:
+        /// one that fails returns why and changes nothing, so a call goes on as it was. One
+        /// that succeeds sets the formats and direction each stream agreed and its RTP/RTCP
+        /// end points, and declines the streams it rejects.
         /// </summary>
         /// <param name="sdpType">Whether the SDP being set is an offer or answer.</param>
         /// <param name="sessionDescription">The SDP description from the remote party.</param>
@@ -112,9 +114,10 @@ namespace SIPSorcery.SIP.App
         SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription);
 
         /// <summary>
-        /// Generates an SDP answer to an offer based on the local media tracks. Calling
-        /// this method does NOT result in any changes to the local tracks. To apply the
-        /// changes the SetRemoteDescription method must be called.
+        /// Creates an SDP answer to the remote offer from the local media tracks. The offer
+        /// must have been set first with SetRemoteDescription, which applied what it agreed.
+        /// With SDES the answer completes the key exchange, and a WebRTC peer connection sets
+        /// the answer as its local description, which completes the exchange.
         /// </summary>
         /// <param name="connectionAddress">Optional. If set this address will be used as 
         /// the SDP Connection address. If not specified the Operating System routing table

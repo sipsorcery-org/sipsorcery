@@ -461,6 +461,11 @@ namespace SIPSorcery.Net
         protected object _renegotiationLock = new object();
         protected volatile bool _requireRenegotiation = true;
 
+        /// <summary>
+        /// As <see cref="RTPSession.RequireRenegotiation"/>. Set in the stable signalling state, it raises
+        /// <see cref="onnegotiationneeded"/> a moment later, so tracks added one after another need only one
+        /// exchange.
+        /// </summary>
         public override bool RequireRenegotiation
         {
             get
@@ -473,14 +478,6 @@ namespace SIPSorcery.Net
                 lock (_renegotiationLock)
                 {
                     _requireRenegotiation = value;
-
-                    // RemoteDescription is intentionally preserved during renegotiation.
-                    // The SDP builder needs it to maintain the m-line order from the
-                    // previous offer/answer exchange (RFC 3264 §8).
-                    // if (_requireRenegotiation)
-                    // {
-                    //     RemoteDescription = null;
-                    // }
                 }
 
                 //Remove NegotiationTask when state not stable
@@ -1111,9 +1108,19 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Updates the session after receiving the remote SDP.
+        /// Sets the remote party's offer, answer or provisional answer, or rolls back (W3C WebRTC section 4.4.2).
         /// </summary>
-        /// <param name="init">The answer/offer SDP from the remote party.</param>
+        /// <remarks>
+        /// The whole description is checked before anything changes: against the signalling state (RFC 9429
+        /// section 5.6), as SDP, an answer against our offer, the DTLS fingerprints and the data channel. One
+        /// that fails returns why and changes nothing. A remote offer while ours is outstanding rolls ours back
+        /// first (W3C WebRTC section 4.4.2). A rollback withdraws our outstanding offer; one of a remote offer
+        /// returns <see cref="SetDescriptionResultEnum.RemoteOfferRollbackNotSupported"/>. Failures are results,
+        /// not exceptions, since the SDP comes from the remote party: where the W3C API rejects its promise,
+        /// this returns the reason.
+        /// </remarks>
+        /// <param name="init">The remote party's description, or a rollback, which has no SDP.</param>
+        /// <returns><see cref="SetDescriptionResultEnum.OK"/>, or why the description couldn't be set.</returns>
         public SetDescriptionResultEnum setRemoteDescription(RTCSessionDescriptionInit init)
         {
             // A rollback has no SDP (RFC 9429 section 4.1.10.2).
@@ -1760,7 +1767,7 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// As specified in https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-createoffer.
         /// </remarks>
-        /// <param name="options">Optional. If supplied the options will be sued to apply additional
+        /// <param name="options">Optional. If supplied the options will be used to apply additional
         /// controls over the generated offer SDP.</param>
         public RTCSessionDescriptionInit createOffer(RTCOfferOptions options = null)
         {

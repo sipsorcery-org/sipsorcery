@@ -3,7 +3,7 @@
 //
 // Description: Negotiates a remote SDP offer or answer against a snapshot of our
 // media streams, without changing anything. RTPSession.SetRemoteDescription
-// negotiates with it, then applies a result that succeeded (steps 2 and 3 of
+// negotiates with it, then applies a result that succeeded (the design is in
 // docs/sdp-negotiation-refactor.md).
 //
 // License:
@@ -24,8 +24,7 @@ namespace SIPSorcery.Net
     /// why the description fails. Everything that can make a description fail is checked here, so
     /// <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/> applies a result that succeeded
     /// without failing part way, and one that failed leaves the session as it was (RFC 3261 section
-    /// 14.1, RFC 9429 section 5.9). Where the session's behaviour still breaks a standard (section 1.6
-    /// of docs/sdp-negotiation-refactor.md) this decides the same way, until the step that fixes it.
+    /// 14.1, RFC 9429 section 5.9).
     /// </summary>
     internal static class SdpNegotiator
     {

@@ -74,20 +74,21 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// CreateOffer sets RequireRenegotiation to true on completion.
-        /// (Fresh sessions also start with RequireRenegotiation=true, so
-        /// this is technically "keeps it true" on a fresh session — but
-        /// the more important contract is that it must still be true
-        /// after a SetRemoteDescription has cleared it, which the second
-        /// half of this test characterises.)
+        /// CreateOffer leaves RequireRenegotiation as it was. The flag says the media changed since the
+        /// last exchange (a track added or removed); nothing reads it to choose between an offer and an
+        /// answer any more, so making an offer doesn't set it.
         /// </summary>
         [Fact]
-        public void Offer_LeavesRequireRenegotiationTrueAfterPriorAnswerCleared()
+        public void Offer_LeavesRequireRenegotiationAsItWas()
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
-                // Drive RequireRenegotiation to false via a successful
-                // SetRemoteDescription, then re-issue an offer.
+                // A new session with a track has had nothing negotiated.
+                Assert.True(session.RequireRenegotiation);
+                session.CreateOffer(IPAddress.Loopback);
+                Assert.True(session.RequireRenegotiation);
+
+                // A successful SetRemoteDescription clears it, and a re-offer leaves it clear.
                 SDP remote = SDP.ParseSDPDescription(SdpFixtures.AudioOnlyOfferPcmu);
                 Assert.Equal(SetDescriptionResultEnum.OK,
                     session.SetRemoteDescription(SdpType.offer, remote));
@@ -95,7 +96,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 session.CreateOffer(IPAddress.Loopback);
 
-                Assert.True(session.RequireRenegotiation);
+                Assert.False(session.RequireRenegotiation);
             }
         }
 
