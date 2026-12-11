@@ -11,29 +11,35 @@ namespace SIPSorcery.Softphone.iOS;
 /// call screen ends and mutes it.
 /// </summary>
 /// <remarks>
-/// Phase 1 is one outgoing call at a time, with no hold, grouping or keypad, and not in the
-/// phone's recents. The delegate's methods run on the main thread and hand over to
-/// <see cref="Phone"/>.
+/// Two calls, as on the phone: one active and one on hold, either of ours or one of ours and a
+/// cellular call. No merging, and not in the phone's recents; a third call goes ahead without
+/// CallKit. Hold and the keypad on CallKit's screen do what the page's do. The delegate's methods
+/// run on the main thread and hand over to <see cref="CallCenter"/>.
 /// </remarks>
 public sealed class CallKitProvider : CXProviderDelegate
 {
-    private readonly Phone _phone;
+    private readonly CallCenter _phone;
     private readonly CXCallController _controller = new();
 
     public CXProvider Provider { get; }
 
-    public CallKitProvider(Phone phone)
+    public CallKitProvider(CallCenter phone)
     {
         _phone = phone;
         var config = new CXProviderConfiguration
         {
-            // Phase 2's video calls (the spike): CallKit is told a call has video.
+            // CallKit is told when a call has video.
             SupportsVideo = true,
-            MaximumCallGroups = 1,
+            MaximumCallGroups = 2,
             MaximumCallsPerCallGroup = 1,
             IncludesCallsInRecents = false,
             SupportedHandleTypes = new NSSet<NSNumber>(NSNumber.FromInt64((long)CXHandleType.Generic)),
         };
+        // The app's glyph on the call screen's button back to the app (make-icon.py).
+        if (NSData.FromFile(Path.Combine(NSBundle.MainBundle.BundlePath, "CallKitIcon.png")) is { } icon)
+            config.IconTemplateImageData = icon;
+        else
+            AppLog.Write("callkit: CallKitIcon.png isn't in the app; the call screen's app button has no icon");
         Provider = new CXProvider(config);
         Provider.SetDelegate(this, DispatchQueue.MainQueue);
     }
@@ -62,20 +68,29 @@ public sealed class CallKitProvider : CXProviderDelegate
             : $"{code} ({error.Code})";
     }
 
-    /// <summary>Shows the call's name and what it can do (no hold, no keypad in phase 1).</summary>
-    public void Describe(NSUuid id, string name, bool video = false)
+    /// <summary>A call ringing here, for the system's incoming call screen; <paramref name="done"/> gets the error, or null, on the main thread.</summary>
+    public void ReportIncoming(NSUuid id, string name, bool video, Action<NSError?> done) =>
+        Provider.ReportNewIncomingCall(id, Update(name, video), error =>
+        {
+            if (error != null) AppLog.Write($"callkit: the incoming call refused: {error.LocalizedDescription} ({error.Domain} {error.Code})");
+            DispatchQueue.MainQueue.DispatchAsync(() => done(error));
+        });
+
+    /// <summary>Shows the call's name and what it can do: hold and the keypad, but not merging.</summary>
+    public void Describe(NSUuid id, string name, bool video = false) => Provider.ReportCall(id, Update(name, video));
+
+    private static CXCallUpdate Update(string name, bool video)
     {
-        var update = new CXCallUpdate
+        return new CXCallUpdate
         {
             LocalizedCallerName = name,
             RemoteHandle = new CXHandle(CXHandleType.Generic, name),
             HasVideo = video,
-            SupportsHolding = false,
+            SupportsHolding = true,
             SupportsGrouping = false,
             SupportsUngrouping = false,
-            SupportsDtmf = false,
+            SupportsDtmf = true,
         };
-        Provider.ReportCall(id, update);
     }
 
     public override void DidBegin(CXProvider provider) => AppLog.Detail("callkit: provider ready");
@@ -92,6 +107,12 @@ public sealed class CallKitProvider : CXProviderDelegate
         _phone.OnStartCallAction(action);
     }
 
+    public override void PerformAnswerCallAction(CXProvider provider, CXAnswerCallAction action)
+    {
+        AppLog.Write("callkit: answer the call");
+        _phone.OnAnswerCallAction(action);
+    }
+
     public override void PerformEndCallAction(CXProvider provider, CXEndCallAction action)
     {
         AppLog.Write("callkit: end the call");
@@ -100,21 +121,20 @@ public sealed class CallKitProvider : CXProviderDelegate
 
     public override void PerformSetMutedCallAction(CXProvider provider, CXSetMutedCallAction action)
     {
-        _phone.ApplyMute(action.Muted);
+        _phone.ApplyMute(action.CallUuid, action.Muted);
         action.Fulfill();
     }
 
     public override void PerformSetHeldCallAction(CXProvider provider, CXSetHeldCallAction action)
     {
-        // Not in phase 1: the call says it can't be held, so this shouldn't come.
-        AppLog.Write($"callkit: {(action.OnHold ? "hold" : "resume")} asked for; not supported yet");
-        action.Fail();
+        AppLog.Write($"callkit: {(action.OnHold ? "hold" : "resume")} the call");
+        _phone.OnSetHeldCallAction(action);
     }
 
     public override void PerformPlayDtmfCallAction(CXProvider provider, CXPlayDtmfCallAction action)
     {
-        AppLog.Write($"callkit: keypad {action.Digits} asked for; not supported yet");
-        action.Fail();
+        AppLog.Write($"callkit: keypad {action.Digits}");
+        _phone.OnPlayDtmfCallAction(action);
     }
 
     public override void DidActivateAudioSession(CXProvider provider, AVFoundation.AVAudioSession audioSession)
@@ -136,7 +156,10 @@ public sealed class CallKitProvider : CXProviderDelegate
     {
         CXStartCallAction => "start",
         CXEndCallAction => "end",
+        CXAnswerCallAction => "answer",
         CXSetMutedCallAction m => m.Muted ? "mute" : "unmute",
+        CXSetHeldCallAction h => h.OnHold ? "hold" : "resume",
+        CXPlayDtmfCallAction => "keypad",
         _ => action.GetType().Name,
     };
 }

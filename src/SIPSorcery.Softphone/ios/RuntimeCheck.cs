@@ -259,7 +259,7 @@ public static class RuntimeCheck
             ns.Contains("G722", StringComparison.Ordinal) || ns.Contains("Resampler", StringComparison.Ordinal) ||
             ns.Contains("JitterBuffer", StringComparison.Ordinal) || ns.Contains("AesEngine", StringComparison.Ordinal) ||
             ns.Contains("Sha1Digest", StringComparison.Ordinal) || ns.Contains("HMac", StringComparison.Ordinal) ||
-            ns.Contains("Srtp", StringComparison.Ordinal) || ns.Contains("SipCall", StringComparison.Ordinal) ||
+            ns.Contains("Srtp", StringComparison.Ordinal) || ns.Contains("CallAudio", StringComparison.Ordinal) ||
             ns.Contains("AudioIO", StringComparison.Ordinal) || ns.Contains("PlayPath", StringComparison.Ordinal);
 
         private static string Short(string ns)

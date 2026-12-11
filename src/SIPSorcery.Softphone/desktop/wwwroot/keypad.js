@@ -21,7 +21,7 @@ export function keypadBlocked() {
   const e = sel();
   if (!e || e.h.call !== "connected") return "Keypad, during a call";
   if (inGrid()) return "Keypad: pick the call to open it in Focus";
-  if (e.pc?.connectionState !== "connected") return "Keypad: waiting for the call's audio";
+  if (!e.m?.native && e.pc?.connectionState !== "connected") return "Keypad: waiting for the call's audio";
   if (holdState(e)) return "Keypad: resume the call to send tones";
   if (e.h.heldByThem) return `Keypad: ${nameOf(e)} has put you on hold`;
   if (e.h.dtmf === false) return "This call can't send keypad tones";

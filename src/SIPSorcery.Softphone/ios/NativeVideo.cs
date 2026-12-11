@@ -35,18 +35,31 @@ public sealed class NativeVideo : IVideoPath
         set
         {
             _send.On = value;
-            _view.Ours.Hidden = !value;
+            ShowOurs();
         }
     }
 
+    public bool SelfView
+    {
+        get => _selfView;
+        set
+        {
+            _selfView = value;
+            ShowOurs();
+        }
+    }
+    private bool _selfView = true;
+
+    private void ShowOurs() => _view.Ours.Hidden = !(_send.On && _selfView);
+
     /// <summary>On the main thread, once the call's answered with video.</summary>
-    public NativeVideo(SipCall call, FrameTimes frames)
+    public NativeVideo(SIPSorcery.Net.RTPSession rtp, FrameTimes frames)
     {
         var display = new AVSampleBufferDisplayLayer { VideoGravity = AVPlayerLayer.GravityResizeAspect, BackgroundColor = UIColor.Black.CGColor };
         _theirs = new LayerView(display);
-        _send = new NativeSend(call.Rtp);
+        _send = new NativeSend(rtp);
         _view = new CallView(_theirs, new LayerView(_send.Preview));
-        _receive = new NativeReceive(call.Rtp, frames, display, Sized);
+        _receive = new NativeReceive(rtp, frames, display, Sized);
 
         if (AVPictureInPictureController.IsPictureInPictureSupported)
         {
@@ -67,6 +80,26 @@ public sealed class NativeVideo : IVideoPath
     }
 
     public void Start() { }
+
+    /// <summary>
+    /// iOS closes Picture in Picture when the app comes back from the home screen, but not always
+    /// after the phone's been locked: 28.1's window stayed up over the app, unlocked and opened again
+    /// (from the icon, or the camera button on CallKit's screen), until the call ended, and the
+    /// call's own view stayed black. So the app closes it itself.
+    /// </summary>
+    public void BackOnScreen()
+    {
+        if (_pip is { PictureInPictureActive: true })
+        {
+            AppLog.Write("native video: back on screen with Picture in Picture up, closing it");
+            _pip.StopPictureInPicture();
+        }
+        else if (_pipState != "starting" && _theirs.Superview != _view)
+        {
+            // Not in Picture in Picture (nor on its way), but their video never came back from its window.
+            FromPip();
+        }
+    }
 
     // Their picture's size, for Picture in Picture's window.
     private void Sized(int width, int height)

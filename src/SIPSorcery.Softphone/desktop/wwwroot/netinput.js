@@ -52,7 +52,7 @@ function followMic() {
   const track = micToSend();
   for (const e of entries.values()) {
     if (!e.m) continue;
-    e.m.localAnalyser?.source.disconnect();
+    e.m.localAnalyser?.source?.disconnect();
     e.m.localAnalyser = track ? analyserFor(track) : null;
   }
 }

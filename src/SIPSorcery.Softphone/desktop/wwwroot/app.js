@@ -42,7 +42,7 @@ import { initDiagnostics, renderInfoLock, setDiagnostics } from "./diagnostics.j
 import { holdAudio, quietAudio, stopHoldMusic } from "./holdmusic.js";
 import { initKeypad, keypadOpen, renderKeypad, setKeypadOpen } from "./keypad.js";
 import { onDtmfIn, renderHeadAlerts } from "./tonesin.js";
-import { analyserFor, drawViz, initLevels, startTiles } from "./levels.js";
+import { analyserFor, drawViz, initLevels, onNativeLevels, startTiles } from "./levels.js";
 import { closeMenu, initMenus, openMenu, pickDevice, pickMic, renderMore, selfViewOn, showLoss } from "./menus.js";
 import { closeDevices, initYourDevices, renderIndicator, renderYourDevices, stopTests } from "./yourdevices.js";
 import { dialDone, homeShown, initHome, renderHome } from "./home.js";
@@ -56,7 +56,7 @@ import { closeTextForGrid, initRtt, onTextReceived, renderText, renderTextContro
 import { cancelTransfer, initTransfer, renderTransfer, transferNotices, transferState } from "./transfer.js";
 import { initGoLive, renderLive } from "./golive.js";
 import { initNetInput, micToSend, netAudio, netState } from "./netinput.js";
-import { $, ICON, initial, log, post, shortName } from "./util.js";
+import { $, ICON, initial, log, nativeMedia, post, shortName } from "./util.js";
 import { cameraInUse, hasCamera, isTestTrack, openSources, placeholderTrack, retryCamera, sameSources, setHasCamera, showSelfVideo, sourceAvailable, sourceOf, stopPlaceholders, syncCamera, videoToSend, wantedSources } from "./video.js";
 
 const CAMERA_KBPS = 1500;
@@ -251,6 +251,19 @@ export function syncAudio() {
   }
   // The music plays only while a call is sending it.
   if (holdAudio && ![...entries.values()].some((e) => e.m?.audioSender?.track === holdAudio.music.stream.getAudioTracks()[0])) stopHoldMusic();
+  // The iPhone app: each call's microphone and camera as the page has them (mute, privacy mode,
+  // the camera button), when they change. The app picks the call with the microphone the same
+  // way (connected, not on hold), and sends hold music or silence on the rest.
+  if (nativeMedia) {
+    for (const e of entries.values()) {
+      if (!e.m?.native) continue;
+      const muted = !!(e.m.muted || privacy), camOn = !!(e.m.camOn && e.m.hasVideo && !privacy);
+      if (e.m.sentMuted === muted && e.m.sentCamOn === camOn) continue;
+      e.m.sentMuted = muted;
+      e.m.sentCamOn = camOn;
+      post({ type: "native-media", id: e.id, muted, camOn });
+    }
+  }
 }
 
 // ---- What new calls start with ----
@@ -347,6 +360,7 @@ async function openDevices() {
 // Resolves to the track, or null if there's no microphone to be had.
 function openMic() {
   if (privacy) return Promise.resolve(null);   // privacy mode: closed, the call gets silence
+  if (nativeMedia) return Promise.resolve(null);   // the app's, not the page's
   if (localTrack("audio")) return Promise.resolve(localTrack("audio"));
   micOpening ??= (async () => {
     const open = (id) => navigator.mediaDevices.getUserMedia({ audio: { ...MIC_CONSTRAINTS, ...(id ? { deviceId: { exact: id } } : {}) } });
@@ -540,11 +554,71 @@ async function onMediaAnswer(id, sdp) {
   render();
 }
 
+// The iPhone app: the call's audio and video are the app's (native), not this page's. The page
+// keeps what it shows of them (e.m), with no connection of its own; the app draws the video.
+function onMediaNative(id, video) {
+  const e = entries.get(id);
+  if (!e) return;
+  const midCall = !!e.m;
+  closeMedia(e);
+  if (!midCall) e.quality = newQuality();
+  // The camera as onMediaOffer has it: on for video you placed, answered with or added; off for
+  // video they added, or Answer without video.
+  const wantCamera = video && !privacy && (e.addingVideo ? true : midCall ? false : (answerCamera ?? true) && camStart());
+  e.m = {
+    native: true,
+    hasVideo: video,
+    camOn: wantCamera,
+    muted: startMuted(),
+    audioSender: null, videoSender: null,
+    framesDecoded: -1, lastFrameAt: 0,
+    rxPackets: -1, rxChangedAt: performance.now(), rxDead: false,
+    txLost: false,
+    remoteAnalyser: null, localAnalyser: null,
+  };
+  answerCamera = null;
+  e.addingVideo = false;
+  log(`call ${id} media: ${video ? "video" : "audio only"}, the app's own${midCall ? " (renegotiated)" : ""}`);
+  render();
+  if (video) watchNativeLayout();
+}
+
+// The iPhone app's video is native, in views under the web view. The page says where each call's
+// goes (its <video> element's box, on the stage or in its grid tile) and leaves that clear (the
+// iOS CSS, while html has native-video). Checked every frame while a call has native video, as
+// the stage's bar animates, and sent when it changes, with the page's colour for round the edges.
+let nativeLayoutSent = "", nativeLayoutFrame = 0;
+let nativeSelfSent = null;   // the self view as the iPhone app last heard it
+let nativeRoute = null;      // the iPhone app: where the call's audio goes ({ name, kind }), for the ▾ by Mute
+function watchNativeLayout() {
+  if (!nativeMedia || nativeLayoutFrame) return;
+  const tick = () => {
+    const calls = [];
+    for (const e of entries.values()) {
+      if (!e.m?.native || !e.m.hasVideo || !e.el.isConnected || e.el.offsetParent === null) continue;
+      const r = e.el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const radius = parseFloat(getComputedStyle(e.el.closest(".stage, .tile-feed") ?? e.el).borderRadius) || 0;
+      calls.push({ id: e.id, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), radius });
+    }
+    const live = [...entries.values()].some((e) => e.m?.native && e.m.hasVideo);
+    document.documentElement.classList.toggle("native-video", live);
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--page").trim();
+    const sent = JSON.stringify({ calls, bg });
+    if (sent !== nativeLayoutSent) {
+      nativeLayoutSent = sent;
+      post({ type: "native-layout", calls, bg });
+    }
+    nativeLayoutFrame = live ? requestAnimationFrame(tick) : 0;
+  };
+  nativeLayoutFrame = requestAnimationFrame(tick);
+}
+
 function closeMedia(e) {
   e.pc?.close();
   e.pc = null;
   e.lastStats = null;
-  for (const a of [e.m?.remoteAnalyser, e.m?.localAnalyser]) a?.source.disconnect();
+  for (const a of [e.m?.remoteAnalyser, e.m?.localAnalyser]) a?.source?.disconnect();   // the iPhone app's have none
   e.m = null;
   e.el.srcObject = null;
   stopPlaceholders();
@@ -553,6 +627,14 @@ function closeMedia(e) {
 // Camera on or off during a video call, for that call only. Off swaps in the placeholder, then
 // closes the camera (unless another call is still sending it). Not on in privacy mode.
 export async function setCamera(on, e = sel()) {
+  // The iPhone app's camera is its own: the page only says (syncAudio, from render).
+  if (e?.m?.native && e.m.hasVideo) {
+    if (on && privacy) return;
+    e.m.camOn = on;
+    log(`call ${e.id}: camera ${on ? "on" : "off"}`);
+    render();
+    return;
+  }
   if (!e?.m?.videoSender || !(hasCamera || sourceOf(e) !== "camera")) return;
   if (on && privacy) return;
   e.m.camOn = on;
@@ -575,6 +657,7 @@ initQuality();
 export function stageMode() {
   if (state.call !== "connected" || !call) return "card";
   if (!call.hasVideo) return "audio";
+  if (call.native) return "video";   // the app draws it, under the page
   return performance.now() - call.lastFrameAt < NO_FRAMES_MS ? "video" : "nocam";
 }
 
@@ -644,7 +727,7 @@ export function render() {
 
   // Call and Video call beside the address. No Video call if video is off (--no-video).
   // The selected call's source, or before a call the one it'll start with.
-  const camAvailable = hasCamera || sourceOf(e) !== "camera";
+  const camAvailable = hasCamera || sourceOf(e) !== "camera" || !!call?.native;
   const videoAllowed = state.videoAllowed !== false;
   // Just Call and Video call, on a call too: that the call you're on goes on hold is in the
   // tooltip (syncCallBtn), and plain enough once you've done it.
@@ -695,6 +778,11 @@ export function render() {
   const selfText = !showSelf ? null : privacy ? "Privacy mode" : !camAvailable ? "No camera" : cameraInUse && sourceOf(e) === "camera" ? "Camera in use"
     : !camOn ? "Camera off" : null;
   showSelfVideo(showSelf);
+  // The iPhone app draws the self view itself, in a corner of the call's video.
+  if (nativeMedia && nativeSelfSent !== selfViewOn) {
+    nativeSelfSent = selfViewOn;
+    post({ type: "native-self", on: selfViewOn });
+  }
   $("selfOff").hidden = !selfText;
   $("selfOffText").textContent = selfText ?? "";
   if (!sameSources(wantedSources(), openSources())) syncCamera();
@@ -811,6 +899,18 @@ export function render() {
   hang.disabled = phase !== "connected";
   setBtn(hang, ICON.hangup, "End");
   for (const b of [$("micMenuBtn"), $("camMenuBtn")]) if (!b.innerHTML) b.innerHTML = ICON.chevronDown;
+  // The iPhone: the ▾ shows where the call's audio goes (the earpiece, the speaker or a headset,
+  // as AirPods come and go) and opens the app's list of them.
+  if (nativeMedia && nativeRoute) {
+    const mb = $("micMenuBtn");
+    const kind = ["speaker", "headset"].includes(nativeRoute.kind) ? nativeRoute.kind : "iphone";
+    if (mb.dataset.route !== kind) {
+      mb.innerHTML = ICON[kind === "speaker" ? "speaker" : kind === "headset" ? "headset" : "phone"];
+      mb.dataset.route = kind;
+    }
+    const label = `Audio: ${nativeRoute.name}. Choose where it goes`;
+    if (mb.title !== label) { mb.title = label; mb.setAttribute("aria-label", label); }
+  }
 
   // The card: everything but a connected call.
   const actions = $("cardActions");
@@ -1170,7 +1270,8 @@ export function answerCall(id, video = false) {
   closeDevices();   // the call takes the devices over
   holdOthers(e);
   openMic();
-  post({ type: "answer", id });
+  // video: for the iPhone app, which asks for the camera before answering.
+  post({ type: "answer", id, ...(answerCamera ? { video: true } : {}) });
   if (selectedId !== id) selectCall(id);
   setView("focus");
 }
@@ -1772,7 +1873,7 @@ function renderGrid(grid) {
     const m = e.m;
     // What Focus would show: their video while it's arriving (on hold too: with music on hold
     // it keeps coming), and on an audio call the bars.
-    const video = !!m?.hasVideo && performance.now() - m.lastFrameAt < NO_FRAMES_MS;
+    const video = !!m?.hasVideo && (m.native || performance.now() - m.lastFrameAt < NO_FRAMES_MS);
     const audio = !!m && !m.hasVideo && c.status === "connected";
     const ask = asks.get(String(e.id));
     const note = ask ? null : notes.get(String(e.id));
@@ -1962,7 +2063,7 @@ export function togglePrivacy() {
     if (liveEntries().length) {
       openMic().then((track) => {
         // The audio view's bars follow the new microphone (syncAudio puts it on the live call).
-        if (micToSend()) for (const e of entries.values()) if (e.m) { e.m.localAnalyser?.source.disconnect(); e.m.localAnalyser = analyserFor(micToSend()); }
+        if (micToSend()) for (const e of entries.values()) if (e.m) { e.m.localAnalyser?.source?.disconnect(); e.m.localAnalyser = analyserFor(micToSend()); }
         render();
       });
     }
@@ -2075,6 +2176,27 @@ chrome.webview.addEventListener("message", async (e) => {
     else if (msg.type === "history") onHistoryMessage(msg);
     else if (msg.type === "media-offer") await onMediaOffer(msg.id, msg.sdp, false, !!msg.renegotiate);
     else if (msg.type === "media-request") await onMediaOffer(msg.id, null, !!msg.video, !!msg.renegotiate);
+    else if (msg.type === "media-native") onMediaNative(msg.id, !!msg.video);
+    else if (msg.type === "native-muted") {
+      // Mute from the phone's own call screen (CallKit): the page follows, except in privacy
+      // mode, which render() (syncAudio) puts back: only its own button turns that off.
+      if (e?.m?.native) {
+        e.m.sentMuted = !!msg.muted;   // as the app has it now
+        if (!privacy && e.m.muted !== !!msg.muted) {
+          e.m.muted = !!msg.muted;
+          log(`call ${e.id}: ${e.m.muted ? "muted" : "unmuted"} (the phone's call screen)`);
+        }
+        render();
+      }
+    }
+    else if (msg.type === "native-levels") onNativeLevels(e, msg);
+    else if (msg.type === "native-route") {
+      // The iPhone's audio route changed: a headset came or went, or the speaker was chosen here
+      // or on the phone's call screen.
+      if (nativeRoute && nativeRoute.name !== msg.name) log(`audio now on ${msg.name}`);
+      nativeRoute = { name: String(msg.name ?? ""), kind: String(msg.kind ?? "") };
+      render();
+    }
     else if (msg.type === "media-remote-answer") await onMediaAnswer(msg.id, msg.sdp);
     else if (msg.type === "media-health") { if (e?.m) { e.m.txLost = !!msg.txLost; render(); } }
     else if (msg.type === "quality") onQuality(msg);

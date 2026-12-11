@@ -13,12 +13,15 @@ name: softphone-ios
 # where a merge would upload over the branch being tried. Nor tags: GitHub doesn't apply path
 # filters to a tag push, so with no branch filter every release tag uploaded its commit's app over
 # the build being tried (v10.0.22's three pushes did). Run workflow still builds any branch.
+# The app is more than ios/: it builds the shared host and bundles the desktop's page.
 
 on:
   push:
     branches: ['**', '!master']
     paths:
       - 'src/SIPSorcery.Softphone/ios/**'
+      - 'src/SIPSorcery.Softphone/shared/**'
+      - 'src/SIPSorcery.Softphone/desktop/wwwroot/**'
       - '.github/workflows/softphone-ios.yml'
   workflow_dispatch:
     inputs:

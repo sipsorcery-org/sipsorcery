@@ -42,6 +42,9 @@
     <PublishAot Condition="'$(SoftphoneRuntime)' == 'nativeaot'">true</PublishAot>
     <!-- Each trim warning in the build log, not one line for each assembly. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- The shared host posts the page anonymous objects as JSON, by reflection, as the desktop
+         does; the iOS SDK would otherwise turn that off for a trimmed app. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <!-- For RuntimeCheck.cs to say which it is. -->
     <DefineConstants Condition="'$(SoftphoneRuntime)' == 'nativeaot'">$(DefineConstants);SOFTPHONE_NATIVEAOT</DefineConstants>
   </PropertyGroup>
@@ -51,9 +54,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The library's warnings into the log, as the desktop does it. Shared files move to a
-         common project in phase 3 (PLAN.md section 7). -->
-    <Compile Include="..\desktop\LibraryLog.cs" Link="LibraryLog.cs" />
+    <!-- The host shared with the desktop: the page's messages, SIP and the calls, accounts,
+         contacts and history (PLAN.md phase 3). -->
+    <ProjectReference Include="..\shared\SIPSorcery.Softphone.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The page, the desktop's, served from the bundle at app://softphone/ (PageViewController.cs). -->
+    <BundleResource Include="..\desktop\wwwroot\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- CallKit's icon for its call screen's button back to the app (make-icon.py). -->
+    <BundleResource Include="CallKitIcon.png" />
   </ItemGroup>
 
   <ItemGroup>

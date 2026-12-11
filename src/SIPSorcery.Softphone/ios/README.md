@@ -1,20 +1,30 @@
 # Softphone v2 – iOS
 
-The softphone for the iPhone, at phase 1 of [PLAN.md](PLAN.md): an app with one screen that calls
-the desktop softphone on the same Wi-Fi, built, signed and put on TestFlight by a GitHub workflow,
-with no Mac (phase 0, done).
+The softphone for the iPhone, at phase 3 of [PLAN.md](PLAN.md): the desktop's page, in a
+WKWebView, over the desktop's host code (`../shared`), with each call's audio and video native.
+Built, signed and put on TestFlight by a GitHub workflow, with no Mac.
 
-The screen has an address, **Call** and **End**, **Mute** and **Speaker**, the codec to offer
-(G.711 or G.722) and a **Test tone** switch (a beep each second in place of the microphone), how
-the call is going (its codec, and whether the media is SRTP), the app's readings and its log. The
-call is reported to CallKit, so it shows like a phone call (the status bar, the Dynamic Island,
-the lock screen's call screen) and keeps going with the phone locked; its audio is native, through
-`AVAudioEngine` with Apple's voice processing (echo cancellation, noise suppression, gain control).
+The page is the desktop's `wwwroot`, bundled and served at `app://softphone/`. It talks to the app
+through the `chrome.webview` it has in WebView2, which a script put in before the page's own
+provides (`PageViewController.cs`). The host is the desktop's too (`PageHost`, `Phone`, accounts,
+contacts and history), so the page works as it does there: accounts and registering, calls in
+and out, hold, transfer, the keypad, real-time text, history. What's different is the media:
+there's no `MediaRelay` and no RTCPeerConnection in the page. Each call's audio goes through
+`AVAudioEngine` with Apple's voice processing, its video through VideoToolbox and the camera, and
+both under CallKit, so a call shows like a phone call (the status bar, the Dynamic Island, the
+lock screen's call screen) and keeps going with the phone locked.
+
+The page still draws everything; the app answers its audio features: mute and privacy mode (as
+CallKit mute, so the call screen agrees), the level bars (worked out as the page's analyser would),
+music on hold and silence for the calls without the microphone, and the ▾ by Mute, which lists the
+phone's audio routes. A video call's picture is a native view under the page, where the page says
+its stage or tile is, with the page clear above it.
 
 With no debugger on the phone, the log is how to see what happened: SIP messages, the network, RTP
 counts, the jitter buffer, CallKit, the audio session, route and engine, the levels each way every
-5 s, the app coming and going, and anything that went wrong. **Share log** sends the log file (every launch, up to 4 MB)
-with the share sheet: AirDrop or Mail it to the PC. The readings are the app's own CPU time
+5 s, the page's own log and errors, the app coming and going, and anything that went wrong.
+*Settings › Diagnostics › Share the app's log* sends the log file (every launch, up to 4 MB) with
+the share sheet: AirDrop or Mail it to the PC. The readings are the app's own CPU time
 (`getrusage`), the thermal state, the battery and memory, every second; at the end of a call the
 log sums them up, split by whether the app was on screen, in the background or the phone locked.
 
@@ -23,16 +33,23 @@ log sums them up, split by whether the app was on screen, in the background or t
 | [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
 | `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone, camera and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
-| `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log and readings started, and the app's comings and goings noted. |
-| `MainViewController.cs` | The screen. The log view is TextKit 1 with non-contiguous layout, as TextKit 2 laid out the whole log for each line added. While a call is on the earpiece the proximity sensor turns the screen off at the ear, so a cheek can't press Mute or End. |
+| `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log, the readings and the host started (data in Application Support, passwords through the Keychain), and the app's comings and goings noted. |
+| `PageViewController.cs` | The screen: the page in a WKWebView, served from the bundle at `app://softphone/`, with the `chrome.webview` shim, the page's errors into the log, and a reload if iOS ends the web view's process. Puts the call's video under the page where the page says (`native-layout`), paints the page's colour behind it, and shows the audio route menu and the share sheet. |
+| `IosHost.cs` | The shared host (`../shared/PageHost.cs`) on the phone: messages to the page through the web view, the log into `AppLog`, the microphone and camera asked for before a call, answering and ending through CallKit, what only the phone answers (the level bars, mute, the camera and the self view, the route menu, Share log, Bench, copy), and SIP closed before the app's suspended and opened again on the way back (iOS takes back a suspended app's sockets). |
+| `CallCenter.cs` | The shared `Phone`'s calls as iOS sees them: each reported to CallKit (out and in), the audio session, the microphone and speaker given to the connected call that isn't on hold, its video started, mute per call through CallKit, and music on hold or silence for the rest. |
+| `NativeMedia.cs` | The calls' media seam (`../shared/CallMedia.cs`) done natively: the RTP session (G.722, PCMU, PCMA; H.264 for video; SRTP with SDES keys when the far end takes them), DTMF, and the far end's RTCP reports as call quality. |
+| `CallAudio.cs` | One call's audio over its RTP session: the codec, 20 ms packets out, decoding into the jitter buffer, mute, and taps for the level bars. |
+| `Levels.cs` | The level bars' numbers, as the page's WebAudio analyser would have them (FFT 512, the same smoothing, range and 28 bands). |
+| `QuietAudio.cs` | Music on hold (the page's own tune, made the same way) or silence, 20 ms at a time, for the calls without the microphone. |
+| `AudioRoutes.cs` | The ▾ by Mute: the earpiece, the speaker, and each headset, Bluetooth or wired; and where the audio goes now, which the ▾ shows (a handset, a speaker or headphones) as AirPods come and go. |
+| `KeychainProtector.cs` | Passwords as the desktop keeps them with DPAPI: AES with an HMAC, under a key kept in the Keychain on this phone only. |
+| `AppInfo.cs` | The app's version and build (Info.plist's) and the library's. |
 | `LocalNetwork.cs` | Whether iOS lets the app reach the local network: one byte to the Wi-Fi subnet's first address, at launch (so iOS asks then, not in a call) and at each call. |
-| `Phone.cs` | One call at a time: the microphone permission, CallKit's actions, the SIP call, its audio and readings. Without CallKit, or if CallKit doesn't activate the audio session, it carries on without it. |
-| `CallKitProvider.cs` | CallKit's provider and call controller: start, end, mute, and the audio session's activation. |
-| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one. Logs the levels and the I/O's regularity every 5 s. |
+| `CallKitProvider.cs` | CallKit's provider and call controller: start, answer, end, mute, hold, the keypad, incoming calls, and the audio session's activation. Two calls, one active and one held (ours or a cellular one); the app's glyph on the call screen's button back to the app (`CallKitIcon.png`). |
+| `AudioIO.cs` | The microphone and speaker: `AVAudioEngine` with voice processing; a sink node copies the microphone into a ring on the I/O thread (a tap if the sink gives nothing), a send thread resamples it to the codec and sends; a source node at 16 kHz plays the jitter buffer. After the engine's configuration changes it waits for the burst to end, then carries on, starts the same engine again, or (failing that) builds a new one, and does the same once an interruption (Siri, an alarm) is over. Logs the levels and the I/O's regularity every 5 s. |
 | `ClockSender.cs` | When the microphone gives nothing for 250 ms (none allowed, the engine restarting or given up), the send thread sends silence or the test tone by the clock, so the far end always gets audio. |
 | `PlayPath.cs` | The speaker side's reading of the jitter buffer: 10 ms at a time, resampled to 16 kHz, in whatever sizes the I/O asks for. |
-| `SipCall.cs` | A call to an address with no account: its own SIP transport on a dual-mode UDP socket, the offer (RTP/AVP with SDES keys, so SRTP when the far end takes them), the codec, sending 20 ms packets and decoding what arrives. With video, H.264 offered too. |
-| `VideoCall.cs` | A call's video (**Video** on the screen) and what's measured of it, to the log every 5 s and for the whole call at its end. Phase 2 chose native video over a page in a WKWebView fed by the desktop's relay (PLAN.md section 2); the page path is in the history of PR 2001. |
+| `VideoCall.cs` | A call's video and what's measured of it, to the log every 5 s and for the whole call at its end. Phase 2 chose native video over a page in a WKWebView fed by the desktop's relay (PLAN.md section 2); the page path is in the history of PR 2001. |
 | `FrameTimes.cs`, `DesktopClock.cs` | Their frames arriving and being shown, matched by RTP timestamp, against the audio's time from arriving to being heard, for lip sync; and the desktop's clock from its RTCP sender reports, shown beside their video (**Desktop clock**), so a screenshot beside the test pattern's clock gives the glass-to-glass delay. |
 | `NativeReceive.cs`, `NativeSend.cs`, `NativeVideo.cs` | Their H.264 decoded by VideoToolbox and shown on an `AVSampleBufferDisplayLayer` as soon as it's decoded; our front camera from `AVCaptureSession` through VideoToolbox's encoder (Constrained Baseline, low-latency rate control); Picture in Picture for the video call on leaving the app. |
 | `SystemCpu.cs` | The whole phone's CPU (`host_processor_info`), since Apple's media services capture, encode and decode in other processes. |
@@ -44,10 +61,11 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `ThreadCpu.cs` | Each thread's CPU from Mach (`task_threads`, `thread_info`), added up by the thread's name, so the readings show where a call's CPU goes: every 10 s in the log file, and for the whole call at its end, with the kernel's part. Apple's audio I/O thread is shown with the time spent in our callbacks inside it. |
 | `Steps.cs` | The time each step of the audio takes, as it runs in a call: resampling, encoding, sending (SRTP inside it), decoding, the jitter buffer, the speaker's reads. Logged every 10 s beside each thread's CPU, and for the whole call at its end. |
 | `RuntimeCheck.cs` | What the runtime runs our code with: the methods CoreCLR interprets (from its own events), the ReadyToRun methods it uses, and each thread's quality of service. Logged every 10 s and after the bench. |
-| `Bench.cs` | **Bench**: each step of a call timed on its own, in milliseconds per second of audio, hot and in bursts as a call does it, at three qualities of service (the performance cores, the call's own, the efficiency cores), with UDP sends over the loopback and to the LAN. The same file runs on a PC for comparison. |
-| `../desktop/LibraryLog.cs` | (Linked, not copied.) SIPSorcery's warnings into the log, as on the desktop. |
+| `Bench.cs` | *Settings › Diagnostics › Time the audio work*: each step of a call timed on its own, in milliseconds per second of audio, hot and in bursts as a call does it, at three qualities of service (the performance cores, the call's own, the efficiency cores), with UDP sends over the loopback and to the LAN. The same file runs on a PC for comparison. |
+| `../shared/` | The host shared with the desktop (a project reference): the page's messages, SIP and the calls, accounts, contacts, history, and the library's warnings into the log. |
+| `../desktop/wwwroot/` | The page, bundled as it is (`BundleResource`); its iOS look is in `styles.css` under `data-host="ios"`. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
-| `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it. Run it again if the icon changes. |
+| `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it, and `CallKitIcon.png`, the glyph alone for CallKit's call screen. Run it again if the icon changes. |
 | [`../../../.github/workflows/softphone-ios.yml`](../../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
 
 ## Calling the desktop
@@ -60,16 +78,18 @@ needs that for private networks.
 1. The first time the app opens, iOS asks to find devices on the local network: **Allow**.
    (Refused, the call can't reach the PC: *Settings › Privacy & Security › Local Network ›
    Softphone* turns it on. The log says which it is at launch and at each call.)
-2. On the phone, type that address (or just `192.168.1.20:5060`) and tap **Call**. The first
-   time, iOS asks for the microphone: **Allow** (refused, the far end hears the test tone).
+2. On the phone, type that address (or just `192.168.1.20:5060`) in the bar and tap **Call** or
+   **Video call**. The first time, iOS asks for the microphone (and the camera, for video):
+   **Allow** (refused, the far end hears the test tone, or sees nothing of yours).
 3. Answer on the desktop.
 
 A desktop softphone registered with a SIP server can be called there instead, such as
 `alice@sipsorcery.com`: the signalling goes through the server and the audio straight between
 the two on the Wi-Fi.
 
-The desktop sends the first codec in the phone's offer that it has: G.711 offers PCMU and PCMA,
-G.722 offers G.722 first. The **Test tone** switch works during a call.
+The phone offers G.722, then PCMU and PCMA; the desktop sends the first of those it has. Calls
+the other way ring on the phone as a phone call does while the app is open (PushKit, for when
+it isn't, is phase 5). Accounts are added in the page as on the desktop.
 
 As with any phone call under CallKit, the side button hangs up rather than locking the phone,
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
@@ -95,8 +115,9 @@ it is after the version. A call costs the same on both.
 
 ## Measuring the CPU
 
-To see where a call's CPU goes: open the app, tap **Bench** (about 30 s; not during a call), then
-make a G.722 call to the desktop for a minute or so, end it and tap **Share log**. The log has the
+To see where a call's CPU goes: open the app, tap *Settings › Diagnostics › Time the audio work*
+(about 30 s; not during a call), then make a call to the desktop for a minute or so, end it and
+tap *Share the app's log*. The log has the
 bench's lines (`bench:`), each step's time in the call (`readings: steps`, and `readings for the
 call by step` at the end), each thread's CPU with the kernel's part, and the methods the runtime
 interpreted (`runtime:`). PLAN.md section 2, *CPU and battery*, has what they showed. Compare the

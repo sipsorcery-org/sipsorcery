@@ -17,7 +17,7 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         if (scene is UIWindowScene windowScene)
         {
             Window ??= new UIWindow(windowScene);
-            Window.RootViewController = new MainViewController();
+            Window.RootViewController = new PageViewController(AppDelegate.Host);
             Window.MakeKeyAndVisible();
         }
     }
@@ -31,6 +31,8 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         // mustn't undo "locked"; unlocking sets the place again (AppDelegate).
         if (Readings.Place != "locked") Readings.Place = "on screen";
         AppLog.Write("app: on screen");
+        // Not the moment "on screen" that locking brings (above): the app's on its way out then.
+        if (Readings.Place != "locked") AppDelegate.Host.Calls.Video?.Path.BackOnScreen();
         // The first time, so iOS asks about the local network now rather than in a call.
         if (!_checkedLocalNetwork)
         {
@@ -47,6 +49,7 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
     {
         if (Readings.Place != "locked") Readings.Place = "in the background";
         AppLog.Write("app: in the background");
+        AppDelegate.Host.EnteredBackground();
     }
 
     [Export("sceneWillEnterForeground:")]
@@ -56,5 +59,6 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         // suspended and so never arrived.
         if (Readings.Place == "locked") Readings.Place = "in the background";
         AppLog.Detail("app: coming back");
+        AppDelegate.Host.ComingBack();
     }
 }

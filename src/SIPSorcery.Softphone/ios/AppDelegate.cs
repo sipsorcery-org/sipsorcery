@@ -4,18 +4,22 @@ namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
 /// The app's delegate. With the scene life cycle the window belongs to <see cref="SceneDelegate"/>;
-/// this starts the log, the library's logging into it, and the readings, and notes the phone
-/// locking and unlocking. PushKit will start here (PLAN.md phase 5).
+/// this starts the log, the shared host with its phone (<see cref="Host"/>, for the app's life)
+/// and the readings, and notes the phone locking and unlocking. PushKit will start here (PLAN.md
+/// phase 5).
 /// </summary>
 [Register("AppDelegate")]
 public class AppDelegate : UIApplicationDelegate
 {
+    /// <summary>The shared host and its phone: registered, and the calls, whether the page is up or not.</summary>
+    public static IosHost Host { get; private set; } = null!;
+
     public override bool FinishedLaunching(UIApplication application, NSDictionary? launchOptions)
     {
         var caches = NSFileManager.DefaultManager.GetUrls(NSSearchPathDirectory.CachesDirectory, NSSearchPathDomain.User)[0].Path!;
         AppLog.Start(caches,
-            $"Softphone {MainViewController.Info("CFBundleShortVersionString")} ({MainViewController.Info("CFBundleVersion")}) started; " +
-            $"SIPSorcery {MainViewController.LibraryVersion()}; {RuntimeInformation.FrameworkDescription} on {RuntimeCheck.Short}");
+            $"Softphone {AppInfo.Version} started; " +
+            $"SIPSorcery {AppInfo.LibraryVersion()}; {RuntimeInformation.FrameworkDescription} on {RuntimeCheck.Short}");
 
         AppDomain.CurrentDomain.UnhandledException += (_, e) => AppLog.Write($"crash: {e.ExceptionObject}");
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -32,14 +36,22 @@ public class AppDelegate : UIApplicationDelegate
         RuntimeCheck.Start();
         RuntimeCheck.NoteThread("main (UI)");
 
-        // The library's warnings and errors (as the desktop has them).
-        LibraryLog.Line += AppLog.Write;
+        // The library's warnings and errors (as the desktop has them): the host logs them.
         LibraryLog.Install();
+
+        // Accounts, contacts and history in Application Support (backed up, as the user's own
+        // data is); their passwords encrypted with a key in the Keychain.
+        var support = NSFileManager.DefaultManager.GetUrls(NSSearchPathDirectory.ApplicationSupportDirectory, NSSearchPathDomain.User)[0].Path!;
+        AppData.Directory = Path.Combine(support, "Softphone");
+        AppData.Secrets = new KeychainProtector();
+        Host = new IosHost(new Settings());
+        // Registers the accounts now, page or not: incoming calls shouldn't wait for it.
+        Host.Start();
 
         try
         {
             AppLog.Write($"device: {Readings.Describe()}");
-            Phone.Shared.Readings = new Readings();
+            Host.Calls.Readings = new Readings();
         }
         catch (Exception ex)
         {

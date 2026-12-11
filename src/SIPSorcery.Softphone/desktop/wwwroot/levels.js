@@ -32,6 +32,7 @@ let lastDraw = 0;
 // Bands spaced logarithmically from ~100 Hz to ~6 kHz, where a voice's energy is.
 export function bands(analyser, out) {
   if (!analyser) { out.fill(0); return 0; }
+  if (analyser.values) return nativeBands(analyser, out);
   analyser.node.getByteFrequencyData(analyser.bins);
   const binHz = audioCtx.sampleRate / analyser.node.fftSize;
   const lo = 100 / binHz, hi = 6000 / binHz;
@@ -45,6 +46,37 @@ export function bands(analyser, out) {
     sum += out[b];
   }
   return sum / BANDS;
+}
+
+// ---- The iPhone app's levels ----
+// The app sends a call's bands a dozen times a second, worked out as this page's analyser would
+// (CallAudio.cs, Levels.cs): 0 to 100, theirs and yours. They stand in for the analysers, and
+// say whether their audio's arriving (rx, a packet count) as the stats do on the desktop.
+const NATIVE_STALE_MS = 400;   // no levels for this long (on hold, say): flat bars
+
+function nativeBands(analyser, out) {
+  if (performance.now() - analyser.at > NATIVE_STALE_MS) { out.fill(0); return 0; }
+  let sum = 0;
+  for (let b = 0; b < BANDS; b++) { out[b] = analyser.values[b] ?? 0; sum += out[b]; }
+  return sum / BANDS;
+}
+
+export function onNativeLevels(e, msg) {
+  const m = e?.m;
+  if (!m?.native) return;
+  const t = performance.now();
+  const take = (a, values) => {
+    a ??= { values: new Float32Array(BANDS), at: 0 };
+    for (let b = 0; b < BANDS; b++) a.values[b] = (values?.[b] ?? 0) / 100;
+    a.at = t;
+    return a;
+  };
+  m.remoteAnalyser = take(m.remoteAnalyser, msg.them);
+  m.localAnalyser = take(m.localAnalyser, msg.me);
+  if (msg.rx !== m.rxPackets) { m.rxPackets = msg.rx; m.rxChangedAt = t; }
+  if (holdState(e) || e.h.heldByThem) m.rxChangedAt = t;
+  const rxDead = t - m.rxChangedAt > NO_AUDIO_MS;
+  if (rxDead !== m.rxDead) { m.rxDead = rxDead; log(`call ${e.id}: ${rxDead ? "no audio arriving" : "audio arriving again"}`); render(); }
 }
 
 export function drawViz(t) {

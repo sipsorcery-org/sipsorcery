@@ -17,8 +17,18 @@ namespace SIPSorcery.Softphone;
 /// Keyframe requests (PLI/FIR) are forwarded in both directions, and each side is asked for a
 /// keyframe once the relay is up, so video starts without waiting for the next periodic one.
 /// </summary>
-public sealed class MediaRelay : IDisposable
+public sealed class MediaRelay : ICallMedia
 {
+    /// <summary>The desktop's calls: their media through the page, a relay each.</summary>
+    public static ICallMediaFactory Factory { get; } = new RelayFactory();
+
+    private sealed class RelayFactory : ICallMediaFactory
+    {
+        public RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp) => CreateSipSession(offerVideo, webRtc, srtp, requireSrtp);
+        public void AddVideoTrack(RTPSession rtp) => MediaRelay.AddVideoTrack(rtp);
+        public ICallMedia Create(RTPSession rtp, Action<string> log) => new MediaRelay(rtp, log);
+    }
+
     private readonly RTPSession _sip;
     private readonly Action<string> _log;
     private RTCPeerConnection? _pc;
@@ -91,16 +101,7 @@ public sealed class MediaRelay : IDisposable
     public event Action<bool>? TxLostChanged;
     private System.Threading.Timer? _statsTimer;
 
-    /// <summary>
-    /// An RTCP reception report on the SIP leg, for the page's diagnostics. Dir "sent" is the far
-    /// end's report about a stream we send; "received" is our own report about their video (the
-    /// page measures received audio itself, but video is packetised again for it, so its loss
-    /// there isn't the SIP leg's). Loss is the fraction lost since the previous report; Lost is
-    /// the running total, worked out here from the fractions (some stacks, SIPSorcery among them,
-    /// put the interval's loss rather than the cumulative one in the report). Round trip, for
-    /// "sent", from the LSR/DLSR fields when they echo our sender reports.
-    /// </summary>
-    public sealed record QualitySample(string Dir, string Kind, double LossPct, long Lost, double JitterMs, double? RttMs);
+    /// <summary>An RTCP reception report on the SIP leg (see <see cref="QualitySample"/>).</summary>
     public event Action<QualitySample>? Quality;
     private Action<SDPMediaTypesEnum, RTCPCompoundPacket>? _sipSendReport;
 
@@ -110,7 +111,9 @@ public sealed class MediaRelay : IDisposable
     /// Each dropped packet still uses up its sequence number, so the far end sees a real gap and
     /// counts it in its RTCP reports.
     /// </summary>
-    public volatile int AudioLossPercent, VideoLossPercent;
+    public int AudioLossPercent { get => _audioLoss; set => _audioLoss = value; }
+    public int VideoLossPercent { get => _videoLoss; set => _videoLoss = value; }
+    private volatile int _audioLoss, _videoLoss;
     private readonly Dictionary<string, (uint Seq, double Lost)> _lossTotals = [];
 
     // DTMF (RFC 4733): the last audio packet sent to the SIP side, and how far the page's audio
@@ -541,6 +544,10 @@ public sealed class MediaRelay : IDisposable
             }
         }
     }
+
+    async Task<string?> ICallMedia.PageOfferAsync() => await CreateOfferAsync();
+
+    bool ICallMedia.SetPageAnswer(string sdp) => _pc != null && SetAnswer(sdp);
 
     public bool SetAnswer(string sdp)
     {

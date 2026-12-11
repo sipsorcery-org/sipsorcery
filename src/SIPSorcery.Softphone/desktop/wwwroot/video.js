@@ -4,7 +4,7 @@
 import { call, devices, entries, holdState, local, localTrack, nextVideo, render, sel, selectedId, state } from "./app.js";
 import { avatarImage } from "./avatar.js";
 import { BANDS, FALL_MS, analyserFor, bands } from "./levels.js";
-import { $, fitText, initial, log } from "./util.js";
+import { $, fitText, initial, log, nativeMedia } from "./util.js";
 import { previewOn } from "./yourdevices.js";
 import { NET_LABEL, netVideo } from "./netinput.js";
 
@@ -52,6 +52,7 @@ let cameraBusy = null;     // the open or close in progress, so they never overl
 export function wantedSources() {
   const want = new Set();
   if (!local) return want;   // not before the microphone's open (local is set)
+  if (nativeMedia) return want;   // the iPhone app's camera is its own
   const all = [...entries.values()];
   // Any call sending (not on hold).
   for (const e of all) if (e.m?.hasVideo && e.m.camOn && !holdState(e) && e.h.call === "connected") want.add(sourceOf(e));

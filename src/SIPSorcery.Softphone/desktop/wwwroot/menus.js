@@ -5,7 +5,7 @@ import { disarmEndAll, fillAllMenu } from "./calllist.js";
 import { fillDevMenu, fitDevTabs } from "./diagnostics.js";
 import { analyserFor } from "./levels.js";
 import { initSelfView } from "./selfview.js";
-import { $, ICON, log, post } from "./util.js";
+import { $, ICON, log, nativeMedia, post } from "./util.js";
 import { SOURCE_LABEL, cameraIdOf, cameraOpenedFor, retryCamera, setVideoSource, sourceOf, syncCamera } from "./video.js";
 import { NET_LABEL, netAudio, netAudioInUse, netEnabled, netKinds, netReady, netVideo, stopNetAudio, useNet } from "./netinput.js";
 // ---- Device menus (the ▾ on Mute and Camera) ----
@@ -203,7 +203,7 @@ export async function pickMic(id) {
   for (const sender of senders) await sender.replaceTrack(fresh);
   for (const e of entries.values()) {
     if (!e.m) continue;
-    e.m.localAnalyser?.source.disconnect();
+    e.m.localAnalyser?.source?.disconnect();
     e.m.localAnalyser = analyserFor(fresh);
   }
   log(`microphone: ${fresh.label}`);
@@ -282,7 +282,9 @@ export function showLoss() {
 export function initMenus() {
   addEventListener("resize", () => { if (openMenu === "all" || openMenu === "dev") closeMenu(); });
 
-  $("micMenuBtn").onclick = () => showMenu("mic");
+  // The iPhone app: the phone's own audio routes (the earpiece, the speaker, a headset), from
+  // the app, since the page can't pick one (no setSinkId in WebKit).
+  $("micMenuBtn").onclick = () => nativeMedia ? post({ type: "audio-route" }) : showMenu("mic");
   $("camMenuBtn").onclick = () => showMenu("cam");
   $("moreBtn").onclick = () => showMenu("more");
   $("devMoreBtn").onclick = () => showMenu("dev");

@@ -20,6 +20,8 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             if (!WebView2Installed()) return;
             LibraryLog.Install();
+            // Passwords and keys in the data folder: DPAPI, for this Windows user.
+            AppData.Secrets = new DpapiProtector();
             var settings = Settings.Load(args);
             // A copy with this profile is already running: it has the command line now.
             if (!SingleInstance.Claim(settings.Profile, args)) return;
@@ -61,8 +63,7 @@ internal static class Program
         // anyone sees the box (all that's left of it is the error sound).
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-            Directory.CreateDirectory(dir);
+            var dir = AppData.Directory;
             File.AppendAllText(Path.Combine(dir, "errors.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {ex}{Environment.NewLine}{Environment.NewLine}");
         }
         catch { /* the box still shows */ }

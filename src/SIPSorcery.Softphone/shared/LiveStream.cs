@@ -46,15 +46,14 @@ public sealed class LiveStreams : IDisposable
 
     public LiveStreams(string profile)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SIPSorcery", "Softphonev2");
-        Directory.CreateDirectory(dir);
+        var dir = AppData.Directory;
         _path = Path.Combine(dir, $"golive-{profile}.json");
         try
         {
             if (File.Exists(_path) && JsonSerializer.Deserialize<FileModel>(File.ReadAllText(_path), JsonOpts) is { } f)
             {
                 SavedUrl = f.Url;
-                _token = f.ProtectedToken is { Length: > 0 } p ? AccountStore.Unprotect(p) : null;
+                _token = f.ProtectedToken is { Length: > 0 } p ? AppData.Unprotect(p) : null;
             }
         }
         catch (Exception ex)
@@ -140,7 +139,7 @@ public sealed class LiveStreams : IDisposable
         _token = token;
         try
         {
-            File.WriteAllText(_path, JsonSerializer.Serialize(new FileModel { Url = url, ProtectedToken = token == null ? null : AccountStore.Protect(token) }, JsonOpts));
+            File.WriteAllText(_path, JsonSerializer.Serialize(new FileModel { Url = url, ProtectedToken = token == null ? null : AppData.Protect(token) }, JsonOpts));
         }
         catch (Exception ex) { LoadNote = $"go live: couldn't save {Path.GetFileName(_path)}: {ex.Message}"; }
     }

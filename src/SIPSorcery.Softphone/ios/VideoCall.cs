@@ -24,6 +24,12 @@ public interface IVideoPath : IDisposable
     /// <summary>Sends our camera. Off sends nothing.</summary>
     bool CameraOn { get; set; }
 
+    /// <summary>Shows our camera in the corner while it's on. What's sent doesn't change.</summary>
+    bool SelfView { get; set; }
+
+    /// <summary>The app's on screen again: their video comes back from Picture in Picture.</summary>
+    void BackOnScreen();
+
     /// <summary>How it's going, for the log every 5 s.</summary>
     string Describe();
 }
@@ -37,7 +43,7 @@ public interface IVideoPath : IDisposable
 /// </summary>
 public sealed class VideoCall : IDisposable
 {
-    private readonly SipCall _call;
+    private readonly NativeCallMedia _media;
     private readonly Action<IPEndPoint, uint, byte[], VideoFormat> _onFrame;
     private readonly Action<IPEndPoint, SDPMediaTypesEnum, RTCPCompoundPacket> _onReport;
     private readonly NSTimer _timer;
@@ -49,9 +55,10 @@ public sealed class VideoCall : IDisposable
     public DesktopClock Clock { get; } = new();
     public FrameTimes Frames { get; } = new();
 
-    public VideoCall(SipCall call, VideoMode mode)
+    /// <summary>The video of <paramref name="media"/>'s call. On the main thread, once it's connected with video.</summary>
+    public VideoCall(NativeCallMedia media, VideoMode mode)
     {
-        _call = call;
+        _media = media;
         Mode = mode;
         // Before the path's own handlers, so a frame's arrival is noted before it's decoded.
         _onFrame = (_, ts, _, _) => Frames.Arrived(ts);
@@ -59,12 +66,12 @@ public sealed class VideoCall : IDisposable
         {
             if (report.SenderReport is { } sr) Clock.OnSenderReport(sr.NtpTimestamp);
         };
-        call.Rtp.OnVideoFrameReceived += _onFrame;
-        call.Rtp.OnReceiveReport += _onReport;
+        media.Session.OnVideoFrameReceived += _onFrame;
+        media.Session.OnReceiveReport += _onReport;
 
         Path = mode switch
         {
-            VideoMode.Native => new NativeVideo(call, Frames),
+            VideoMode.Native => new NativeVideo(media.Session, Frames),
             _ => throw new ArgumentException($"no video path for {mode}"),
         };
         AppLog.Write($"video: {Describe(mode)}");
@@ -83,7 +90,7 @@ public sealed class VideoCall : IDisposable
     private void Tick()
     {
         if (_disposed) return;
-        if (_call.Playout is { } playout)
+        if (_media.CallAudio is { Live: true, Playout: var playout })
         {
             var session = AVAudioSession.SharedInstance();
             Frames.AudioDelay(playout.LevelMs + (session.OutputLatency + session.IOBufferDuration) * 1000);
@@ -105,8 +112,8 @@ public sealed class VideoCall : IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Invalidate();
-        _call.Rtp.OnVideoFrameReceived -= _onFrame;
-        _call.Rtp.OnReceiveReport -= _onReport;
+        _media.Session.OnVideoFrameReceived -= _onFrame;
+        _media.Session.OnReceiveReport -= _onReport;
         AppLog.Write($"video for the call ({Describe(Mode)}): {Frames.DescribeCall()}; the desktop's clock {Clock.Describe()}");
         try { Path.Dispose(); }
         catch (Exception ex) { AppLog.Write($"video: stopping it: {ex.GetType().Name}: {ex.Message}"); }
