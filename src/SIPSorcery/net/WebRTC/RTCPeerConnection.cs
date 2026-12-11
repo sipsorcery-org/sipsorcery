@@ -332,13 +332,13 @@ namespace SIPSorcery.Net
             /// <summary>
             /// Inactive local tracks for streams that have only a remote track, which the SDP has an m-line for.
             /// </summary>
-            public List<(MediaStream Stream, MediaStreamTrack Track)> NewTracks = new List<(MediaStream, MediaStreamTrack)>();
+            public readonly List<(MediaStream Stream, MediaStreamTrack Track)> NewTracks = new List<(MediaStream, MediaStreamTrack)>();
 
             /// <summary>
             /// The direction each local track has in the SDP, and the one it had before an answer narrowed it,
             /// where they differ from the track's when the SDP was created.
             /// </summary>
-            public List<TrackDirection> Directions = new List<TrackDirection>();
+            public readonly List<TrackDirection> Directions = new List<TrackDirection>();
 
             /// <summary>An offer's video FEC payload types, or null for an answer.</summary>
             public RtpFecPayloadTypes.OfferDraft Fec;
