@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
@@ -256,8 +257,132 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// Verifies that Call() doesn't throw until the attempt whose answer couldn't be handled is over: the
+        /// application's event handlers have run and the call has been hung up and ended. Completed from the
+        /// exception's event, as it was, Call() threw with the call still active. The application's
+        /// ClientCallFailed handler, which comes after the exception, is held as a slow one would be.
+        /// </summary>
+        [Fact]
+        public async Task CallAnsweredExceptionEndsCallBeforeCallThrows()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6232);
+            bool hungup = false;
+            using var failedHandlerEntered = new ManualResetEventSlim();
+            using var releaseFailedHandler = new ManualResetEventSlim();
+            agent.ClientCallAnswered += (uac, resp) => throw new InvalidOperationException("The application's handler threw.");
+            agent.OnCallHungup += (dialogue) => hungup = true;
+            agent.ClientCallFailed += (uac, error, resp) =>
+            {
+                failedHandlerEntered.Set();
+                releaseFailedHandler.Wait(WAIT_TIMEOUT_MILLISECONDS);
+            };
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6233", null, null, new MockMediaSession());
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, PCMU_SDP);
+
+                Assert.True(await WaitForAsync(() => failedHandlerEntered.IsSet), "ClientCallFailed was not raised.");
+                Assert.False(await WaitAsync(callTask, 200), "Call() returned while the application's handler was still running.");
+                releaseFailedHandler.Set();
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                await Assert.ThrowsAsync<InvalidOperationException>(() => callTask);
+                Assert.False(agent.IsCallActive, "The call was still active when Call() threw.");
+                Assert.Null(agent.Dialogue);
+                Assert.True(hungup, "OnCallHungup was not raised before Call() threw.");
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The answered call was not hung up.");
+            }
+            finally
+            {
+                releaseFailedHandler.Set();
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that an application's ClientCallAnswered handler added after Call() throwing makes Call() throw.
+        /// Call() used to take its result from its own handler for the event, which ran before this one, and
+        /// returned true for the call that was then hung up.
+        /// </summary>
+        [Fact]
+        public async Task CallAnsweredHandlerAddedAfterCallExceptionPassedToApplication()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6234);
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6235", null, null, new MockMediaSession());
+                agent.ClientCallAnswered += (uac, resp) => throw new InvalidOperationException("The application's handler threw.");
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.Ok, PCMU_SDP);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                await Assert.ThrowsAsync<InvalidOperationException>(() => callTask);
+                Assert.False(agent.IsCallActive);
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("BYE ")), "The answered call was not hung up.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that Call() for a call that's turned down doesn't return until the attempt is over: the
+        /// application's ClientCallFailed handlers have run, this one added after Call() and held, and the attempt
+        /// has been ended, its media session closed. Call() used to return false from its own handler for the
+        /// event, while the attempt was still being ended.
+        /// </summary>
+        [Fact]
+        public async Task CallRejectedEndedBeforeCallReturns()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(6236);
+            var mediaSession = new MockMediaSession();
+            using var failedHandlerEntered = new ManualResetEventSlim();
+            using var releaseFailedHandler = new ManualResetEventSlim();
+
+            try
+            {
+                var callTask = agent.Call("sip:127.0.0.1:6237", null, null, mediaSession);
+                agent.ClientCallFailed += (uac, error, resp) =>
+                {
+                    failedHandlerEntered.Set();
+                    releaseFailedHandler.Wait(WAIT_TIMEOUT_MILLISECONDS);
+                };
+
+                await RespondToSentInviteAsync(channel, channelEndPoint, SIPResponseStatusCodesEnum.BusyHere, null);
+
+                Assert.True(await WaitForAsync(() => failedHandlerEntered.IsSet), "ClientCallFailed was not raised.");
+                Assert.False(await WaitAsync(callTask, 200), "Call() returned while the application's handler was still running.");
+                releaseFailedHandler.Set();
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                Assert.False(await callTask, "The call should have failed.");
+                Assert.True(mediaSession.IsClosed, "The media session was not closed when Call() returned.");
+                Assert.Null(agent.MediaSession);
+            }
+            finally
+            {
+                releaseFailedHandler.Set();
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// Verifies that the media session throwing on the early media SDP of a 183 passes the exception to the
-        /// application, from Call() and ClientCallException, and cancels the call attempt.
+        /// application, from Call() and ClientCallException, and cancels the call attempt. Call() throws once the
+        /// cancel has failed the attempt.
         /// </summary>
         [Fact]
         public async Task CallRingingMediaSessionExceptionPassedToApplication()
@@ -266,7 +391,9 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             var (agent, channel, channelEndPoint, transport) = CreateAgent(6218);
             Exception passedException = null;
+            string failureReason = null;
             agent.ClientCallException += (uac, excp) => passedException = excp;
+            agent.ClientCallFailed += (uac, error, resp) => failureReason = error;
 
             try
             {
@@ -277,6 +404,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Assert.True(await WaitAsync(callTask), "Call() did not return.");
                 var thrown = await Assert.ThrowsAsync<ApplicationException>(() => callTask);
                 Assert.Same(thrown, passedException);
+                Assert.NotNull(failureReason);
                 Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("CANCEL ")), "The call attempt was not cancelled.");
             }
             finally
@@ -697,8 +825,8 @@ namespace SIPSorcery.SIP.App.UnitTests
             channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(ack.ToString()));
         }
 
-        private static async Task<bool> WaitAsync(Task task)
-            => await Task.WhenAny(task, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == task;
+        private static async Task<bool> WaitAsync(Task task, int timeoutMilliseconds = WAIT_TIMEOUT_MILLISECONDS)
+            => await Task.WhenAny(task, Task.Delay(timeoutMilliseconds)) == task;
 
         private static async Task<bool> WaitForAsync(Func<bool> condition)
         {
