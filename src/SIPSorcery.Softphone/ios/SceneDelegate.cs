@@ -47,6 +47,7 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
     {
         if (Readings.Place != "locked") Readings.Place = "in the background";
         AppLog.Write("app: in the background");
+        AppDelegate.Host.EnteredBackground();
     }
 
     [Export("sceneWillEnterForeground:")]
@@ -56,5 +57,6 @@ public class SceneDelegate : UIResponder, IUIWindowSceneDelegate
         // suspended and so never arrived.
         if (Readings.Place == "locked") Readings.Place = "in the background";
         AppLog.Detail("app: coming back");
+        AppDelegate.Host.ComingBack();
     }
 }

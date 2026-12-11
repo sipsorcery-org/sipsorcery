@@ -24,6 +24,9 @@ public interface IVideoPath : IDisposable
     /// <summary>Sends our camera. Off sends nothing.</summary>
     bool CameraOn { get; set; }
 
+    /// <summary>Shows our camera in the corner while it's on. What's sent doesn't change.</summary>
+    bool SelfView { get; set; }
+
     /// <summary>How it's going, for the log every 5 s.</summary>
     string Describe();
 }

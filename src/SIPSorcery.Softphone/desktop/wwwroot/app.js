@@ -588,6 +588,7 @@ function onMediaNative(id, video) {
 // iOS CSS, while html has native-video). Checked every frame while a call has native video, as
 // the stage's bar animates, and sent when it changes, with the page's colour for round the edges.
 let nativeLayoutSent = "", nativeLayoutFrame = 0;
+let nativeSelfSent = null;   // the self view as the iPhone app last heard it
 function watchNativeLayout() {
   if (!nativeMedia || nativeLayoutFrame) return;
   const tick = () => {
@@ -776,6 +777,11 @@ export function render() {
   const selfText = !showSelf ? null : privacy ? "Privacy mode" : !camAvailable ? "No camera" : cameraInUse && sourceOf(e) === "camera" ? "Camera in use"
     : !camOn ? "Camera off" : null;
   showSelfVideo(showSelf);
+  // The iPhone app draws the self view itself, in a corner of the call's video.
+  if (nativeMedia && nativeSelfSent !== selfViewOn) {
+    nativeSelfSent = selfViewOn;
+    post({ type: "native-self", on: selfViewOn });
+  }
   $("selfOff").hidden = !selfText;
   $("selfOffText").textContent = selfText ?? "";
   if (!sameSources(wantedSources(), openSources())) syncCamera();

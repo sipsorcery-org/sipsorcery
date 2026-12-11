@@ -34,6 +34,53 @@ public sealed class IosHost : PageHost
         // The bars only while they can be seen.
         UIApplication.Notifications.ObserveDidBecomeActive((_, _) => { _foreground = true; OnFocusChanged(); });
         UIApplication.Notifications.ObserveWillResignActive((_, _) => { _foreground = false; OnFocusChanged(); });
+        // A call that ends in the background (hung up from the lock screen) lets SIP close.
+        Phone.Changed += () => DispatchQueue.MainQueue.DispatchAsync(SuspendWhenIdle);
+    }
+
+    // ---- Suspension ----
+
+    private bool _inBackground;
+    private nint _suspendTask = UIApplication.BackgroundTaskInvalid;
+
+    /// <summary>
+    /// From the scene: the app's gone to the background. SIP closes before the app's suspended
+    /// (<see cref="Phone.SuspendChannels"/>), or, with a call going, once the last call ends.
+    /// </summary>
+    public void EnteredBackground()
+    {
+        _inBackground = true;
+        SuspendWhenIdle();
+    }
+
+    /// <summary>From the scene: the app's coming back, so SIP listens again.</summary>
+    public void ComingBack()
+    {
+        _inBackground = false;
+        Phone.ResumeChannels();
+    }
+
+    /// <summary>
+    /// In the background with no call: closes SIP a second later, which lets a call's last
+    /// messages go (the 200 OK to a BYE), under a background task so it's done before the app's
+    /// suspended. Coming back in that second leaves it open.
+    /// </summary>
+    private void SuspendWhenIdle()
+    {
+        if (!_inBackground || Phone.ChannelsSuspended || _suspendTask != UIApplication.BackgroundTaskInvalid || !Phone.Idle) return;
+        _suspendTask = UIApplication.SharedApplication.BeginBackgroundTask("close SIP", EndSuspendTask);
+        NSTimer.CreateScheduledTimer(1, _ =>
+        {
+            if (_inBackground) Phone.SuspendChannels();
+            EndSuspendTask();
+        });
+    }
+
+    private void EndSuspendTask()
+    {
+        if (_suspendTask == UIApplication.BackgroundTaskInvalid) return;
+        UIApplication.SharedApplication.EndBackgroundTask(_suspendTask);
+        _suspendTask = UIApplication.BackgroundTaskInvalid;
     }
 
     // ---- The level bars ----
@@ -158,6 +205,9 @@ public sealed class IosHost : PageHost
                 break;
             case "native-media":
                 Calls.SetPageMedia((string?)msg["id"] ?? "", (bool?)msg["muted"] ?? false, (bool?)msg["camOn"] ?? true);
+                break;
+            case "native-self":
+                Calls.SetSelfView((bool?)msg["on"] ?? true);
                 break;
             case "native-layout":
                 DispatchQueue.MainQueue.DispatchAsync(() => _page?.Layout(msg));

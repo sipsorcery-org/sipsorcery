@@ -612,6 +612,7 @@ public sealed class Phone : IDisposable
         // certificate is checked as for any TLS connection.
         _transport.AddSIPChannel(new SIPTLSChannel(new IPEndPoint(IPAddress.Any, 0)));
         DirectAddress = $"sip:{SIPSorcery.Sys.NetServices.InternetDefaultAddress ?? IPAddress.Loopback}:{udp.Port}";
+        _sipPort = udp.Port;
 
         // SIP over WebSocket for browser phones, on its own port, only with --ws-port (testing the
         // web softphone with no server). Plain ws: browsers allow it from a page on localhost;
@@ -646,6 +647,87 @@ public sealed class Phone : IDisposable
     }
 
     public string ListeningOn =>string.Join(", ", _transport.GetSIPChannels().Select(c => c.ListeningSIPEndPoint.ToString()));
+
+    // ---- Suspension (the iPhone) ----
+
+    /// <summary>The UDP port SIP listens on, to listen on again after <see cref="SuspendChannels"/>.</summary>
+    private int _sipPort;
+    private readonly object _channelsLock = new();
+
+    /// <summary>Whether SIP is closed while the app's suspended (<see cref="SuspendChannels"/>).</summary>
+    public bool ChannelsSuspended { get; private set; }
+
+    /// <summary>No call going: none placed, ringing or connected (ended ones linger a few seconds).</summary>
+    public bool Idle => Calls.All(c => c.State == CallState.Ended);
+
+    /// <summary>
+    /// Closes the SIP channels, and pauses registering, before the app's suspended (the iPhone).
+    /// The system can take back a suspended app's sockets, and a listener it took fails every
+    /// accept from then on (Apple's TN2277, Networking and Multitasking): 27.1's log had the TCP
+    /// accept loop throwing millions of times a second once the phone was unlocked. Not while
+    /// there's a call, which keeps the app running. <see cref="ResumeChannels"/> opens them again.
+    /// Returns whether it closed them.
+    /// </summary>
+    public bool SuspendChannels()
+    {
+        lock (_channelsLock)
+        {
+            if (ChannelsSuspended || !Idle) return false;
+            ChannelsSuspended = true;
+            lock (_accounts)
+            {
+                foreach (var reg in _accounts.Values)
+                {
+                    if (reg.Agent == null) continue;
+                    // The binding stays at the server until it expires; registering again on the
+                    // way back replaces it.
+                    StopRegistration(reg, unregister: false);
+                    SetRegistration(reg, "off", "Paused while the app's in the background");
+                }
+            }
+            foreach (var channel in _transport.GetSIPChannels())
+            {
+                _transport.RemoveSIPChannel(channel);
+                channel.Close();
+            }
+            Log?.Invoke("SIP closed while the app's in the background");
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Opens the SIP channels again after <see cref="SuspendChannels"/>: on the same port if it's
+    /// still free, so the direct address stays the same (unless the network changed), and
+    /// registers each account that registers.
+    /// </summary>
+    public void ResumeChannels()
+    {
+        lock (_channelsLock)
+        {
+            if (!ChannelsSuspended) return;
+            ChannelsSuspended = false;
+            var note = PortNote;
+            try
+            {
+                OpenChannels(_sipPort);
+                Log?.Invoke($"SIP listening again on {ListeningOn}");
+                if (PortNote != note && PortNote != null) Log?.Invoke(PortNote);
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke($"SIP couldn't listen again: {ex.Message}");
+            }
+            lock (_accounts)
+            {
+                foreach (var reg in _accounts.Values)
+                {
+                    if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, "back from the background");
+                }
+            }
+        }
+        Changed?.Invoke();
+    }
 
     /// <summary>
     /// Brings the registrations in line with the accounts: registers new and enabled ones, removes

@@ -35,9 +35,22 @@ public sealed class NativeVideo : IVideoPath
         set
         {
             _send.On = value;
-            _view.Ours.Hidden = !value;
+            ShowOurs();
         }
     }
+
+    public bool SelfView
+    {
+        get => _selfView;
+        set
+        {
+            _selfView = value;
+            ShowOurs();
+        }
+    }
+    private bool _selfView = true;
+
+    private void ShowOurs() => _view.Ours.Hidden = !(_send.On && _selfView);
 
     /// <summary>On the main thread, once the call's answered with video.</summary>
     public NativeVideo(SIPSorcery.Net.RTPSession rtp, FrameTimes frames)

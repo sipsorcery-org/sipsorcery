@@ -63,6 +63,9 @@ public sealed class CallCenter
     /// <summary>The focused call's video while it has some.</summary>
     public VideoCall? Video { get; private set; }
 
+    /// <summary>The page's Self view: our camera in the corner of the call's video.</summary>
+    public bool SelfView { get; private set; } = true;
+
     public Readings? Readings { get; set; }
 
     /// <summary>The focused call's video started or stopped. On the main thread.</summary>
@@ -246,6 +249,7 @@ public sealed class CallCenter
                 Video = new VideoCall(focus, VideoMode.Native);
                 Video.Start();
                 Video.Path.CameraOn = tracked?.CamOn ?? true;
+                Video.Path.SelfView = SelfView;
             }
             catch (Exception ex)
             {
@@ -259,6 +263,15 @@ public sealed class CallCenter
     }
 
     // ---- The page's mute and camera ----
+
+    /// <summary>The page's Self view, shown or hidden. What's sent doesn't change.</summary>
+    public void SetSelfView(bool on)
+    {
+        if (SelfView == on) return;
+        SelfView = on;
+        if (Video != null) Video.Path.SelfView = on;
+        AppLog.Write($"self view {(on ? "on" : "off")}");
+    }
 
     /// <summary>
     /// A call's microphone and camera as the page has them (mute, privacy mode, the camera

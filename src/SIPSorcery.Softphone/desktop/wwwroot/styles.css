@@ -2216,7 +2216,7 @@ body:has(#incoming.mid:not([hidden])) #heldNote.busy { top: auto; bottom: 16px; 
 }
 :root[data-host="ios"] button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 :root[data-host="ios"] dialog { max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
-:root[data-host="ios"] :is(#liveBtn, #livePop, #camMenuBtn, #camMenu, #micMenu, #ydHome, #cardDevices, #selfViewBtn, #selfBox, #tabNet, #paneNet) { display: none !important; }
+:root[data-host="ios"] :is(#liveBtn, #livePop, #camMenuBtn, #camMenu, #micMenu, #ydHome, #cardDevices, #selfBox, #tabNet, #paneNet) { display: none !important; }
 :root[data-host="ios"] .settings-section:has(#setAvHead) { display: none; }
 /* A call's video is the app's, in a view under the page where the call's <video> element is
    (watchNativeLayout in app.js): clear down to it while there's some. The app paints the page's

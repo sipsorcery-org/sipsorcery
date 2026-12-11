@@ -27,7 +27,7 @@ import { entries, hostState, inGrid, nameOf, params, render, sel, selectedId } f
 import { fmtElapsed } from "./calllist.js";
 import { openMenu } from "./menus.js";
 import { prefs, savePref } from "./settings.js";
-import { $, ICON, initial, log, post } from "./util.js";
+import { $, ICON, initial, log, nativeMedia, post } from "./util.js";
 
 const WIDTH = 1280, HEIGHT = 720, FPS = 25;
 
@@ -119,7 +119,7 @@ export function renderLive() {
   const why = blocked();
   const here = !!live && live.id === selectedId;
   btn.disabled = !!why;
-  btn.hidden = inGrid() && !here;
+  btn.hidden = nativeMedia || (inGrid() && !here);   // not on the iPhone: its media is the app's, not the page's
   btn.classList.toggle("live-on", here);
   btn.setAttribute("aria-pressed", String(here));
   btn.setAttribute("aria-expanded", String(liveOpen));
