@@ -2,10 +2,9 @@
 // Filename: SdpNegotiator.cs
 //
 // Description: Negotiates a remote SDP offer or answer against a snapshot of our
-// media streams, without changing anything. Step 2 of the SDP negotiation
-// refactor (docs/sdp-negotiation-refactor.md): it decides what
-// RTPSession.SetRemoteDescription decides, and in shadow mode the session checks
-// the two agree.
+// media streams, without changing anything. RTPSession.SetRemoteDescription
+// negotiates with it, then applies a result that succeeded (steps 2 and 3 of
+// docs/sdp-negotiation-refactor.md).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -22,10 +21,11 @@ namespace SIPSorcery.Net
     /// <summary>
     /// Negotiates a remote description against a snapshot of our media streams. It changes nothing:
     /// the result says what each audio, video and text m-line does to the stream it's matched to, or
-    /// why the description fails. It follows <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>
-    /// decision for decision, including the order its checks fail in, so the two can be compared
-    /// (<see cref="SdpNegotiatorShadow"/>). Where that method's behaviour breaks a standard (section
-    /// 1.6 of the refactor plan) this does the same, until the step that fixes it.
+    /// why the description fails. Everything that can make a description fail is checked here, so
+    /// <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/> applies a result that succeeded
+    /// without failing part way, and one that failed leaves the session as it was (RFC 3261 section
+    /// 14.1, RFC 9429 section 5.9). Where the session's behaviour still breaks a standard (section 1.6
+    /// of docs/sdp-negotiation-refactor.md) this decides the same way, until the step that fixes it.
     /// </summary>
     internal static class SdpNegotiator
     {
@@ -125,8 +125,6 @@ namespace SIPSorcery.Net
                     Stream = stream,
                     MediaID = announcement.MediaID,
                     RemoteStatus = announcement.MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv,
-                    DestinationEndPoint = stream?.DestinationEndPoint,
-                    ControlDestinationEndPoint = stream?.ControlDestinationEndPoint,
                 };
 
                 var failure = NegotiateMedia(sdpType, announcement, connectionAddress, ours, fec, media);
@@ -210,20 +208,23 @@ namespace SIPSorcery.Net
             {
                 // No local track: an inactive one takes the remote party's formats. Without FEC of its own,
                 // a video track keeps none of the remote RED and ULPFEC formats, and an audio track gets the
-                // default telephone-event unless a format has its payload ID.
+                // default telephone-event unless a format has its payload ID (as the stream's LocalTrack
+                // setter adds it). The remote track keeps the remote party's own.
                 agreed = remoteFormats;
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     agreed = agreed.Where(format => !format.IsRed && !format.IsUlpfec).ToList();
                 }
-                else if (announcement.Media == SDPMediaTypesEnum.audio && !agreed.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
+
+                var localFormats = agreed.ToList();
+                if (announcement.Media == SDPMediaTypesEnum.audio && !localFormats.Any(x => x.ID == RTPSession.DEFAULT_DTMF_EVENT_PAYLOAD_ID))
                 {
-                    agreed.Add(MediaStream.DefaultRTPEventFormat);
+                    localFormats.Add(MediaStream.DefaultRTPEventFormat);
                 }
 
                 media.CreatesLocalTrack = true;
                 media.RemoteFormats = agreed;
-                media.LocalFormats = agreed;
+                media.LocalFormats = localFormats;
                 media.LocalStatus = MediaStreamStatusEnum.Inactive;
                 media.LocalStatusBeforeAnswer = null;
             }
@@ -410,24 +411,15 @@ namespace SIPSorcery.Net
 
             if (descriptions.Any(s => ours.SrtpCryptoSuites.Contains(s.CryptoSuite)))
             {
-                // Without a handler the stream gets a new one, with no keys of ours yet.
-                bool complete = srtp != null && srtp.IsNegotiationComplete;
-
-                if (complete && srtp.LocalSecurityDescription != null && srtp.RemoteSecurityDescription != null)
+                // Keys already agreed stay if the far end's line for the agreed suite hasn't changed. A
+                // description with new keys, or with no line for that suite, rekeys the stream: RFC 4568
+                // section 7.1.4 lets a re-offer change keys and suite. Without a handler the stream gets a
+                // new one, with no keys of ours yet.
+                if (srtp != null && srtp.IsNegotiationComplete &&
+                    SrtpHandler.IsRemoteSecurityDescriptionUnchanged(srtp.LocalSecurityDescription, srtp.RemoteSecurityDescription, descriptions))
                 {
-                    // Keys already agreed: they stay if the far end's line for our suite hasn't changed.
-                    var sameSuite = descriptions.FirstOrDefault(x => x.CryptoSuite == srtp.LocalSecurityDescription.CryptoSuite);
-                    if (sameSuite == null)
-                    {
-                        // SrtpHandler.RemoteSecurityDescriptionUnchanged throws on this.
-                        return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, "No crypto line for the suite already agreed.");
-                    }
-
-                    if (sameSuite.ToString() == srtp.RemoteSecurityDescription.ToString())
-                    {
-                        crypto.NegotiationComplete = true;
-                        return null;
-                    }
+                    crypto.NegotiationComplete = true;
+                    return null;
                 }
 
                 crypto.TakesRemoteKeys = true;
@@ -439,19 +431,27 @@ namespace SIPSorcery.Net
                     return null;
                 }
 
-                // An answer: the far end's first crypto line has to match one of ours by suite and tag.
+                // An answer: its first crypto line has to accept one of ours (RFC 4568 section 7.1.2).
                 var locals = srtp?.LocalSecurityDescriptions;
                 if (locals == null || locals.Count == 0)
                 {
-                    // SrtpHandler.SetupRemote throws on this.
-                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, "An answer with crypto to an offer of ours without any.");
+                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The answer has crypto for {announcement.Media}, and our offer had none.");
                 }
 
-                var remoteChoice = descriptions.First();
-                var localChoice = locals.FirstOrDefault(x => x.CryptoSuite == remoteChoice.CryptoSuite);
-                if (localChoice == null || localChoice.Tag != remoteChoice.Tag)
+                if (!SrtpHandler.TrySelectAnswerKeys(locals, descriptions, out var localChoice, out var remoteChoice))
                 {
                     return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The answer's crypto line doesn't match one of ours for {announcement.Media}.");
+                }
+
+                // The contexts are made here, so keys that can't be used are a result and installing them
+                // can't fail.
+                try
+                {
+                    crypto.Context = SrtpHandler.CreateSessionContext(localChoice, remoteChoice);
+                }
+                catch (Exception excp)
+                {
+                    return SdpNegotiationResult.Failed(SetDescriptionResultEnum.CryptoNegotiationFailed, $"The {announcement.Media} crypto keys can't be used: {excp.Message}");
                 }
 
                 crypto.NegotiationComplete = true;

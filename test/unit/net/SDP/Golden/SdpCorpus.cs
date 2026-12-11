@@ -172,6 +172,30 @@ a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYm
 a=ssrc:123456789 cname:pjsip-cname";
 
         /// <summary>
+        /// pjsip with SRTP mandatory answering our SDES offer: PCMU, accepting our first crypto line
+        /// (tag 1, AES_CM_128_HMAC_SHA1_80) with a key of its own.
+        /// </summary>
+        public const string PjsipSavpAnswer =
+@"v=0
+o=- 3942000100 3942000100 IN IP4 192.0.2.40
+s=pjmedia
+t=0 0
+m=audio 4002 RTP/SAVP 0 101
+c=IN IP4 192.0.2.40
+a=sendrecv
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz";
+
+        /// <summary>
+        /// A re-offer of <see cref="Helpers.SdpFixtures.AudioVideoOfferAudioFirst"/> whose video line has a connection
+        /// address that isn't an address. The audio line is fine; the description fails on the video line.
+        /// </summary>
+        public static readonly string ReofferBadVideoAddress = SdpText.WithVersion(Helpers.SdpFixtures.AudioVideoOfferAudioFirst, 1)
+            .Replace("m=video 20008 RTP/AVP 96\n", "m=video 20008 RTP/AVP 96\nc=IN IP4 not.an.address\n");
+
+        /// <summary>
         /// pjsip with SRTP optional: RTP/AVP with crypto lines (best effort SDES).
         /// </summary>
         public const string PjsipOptionalSrtpOffer =
