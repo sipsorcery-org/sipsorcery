@@ -328,9 +328,11 @@ namespace SIPSorcery.Net.UnitTests
             var answerer = CreateAudioPeerConnection();
 
             var offer = offerer.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setLocalDescription(offer).Result);
             Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
 
             var answer = answerer.createAnswer();
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setLocalDescription(answer).Result);
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
 
             return (offerer, answerer, offer);

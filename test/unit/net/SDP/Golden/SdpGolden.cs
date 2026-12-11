@@ -139,8 +139,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
             if (session is RTCPeerConnection pc)
             {
                 builder.Append("signalling state: ").Append(pc.signalingState)
-                    .Append(", local description: ").Append(pc.localDescription?.type.ToString() ?? "none")
-                    .Append(", remote description: ").Append(pc.remoteDescription?.type.ToString() ?? "none").Append('\n');
+                    .Append(", local description: ").Append(Describe(pc.pendingLocalDescription, pc.currentLocalDescription))
+                    .Append(", remote description: ").Append(Describe(pc.pendingRemoteDescription, pc.currentRemoteDescription)).Append('\n');
             }
 
             AppendStreams(builder, "audio", session.AudioStreamList);
@@ -442,6 +442,67 @@ namespace SIPSorcery.Net.UnitTests.Golden
             if (parsed != null && lines != parsed.Media.Count)
             {
                 marks.Add($"S6 RFC 9429 section 5.8: the description has {lines} m= lines, the parser kept {parsed.Media.Count}, and it was accepted.");
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// A peer connection's pending or current description: "pending offer", "current answer" or "none".
+        /// </summary>
+        private static string Describe(RTCSessionDescription pending, RTCSessionDescription current)
+            => pending != null ? $"pending {pending.type}" : current != null ? $"current {current.type}" : "none";
+
+        /// <summary>
+        /// Whether a remote description of a type is allowed in a signalling state: RFC 9429 section 5.6, with
+        /// an offer in have-local-offer rolling ours back (W3C WebRTC section 4.4.2) and a rollback only with an
+        /// offer outstanding (W3C WebRTC section 4.4.1.4).
+        /// </summary>
+        public static bool IsRemoteAllowed(RTCSdpType type, RTCSignalingState state)
+        {
+            switch (type)
+            {
+                case RTCSdpType.offer:
+                    return state == RTCSignalingState.stable || state == RTCSignalingState.have_remote_offer || state == RTCSignalingState.have_local_offer;
+                case RTCSdpType.rollback:
+                    return state == RTCSignalingState.have_local_offer || state == RTCSignalingState.have_remote_offer;
+                default:
+                    return state == RTCSignalingState.have_local_offer || state == RTCSignalingState.have_remote_pranswer;
+            }
+        }
+
+        /// <summary>
+        /// The W3C rules for a peer connection's descriptions (W3C WebRTC section 4.4.1, RFC 9429 sections
+        /// 4.1.13 to 4.1.16): local and remote are the pending one if there is one, else the current one. Only
+        /// stable has neither pending; an offer stays pending under a provisional answer to it.
+        /// </summary>
+        public static List<string> CheckSignalling(RTCPeerConnection pc)
+        {
+            var marks = new List<string>();
+            var state = pc.signalingState;
+
+            if (pc.localDescription != (pc.pendingLocalDescription ?? pc.currentLocalDescription) ||
+                pc.remoteDescription != (pc.pendingRemoteDescription ?? pc.currentRemoteDescription))
+            {
+                marks.Add("S10 W3C WebRTC section 4.4.1: localDescription or remoteDescription isn't the pending description, or else the current one.");
+            }
+
+            if (state != RTCSignalingState.closed)
+            {
+                bool localPending = state == RTCSignalingState.have_local_offer || state == RTCSignalingState.have_local_pranswer ||
+                    state == RTCSignalingState.have_remote_pranswer;
+                bool remotePending = state == RTCSignalingState.have_remote_offer || state == RTCSignalingState.have_remote_pranswer ||
+                    state == RTCSignalingState.have_local_pranswer;
+
+                if ((pc.pendingLocalDescription != null) != localPending)
+                {
+                    marks.Add($"S10 RFC 9429 section 4.1.14: in {state} there's {(localPending ? "no" : "a")} pending local description.");
+                }
+
+                if ((pc.pendingRemoteDescription != null) != remotePending)
+                {
+                    marks.Add($"S10 RFC 9429 section 4.1.16: in {state} there's {(remotePending ? "no" : "a")} pending remote description.");
+                }
             }
 
             return marks;

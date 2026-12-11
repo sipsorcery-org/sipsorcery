@@ -61,8 +61,19 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// Sets a remote offer or answer. For a description that fails, marks any change it left (S1).
         /// </summary>
         public SetDescriptionResultEnum Remote(string heading, SdpType type, string sdp)
+            => Remote(heading, type, type == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer, sdp);
+
+        /// <summary>
+        /// Sets a remote WebRTC description of any type: an offer, answer or provisional answer, or a rollback
+        /// (no SDP).
+        /// </summary>
+        public SetDescriptionResultEnum Remote(string heading, RTCSdpType webRtcType, string sdp)
+            => Remote(heading, webRtcType == RTCSdpType.offer ? SdpType.offer : SdpType.answer, webRtcType, sdp);
+
+        private SetDescriptionResultEnum Remote(string heading, SdpType type, RTCSdpType webRtcType, string sdp)
         {
             _transcript.Step(heading);
+            bool isRollback = webRtcType == RTCSdpType.rollback;
 
             var before = SdpGolden.Snapshot(Session);
             var ids = new SessionState.ObjectIds();
@@ -73,7 +84,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             var result = IsWebRtc
                 ? PeerConnection.setRemoteDescription(new RTCSessionDescriptionInit
                 {
-                    type = type == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer,
+                    type = webRtcType,
                     sdp = sdp
                 })
                 : Session.SetRemoteDescription(type, SDP.ParseSDPDescription(sdp));
@@ -105,7 +116,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 }
             }
 
-            if (result == SetDescriptionResultEnum.OK)
+            if (result == SetDescriptionResultEnum.OK && !isRollback)
             {
                 SDP parsed = SDP.ParseSDPDescription(sdp);
                 marks.AddRange(SdpGolden.CheckParsed(sdp, parsed));
@@ -115,22 +126,32 @@ namespace SIPSorcery.Net.UnitTests.Golden
                     marks.AddRange(SdpGolden.CheckFingerprints(parsed));
                 }
 
-                if (type == SdpType.answer && IsWebRtc)
+                if (type == SdpType.answer && IsWebRtc && _lastLocalOffer != null)
                 {
-                    if (stateBefore != RTCSignalingState.have_local_offer)
-                    {
-                        marks.Add($"S10 RFC 9429 section 5.6: an answer was accepted in {stateBefore}.");
-                    }
-
-                    if (_lastLocalOffer != null)
-                    {
-                        marks.AddRange(SdpGolden.CheckRemoteAnswer(_lastLocalOffer, parsed));
-                    }
+                    marks.AddRange(SdpGolden.CheckRemoteAnswer(_lastLocalOffer, parsed));
                 }
             }
-            else if (result == SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer)
+
+            if (IsWebRtc)
             {
-                marks.Add("S10 W3C WebRTC section 4.4.2: an offer in have-local-offer is refused rather than rolling back our offer first.");
+                bool allowed = SdpGolden.IsRemoteAllowed(webRtcType, stateBefore.Value);
+                bool refusedForState = result == SetDescriptionResultEnum.WrongSignalingState ||
+                    result == SetDescriptionResultEnum.WrongSdpTypeOfferAfterOffer;
+
+                if (result == SetDescriptionResultEnum.OK && !allowed)
+                {
+                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was accepted in {stateBefore}.");
+                }
+                else if (allowed && refusedForState && webRtcType == RTCSdpType.offer && stateBefore == RTCSignalingState.have_local_offer)
+                {
+                    marks.Add("S10 W3C WebRTC section 4.4.2: an offer in have-local-offer is refused rather than rolling back our offer first.");
+                }
+                else if (allowed && refusedForState)
+                {
+                    marks.Add($"S10 RFC 9429 section 5.6: a remote {webRtcType} was refused in {stateBefore}, where it's allowed.");
+                }
+
+                marks.AddRange(SdpGolden.CheckSignalling(PeerConnection));
             }
 
             if (result != SetDescriptionResultEnum.OK)
@@ -167,7 +188,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             if (IsWebRtc)
             {
                 var init = PeerConnection.createAnswer();
-                PeerConnection.setLocalDescription(init).Wait();
+                SetLocal(init);
                 answer = init.sdp;
                 offer = PeerConnection.remoteDescription?.sdp;
             }
@@ -206,7 +227,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             if (IsWebRtc)
             {
                 var init = PeerConnection.createOffer();
-                PeerConnection.setLocalDescription(init).Wait();
+                SetLocal(init);
                 offer = init.sdp;
             }
             else
@@ -224,6 +245,50 @@ namespace SIPSorcery.Net.UnitTests.Golden
             _transcript.Marks(marks);
 
             return offer;
+        }
+
+        /// <summary>
+        /// Sets our offer or answer as the local description (WebRTC): a failure, and anything that breaks the
+        /// W3C rules for the descriptions, goes in the transcript.
+        /// </summary>
+        private void SetLocal(RTCSessionDescriptionInit init)
+        {
+            var result = PeerConnection.setLocalDescription(init).Result;
+            if (result != SetDescriptionResultEnum.OK)
+            {
+                _transcript.Line($"local description: {result}");
+            }
+
+            _transcript.Line($"signalling state: {PeerConnection.signalingState}");
+            _transcript.Marks(SdpGolden.CheckSignalling(PeerConnection));
+        }
+
+        /// <summary>
+        /// Rolls our outstanding offer back (WebRTC). For a rollback that fails, marks any change it left (S1).
+        /// </summary>
+        public SetDescriptionResultEnum LocalRollback(string heading = "our rollback")
+        {
+            _transcript.Step(heading);
+
+            var before = SdpGolden.Snapshot(Session);
+            var result = PeerConnection.setLocalDescription(new RTCSessionDescriptionInit { type = RTCSdpType.rollback }).Result;
+            var after = SdpGolden.Snapshot(Session);
+
+            _transcript.Line($"result: {result}");
+            _transcript.Block(after);
+
+            var marks = SdpGolden.CheckSignalling(PeerConnection);
+            if (result != SetDescriptionResultEnum.OK)
+            {
+                var diff = SnapshotDiff.Changes(before, after);
+                if (diff.Count > 0)
+                {
+                    marks.Add("S1 RFC 9429 section 5.9: the rollback failed and changed the session:\n" + string.Join("\n", diff));
+                }
+            }
+            _transcript.Marks(marks);
+
+            return result;
         }
 
         private static bool IsStreamIncompatible(SetDescriptionResultEnum result)

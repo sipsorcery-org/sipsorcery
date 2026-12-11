@@ -295,8 +295,8 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// Verifies that an answer taking a data channel on a transport we don't have is rejected before
-        /// anything is applied. It's checked when there's no offer to match the answer against, as for an
-        /// IMediaSession caller that doesn't set the local description.
+        /// anything is applied: it doesn't match our offer (RFC 9429 section 5.8.3), which an answer is checked
+        /// against before the data channel's transport is.
         /// </summary>
         [Fact]
         public async Task AnswerWithDataChannelOnAnotherTransportIsRejected()
@@ -309,6 +309,7 @@ namespace SIPSorcery.Net.UnitTests
             var answerer = CreateAudioPeerConnection();
 
             var offer = offerer.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(offer));
             Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
             var answer = answerer.createAnswer(new RTCAnswerOptions());
             Assert.Matches(@"m=application [1-9]\d* UDP/DTLS/SCTP webrtc-datachannel", answer.sdp);
@@ -316,7 +317,7 @@ namespace SIPSorcery.Net.UnitTests
             var broken = Regex.Replace(answer.sdp, @"(m=application \d+) UDP/DTLS/SCTP", "$1 UDP/SCTP");
             var result = offerer.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.answer, sdp = broken });
 
-            Assert.Equal(SetDescriptionResultEnum.DataChannelTransportNotSupported, result);
+            Assert.Equal(SetDescriptionResultEnum.AnswerDoesNotMatchOffer, result);
             Assert.Null(offerer.remoteDescription);
             Assert.Null(offerer.RemoteDescription);
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));

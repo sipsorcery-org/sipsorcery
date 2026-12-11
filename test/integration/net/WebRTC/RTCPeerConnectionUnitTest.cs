@@ -551,7 +551,7 @@ a=ssrc:4165955869 label:video0";
         /// Tests that attempting to send an RTCP feedback report for an audio stream works correctly.
         /// </summary>
         [Fact]
-        public void SendVideoRtcpFeedbackReportUnitTest()
+        public async Task SendVideoRtcpFeedbackReportUnitTest()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
             logger.BeginScope(TestHelper.GetCurrentMethodName());
@@ -565,6 +565,7 @@ a=ssrc:4165955869 label:video0";
             var videoTrackSrc = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000) });
             pcSrc.addTrack(videoTrackSrc);
             var offer = pcSrc.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, await pcSrc.setLocalDescription(offer));
 
             logger.LogDebug("offer: {OfferSdp}", offer.sdp);
 

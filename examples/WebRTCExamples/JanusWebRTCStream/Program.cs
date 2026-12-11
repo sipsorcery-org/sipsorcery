@@ -132,8 +132,8 @@ namespace demo
 
             #endregion
 
-            var offer = pc.CreateOffer(null);
-            await pc.setLocalDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer.ToString() }).ConfigureAwait(false);
+            var offer = pc.createOffer();
+            await pc.setLocalDescription(offer).ConfigureAwait(false);
             Console.WriteLine($"SDP Offer: {pc.localDescription.sdp}");
 
             await videoSource.StartVideo().ConfigureAwait(false);
@@ -172,7 +172,7 @@ namespace demo
                 };
 
                 await janusClient.StartSession().ConfigureAwait(false);
-                await janusClient.StartEcho(offer.ToString()).ConfigureAwait(false);
+                await janusClient.StartEcho(offer.sdp).ConfigureAwait(false);
             }
             else
             {

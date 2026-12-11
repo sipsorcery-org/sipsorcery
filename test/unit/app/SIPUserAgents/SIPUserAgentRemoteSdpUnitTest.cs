@@ -27,6 +27,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
+using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.Sys;
 using SIPSorceryMedia.Abstractions;
 using SIPSorcery.UnitTests;
@@ -318,6 +319,54 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// Verifies that early media into a WebRTC media session is taken as a provisional answer, which the
+        /// final response's answer completes (RFC 9429 section 4.1.10.1); or, with no SDP in the final
+        /// response, the provisional answer becomes the answer. An answer with no offer outstanding would be
+        /// refused.
+        /// </summary>
+        [Theory]
+        [InlineData(6228, true)]
+        [InlineData(6230, false)]
+        public async Task CallRingingIntoPeerConnectionIsProvisional(int port, bool sdpInOk)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (agent, channel, channelEndPoint, transport) = CreateAgent(port);
+            using var pc = new PeerConnectionBuilder().WithAudioTrack().Build();
+            using var remote = new PeerConnectionBuilder().WithAudioTrack().Build();
+
+            try
+            {
+                var callTask = agent.Call($"sip:127.0.0.1:{port + 1}", null, null, pc);
+
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("INVITE ")), "The INVITE was not sent.");
+                var invite = SIPRequest.ParseSIPRequest(
+                    SIPMessageBuffer.ParseSIPMessage(channel.AllSentMessages.First(x => x.StartsWith("INVITE ")), RemoteSIPEndPoint, RemoteSIPEndPoint));
+                Assert.Equal(RTCSignalingState.have_local_offer, pc.signalingState);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, remote.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = invite.Body }));
+                var answer = remote.createAnswer();
+
+                Respond(channel, channelEndPoint, invite, SIPResponseStatusCodesEnum.SessionProgress, answer.sdp);
+                Assert.True(await WaitForAsync(() => pc.signalingState == RTCSignalingState.have_remote_pranswer), "The early media wasn't taken as a provisional answer.");
+                Assert.Equal(RTCSdpType.pranswer, pc.remoteDescription?.type);
+
+                Respond(channel, channelEndPoint, invite, SIPResponseStatusCodesEnum.Ok, sdpInOk ? answer.sdp : null);
+
+                Assert.True(await WaitAsync(callTask), "Call() did not return.");
+                Assert.True(await callTask, "The call was not set up.");
+                Assert.Equal(RTCSignalingState.stable, pc.signalingState);
+                Assert.Equal(RTCSdpType.answer, pc.currentRemoteDescription?.type);
+                Assert.Equal(RTCSdpType.offer, pc.currentLocalDescription?.type);
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// Verifies that an incoming call whose offer has an rtpmap out of RTP's payload type range is answered
         /// with the offer's other formats. Answer() used to throw.
         /// </summary>
@@ -572,9 +621,12 @@ namespace SIPSorcery.SIP.App.UnitTests
             var response = SIPResponse.GetResponse(invite, status, null);
             response.Header.To.ToTag = toTag;
             response.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI($"sip:callee@{invite.URI.Host}")) };
-            response.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
-            response.Header.ContentLength = Encoding.UTF8.GetByteCount(sdp);
-            response.Body = sdp;
+            if (sdp != null)
+            {
+                response.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+                response.Header.ContentLength = Encoding.UTF8.GetByteCount(sdp);
+                response.Body = sdp;
+            }
 
             channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), RemoteSIPEndPoint, Encoding.UTF8.GetBytes(response.ToString()));
         }
@@ -647,6 +699,20 @@ namespace SIPSorcery.SIP.App.UnitTests
 
         private static async Task<bool> WaitAsync(Task task)
             => await Task.WhenAny(task, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == task;
+
+        private static async Task<bool> WaitForAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(WAIT_TIMEOUT_MILLISECONDS);
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    return false;
+                }
+                await Task.Delay(20);
+            }
+            return true;
+        }
 
         private static async Task<bool> WaitForSentAsync(RecordingMockSIPChannel channel, Func<string, bool> match)
         {
