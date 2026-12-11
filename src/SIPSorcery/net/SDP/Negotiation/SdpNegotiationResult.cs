@@ -63,6 +63,16 @@ namespace SIPSorcery.Net
         public bool Declined { get; set; }
 
         /// <summary>
+        /// A remote offer's m-line we can't take (no format in common, or crypto we can't agree), which our
+        /// answer rejects with port 0 (RFC 3264 section 6, RFC 9429 section 5.3.1). The stream is left as a
+        /// declined one is.
+        /// </summary>
+        public bool Rejected { get; set; }
+
+        /// <summary>Why <see cref="Rejected"/>: the result the m-line would have failed the description with.</summary>
+        public SetDescriptionResultEnum RejectReason { get; set; }
+
+        /// <summary>
         /// The stream has no local track: an inactive one is made for it, with the remote party's formats.
         /// </summary>
         public bool CreatesLocalTrack { get; set; }

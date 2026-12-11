@@ -51,13 +51,22 @@ namespace SIPSorcery.Net
         void AddMediaLines(SDPMediaAnnouncement announcement, SdpBuildStream stream, SdpType mode, SDPMediaAnnouncement previous, SdpBuildResult result);
 
         /// <summary>
-        /// Adds what comes after the streams' m-lines: extra m-lines, grouping, and anything set on every
-        /// m-line. Rejected m-lines for an answer come after.
+        /// An answer's m-line for an offer's m-line that isn't audio, video or text, or null to reject it.
         /// </summary>
-        /// <param name="sdp">The SDP, with an m-line per stream.</param>
+        /// <param name="answer">The answer so far, with the m-lines for the offer's before this one.</param>
+        /// <param name="offered">The offer's m-line.</param>
+        /// <param name="logger">For warnings.</param>
+        SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDPMediaAnnouncement offered, ILogger logger);
+
+        /// <summary>
+        /// Adds what comes after the m-lines: an offer's extra m-lines, grouping, and anything set on every
+        /// m-line.
+        /// </summary>
+        /// <param name="sdp">The SDP. An offer's has an m-line per stream; an answer's, one per offer m-line.</param>
         /// <param name="mode">Whether the SDP is an offer or an answer.</param>
-        /// <param name="remoteDescription">The last remote description, or null.</param>
-        /// <param name="streamCount">The number of streams' m-lines.</param>
+        /// <param name="remoteDescription">For an offer the last remote description, or null; for an answer the
+        /// offer.</param>
+        /// <param name="streamCount">The number of m-lines so far.</param>
         /// <param name="result">For what the session has to install or check.</param>
         /// <param name="logger">For warnings.</param>
         void Finish(SDP sdp, SdpType mode, SDP remoteDescription, int streamCount, SdpBuildResult result, ILogger logger);

@@ -242,6 +242,25 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 marks.Add($"S2 RFC 3264 section 6: the answer has {answer.Media.Count} m= lines, the offer {offer.Media.Count}.");
             }
 
+            var offerBundle = offer.Group != null && offer.Group.StartsWith("BUNDLE")
+                ? offer.Group.Substring("BUNDLE".Length).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).ToList()
+                : new List<string>();
+
+            if (webRtc && offerBundle.Count > 0 && answer.Media.Count == offer.Media.Count)
+            {
+                int tagged = offer.Media.FindIndex(x => x.MediaID == offerBundle[0]);
+                if (tagged >= 0 && IsRtp(offer.Media[tagged]) && offer.Media[tagged].Port != 0 && answer.Media[tagged].Port == 0)
+                {
+                    for (int i = 0; i < answer.Media.Count; i++)
+                    {
+                        if (answer.Media[i].Port != 0 && offerBundle.Contains(offer.Media[i].MediaID))
+                        {
+                            marks.Add($"S5 RFC 9429 section 5.3.1: the BUNDLE group's tagged m= line {tagged} is rejected, and m= line {i} in the group is accepted.");
+                        }
+                    }
+                }
+            }
+
             for (int i = 0; i < Math.Min(answer.Media.Count, offer.Media.Count); i++)
             {
                 var offered = offer.Media[i];
@@ -256,6 +275,12 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 if (webRtc && answered.Transport != offered.Transport)
                 {
                     marks.Add($"S4 RFC 9429 section 5.3.1: m= line {i} has protocol {answered.Transport}, the offer {offered.Transport}.");
+                }
+
+                // Port zero on an m-line in the BUNDLE group is bundle-only (RFC 9143 section 6).
+                if (offered.Port == 0 && answered.Port != 0 && !offerBundle.Contains(offered.MediaID))
+                {
+                    marks.Add($"S3 RFC 3264 section 8.2: m= line {i} is offered with port 0 and answered with port {answered.Port}.");
                 }
 
                 if (answered.Port == 0 && i < answerLines.Count && answerLines[i].Length < 4)

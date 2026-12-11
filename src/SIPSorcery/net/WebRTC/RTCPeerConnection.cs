@@ -218,7 +218,7 @@ namespace SIPSorcery.Net
         //private new const string RTP_MEDIA_PROFILE = "RTP/SAVP";
         private const string RTP_MEDIA_NON_FEEDBACK_PROFILE = "UDP/TLS/RTP/SAVP";
         private const string RTP_MEDIA_FEEDBACK_PROFILE = "UDP/TLS/RTP/SAVPF";
-        private const string RTP_MEDIA_DATACHANNEL_DTLS_PROFILE = "DTLS/SCTP"; // Legacy.
+        internal const string RTP_MEDIA_DATACHANNEL_DTLS_PROFILE = "DTLS/SCTP"; // Legacy.
         internal const string RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE = "UDP/DTLS/SCTP";
         internal const string SDP_DATACHANNEL_FORMAT_ID = "webrtc-datachannel";
         internal const string RTCP_MUX_ATTRIBUTE = "a=rtcp-mux";    // Indicates the media announcement is using multiplexed RTCP.
@@ -899,6 +899,11 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Descriptions are negotiated by WebRTC's rules (RFC 9429): see <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>.
+        /// </summary>
+        private protected override bool NegotiatesAsWebRtc => true;
+
+        /// <summary>
         /// This set remote description overload is a convenience method for SIP/VoIP callers
         /// instead of WebRTC callers. The method signature better matches what the SIP
         /// user agent is expecting.
@@ -910,6 +915,13 @@ namespace SIPSorcery.Net
         /// <returns>The result of attempting to set the remote description.</returns>
         public override SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
         {
+            // What the parser couldn't read is lost when the SDP is written out again below, so it's checked here.
+            if (sessionDescription?.Unreadable?.Count > 0)
+            {
+                logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", sessionDescription.Unreadable));
+                return SetDescriptionResultEnum.MalformedDescription;
+            }
+
             RTCSessionDescriptionInit init = new RTCSessionDescriptionInit
             {
                 sdp = sessionDescription.ToString(),
@@ -946,6 +958,13 @@ namespace SIPSorcery.Net
                 return SetDescriptionResultEnum.NoRemoteMedia;
             }
 
+            // A description the parser couldn't read all of is rejected whole (RFC 9429 section 5.8).
+            if (remoteSdp.Unreadable?.Count > 0)
+            {
+                logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", remoteSdp.Unreadable));
+                return SetDescriptionResultEnum.MalformedDescription;
+            }
+
             // The remote DTLS fingerprint is checked before any session state is updated. Once the DTLS
             // handshake has completed the remote peer's certificate is pinned for the lifetime of the
             // connection. Changing the certificate requires a new DTLS handshake, and per RFC 8842 an ICE
@@ -974,6 +993,20 @@ namespace SIPSorcery.Net
                 logger.LogWarning("The DTLS fingerprint in the remote party's session description did not match the certificate from the completed DTLS handshake, expected {ExpectedFingerprint}, actual {RemoteFingerprint}. Remote description rejected.",
                     RemotePeerDtlsFingerprint, remoteFingerprint);
                 return SetDescriptionResultEnum.DtlsFingerprintChanged;
+            }
+
+            // An answer has to match our offer, line for line (RFC 9429 sections 5.8.3 and 5.11). The offer is the
+            // local description set with it; with none set (an IMediaSession caller), it isn't checked.
+            if ((init.type == RTCSdpType.answer || init.type == RTCSdpType.pranswer) &&
+                signalingState == RTCSignalingState.have_local_offer &&
+                localDescription?.type == RTCSdpType.offer && localDescription.sdp != null)
+            {
+                var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(localDescription.sdp, remoteSdp);
+                if (mismatch != null)
+                {
+                    logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
+                    return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
+                }
             }
 
             remoteDescription = new RTCSessionDescription { type = init.type, sdp = remoteSdp };
@@ -1536,8 +1569,9 @@ namespace SIPSorcery.Net
                 foreach (var mediaStream in mediaStreamList)
                 {
                     var localTrack = mediaStream.LocalTrack;
-                    if (localTrack == null)
+                    if (localTrack == null || mediaStream.RejectedInAnswer)
                     {
+                        // A stream whose m-line the answer rejects stays inactive.
                         continue;
                     }
 

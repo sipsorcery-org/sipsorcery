@@ -41,7 +41,7 @@ o=- <SID> <SVER> IN IP4 127.0.0.1
 s=sipsorcery
 t=0 0
 a=group:BUNDLE 0 1
-m=audio <PORT> UDP/TLS/RTP/SAVP 9 0 8 101
+m=audio <PORT> UDP/TLS/RTP/SAVPF 9 0 8 101
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -59,7 +59,7 @@ a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
-m=video <PORT> UDP/TLS/RTP/SAVP 120 126 97
+m=video <PORT> UDP/TLS/RTP/SAVPF 120 126 97
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -91,8 +91,7 @@ a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
 o=: first
-standards: S4 RFC 9429 section 5.3.1: m= line 0 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
-standards: S4 RFC 9429 section 5.3.1: m= line 1 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+standards: no conflict found
 
 ## our re-offer
 sdp:

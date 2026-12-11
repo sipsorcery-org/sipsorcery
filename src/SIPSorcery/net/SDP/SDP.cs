@@ -185,6 +185,19 @@ namespace SIPSorcery.Net
         public List<SDPMediaAnnouncement> Media = new List<SDPMediaAnnouncement>();
 
         /// <summary>
+        /// What the parser couldn't read, or null if it read everything it checks: an m= line that isn't
+        /// one, and in an audio, video or text m= line with an RTP profile, a payload type that isn't a number
+        /// from 0 to 127 (in the m= line or an a=rtpmap). The parser carries on past them, so what's left is
+        /// there, but it isn't the description the remote party sent:
+        /// <see cref="RTPSession.SetRemoteDescription(SIP.App.SdpType, SDP)"/> rejects one with any
+        /// (RFC 9429 section 5.8).
+        /// </summary>
+        internal List<string> Unreadable;
+
+        /// <summary>Records something the parser couldn't read.</summary>
+        internal void AddUnreadable(string what) => (Unreadable ??= new List<string>()).Add(what);
+
+        /// <summary>
         /// The stream status of this session. The default is sendrecv.
         /// If child media announcements have an explicit status set then 
         /// they take precedence.
@@ -409,6 +422,20 @@ namespace SIPSorcery.Net
                             announcement.Transport = transport;
                             announcement.ReceivedFormatList = formats.ToString();
                             announcement.ParseMediaFormats(formats);
+
+                            if (announcement.Media is SDPMediaTypesEnum.audio or SDPMediaTypesEnum.video or SDPMediaTypesEnum.text &&
+                                transport.IndexOf("RTP", StringComparison.Ordinal) >= 0)
+                            {
+                                foreach (var formatRange in formats.SplitAny())
+                                {
+                                    var format = formats[formatRange];
+                                    if (!int.TryParse(format, out var payloadType) || payloadType < 0 || payloadType > SDPAudioVideoMediaFormat.DYNAMIC_ID_MAX)
+                                    {
+                                        // An RTP payload type has 7 bits (RFC 3550 section 5.1).
+                                        sdp.AddUnreadable($"m= line {mLineIndex}: payload type {format.ToString()} isn't a number from 0 to 127.");
+                                    }
+                                }
+                            }
                             if (announcement.Media is SDPMediaTypesEnum.audio or SDPMediaTypesEnum.video or SDPMediaTypesEnum.text)
                             {
                                 announcement.MediaStreamStatus = sdp.SessionMediaStreamStatus is { } ? sdp.SessionMediaStreamStatus.Value :
@@ -421,6 +448,7 @@ namespace SIPSorcery.Net
                         else
                         {
                             logger.LogSdpInvalidMediaLine(mediaLine);
+                            sdp.AddUnreadable($"m= line {mLineIndex}: '{mediaLine.ToString()}' isn't a media description.");
                         }
 
                         mLineIndex++;
@@ -715,14 +743,16 @@ namespace SIPSorcery.Net
                                                 if (!int.TryParse(attrValue[formatIdRange], out var formatId))
                                                 {
                                                     logger.LogSdpNonNumericMediaFormatAttribute(line);
+                                                    sdp.AddUnreadable($"'{line.ToString()}': the payload type isn't a number.");
                                                     break;
                                                 }
 
                                                 if (formatId < 0 || formatId > SDPAudioVideoMediaFormat.DYNAMIC_ID_MAX)
                                                 {
-                                                    // An RTP payload type has 7 bits (RFC 3550 5.1), so the format can't be used. It is
-                                                    // skipped like a non-numeric one, rather than failing the whole description.
+                                                    // An RTP payload type has 7 bits (RFC 3550 5.1), so the format can't be used. It's
+                                                    // skipped like a non-numeric one, and recorded so a description with it is rejected.
                                                     logger.LogSdpMediaFormatIdOutOfRange(line);
+                                                    sdp.AddUnreadable($"'{line.ToString()}': the payload type isn't from 0 to 127.");
                                                     break;
                                                 }
 
@@ -1342,32 +1372,6 @@ namespace SIPSorcery.Net
             return true;
         }
 #nullable restore
-
-        /// <summary>
-        /// Adds an m= line rejecting each of an offer's m= lines that this answer has none for, so that it has one
-        /// for every m= line in the offer, as RFC 3264 section 6 requires. One with no stream here to take it, for a
-        /// media type this library doesn't know or T.38's image, would otherwise be missing, and the remote party
-        /// would match every m= line after it to the wrong one in its offer.
-        /// </summary>
-        /// <param name="offer">The offer this SDP answers.</param>
-        internal void AddRejectedMedia(SDP offer)
-        {
-            foreach (var offered in offer.Media)
-            {
-                if (!Media.Any(x => x.MLineIndex == offered.MLineIndex))
-                {
-                    var rejected = SDPMediaAnnouncement.CreateRejected(offered);
-
-                    if (Connection == null)
-                    {
-                        // An m= line needs a connection, from the session or its own (RFC 8866 section 5.7).
-                        rejected.Connection = new SDPConnectionInformation(IPAddress.Any);
-                    }
-
-                    Media.Add(rejected);
-                }
-            }
-        }
 
         public override string ToString()
         {

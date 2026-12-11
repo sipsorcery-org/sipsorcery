@@ -73,6 +73,13 @@ namespace SIPSorcery.Net
 
         public SDPMediaTypesEnum Kind { get; set; }
 
+        /// <summary>The stream's index among the session's streams of its kind.</summary>
+        public int KindIndex { get; set; }
+
+        /// <summary>The answer rejects the remote offer's m-line for the stream: the offer declined it, or it
+        /// can't be taken.</summary>
+        public bool RejectedInAnswer { get; set; }
+
         /// <summary>The local track's formats.</summary>
         public List<SDPAudioVideoMediaFormat> Formats { get; set; }
 
@@ -119,6 +126,8 @@ namespace SIPSorcery.Net
             {
                 Stream = stream,
                 Kind = track.Kind,
+                KindIndex = stream.Index,
+                RejectedInAnswer = stream.RejectedInAnswer,
                 Formats = track.Capabilities?.ToList(),
                 StreamStatus = track.StreamStatus,
                 DefaultStreamStatus = track.DefaultStreamStatus,

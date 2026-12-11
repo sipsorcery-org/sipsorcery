@@ -91,6 +91,11 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// None: an image (T.38), application or other m-line is rejected.
+        /// </summary>
+        public SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDPMediaAnnouncement offered, ILogger logger) => null;
+
         public void Finish(SDP sdp, SdpType mode, SDP remoteDescription, int streamCount, SdpBuildResult result, ILogger logger)
         { }
 

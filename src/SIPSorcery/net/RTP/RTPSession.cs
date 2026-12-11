@@ -1265,8 +1265,18 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
         /// </summary>
-        internal SdpNegotiationSnapshot TakeNegotiationSnapshot() =>
-            SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+        internal SdpNegotiationSnapshot TakeNegotiationSnapshot()
+        {
+            var snapshot = SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+            snapshot.IsWebRtc = NegotiatesAsWebRtc;
+            return snapshot;
+        }
+
+        /// <summary>
+        /// Whether descriptions are negotiated by WebRTC's rules (RFC 9429) rather than SIP's: see
+        /// <see cref="SdpNegotiationSnapshot.IsWebRtc"/>.
+        /// </summary>
+        private protected virtual bool NegotiatesAsWebRtc => false;
 
         /// <summary>
         /// Installs a negotiation that succeeded, in the order of section 2.1 of
@@ -1302,6 +1312,7 @@ namespace SIPSorcery.Net
             foreach (var stream in GetAllMediaStreams().Where(s => !matched.Contains(s)))
             {
                 stream.RemoteTrack = null;
+                stream.RejectedInAnswer = false;
             }
 
             for (int i = 0; i < streams.Count; i++)
@@ -1316,6 +1327,7 @@ namespace SIPSorcery.Net
 
                 streams[i].RemoteTrack = remoteTrack;
                 streams[i].MediaID = media.MediaID;
+                streams[i].RejectedInAnswer = media.Rejected || media.Declined;
             }
 
             // Each stream's formats, RTP event IDs, direction, destinations and FEC, then the format it sends.
@@ -1326,17 +1338,30 @@ namespace SIPSorcery.Net
                 var media = negotiation.Media[i];
                 var stream = streams[i];
 
-                if (media.Declined)
+                if (media.Declined || media.Rejected)
                 {
-                    // RFC 3264 section 6: port zero declines the stream. Its formats are kept, so a later offer
-                    // can offer it again (RFC 3264 section 8).
-                    logger.LogDebug("Remote party declined the {MediaType} stream (port 0).", stream.MediaType);
+                    // RFC 3264 section 6: port zero declines the stream, the remote party's or ours in the
+                    // answer. Its formats are kept, so a later offer can offer it again (RFC 3264 section 8).
+                    if (media.Declined)
+                    {
+                        logger.LogDebug("Remote party declined the {MediaType} stream (port 0).", stream.MediaType);
+                    }
+                    else
+                    {
+                        logger.LogWarning("The remote offer's {MediaType} m-line can't be taken ({Reason}), so the answer rejects it.", stream.MediaType, media.RejectReason);
+                    }
+
+                    if (media.CreatesLocalTrack)
+                    {
+                        stream.LocalTrack = new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), MediaStreamStatusEnum.Inactive);
+                    }
+
                     SetLocalStatus(stream.LocalTrack, media);
                     declined.Add(stream);
 
                     if (stream.MediaType == SDPMediaTypesEnum.video)
                     {
-                        stream.DisableUlpfec("Remote party declined the video stream.");
+                        stream.DisableUlpfec(media.Declined ? "Remote party declined the video stream." : "The video stream is rejected.");
                     }
 
                     continue;

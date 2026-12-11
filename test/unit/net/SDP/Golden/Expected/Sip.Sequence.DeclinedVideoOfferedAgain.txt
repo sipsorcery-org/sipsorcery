@@ -82,9 +82,6 @@ a=fmtp:101 0-16
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
 m=video 0 RTP/AVP 96
-a=rtpmap:96 VP8/90000
-a=inactive
-a=ssrc:<SSRC> cname:<CNAME>
 o=: session id same, version +1
 standards: no conflict found
 
