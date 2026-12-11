@@ -345,8 +345,9 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Verifies that an incoming call whose offer has nothing the media session can use is rejected with 406
-        /// Not Acceptable and Answer() returns false, as its documentation says, instead of throwing.
+        /// Verifies that an incoming call whose offer has nothing the media session can use is rejected with 488
+        /// Not Acceptable Here and a Warning saying why (RFC 3261 section 13.3.1.3), and Answer() returns false,
+        /// as its documentation says, instead of throwing.
         /// </summary>
         [Fact]
         public async Task AnswerOfferWithNothingUsableIsRejected()
@@ -363,13 +364,32 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 Assert.False(await agent.Answer(uas, mediaSession), "The call should not have been answered.");
                 Assert.True(mediaSession.IsClosed, "The media session was not closed.");
-                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 406")), "The call was not rejected with 406.");
+                Assert.True(await WaitForSentAsync(channel, x => x.StartsWith("SIP/2.0 488") && x.Contains("\r\nWarning: 304 ")),
+                    "The call was not rejected with 488 and a 304 (media type not available) warning.");
             }
             finally
             {
                 agent.Close();
                 transport.Shutdown();
             }
+        }
+
+        /// <summary>
+        /// Verifies the Warning on a 488 to an offer we can't take: the RFC 3261 section 20.43 code for why,
+        /// our host and port from the request URI, and the text in quotes.
+        /// </summary>
+        [Theory]
+        [InlineData(SetDescriptionResultEnum.AudioIncompatible, "305 192.168.0.1:5070 \"Incompatible media format: AudioIncompatible\"")]
+        [InlineData(SetDescriptionResultEnum.NoMatchingMediaType, "304 192.168.0.1:5070 \"Media type not available: NoMatchingMediaType\"")]
+        [InlineData(SetDescriptionResultEnum.DataChannelTransportNotSupported, "302 192.168.0.1:5070 \"Incompatible transport protocol: DataChannelTransportNotSupported\"")]
+        [InlineData(SetDescriptionResultEnum.CryptoNegotiationFailed, "306 192.168.0.1:5070 \"Attribute not understood: CryptoNegotiationFailed\"")]
+        [InlineData(SetDescriptionResultEnum.MalformedDescription, "307 192.168.0.1:5070 \"Session description parameter not understood: MalformedDescription\"")]
+        [InlineData(SetDescriptionResultEnum.Error, "399 192.168.0.1:5070 \"Miscellaneous warning: Error\"")]
+        public void OfferWarningSaysWhy(SetDescriptionResultEnum result, string expected)
+        {
+            var request = new SIPRequest(SIPMethodsEnum.INVITE, SIPURI.ParseSIPURI("sip:user@192.168.0.1:5070"));
+
+            Assert.Equal(expected, SIPUserAgent.GetOfferWarning(request, result));
         }
 
         /// <summary>

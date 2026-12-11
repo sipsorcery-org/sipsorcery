@@ -1541,9 +1541,20 @@ namespace SIPSorcery.Net
                 textStream.CheckTextFormatsNegotiation();
             }
 
+            OnRemoteDescriptionApplied(sessionDescription);
             OnRemoteDescriptionChanged?.Invoke(RemoteDescription);
 
             return SetDescriptionResultEnum.OK;
+        }
+
+        /// <summary>
+        /// Called once a remote description has been applied, after <see cref="RemoteDescription"/> is set and
+        /// before <see cref="OnRemoteDescriptionChanged"/> is raised, so a handler of that event sees the
+        /// whole of it. Not called for a description that fails, which changes nothing.
+        /// </summary>
+        /// <param name="sessionDescription">The remote description.</param>
+        private protected virtual void OnRemoteDescriptionApplied(SDP sessionDescription)
+        {
         }
 
         /// <summary>

@@ -400,6 +400,27 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A data channel m-line offered with port 0 outside the BUNDLE group is declined (RFC 9143 section
+        /// 7.5.3) and answered with port 0 (RFC 3264 section 8.2), and the next one is the data channel. Port 0
+        /// inside the group is bundle-only, and taken.
+        /// </summary>
+        [Theory]
+        [InlineData("BUNDLE 0 2", new[] { 9, 0, 9 })]
+        [InlineData("BUNDLE 0 1 2", new[] { 9, 9, 0 })]
+        public void DataChannelSkipsADeclinedApplicationLine(string group, int[] ports)
+        {
+            var offer = WebRtcOffer(group,
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", "0", "a=rtpmap:0 PCMU/8000")
+                .Concat(Line("m=application 0 UDP/DTLS/SCTP webrtc-datachannel", "1", "a=sctp-port:5000"))
+                .Concat(Line("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "2", "a=sctp-port:5000")).ToArray());
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu)), offer, WebRtcWithCandidates(true), Log).Sdp;
+
+            Assert.Equal(ports, sdp.Media.Select(x => x.Port));
+            Assert.Same(offer.Media[ports[1] == 0 ? 2 : 1], WebRtcSdpProfile.GetDataChannel(offer));
+        }
+
+        /// <summary>
         /// When the negotiator has rejected the offerer-tagged audio m-line for want of a codec, and with it the
         /// group's other RTP m-lines, the data channel in the group is rejected too and there's no group (RFC
         /// 9429 section 5.3.1). A rejected tag of a media type we don't know isn't JSEP's case: the group goes

@@ -54,9 +54,10 @@ namespace SIPSorcery.Net
         /// An answer's m-line for an offer's m-line that isn't audio, video or text, or null to reject it.
         /// </summary>
         /// <param name="answer">The answer so far, with the m-lines for the offer's before this one.</param>
+        /// <param name="offer">The offer.</param>
         /// <param name="offered">The offer's m-line.</param>
         /// <param name="logger">For warnings.</param>
-        SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDPMediaAnnouncement offered, ILogger logger);
+        SDPMediaAnnouncement AnswerOtherMedia(SDP answer, SDP offer, SDPMediaAnnouncement offered, ILogger logger);
 
         /// <summary>
         /// Adds what comes after the m-lines: an offer's extra m-lines, grouping, and anything set on every

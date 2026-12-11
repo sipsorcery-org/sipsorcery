@@ -58,9 +58,9 @@ video[0] mid none, local RecvOnly, remote none
   destination: none, control: none
 
 ## re-INVITE: no codec in common
-response: SIP/2.0 406 AudioIncompatible
+response: SIP/2.0 488 NotAcceptableHere
+Warning: 305 127.0.0.1:6301 "Incompatible media format: AudioIncompatible"
 no sdp
-standards: S8 RFC 3261 sections 13.3.1.3 and 14.2: rejected with 406, which is about the Accept header (section 21.4.7), not 488 with a Warning.
 remote description: version 1638494433, renegotiation needed: no
 audio[0] mid none, local RecvOnly, remote SendOnly
   agreed: 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-16
@@ -75,9 +75,9 @@ video[0] mid none, local RecvOnly, remote none
   destination: none, control: none
 
 ## re-INVITE: no SDP
-response: SIP/2.0 406 Error
+response: SIP/2.0 488 NotAcceptableHere
+Warning: 399 127.0.0.1:6301 "Miscellaneous warning: Error"
 no sdp
-standards: S8 RFC 3261 sections 13.3.1.3 and 14.2: rejected with 406, which is about the Accept header (section 21.4.7), not 488 with a Warning.
 remote description: version 1638494433, renegotiation needed: no
 audio[0] mid none, local RecvOnly, remote SendOnly
   agreed: 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-16
