@@ -138,6 +138,13 @@ namespace SIPSorcery.Net
         public int MediaInsertionOrder = -1;
 
         /// <summary>
+        /// Our answer to the remote offer rejects this stream's m-line with port 0: the offer declined it (port
+        /// 0), or it can't be taken (no format in common, or crypto that can't be agreed). Set by each remote
+        /// description.
+        /// </summary>
+        internal bool RejectedInAnswer { get; set; }
+
+        /// <summary>
         /// Snapshot of the negotiated track's forward error correction policy.
         /// </summary>
         internal RtpUlpfecConfig FecConfig { get; private set; } = new RtpUlpfecConfig();

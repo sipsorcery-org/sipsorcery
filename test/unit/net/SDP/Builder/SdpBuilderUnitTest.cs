@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------
 // Filename: SdpBuilderUnitTest.cs
 //
-// Description: Table tests for SdpBuilder (step 4 of
+// Description: Table tests for SdpBuilder (steps 4 and 5 of
 // docs/sdp-negotiation-refactor.md): our streams in, the SDP and what the session
 // has to install out, with no session and no sockets. Every offer and answer the
 // sessions make goes through the builder too, and the golden tests pin those;
@@ -233,6 +233,197 @@ namespace SIPSorcery.Net.UnitTests
             var extension = Assert.Single(build.Sdp.Media.Single().HeaderExtensions);
             Assert.Equal(7, extension.Key);
             Assert.Equal(AbsSendTimeExtension.RTP_HEADER_EXTENSION_URI, extension.Value.Uri);
+        }
+
+        // ---------------------------------------------------------------
+        // Step 5: an answer walks the offer, one m-line for each of its
+        // m-lines in its order, with its protocol, and BUNDLE and MIDs per
+        // RFC 9143 and RFC 5888.
+        // ---------------------------------------------------------------
+
+        private static readonly string[] WebRtcHeader = { "v=0", "o=- 1 1 IN IP4 0.0.0.0", "s=-", "t=0 0" };
+
+        private static SDP WebRtcOffer(string group, params string[] media)
+            => Parse(WebRtcHeader.Concat(group != null ? new[] { "a=group:" + group } : new string[0]).Concat(media).ToArray());
+
+        private static string[] Line(string mline, string mid, params string[] attributes)
+            => new[] { mline, "c=IN IP4 0.0.0.0" }.Concat(attributes).Concat(mid != null ? new[] { "a=mid:" + mid } : new string[0]).ToArray();
+
+        private static WebRtcSdpProfile WebRtcWithCandidates(bool dataChannel = false)
+        {
+            var profile = WebRtc(IceRolesEnum.passive);
+            profile.IceCandidates = new List<string> { "candidate:1 1 udp 2130706431 192.0.2.1 5000 typ host" };
+            profile.IncludeDataChannel = dataChannel;
+            return profile;
+        }
+
+        /// <summary>
+        /// A SIP answer has an m-line for each of the offer's, in its order: T.38's image, which the session
+        /// can't take, is rejected with port 0 and the offer's protocol and formats (RFC 3264 section 6).
+        /// </summary>
+        [Fact]
+        public void SipAnswerHasALineForEachOfferLine()
+        {
+            var offer = Parse("v=0", "o=- 1 1 IN IP4 192.0.2.10", "s=-", "c=IN IP4 192.0.2.10", "t=0 0",
+                "m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000",
+                "m=image 4002 udptl t38",
+                "m=video 4004 RTP/AVP 96", "a=rtpmap:96 VP8/90000");
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), Stream(SDPMediaTypesEnum.video, Vp8)),
+                offer, Sip(), Log).Sdp;
+
+            Assert.Equal(new[] { 0, 1, 2 }, sdp.Media.Select(x => x.MLineIndex));
+            Assert.Equal(new[] { 49000, 0, 49000 }, sdp.Media.Select(x => x.Port));
+            Assert.Contains("m=image 0 udptl t38", sdp.ToString());
+        }
+
+        /// <summary>
+        /// A stream the negotiator rejected, here a second audio m-line, gets port 0 and the offer's formats.
+        /// </summary>
+        [Fact]
+        public void RejectedStreamIsAnsweredWithPortZero()
+        {
+            var offer = Parse("v=0", "o=- 1 1 IN IP4 192.0.2.10", "s=-", "c=IN IP4 192.0.2.10", "t=0 0",
+                "m=audio 4000 RTP/AVP 0", "a=rtpmap:0 PCMU/8000",
+                "m=audio 4002 RTP/AVP 3", "a=rtpmap:3 GSM/8000");
+            var second = Stream(SDPMediaTypesEnum.audio, Pcmu);
+            second.KindIndex = 1;
+            second.RejectedInAnswer = true;
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), second), offer, Sip(), Log).Sdp;
+
+            Assert.Equal(new[] { 49000, 0 }, sdp.Media.Select(x => x.Port));
+            Assert.Contains("m=audio 0 RTP/AVP 3", sdp.ToString());
+        }
+
+        /// <summary>
+        /// A WebRTC answer has the offer's protocol on each m-line (RFC 9429 section 5.3.1), here
+        /// UDP/TLS/RTP/SAVPF where the session's own is UDP/TLS/RTP/SAVP.
+        /// </summary>
+        [Fact]
+        public void WebRtcAnswerHasTheOffersProtocol()
+        {
+            var offer = WebRtcOffer("BUNDLE 0 1",
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", "0", "a=rtpmap:0 PCMU/8000")
+                .Concat(Line("m=video 9 UDP/TLS/RTP/SAVP 96", "1", "a=rtpmap:96 VP8/90000")).ToArray());
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), Stream(SDPMediaTypesEnum.video, Vp8)),
+                offer, WebRtc(IceRolesEnum.passive), Log).Sdp;
+
+            Assert.Equal(new[] { "UDP/TLS/RTP/SAVPF", "UDP/TLS/RTP/SAVP" }, sdp.Media.Select(x => x.Transport));
+        }
+
+        /// <summary>
+        /// The BUNDLE group has the accepted m-lines the offer's group has, in its order; a rejected one is
+        /// left out (RFC 9143 section 7.3.3). The candidates go on the BUNDLE-tag m-line only.
+        /// </summary>
+        [Fact]
+        public void BundleGroupLeavesOutTheRejected()
+        {
+            var offer = WebRtcOffer("BUNDLE a v t",
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", "a", "a=rtpmap:0 PCMU/8000")
+                .Concat(Line("m=video 9 UDP/TLS/RTP/SAVPF 96", "v", "a=rtpmap:96 VP8/90000"))
+                .Concat(Line("m=text 9 UDP/TLS/RTP/SAVPF 98", "t", "a=rtpmap:98 t140/1000")).ToArray());
+            var video = Stream(SDPMediaTypesEnum.video, Vp8);
+            video.RejectedInAnswer = true;
+
+            var build = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), video, Stream(SDPMediaTypesEnum.text, T140)),
+                offer, WebRtcWithCandidates(), Log);
+
+            Assert.Equal("BUNDLE a t", build.Sdp.Group);
+            Assert.Equal(new[] { "a", "t" }, build.BundledMedia.Select(x => x.MediaID));
+            Assert.Equal(new[] { "a", "v", "t" }, build.Sdp.Media.Select(x => x.MediaID));
+            Assert.Equal(new[] { 9, 0, 9 }, build.Sdp.Media.Select(x => x.Port));
+            Assert.Equal(new[] { 1, 0, 0 }, build.Sdp.Media.Select(x => x.IceCandidates?.Count ?? 0));
+        }
+
+        /// <summary>
+        /// An offer with no BUNDLE group gets an answer with none (RFC 9143 section 7.3), and candidates on every
+        /// accepted m-line.
+        /// </summary>
+        [Fact]
+        public void NoBundleInTheOfferNoBundleInTheAnswer()
+        {
+            var offer = WebRtcOffer(null,
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", "0", "a=rtpmap:0 PCMU/8000")
+                .Concat(Line("m=video 9 UDP/TLS/RTP/SAVPF 96", "1", "a=rtpmap:96 VP8/90000")).ToArray());
+
+            var build = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), Stream(SDPMediaTypesEnum.video, Vp8)),
+                offer, WebRtcWithCandidates(), Log);
+
+            Assert.Null(build.Sdp.Group);
+            Assert.Null(build.BundledMedia);
+            Assert.All(build.Sdp.Media, x => Assert.Single(x.IceCandidates));
+        }
+
+        /// <summary>
+        /// An offer with an m-line that has no MID gets an answer with no group (RFC 5888 section 6), and the
+        /// m-line gets no MID either: it's the offer's.
+        /// </summary>
+        [Fact]
+        public void LineWithoutAMidMeansNoBundle()
+        {
+            var offer = WebRtcOffer("BUNDLE 1",
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", null, "a=rtpmap:0 PCMU/8000")
+                .Concat(Line("m=video 9 UDP/TLS/RTP/SAVPF 96", "1", "a=rtpmap:96 VP8/90000")).ToArray());
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu), Stream(SDPMediaTypesEnum.video, Vp8)),
+                offer, WebRtcWithCandidates(), Log).Sdp;
+
+            Assert.Null(sdp.Group);
+            Assert.Equal(new[] { null, "1" }, sdp.Media.Select(x => string.IsNullOrEmpty(x.MediaID) ? null : x.MediaID));
+        }
+
+        /// <summary>
+        /// The data channel answers the offer's first application m-line on SCTP over DTLS, with its protocol.
+        /// A second one, one on SCTP over plain UDP, one of a media type the library doesn't know, and one when
+        /// the session has no data channel are rejected.
+        /// </summary>
+        [Theory]
+        [InlineData(true, "UDP/DTLS/SCTP", "UDP/DTLS/SCTP", new[] { 9, 9, 0, 0 })]
+        [InlineData(true, "DTLS/SCTP", "DTLS/SCTP", new[] { 9, 9, 0, 0 })]
+        [InlineData(true, "UDP/SCTP", "UDP/SCTP", new[] { 9, 0, 9, 0 })]
+        [InlineData(false, "UDP/DTLS/SCTP", "UDP/DTLS/SCTP", new[] { 9, 0, 0, 0 })]
+        public void DataChannelAnswersOneApplicationLine(bool dataChannel, string firstTransport, string expectedTransport, int[] ports)
+        {
+            var offer = WebRtcOffer("BUNDLE 0 1 2 3",
+                Line("m=audio 9 UDP/TLS/RTP/SAVPF 0", "0", "a=rtpmap:0 PCMU/8000")
+                .Concat(Line($"m=application 9 {firstTransport} webrtc-datachannel", "1", "a=sctp-port:5000"))
+                .Concat(Line("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "2", "a=sctp-port:5000"))
+                .Concat(Line("m=foo 9 UDP/TLS/RTP/SAVPF 0", "3")).ToArray());
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu)), offer, WebRtcWithCandidates(dataChannel), Log).Sdp;
+
+            Assert.Equal(ports, sdp.Media.Select(x => x.Port));
+            Assert.Equal(expectedTransport, sdp.Media[1].Transport);
+            Assert.Contains("m=foo 0 UDP/TLS/RTP/SAVPF 0", sdp.ToString());
+        }
+
+        /// <summary>
+        /// When the negotiator has rejected the offerer-tagged audio m-line for want of a codec, and with it the
+        /// group's other RTP m-lines, the data channel in the group is rejected too and there's no group (RFC
+        /// 9429 section 5.3.1). A rejected tag of a media type we don't know isn't JSEP's case: the group goes
+        /// on from the next tag (RFC 9143 section 7.3.1).
+        /// </summary>
+        [Theory]
+        [InlineData("m=audio 9 UDP/TLS/RTP/SAVPF 111", null, new[] { 0, 0, 0 })]
+        [InlineData("m=foo 9 UDP/TLS/RTP/SAVPF 111", "BUNDLE v d", new[] { 0, 9, 9 })]
+        public void RejectedBundleTagRejectsTheGroup(string firstLine, string group, int[] ports)
+        {
+            var offer = WebRtcOffer("BUNDLE a v d",
+                Line(firstLine, "a", "a=rtpmap:111 opus/48000/2")
+                .Concat(Line("m=video 9 UDP/TLS/RTP/SAVPF 96", "v", "a=rtpmap:96 VP8/90000"))
+                .Concat(Line("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "d", "a=sctp-port:5000")).ToArray());
+            var audio = Stream(SDPMediaTypesEnum.audio, Pcmu);
+            audio.RejectedInAnswer = true;
+            var video = Stream(SDPMediaTypesEnum.video, Vp8);
+            video.RejectedInAnswer = firstLine.StartsWith("m=audio");
+
+            var build = SdpBuilder.BuildAnswer(Input(offer, audio, video), offer, WebRtcWithCandidates(dataChannel: true), Log);
+
+            Assert.Equal(ports, build.Sdp.Media.Select(x => x.Port));
+            Assert.Equal(group, build.Sdp.Group);
+            Assert.Equal(new[] { "a", "v", "d" }, build.Sdp.Media.Select(x => x.MediaID));
         }
     }
 }

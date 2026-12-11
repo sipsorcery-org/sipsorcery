@@ -22,8 +22,8 @@ remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: offer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 110 telephone-event/48000
-  telephone-event: negotiated 110, offered 0
+  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 126 telephone-event/8000
+  telephone-event: negotiated 126, offered 0
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
@@ -41,7 +41,7 @@ o=- <SID> <SVER> IN IP4 127.0.0.1
 s=sipsorcery
 t=0 0
 a=group:BUNDLE 0 1
-m=audio <PORT> UDP/TLS/RTP/SAVP 9 0 8 110
+m=audio <PORT> UDP/TLS/RTP/SAVPF 9 0 8 126
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -52,12 +52,12 @@ a=mid:0
 a=rtpmap:9 G722/8000
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
-a=rtpmap:110 telephone-event/48000
+a=rtpmap:126 telephone-event/8000
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
-m=video <PORT> UDP/TLS/RTP/SAVP 96 102
+m=video <PORT> UDP/TLS/RTP/SAVPF 96 102
 c=IN IP4 <IP>
 a=ice-ufrag:<UFRAG>
 a=ice-pwd:<PWD>
@@ -81,6 +81,4 @@ a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
 o=: first
-standards: S4 RFC 9429 section 5.3.1: m= line 0 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
-standards: S16 RFC 4733 section 2.1: m= line 0 answers telephone-event/48000 with G722/8000 first; events 'MUST use the same ... timestamp base as the regular audio channel'.
-standards: S4 RFC 9429 section 5.3.1: m= line 1 has protocol UDP/TLS/RTP/SAVP, the offer UDP/TLS/RTP/SAVPF.
+standards: no conflict found

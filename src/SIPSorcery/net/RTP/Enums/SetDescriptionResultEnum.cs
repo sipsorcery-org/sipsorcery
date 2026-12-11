@@ -105,4 +105,18 @@ public enum SetDescriptionResultEnum
     /// each announcement has to be the same one.
     /// </summary>
     DtlsFingerprintConflict,
+
+    /// <summary>
+    /// Part of the session description couldn't be read: an m= line that isn't one, or an RTP payload type
+    /// that isn't a number from 0 to 127. The description is rejected as a whole (RFC 9429 section 5.8)
+    /// rather than used without the part that couldn't be read.
+    /// </summary>
+    MalformedDescription,
+
+    /// <summary>
+    /// A WebRTC answer that doesn't match our offer: a different number of m= lines, a media type or protocol
+    /// that differs from the offer's m= line, or RTCP feedback the offer didn't have (RFC 9429 sections 5.8.3
+    /// and 5.11).
+    /// </summary>
+    AnswerDoesNotMatchOffer,
 }

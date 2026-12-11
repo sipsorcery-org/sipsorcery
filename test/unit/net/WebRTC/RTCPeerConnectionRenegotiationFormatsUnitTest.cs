@@ -39,9 +39,10 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// An offer with PCMU and PCMA, a re-offer with opus alone, then the first offer again. The re-offer is
-        /// rejected and the first offer is still accepted after it (RFC 9429 section 5.9). The re-offer used to
-        /// leave the audio track with no codec, so the third offer was rejected too.
+        /// An offer with PCMU and PCMA, a re-offer with opus alone, then the first offer again. The re-offer's
+        /// audio m-line is rejected in its answer (RFC 9429 section 5.3.1), and the first offer is still
+        /// accepted with both codecs after it. The re-offer used to leave the audio track with no codec, so the
+        /// third offer was rejected too.
         /// </summary>
         [Fact]
         public void RejectedReofferLeavesTheCodecs()
@@ -60,7 +61,11 @@ namespace SIPSorcery.Net.UnitTests
             Assert.DoesNotContain("PCMU", opusOffer);
 
             Assert.Equal(SetDescriptionResultEnum.OK, SetOffer(answerer, offer));
-            Assert.Equal(SetDescriptionResultEnum.AudioIncompatible, SetOffer(answerer, opusOffer));
+            Assert.Equal(SetDescriptionResultEnum.OK, SetOffer(answerer, opusOffer));
+
+            var opusAnswer = SDP.ParseSDPDescription(answerer.createAnswer(new RTCAnswerOptions()).sdp);
+            Assert.Equal(0, opusAnswer.Media.Single().Port);
+
             Assert.Equal(SetDescriptionResultEnum.OK, SetOffer(answerer, SetVersion(offer, 2)));
 
             var answer = SDP.ParseSDPDescription(answerer.createAnswer(new RTCAnswerOptions()).sdp);

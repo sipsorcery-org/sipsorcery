@@ -38,14 +38,7 @@ o=- <SID> <SVER> IN IP4 127.0.0.1
 s=sipsorcery
 c=IN IP4 <IP>
 t=0 0
-m=audio 0 RTP/AVP 0 8 9 101
-a=rtpmap:0 PCMU/8000
-a=rtpmap:8 PCMA/8000
-a=rtpmap:9 G722/8000
-a=rtpmap:101 telephone-event/8000
-a=fmtp:101 0-16
-a=inactive
-a=ssrc:<SSRC> cname:<CNAME>
+m=audio 0 RTP/AVP 0
 m=image 0 udptl t38
 o=: first
 standards: no conflict found

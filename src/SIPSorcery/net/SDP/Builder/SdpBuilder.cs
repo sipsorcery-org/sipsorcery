@@ -24,9 +24,11 @@ namespace SIPSorcery.Net
     /// <see cref="SdpBuildResult"/>, for the session to install.
     /// </summary>
     /// <remarks>
-    /// An answer is built the way an offer is, from our streams in the offer's order, with the offer's
-    /// m-lines that none of them answers added as rejected (port 0) after. Answers that walk the offer's
-    /// m-lines are step 5 of docs/sdp-negotiation-refactor.md.
+    /// An offer has our streams, each in the place the last exchange gave it, and new ones after (RFC 3264
+    /// section 8). An answer walks the offer's m-lines (docs/sdp-negotiation-refactor.md, section 2.2): one
+    /// m-line for each, in its order and of its media type (RFC 3264 section 6), answered by the stream
+    /// negotiation matched to it, or rejected with port 0. Our streams the offer doesn't have wait for our
+    /// next offer.
     /// </remarks>
     internal static class SdpBuilder
     {
@@ -34,33 +36,10 @@ namespace SIPSorcery.Net
         /// Builds an offer.
         /// </summary>
         public static SdpBuildResult BuildOffer(SdpBuildInput input, ISdpTransportProfile profile, ILogger logger)
-            => Build(SdpType.offer, input, null, profile, logger);
-
-        /// <summary>
-        /// Builds an answer to an offer.
-        /// </summary>
-        /// <param name="input">Our side.</param>
-        /// <param name="offer">The offer. Its m-lines that none of our streams answers are rejected.</param>
-        /// <param name="profile">SIP or WebRTC.</param>
-        /// <param name="logger">For warnings.</param>
-        public static SdpBuildResult BuildAnswer(SdpBuildInput input, SDP offer, ISdpTransportProfile profile, ILogger logger)
-            => Build(SdpType.answer, input, offer, profile, logger);
-
-        private static SdpBuildResult Build(SdpType mode, SdpBuildInput input, SDP offer, ISdpTransportProfile profile, ILogger logger)
         {
-            var sdp = new SDP(IPAddress.Loopback);
-            sdp.SessionId = input.SessionId;
+            var (sdp, result) = Start(input, profile);
 
-            var result = new SdpBuildResult
-            {
-                Sdp = sdp,
-                HeaderExtensionIds = input.HeaderExtensionIds == null ?
-                    new Dictionary<string, int>() : new Dictionary<string, int>(input.HeaderExtensionIds),
-            };
-
-            profile.AddSessionLines(sdp);
-
-            int offerMidExtensionId = mode == SdpType.offer && profile.UsesHeaderExtensions ?
+            int offerMidExtensionId = profile.UsesHeaderExtensions ?
                 GetMidHeaderExtensionIdForOffer(result.HeaderExtensionIds, input.Streams, logger) : 0;
 
             var remote = input.RemoteDescription;
@@ -96,36 +75,132 @@ namespace SIPSorcery.Net
                 mediaIndex++;
 
                 var previous = remote?.Media.FirstOrDefault(a => a.MLineIndex == mindex);
-
-                var announcement = new SDPMediaAnnouncement(stream.Kind, profile.GetPort(stream, mode, previous), stream.Formats);
-                announcement.MediaStreamStatus = stream.StreamStatus;
-                announcement.MediaID = midTag;
-                announcement.MLineIndex = mindex;
-
-                if (stream.Ssrc != 0 && stream.Cname != null)
-                {
-                    announcement.SsrcAttributes.Add(new SDPSsrcAttribute(stream.Ssrc, stream.Cname, null));
-                }
-
-                profile.AddMediaLines(announcement, stream, mode, previous, result);
-
-                if (profile.UsesHeaderExtensions &&
-                    (stream.Kind == SDPMediaTypesEnum.audio || stream.Kind == SDPMediaTypesEnum.video))
-                {
-                    AddHeaderExtensions(announcement, stream, mode, offerMidExtensionId, result, logger);
-                }
-
-                sdp.Media.Add(announcement);
+                sdp.Media.Add(CreateStreamLine(stream, SdpType.offer, mindex, midTag, previous, offerMidExtensionId, profile, result, logger));
             }
 
-            profile.Finish(sdp, mode, remote, mediaIndex, result, logger);
-
-            if (offer != null)
-            {
-                sdp.AddRejectedMedia(offer);
-            }
+            profile.Finish(sdp, SdpType.offer, remote, mediaIndex, result, logger);
 
             return result;
+        }
+
+        /// <summary>
+        /// Builds an answer to an offer, with an m-line for each of the offer's, in its order (RFC 3264 section
+        /// 6, RFC 9429 section 5.3.1).
+        /// </summary>
+        /// <param name="input">Our side. An audio, video or text m-line of the offer is answered by our stream of
+        /// its kind with the same index, the one negotiation matched it to.</param>
+        /// <param name="offer">The offer.</param>
+        /// <param name="profile">SIP or WebRTC.</param>
+        /// <param name="logger">For warnings.</param>
+        /// <remarks>
+        /// An m-line is rejected (port 0, the offer's media type, protocol and formats) when there's no stream
+        /// for it, the offer declined it or negotiation rejected it (<see cref="SdpBuildStream.RejectedInAnswer"/>),
+        /// or it isn't audio,
+        /// video or text and the profile doesn't take it (for WebRTC, a data channel). It has the offer's MID if
+        /// the offer's m-line had one, and only then (RFC 9429 section 5.3.1).
+        /// </remarks>
+        public static SdpBuildResult BuildAnswer(SdpBuildInput input, SDP offer, ISdpTransportProfile profile, ILogger logger)
+        {
+            var (sdp, result) = Start(input, profile);
+            var kindIndexes = new Dictionary<SDPMediaTypesEnum, int>();
+
+            for (int mindex = 0; mindex < offer.Media.Count; mindex++)
+            {
+                var offered = offer.Media[mindex];
+                SDPMediaAnnouncement answered = null;
+
+                if (offered.Media == SDPMediaTypesEnum.audio || offered.Media == SDPMediaTypesEnum.video || offered.Media == SDPMediaTypesEnum.text)
+                {
+                    kindIndexes.TryGetValue(offered.Media, out int kindIndex);
+                    kindIndexes[offered.Media] = kindIndex + 1;
+
+                    var stream = input.Streams.FirstOrDefault(s => s.Kind == offered.Media && s.KindIndex == kindIndex);
+                    if (stream != null && !stream.RejectedInAnswer)
+                    {
+                        answered = CreateStreamLine(stream, SdpType.answer, mindex, offered.MediaID, offered, 0, profile, result, logger);
+                    }
+                }
+                else
+                {
+                    answered = profile.AnswerOtherMedia(sdp, offered, logger);
+                }
+
+                if (answered == null)
+                {
+                    answered = CreateRejectedLine(sdp, offered);
+                }
+
+                answered.MLineIndex = mindex;
+                sdp.Media.Add(answered);
+            }
+
+            profile.Finish(sdp, SdpType.answer, offer, offer.Media.Count, result, logger);
+
+            return result;
+        }
+
+        private static (SDP sdp, SdpBuildResult result) Start(SdpBuildInput input, ISdpTransportProfile profile)
+        {
+            var sdp = new SDP(IPAddress.Loopback);
+            sdp.SessionId = input.SessionId;
+
+            var result = new SdpBuildResult
+            {
+                Sdp = sdp,
+                HeaderExtensionIds = input.HeaderExtensionIds == null ?
+                    new Dictionary<string, int>() : new Dictionary<string, int>(input.HeaderExtensionIds),
+            };
+
+            profile.AddSessionLines(sdp);
+
+            return (sdp, result);
+        }
+
+        /// <summary>
+        /// A stream's m-line: its port, formats, direction, MID and SSRC, the profile's lines, and for audio and
+        /// video the header extensions.
+        /// </summary>
+        /// <param name="previous">The last remote description's m-line in the same place, or null. In an answer,
+        /// the offer's.</param>
+        private static SDPMediaAnnouncement CreateStreamLine(SdpBuildStream stream, SdpType mode, int mindex, string midTag,
+            SDPMediaAnnouncement previous, int offerMidExtensionId, ISdpTransportProfile profile, SdpBuildResult result, ILogger logger)
+        {
+            var announcement = new SDPMediaAnnouncement(stream.Kind, profile.GetPort(stream, mode, previous), stream.Formats);
+            announcement.MediaStreamStatus = stream.StreamStatus;
+            announcement.MediaID = midTag;
+            announcement.MLineIndex = mindex;
+
+            if (stream.Ssrc != 0 && stream.Cname != null)
+            {
+                announcement.SsrcAttributes.Add(new SDPSsrcAttribute(stream.Ssrc, stream.Cname, null));
+            }
+
+            profile.AddMediaLines(announcement, stream, mode, previous, result);
+
+            if (profile.UsesHeaderExtensions &&
+                (stream.Kind == SDPMediaTypesEnum.audio || stream.Kind == SDPMediaTypesEnum.video))
+            {
+                AddHeaderExtensions(announcement, stream, mode, offerMidExtensionId, result, logger);
+            }
+
+            return announcement;
+        }
+
+        /// <summary>
+        /// An offer's m-line rejected in the answer: port 0, with the offer's media type, protocol, formats and
+        /// MID, and nothing else (RFC 3264 section 6). It has a connection line of its own if the SDP has none
+        /// (RFC 8866 section 5.7).
+        /// </summary>
+        internal static SDPMediaAnnouncement CreateRejectedLine(SDP answer, SDPMediaAnnouncement offered)
+        {
+            var rejected = SDPMediaAnnouncement.CreateRejected(offered);
+
+            if (answer.Connection == null)
+            {
+                rejected.Connection = new SDPConnectionInformation(IPAddress.Any);
+            }
+
+            return rejected;
         }
 
         /// <summary>

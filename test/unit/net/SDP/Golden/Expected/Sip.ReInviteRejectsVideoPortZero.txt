@@ -44,19 +44,6 @@ a=rtpmap:101 telephone-event/8000
 a=fmtp:101 0-16
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
-m=video 0 RTP/AVP 96 100
-a=rtpmap:96 VP8/90000
-a=rtcp-fb:96 nack
-a=rtcp-fb:96 nack pli
-a=rtcp-fb:96 ccm fir
-a=rtcp-fb:96 transport-cc
-a=rtpmap:100 H264/90000
-a=rtcp-fb:100 nack
-a=rtcp-fb:100 nack pli
-a=rtcp-fb:100 ccm fir
-a=rtcp-fb:100 transport-cc
-a=fmtp:100 packetization-mode=1;profile-level-id=42e01f
-a=inactive
-a=ssrc:<SSRC> cname:<CNAME>
+m=video 0 RTP/AVP 96
 o=: first
 standards: no conflict found
