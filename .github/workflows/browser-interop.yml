@@ -63,6 +63,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # Ubuntu 24.04 keeps unprivileged user namespaces from applications through AppArmor, and
+      # browsers' sandboxes need them: Firefox logs "CanCreateUserNamespace() unshare(CLONE_NEWPID):
+      # EPERM" and, in the first run here, gathered no ICE candidates at all.
+      - name: Allow browser sandboxes
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # Lets WebDriver sessions drive Safari without a prompt. Hosted macOS runners allow sudo
       # without a password.
       - name: Turn on Safari remote automation

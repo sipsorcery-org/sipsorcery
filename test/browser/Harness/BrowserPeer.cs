@@ -181,6 +181,9 @@ Promise.resolve()
 
         public string Events() => Call("events").GetRawText();
 
+        /// <summary>The page's media sources (audio context, tracks), as JSON.</summary>
+        public string Media() => Call("media").GetRawText();
+
         public void Close() => Call("close");
 
         private static object? FromInit(RTCSessionDescriptionInit? init) =>

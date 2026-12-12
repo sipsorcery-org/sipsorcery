@@ -276,6 +276,16 @@ namespace SIPSorcery.BrowserTests
                 Output.WriteLine($"Browser state unavailable: {excp.Message}");
             }
 
+            try
+            {
+                Output.WriteLine($"Browser media: {Browser.Media()}");
+                Output.WriteLine("Browser RTP: " + string.Join(", ", Browser.Rtp().Select(r => $"{r.Mid} {r.Kind} received {r.Received} sent {r.Sent}")));
+            }
+            catch (Exception excp)
+            {
+                Output.WriteLine($"Browser media unavailable: {excp.Message}");
+            }
+
             foreach (var sip in _sipPeers)
             {
                 Output.WriteLine("---- SIPSorcery events ----");

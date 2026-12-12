@@ -287,6 +287,17 @@ const h = (() => {
       }, () => `data channel ${label} to open (${channels.has(label) ? channels.get(label).readyState : 'not announced'})`, timeoutMs || 15000);
     },
 
+    // The page's media sources: whether the audio context is running and the tracks are live,
+    // for a browser that sends no media.
+    media() {
+      return {
+        audioContext: audioCtx ? { state: audioCtx.state, currentTime: audioCtx.currentTime, sampleRate: audioCtx.sampleRate } : null,
+        tracks: [...tracks.entries()].map(([id, e]) => ({
+          id, kind: e.track.kind, readyState: e.track.readyState, enabled: e.track.enabled, muted: e.track.muted
+        }))
+      };
+    },
+
     state() {
       const p = requirePc();
       return {
