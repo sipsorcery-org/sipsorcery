@@ -290,9 +290,26 @@ includes whatever else the phone is doing (68–151% of a core idle on screen), 
   picture goes on an `AVSampleBufferDisplayLayer` (its `sampleBufferRenderer`) as soon as it's
   decoded, with no jitter buffer. Ours: the front camera at 720p from `AVCaptureSession` (portrait,
   not mirrored) into a `VTCompressionSession` (H.264 Constrained Baseline, low-latency rate control,
-  1.5 Mbit/s, no frame reordering), sent as Annex B with SPS and PPS before each keyframe, timed
-  from the camera's clock. Their PLI or FIR forces a keyframe. In phase 3 the views go under a
-  transparent web view, placed where the page says its stage, tiles and self view are.
+  no frame reordering), sent as Annex B with SPS and PPS before each keyframe, timed from the
+  camera's clock. Their PLI or FIR forces a keyframe (one a second at most). In phase 3 the views go
+  under a transparent web view, placed where the page says its stage, tiles and self view are.
+- **Our video's rate follows the far end's RTCP reports** (`shared/VideoRate.cs`, since 12
+  December 2026). It was a fixed 1.5 Mbit/s, and the first cellular calls (5G with a weak signal:
+  Cloudflare's speed test gave an upload of tens to a few hundred kbit/s, a second's latency at
+  rest and up to 20 s under load) lost 77–96% of it, with the sound queued behind it. Now it starts
+  at 300 kbit/s (as libwebrtc does) and goes from each report's loss and round trip (from our last
+  sender report): down to just under what got through when over 10% is lost, down when the round
+  trip says packets are queueing, up 25% (10% near a recent limit) when it's clear. Below
+  900 kbit/s the encoder is made smaller (540×960, then 360×640, then 180×320; VideoToolbox scales
+  the camera's frames to it) and below 300 runs at 15 fps; at the bottom (100 kbit/s), still
+  losing, video pauses for 10 s and tries again, backing off to a minute, so the sound keeps the
+  uplink. Against a simulated 300 kbit/s uplink with a 5 s queue the sound came 0.2 s late and
+  lost 0.1%, against 4.9 s and 63% at the fixed rate. The log's `native video:` lines give each
+  change and why, and what it's aiming at every few seconds.
+  Still to try on the phone: whether VideoToolbox makes the smaller sizes (the log says if it made
+  another), and a cellular call. The desktop's page has the same problem the other way: it caps its
+  camera at 1.5 Mbit/s and hears nothing of the far end's reports (its
+  [DESIGN.md](../desktop/DESIGN.md)).
 - **H.264 only, from the phone.** VP8 peers would need vp8.net's software decoder (and encoder),
   which costs far more battery than hardware H.264: offer H.264 only from the phone at first. The
   repo's managed OpenH264 port must not ship; SIPSorcery.VP9 is too heavy to encode on a phone.

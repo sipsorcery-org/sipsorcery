@@ -1895,7 +1895,9 @@ removed. The file remembers which config accounts it has already added (`seeded`
   controls, so a click on End with the popover open only closed it. It closes on click now.
 - **The page caps its camera at 1.5 Mbit/s.** Its connection to the host is local, so its own
   bandwidth estimate would grow without limit. The real fix is to pass the far end's RTCP
-  feedback through to the page.
+  feedback through to the page. The iPhone's own encoder follows those reports since 12 December
+  2026 (`shared/VideoRate.cs`, which works from loss and round trip alone); the same could set the
+  page's sender's `maxBitrate` from the SIP leg's reports.
 - **A call you placed that was taken over in place stayed up when the new party hung up.** The
   user agent answered their BYE but still matched it against the call it had placed, and your
   own hang-up went to the old call. Fixed in the library (`SIPUserAgent.AcceptAttendedTransfer`):
