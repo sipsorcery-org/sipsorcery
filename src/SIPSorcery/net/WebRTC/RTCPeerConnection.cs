@@ -2081,7 +2081,9 @@ namespace SIPSorcery.Net
                 {
                     try
                     {
-                        _iceCompletedGatheringTask.Task.Wait();
+                        // Wait with the token: a TURN server that never answers, or keeps refusing,
+                        // must not hold up createOffer/createAnswer past X_GatherTimeoutMs.
+                        _iceCompletedGatheringTask.Task.Wait(ct.Token);
                     }
                     catch (OperationCanceledException)
                     {

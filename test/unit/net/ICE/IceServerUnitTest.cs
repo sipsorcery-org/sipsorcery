@@ -233,6 +233,27 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal("the-realm", Encoding.UTF8.GetString(server.Realm));
         }
 
+        [Fact]
+        public void SetAuthenticationFields_ResponseWithoutNonceOrRealm_KeepsTheHeldOnes()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateTurnServer();
+            var challenge = new STUNMessage(STUNMessageTypesEnum.AllocateErrorResponse);
+            challenge.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Nonce, Encoding.UTF8.GetBytes("the-nonce")));
+            challenge.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Realm, Encoding.UTF8.GetBytes("the-realm")));
+            server.SetAuthenticationFields(challenge);
+
+            // A bare 401 (no NONCE or REALM) must not wipe them: the next request would go out
+            // without credentials and its challenge would be taken for the first one.
+            var bare401 = new STUNMessage(STUNMessageTypesEnum.AllocateErrorResponse);
+            bare401.Attributes.Add(new STUNErrorCodeAttribute(IceServer.STUN_UNAUTHORISED_ERROR_CODE, "Unauthorized"));
+            server.SetAuthenticationFields(bare401);
+
+            Assert.Equal("the-nonce", Encoding.UTF8.GetString(server.Nonce));
+            Assert.Equal("the-realm", Encoding.UTF8.GetString(server.Realm));
+        }
+
         // ---- GotStunResponse ----
 
         [Fact]
@@ -337,6 +358,35 @@ namespace SIPSorcery.Net.UnitTests
             resp.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Nonce, Encoding.UTF8.GetBytes(nonce)));
             resp.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Realm, Encoding.UTF8.GetBytes("r1")));
             return resp;
+        }
+
+        [Fact]
+        public void GotStunResponse_AllocateBare401AfterCredentials_KeepsCountingTowardsMaxErrors()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // Regression test: a TURN server that answers a failed integrity check (a wrong or expired
+            // credential) with a 401 carrying no NONCE used to wipe the held nonce. The next Allocate
+            // then went without credentials, its challenge looked like the first one and reset the
+            // count to 1, so the Allocate alternated between the two forever.
+            var server = CreateTurnServer();
+            var remote = new IPEndPoint(IPAddress.Parse("1.2.3.4"), 3478);
+
+            server.GotStunResponse(Build401(server, "n0"), remote);
+            Assert.Equal(1, server.ErrorResponseCount);
+
+            for (int expected = 2; expected <= IceServer.MAX_ERRORS; expected++)
+            {
+                var bare401 = ResponseFor(server, STUNMessageTypesEnum.AllocateErrorResponse);
+                bare401.Attributes.Add(new STUNErrorCodeAttribute(IceServer.STUN_UNAUTHORISED_ERROR_CODE, "Unauthorized"));
+
+                server.GotStunResponse(bare401, remote);
+
+                Assert.Equal("n0", Encoding.UTF8.GetString(server.Nonce));   // still sending credentials.
+                Assert.Equal(expected, server.ErrorResponseCount);
+            }
+
+            Assert.True(server.ErrorResponseCount >= IceServer.MAX_ERRORS);
         }
 
         [Fact]

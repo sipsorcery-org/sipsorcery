@@ -174,7 +174,13 @@ public sealed class WebRtcEchoCommand : CommandBase
                 ExitCodes.InvalidArgument);
         }
 
-        var config = new RTCConfiguration { iceServers = new List<RTCIceServer>() };
+        // createOffer below waits for ICE gathering to complete, so bound that wait by --timeout too:
+        // a STUN/TURN server that never answers must not hold the verb up for the library default.
+        var config = new RTCConfiguration
+        {
+            iceServers = new List<RTCIceServer>(),
+            X_GatherTimeoutMs = timeoutSeconds * 1000
+        };
         if (!string.IsNullOrWhiteSpace(stun))
         {
             string[] fields = stun.Split(';');
