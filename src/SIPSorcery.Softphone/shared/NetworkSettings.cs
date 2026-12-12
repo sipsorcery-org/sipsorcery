@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -37,6 +38,7 @@ public sealed class NetworkSettings : IDisposable
     // The relay used when Cloudflare's answer doesn't list one of its own. UDP: the relay is for
     // media, and Cloudflare's relays take UDP on 3478.
     private const string CloudflareTurnUdp = "turn:turn.cloudflare.com:3478?transport=udp";
+    private const string CloudflareTurnTcp = "turn:turn.cloudflare.com:3478?transport=tcp";
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(1), LaterRetry = TimeSpan.FromMinutes(5);
     // stun:host or stun:host:port, the host a name, an IPv4 address or a bracketed IPv6 one.
     private static readonly Regex StunAddress = new(@"^stun:(?<host>\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:(?<port>\d{1,5}))?$", RegexOptions.IgnoreCase);
@@ -52,7 +54,9 @@ public sealed class NetworkSettings : IDisposable
         public bool RelayOnly { get; set; }
     }
 
-    private sealed record Relay(RTCIceServer Server, string Host, DateTime Expires);
+    // The relay's addresses in the order ICE tries them: TURN over UDP, then over TCP. One ICE server
+    // each, since the library opens a TCP socket only for a server whose whole urls is a TCP one.
+    private sealed record Relay(IReadOnlyList<RTCIceServer> Servers, string Host, DateTime Expires);
 
     /// <summary>A new WebRTC call's STUN and TURN servers, and the same in words for its log line.</summary>
     public sealed record CallIce(RTCConfiguration Configuration, string Describe, bool RelayOnly);
@@ -226,7 +230,7 @@ public sealed class NetworkSettings : IDisposable
         }
         if (relay != null)
         {
-            servers.Add(relay.Server);
+            servers.AddRange(relay.Servers);
             words.Add($"TURN {relay.Host}{(onlyRelay ? ", relay only" : "")}");
         }
         else if (turn) words.Add($"no relay ({TurnStatus?.Split(". ")[0].TrimEnd('.') ?? "no passwords yet"}){(relayOnly ? ", so not relay only" : "")}");
@@ -334,8 +338,11 @@ public sealed class NetworkSettings : IDisposable
 
     /// <summary>
     /// The relay from Cloudflare's answer: <c>{"iceServers": [{"urls": [...], "username", "credential"}]}</c>
-    /// (an object in place of the list, in older answers). Of its addresses, TURN over UDP if it's
-    /// there, else any TURN, else any TURN over TLS.
+    /// (an object in place of the list, in older answers). Of its addresses, TURN over UDP and then
+    /// TURN over TCP: from some networks Cloudflare's TURN answers UDP from only some source ports
+    /// (one in five from a home broadband line, 12 December 2026) and TCP every time, and ICE tries
+    /// the next server once 25 requests to one go unanswered, about 1.3 s. TURN over TLS only when
+    /// the answer has nothing else, since the library tries a turns: server before any turn: one.
     /// </summary>
     private static Relay? ParseRelay(string json)
     {
@@ -357,15 +364,29 @@ public sealed class NetworkSettings : IDisposable
                 JsonValue v when v.TryGetValue<string>(out var one) => [one],
                 _ => [],
             };
-            var url = urls.FirstOrDefault(u => u.StartsWith("turn:", StringComparison.OrdinalIgnoreCase) && u.Contains("transport=udp", StringComparison.OrdinalIgnoreCase))
-                ?? urls.FirstOrDefault(u => u.StartsWith("turn:", StringComparison.OrdinalIgnoreCase))
-                ?? urls.FirstOrDefault(u => u.StartsWith("turns:", StringComparison.OrdinalIgnoreCase))
-                ?? CloudflareTurnUdp;
-            var host = STUNUri.TryParse(url, out var uri) ? $"{uri.Host}:{uri.Port} ({(uri.Scheme == STUNSchemesEnum.turns ? "TLS" : uri.Protocol.ToString().ToUpperInvariant())})" : url;
-            var server = new RTCIceServer { urls = url, username = user, credential = pass, credentialType = RTCIceCredentialType.password };
-            return new Relay(server, host, DateTime.UtcNow.AddSeconds(TurnTtlSeconds));
+            var turn = urls.Select(u => STUNUri.TryParse(u, out var uri) ? (url: u, uri) : default)
+                .Where(t => t.uri != null).ToList();
+            var udp = turn.FirstOrDefault(t => t.uri.Scheme == STUNSchemesEnum.turn && t.uri.Protocol == ProtocolType.Udp).url;
+            var tcp = turn.FirstOrDefault(t => t.uri.Scheme == STUNSchemesEnum.turn && t.uri.Protocol == ProtocolType.Tcp).url;
+            var tls = turn.FirstOrDefault(t => t.uri.Scheme == STUNSchemesEnum.turns).url;
+            List<string> use = udp != null || tcp != null ? [.. new[] { udp, tcp }.OfType<string>()]
+                : tls != null ? [tls]
+                : [CloudflareTurnUdp, CloudflareTurnTcp];
+            var servers = use.Select(u => new RTCIceServer { urls = u, username = user, credential = pass, credentialType = RTCIceCredentialType.password }).ToList();
+            return new Relay(servers, Describe(use), DateTime.UtcNow.AddSeconds(TurnTtlSeconds));
         }
         return null;
+    }
+
+    /// <summary>The relay's addresses for people: <c>turn.cloudflare.com:3478 (UDP, then TCP)</c>.</summary>
+    private static string Describe(List<string> urls)
+    {
+        var parsed = urls.Select(u => STUNUri.TryParse(u, out var uri) ? uri : null).OfType<STUNUri>().ToList();
+        if (parsed.Count == 0) return string.Join(", ", urls);
+        static string Way(STUNUri u) => u.Scheme == STUNSchemesEnum.turns ? "TLS" : u.Protocol.ToString().ToUpperInvariant();
+        return parsed.All(u => u.Host == parsed[0].Host && u.Port == parsed[0].Port)
+            ? $"{parsed[0].Host}:{parsed[0].Port} ({string.Join(", then ", parsed.Select(Way))})"
+            : string.Join(", then ", parsed.Select(u => $"{u.Host}:{u.Port} ({Way(u)})"));
     }
 
     private void SetStatus(string? text, string tone)

@@ -1134,6 +1134,9 @@ public sealed class Phone : IDisposable
                 Log?.Invoke($"call {c.Id}: ICE: the {sdp} waited {(DateTime.Now - started).TotalMilliseconds:0} ms for the STUN and TURN candidates");
             else
                 Log?.Invoke($"call {c.Id}: ICE: still gathering after {CandidatesWaitMs / 1000} s; the {sdp} has the candidates found so far");
+            // Only with Always relay, when the relay didn't answer: the far end gets nothing to check.
+            if (pc.GetRtpChannel().Candidates.Count == 0)
+                Log?.Invoke($"call {c.Id}: ICE: the {sdp} has no candidates: the relay didn't answer, and Always relay leaves out the others");
         }
         finally { pc.onicegatheringstatechange -= Gathering; }
     }
@@ -2243,7 +2246,7 @@ public sealed class Phone : IDisposable
         {
             if (m.Header.MessageType is STUNMessageTypesEnum.BindingSuccessResponse or STUNMessageTypesEnum.BindingRequest) Stun();
         };
-        string Kinds() => string.Join(", ", ice.Candidates.GroupBy(x => x.type).Select(g => $"{g.Count()} {g.Key}"));
+        string Kinds() => ice.Candidates.Count == 0 ? "none" : string.Join(", ", ice.Candidates.GroupBy(x => x.type).Select(g => $"{g.Count()} {g.Key}"));
         pc.onicegatheringstatechange += s =>
         {
             if (c.Rtp != pc) return;
