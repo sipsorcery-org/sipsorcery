@@ -41,7 +41,9 @@ namespace SIPSorcery.BrowserTests
     /// Each browser keeps its default WebRTC behaviour (host candidates hidden behind mDNS names,
     /// for one), since that's what SIPSorcery meets in the field. The only changes are the ones a
     /// test page with no person in front of it needs: audio without a user gesture, and no
-    /// throttling of a page that isn't visible.
+    /// throttling of a page that isn't visible. Firefox also gets fake devices with no permission
+    /// prompt, so the page can hold a microphone: without one, Firefox gathers candidates only on
+    /// the interface of its default route, which it couldn't find on GitHub's Ubuntu runner.
     /// </remarks>
     public static class BrowserFactory
     {
@@ -93,6 +95,11 @@ namespace SIPSorcery.BrowserTests
                     // 0 is "allow": audio starts without a user gesture.
                     firefox.SetPreference("media.autoplay.default", 0);
                     firefox.SetPreference("media.autoplay.block-webaudio", false);
+                    // For the microphone the page holds (BrowserPeer.HoldMicrophone).
+                    firefox.SetPreference("media.navigator.streams.fake", true);
+                    firefox.SetPreference("media.navigator.permission.disabled", true);
+                    // Fake devices don't count as capturing without this.
+                    firefox.SetPreference("media.navigator.permission.fake", true);
                     AddExtraArguments(firefox.AddArgument);
                     return new FirefoxDriver(firefox);
 

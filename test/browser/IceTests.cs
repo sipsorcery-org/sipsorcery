@@ -234,26 +234,28 @@ namespace SIPSorcery.BrowserTests
             return candidates[0].Address;
         }
 
+        /// <summary>
+        /// A port free for both UDP and TCP. Random rather than the system's next ephemeral port:
+        /// Windows hands those out in order, so every attempt can fall in the same block of ports
+        /// reserved for TCP (netsh int ipv4 show excludedportrange protocol=tcp).
+        /// </summary>
         private static int FreePort(IPAddress address)
         {
             SocketException? last = null;
-            for (int attempt = 0; attempt < 20; attempt++)
+            for (int attempt = 0; attempt < 100; attempt++)
             {
-                int port;
-                using (var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp))
-                {
-                    udp.Bind(new IPEndPoint(address, 0));
-                    port = ((IPEndPoint)udp.LocalEndPoint!).Port;
-                }
+                int port = System.Random.Shared.Next(49152, 65536);
                 try
                 {
+                    using var udp = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    udp.Bind(new IPEndPoint(address, port));
                     using var tcp = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                     tcp.Bind(new IPEndPoint(address, port));
                     return port;
                 }
                 catch (SocketException excp)
                 {
-                    // Taken for TCP: try another.
+                    // Taken or reserved for one of them: try another.
                     last = excp;
                 }
             }

@@ -28,6 +28,7 @@ const h = (() => {
   const messages = new Map();      // label -> messages received
   const tracks = new Map();        // id -> { track, sender, stop }
   let audioCtx = null;
+  let microphone = null;           // A fake microphone held for Firefox's sake: see holdMicrophone.
   let nextTrackId = 1;
 
   const log = (type, value) => events.push({ type, value: value === undefined ? null : value, t: Math.round(performance.now()) });
@@ -287,16 +288,45 @@ const h = (() => {
       }, () => `data channel ${label} to open (${channels.has(label) ? channels.get(label).readyState : 'not announced'})`, timeoutMs || 15000);
     },
 
-    // The page's media sources: whether the audio context is running and the tracks are live,
-    // for a browser that sends no media.
-    media() {
+    // Keeps a microphone open for the page's life. Firefox gathers host candidates only from the
+    // interface of its default route unless the page is capturing (or allowed to capture), and finds
+    // that interface by routing to a public address; where that fails, as on GitHub's Ubuntu runner,
+    // it gathers no candidates at all. The browser is started with fake devices and no permission prompt.
+    async holdMicrophone() {
+      microphone = microphone || await navigator.mediaDevices.getUserMedia({ audio: true });
+      return true;
+    },
+
+    // The page's media sources: whether the audio context is running, the tracks are live and the
+    // video senders get and encode frames, for a browser that sends no media.
+    async media() {
+      const video = [];
+      if (pc) {
+        for (const t of pc.getTransceivers()) {
+          if (!t.sender || !t.sender.track || t.sender.track.kind !== 'video') {
+            continue;
+          }
+          (await t.sender.getStats()).forEach(s => {
+            if (s.type === 'media-source') {
+              video.push({ mid: t.mid, stat: s.type, frames: s.frames, framesPerSecond: s.framesPerSecond, width: s.width });
+            } else if (s.type === 'outbound-rtp') {
+              video.push({
+                mid: t.mid, stat: s.type, framesEncoded: s.framesEncoded, framesSent: s.framesSent, packetsSent: s.packetsSent,
+                encoder: s.encoderImplementation, limitation: s.qualityLimitationReason, width: s.frameWidth
+              });
+            }
+          });
+        }
+      }
       return {
         visibility: document.visibilityState,
         focus: document.hasFocus(),
         audioContext: audioCtx ? { state: audioCtx.state, currentTime: audioCtx.currentTime, sampleRate: audioCtx.sampleRate } : null,
+        microphone: microphone ? microphone.getAudioTracks().map(t => t.readyState) : null,
         tracks: [...tracks.entries()].map(([id, e]) => ({
           id, kind: e.track.kind, readyState: e.track.readyState, enabled: e.track.enabled, muted: e.track.muted
-        }))
+        })),
+        video
       };
     },
 
@@ -369,6 +399,10 @@ const h = (() => {
       if (audioCtx) {
         audioCtx.close();
         audioCtx = null;
+      }
+      if (microphone) {
+        microphone.getTracks().forEach(t => t.stop());
+        microphone = null;
       }
       return true;
     }

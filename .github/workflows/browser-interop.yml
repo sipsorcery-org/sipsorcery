@@ -64,8 +64,8 @@ jobs:
           dotnet-version: '10.0.x'
 
       # Ubuntu 24.04 keeps unprivileged user namespaces from applications through AppArmor, and
-      # browsers' sandboxes need them: Firefox logs "CanCreateUserNamespace() unshare(CLONE_NEWPID):
-      # EPERM" and, in the first run here, gathered no ICE candidates at all.
+      # browsers' sandboxes need them: without this Firefox logs "CanCreateUserNamespace()
+      # unshare(CLONE_NEWPID): EPERM".
       - name: Allow browser sandboxes
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -89,9 +89,8 @@ jobs:
       - name: Build
         run: dotnet build test/browser/SIPSorcery.BrowserTests.csproj -c Release
 
-      # Firefox on ubuntu-latest gathered no ICE candidates at all, sandbox or not: its own ICE and
-      # transport logs (MOZ_LOG) go with the results. Each test's Firefox overwrites them, and every
-      # test failed the same way.
+      # Firefox's own ICE and transport logs (MOZ_LOG) go with the results: they showed why it
+      # gathered no candidates here before the page held a microphone.
       - name: Test
         env:
           MOZ_LOG: ${{ matrix.browser == 'firefox' && 'timestamp,nicer:5,mtransport:5,signaling:4' || '' }}
@@ -101,6 +100,12 @@ jobs:
           --logger "trx;LogFileName=${{ matrix.browser }}.trx"
           --logger "console;verbosity=normal"
           --results-directory TestResults
+
+      # What's on Safari's desktop at the end: its window lost focus part way through earlier runs,
+      # and from then on its Web Audio stayed suspended.
+      - name: Desktop screenshot
+        if: always() && matrix.browser == 'safari'
+        run: screencapture -x TestResults/safari-desktop.png || true
 
       - name: Upload results
         if: always()

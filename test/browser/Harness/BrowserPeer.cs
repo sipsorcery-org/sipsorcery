@@ -181,8 +181,15 @@ Promise.resolve()
 
         public string Events() => Call("events").GetRawText();
 
-        /// <summary>The page's media sources (audio context, tracks), as JSON.</summary>
+        /// <summary>The page's media sources (audio context, tracks, video encoding), as JSON.</summary>
         public string Media() => Call("media").GetRawText();
+
+        /// <summary>
+        /// Keeps a (fake) microphone open for the page's life. Firefox gathers host candidates only
+        /// on the interface of its default route unless the page is capturing, and finds that
+        /// interface by routing to a public address: where it can't, it gathers none at all.
+        /// </summary>
+        public void HoldMicrophone() => Call("holdMicrophone");
 
         public void Close() => Call("close");
 

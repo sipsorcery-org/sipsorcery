@@ -19,14 +19,16 @@ browser.
   in the order the test says: what glare and rollback tests need.
 - **No camera or microphone.** The page's audio is a Web Audio oscillator and its video a
   canvas, so there are no permission prompts or fake-device flags, which Safari doesn't have.
+  Firefox alone holds a fake microphone it doesn't send, for its ICE candidates (see below).
   SIPSorcery sends placeholder payloads in the negotiated format: the browser counts the packets
   but isn't expected to decode them. These tests are about SDP and ICE, not codecs.
 - **The checks read the SDP text** ([SdpView.cs](Harness/SdpView.cs)), not SIPSorcery's parser:
   the library's output isn't judged by its own reading of it. Media checks use RTP packet
   counts on both sides (the browser's from `getStats`).
 - **Browsers keep their default WebRTC behaviour**, host candidates hidden behind mDNS names
-  included, since that's what SIPSorcery meets in the field.
-- One browser serves the whole run, with the page loaded afresh for each test, except Firefox,
+  included, since that's what SIPSorcery meets in the field. Firefox is the exception: with the
+  microphone open it gives its host addresses as they are, as it does on any call.
+- One browser serves the whole run, with the page loaded afresh for each test, except Safari,
   which gets a new browser for each test (see below).
 
 Each test writes both sides' descriptions and events to its output, so a failure in CI can be
@@ -43,7 +45,7 @@ dotnet test test/browser/SIPSorcery.BrowserTests.csproj
 | `SIPSORCERY_BROWSER` | `chrome` (default), `edge`, `firefox` or `safari`. |
 | `SIPSORCERY_BROWSER_HEADLESS` | `0` to watch the browser. Safari is never headless. |
 | `SIPSORCERY_BROWSER_ARGS` | Extra command line arguments for the browser, space separated. |
-| `SIPSORCERY_BROWSER_PER_TEST` | `1` for a new browser for each test, `0` for one for the whole run. Firefox defaults to `1`. |
+| `SIPSORCERY_BROWSER_PER_TEST` | `1` for a new browser for each test, `0` for one for the whole run. Safari defaults to `1`. |
 | `SIPSORCERY_BROWSER_TEST_LOG` | Serilog level for the test output: `Debug` (default), `Information` (descriptions and events only), `Verbose`. |
 
 Selenium Manager finds the browser's driver, or downloads it. Safari needs remote automation
@@ -77,9 +79,23 @@ still open, so these tests fail:
 
 ## Firefox
 
-Firefox 162 (Windows, December 2026) stops gathering ICE candidates in a session after a couple
-of pages that used peer connections: `createOffer` then has no candidates at all and ICE fails
-at once. It happens with two Firefox peer connections talking to each other in the page, with no
-SIPSorcery involved, and neither a new tab nor turning off mDNS host names or the socket process
-stops it. A new browser for each test does, at about six seconds a test, so that's Firefox's
-default here.
+A page that isn't capturing gets host candidates from one interface only, the one Firefox's
+default route goes out of, which it finds by "connecting" a UDP socket to a public address. On
+GitHub's Ubuntu runner that failed ("failed to find default addresses" in its ICE log), so
+Firefox gathered no candidates at all. The page therefore holds a fake microphone in Firefox
+(`media.navigator.streams.fake`, with `media.navigator.permission.fake` so that it counts as
+capturing), which makes Firefox gather on every interface, as it would in a call.
+
+Before that, Firefox 162 on Windows also stopped gathering candidates in a session after a
+couple of pages, even between two of its own peer connections, and needed a new browser for
+each test. With the microphone held, one browser serves the whole run.
+
+## Safari
+
+Safari runs on GitHub's macOS runner (Safari 27.2 on macOS 26), with no headless mode. Each test
+gets a new Safari, since in one session its Web Audio stayed suspended after the first page. Two
+things there are still being worked out: its Web Audio stays suspended once its window has lost
+focus, so it sends no audio, and it hasn't sent the canvas's video since the first run. Each
+test makes Safari the active app (`open -a Safari`) before it starts the page's audio. The job
+uploads a screenshot of the desktop at the end, and each test's output gives the page's focus,
+its audio context's state and its video encoder's frame counts.

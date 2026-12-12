@@ -16,6 +16,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -56,18 +57,16 @@ namespace SIPSorcery.BrowserTests
         private int _pageCount;
 
         /// <summary>
-        /// Whether each test gets a browser of its own. Firefox and Safari do by default. Firefox 162
-        /// (Windows, December 2026) stops gathering ICE candidates in a session after a few pages that
-        /// used peer connections, with or without SIPSorcery on the other end, and a new tab doesn't
-        /// help. Safari on GitHub's macOS runner kept Web Audio suspended on every page after a
-        /// session's first, so it sent no audio. SIPSORCERY_BROWSER_PER_TEST set to 1 or 0 overrides
-        /// it for any browser.
+        /// Whether each test gets a browser of its own. Safari does by default: on GitHub's macOS
+        /// runner it kept Web Audio suspended on every page after a session's first, and with a
+        /// session per test it ran until its window lost focus (see BringSafariToFront).
+        /// SIPSORCERY_BROWSER_PER_TEST set to 1 or 0 overrides it for any browser.
         /// </summary>
         private bool BrowserPerTest => Environment.GetEnvironmentVariable(BrowserFactory.PER_TEST_ENV) switch
         {
             "1" => true,
             "0" => false,
-            _ => Kind == BrowserKind.Firefox || Kind == BrowserKind.Safari
+            _ => Kind == BrowserKind.Safari
         };
 
         public BrowserPeer OpenPage()
@@ -78,9 +77,29 @@ namespace SIPSorcery.BrowserTests
                 Driver = Start();
             }
             Driver.Navigate().GoToUrl($"{Server.Url}?page={++_pageCount}");
+            if (Kind == BrowserKind.Safari && OperatingSystem.IsMacOS())
+            {
+                BringSafariToFront();
+            }
             // A user gesture, for the browsers that keep Web Audio suspended without one.
             Driver.FindElement(By.Id("start")).Click();
-            return new BrowserPeer(Driver);
+            var page = new BrowserPeer(Driver);
+            if (Kind == BrowserKind.Firefox)
+            {
+                page.HoldMicrophone();
+            }
+            return page;
+        }
+
+        /// <summary>
+        /// Makes Safari the active app. On GitHub's macOS runner its window lost focus part way
+        /// through a run, and from then on every page's Web Audio stayed suspended despite the
+        /// start click, so Safari sent no audio.
+        /// </summary>
+        private static void BringSafariToFront()
+        {
+            using var open = Process.Start(new ProcessStartInfo("open", "-a Safari") { UseShellExecute = false });
+            open?.WaitForExit(5000);
         }
 
         public void Dispose()
