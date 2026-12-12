@@ -337,6 +337,46 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Whether a TURN server is at a public address and the peer it's asked to relay to is at an address it
+        /// can't reach: private (RFC 1918), shared (RFC 6598), loopback, link-local, or IPv6 unique-local or
+        /// site-local. A public relay refusing a permission for such a peer is expected.
+        /// </summary>
+        internal static bool IsPrivatePeerOfPublicRelay(IPAddress relay, IPAddress peer) =>
+            relay != null && peer != null && !IsNonPublicAddress(relay) && IsNonPublicAddress(peer);
+
+        private static bool IsNonPublicAddress(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+            {
+                address = address.MapToIPv4();
+            }
+
+            if (IPAddress.IsLoopback(address))
+            {
+                return true;
+            }
+
+            var b = address.GetAddressBytes();
+
+            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                return b[0] == 10 ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 169 && b[1] == 254) ||
+                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+            }
+
+            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || (b[0] & 0xFE) == 0xFC;
+        }
+
+        /// <summary>The attributes a STUN message carried, with their value lengths, or "none".</summary>
+        private static string DescribeAttributes(STUNMessage message) =>
+            message.Attributes == null || message.Attributes.Count == 0
+                ? "none"
+                : string.Join(", ", message.Attributes.Select(x => $"{x.AttributeType} {x.Value?.Length ?? 0} bytes"));
+
         internal void GotStunResponse(STUNMessage stunResponse, IPEndPoint remoteEndPoint)
         {
             bool retry = false;
@@ -441,17 +481,32 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    // A non-auth error (e.g. 403 Forbidden, which a public TURN service such as
-                    // Cloudflare returns when asked to create a permission for a private/RFC1918 peer
-                    // address) is terminal for this candidate pair.
-                    if (errCodeAttribute != null)
+                    // A non-auth error is terminal for this candidate pair. When a TURN server at a public
+                    // address refuses a peer at a private, loopback or link-local address, that's expected:
+                    // a public relay can't reach such a peer (Cloudflare refuses them), so the pair could never
+                    // have worked, and ICE goes on with the others. Every ICE agent that pairs its relay
+                    // candidate with the other end's host candidates gets this, so it's only noted at debug.
+                    // Any other refusal is a warning.
+                    var peer = RemoteCandidate?.DestinationEndPoint;
+                    string error = errCodeAttribute != null
+                        ? $"{errCodeAttribute.ErrorCode} {errCodeAttribute.ReasonPhrase}"
+                        : $"with no ERROR-CODE (attributes: {DescribeAttributes(stunResponse)})";
+
+                    if (IsPrivatePeerOfPublicRelay(remoteEndPoint?.Address, peer?.Address))
+                    {
+                        logger.LogDebug("ICE RTP channel TURN server {RemoteEndPoint} refused a permission for private peer {Peer} ({Error}): a public relay can't reach it, so the candidate pair is failed.",
+                            remoteEndPoint, peer, error);
+                    }
+                    else if (errCodeAttribute != null)
                     {
                         logger.LogWarning("ICE RTP channel TURN Create Permission error response {ErrorCode} {ReasonPhrase} was received from {RemoteEndPoint} for peer {Peer}.",
-                            errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase, remoteEndPoint, RemoteCandidate?.DestinationEndPoint);
+                            errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase, remoteEndPoint, peer);
                     }
                     else
                     {
-                        logger.LogWarning("ICE RTP channel TURN Create Permission error response was received from {RemoteEndPoint} for peer {Peer}.", remoteEndPoint, RemoteCandidate?.DestinationEndPoint);
+                        // RFC 8489 section 6.3.4: an error response carries an ERROR-CODE. Say what it did carry.
+                        logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
+                            error, remoteEndPoint, peer);
                     }
                     TurnPermissionsResponseAt = DateTime.Now;
                     State = ChecklistEntryState.Failed;
