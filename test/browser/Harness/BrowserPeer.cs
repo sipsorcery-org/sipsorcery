@@ -1,0 +1,195 @@
+﻿//-----------------------------------------------------------------------------
+// Filename: BrowserPeer.cs
+//
+// Description: The browser's RTCPeerConnection, as the tests see it: calls into
+// harness.html through WebDriver.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using OpenQA.Selenium;
+using SIPSorcery.Net;
+
+namespace SIPSorcery.BrowserTests
+{
+    /// <summary>
+    /// A call into the page failed: the browser rejected it, or it threw.
+    /// </summary>
+    public sealed class BrowserCallException : Exception
+    {
+        public string Function { get; }
+
+        public BrowserCallException(string function, string error)
+            : base($"Browser {function} failed: {error}")
+        {
+            Function = function;
+        }
+    }
+
+    public sealed record BrowserTransceiver(string? Mid, string Kind, string Direction, string? CurrentDirection);
+
+    public sealed record BrowserState(string SignalingState, string IceConnectionState, string ConnectionState,
+        string IceGatheringState, int NegotiationNeeded, string? LocalSdp, string? RemoteSdp,
+        IReadOnlyList<BrowserTransceiver> Transceivers);
+
+    public sealed record BrowserRtp(string? Mid, string Kind, long Received, long Sent);
+
+    public sealed record BrowserCandidate(string CandidateType, string? Protocol, string? Address, int? Port, string? RelayProtocol);
+
+    public sealed record BrowserPair(BrowserCandidate Local, BrowserCandidate Remote);
+
+    /// <summary>
+    /// The browser's peer connection. Every call runs a function of the page's harness and waits for
+    /// its promise; a rejection comes back as a <see cref="BrowserCallException"/>. Calls are one at
+    /// a time: WebDriver sessions aren't safe to use from two threads.
+    /// </summary>
+    public sealed class BrowserPeer
+    {
+        private const string CALL_SCRIPT = @"
+const done = arguments[arguments.length - 1];
+const name = arguments[0];
+const args = JSON.parse(arguments[1]);
+Promise.resolve()
+  .then(() => window.h[name](...args))
+  .then(
+    value => done(JSON.stringify({ ok: true, value: value === undefined ? null : value })),
+    e => done(JSON.stringify({ ok: false, error: (e && e.name ? e.name + ': ' : '') + (e && e.message ? e.message : String(e)) })));";
+
+        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+
+        private readonly IWebDriver _driver;
+        private readonly object _lock = new object();
+
+        /// <summary>Set once a remote description has been applied, so candidates can be added.</summary>
+        public bool HasRemoteDescription { get; private set; }
+
+        public BrowserPeer(IWebDriver driver)
+        {
+            _driver = driver;
+        }
+
+        public JsonElement Call(string function, params object?[] args)
+        {
+            string resultJson;
+            lock (_lock)
+            {
+                var result = ((IJavaScriptExecutor)_driver).ExecuteAsyncScript(CALL_SCRIPT, function, JsonSerializer.Serialize(args));
+                resultJson = result as string ?? throw new BrowserCallException(function, $"the page returned {result ?? "nothing"}.");
+            }
+
+            using var doc = JsonDocument.Parse(resultJson);
+            var root = doc.RootElement;
+            if (!root.GetProperty("ok").GetBoolean())
+            {
+                throw new BrowserCallException(function, root.GetProperty("error").GetString() ?? "unknown error");
+            }
+            return root.GetProperty("value").Clone();
+        }
+
+        private T Call<T>(string function, params object?[] args) =>
+            Call(function, args).Deserialize<T>(JsonOptions) ?? throw new BrowserCallException(function, "it returned null.");
+
+        /// <summary>Creates the page's peer connection, with an RTCConfiguration as the browser takes it.</summary>
+        public void Create(object? configuration = null) => Call("create", configuration);
+
+        /// <summary>Adds an audio track, optionally limited to some codecs (mime types). Returns its id.</summary>
+        public int AddAudio(params string[] codecs) => Call<int>("addAudio", (object?)(codecs.Length > 0 ? codecs : null));
+
+        /// <summary>Adds a video track, optionally limited to some codecs (mime types). Returns its id.</summary>
+        public int AddVideo(params string[] codecs) => Call<int>("addVideo", (object?)(codecs.Length > 0 ? codecs : null));
+
+        public void RemoveTrack(int trackId) => Call("removeTrack", trackId);
+
+        public string? TrackMid(int trackId)
+        {
+            var value = Call("trackMid", trackId);
+            return value.ValueKind == JsonValueKind.Null ? null : value.GetString();
+        }
+
+        public void SetDirection(string mid, string direction) => Call("setDirection", mid, direction);
+
+        public void StopTransceiver(string mid) => Call("stopTransceiver", mid);
+
+        public void CreateDataChannel(string label) => Call("createDataChannel", label);
+
+        public void Send(string label, string message) => Call("send", label, message);
+
+        public IReadOnlyList<string> Messages(string label) => Call<List<string>>("messages", label);
+
+        public void WaitForChannel(string label, int timeoutMs = 15000) => Call("waitForChannel", label, timeoutMs);
+
+        public RTCSessionDescriptionInit CreateOffer(bool iceRestart = false) =>
+            ToInit(Call("createOffer", iceRestart ? new { iceRestart = true } : null));
+
+        public RTCSessionDescriptionInit CreateAnswer() => ToInit(Call("createAnswer"));
+
+        /// <summary>Sets the local description: the one given, or with none the one the browser creates.</summary>
+        public RTCSessionDescriptionInit SetLocal(RTCSessionDescriptionInit? description = null) =>
+            ToInit(Call("setLocal", FromInit(description)));
+
+        /// <summary>Sets the local description and returns it once ICE gathering is complete, every candidate in it.</summary>
+        public RTCSessionDescriptionInit SetLocalAndGather(RTCSessionDescriptionInit? description = null, int timeoutMs = 15000) =>
+            ToInit(Call("setLocalAndGather", FromInit(description), timeoutMs));
+
+        public void SetRemote(RTCSessionDescriptionInit description)
+        {
+            Call("setRemote", FromInit(description));
+            HasRemoteDescription = true;
+        }
+
+        public void Rollback() => Call("rollback");
+
+        /// <summary>Adds a remote candidate; null is end-of-candidates.</summary>
+        public void AddCandidate(object? candidate) => Call("addCandidate", candidate);
+
+        /// <summary>The local candidates gathered since the last call, as RTCIceCandidateInit JSON; null is end-of-candidates.</summary>
+        public IReadOnlyList<JsonElement?> TakeCandidates()
+        {
+            var value = Call("takeCandidates");
+            return value.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.Null ? (JsonElement?)null : e.Clone()).ToList();
+        }
+
+        public void RestartIce() => Call("restartIce");
+
+        /// <summary>
+        /// Waits in the page for a peer connection property to take one of the values; fails at once on
+        /// one of the failures.
+        /// </summary>
+        public string WaitFor(string property, string[] values, string[]? failures = null, int timeoutMs = 15000) =>
+            Call("waitFor", property, values, failures ?? Array.Empty<string>(), timeoutMs).GetString() ?? string.Empty;
+
+        public BrowserState State() => Call<BrowserState>("state");
+
+        public IReadOnlyList<BrowserRtp> Rtp() => Call<List<BrowserRtp>>("rtp");
+
+        public BrowserPair? SelectedPair()
+        {
+            var value = Call("selectedPair");
+            return value.ValueKind == JsonValueKind.Null ? null : value.Deserialize<BrowserPair>(JsonOptions);
+        }
+
+        public string Events() => Call("events").GetRawText();
+
+        public void Close() => Call("close");
+
+        private static object? FromInit(RTCSessionDescriptionInit? init) =>
+            init == null ? null : new { type = init.type.ToString(), sdp = init.sdp };
+
+        private static RTCSessionDescriptionInit ToInit(JsonElement value) => new RTCSessionDescriptionInit
+        {
+            type = Enum.Parse<RTCSdpType>(value.GetProperty("type").GetString()!),
+            sdp = value.GetProperty("sdp").GetString()
+        };
+    }
+}

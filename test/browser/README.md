@@ -1,0 +1,85 @@
+# Browser interop tests
+
+Tests of SIPSorcery's `RTCPeerConnection` against real browsers: SDP offer/answer,
+renegotiation, glare and ICE. Each test runs the same scenario with a SIPSorcery peer
+connection on one side and a browser's on the other, usually once with each side making the
+offer.
+
+They're not unit or integration tests and don't run with them: they need a browser installed.
+CI runs them in [browser-interop.yml](../../.github/workflows/browser-interop.yml), one job per
+browser.
+
+## How they work
+
+- **The test controls both peers.** It creates a SIPSorcery `RTCPeerConnection` in-process and
+  drives the browser's through WebDriver (Selenium), calling functions on a small page,
+  [wwwroot/harness.html](wwwroot/harness.html), that wraps the browser's `RTCPeerConnection`.
+- **The test is the signalling.** It carries each description and candidate from one side to
+  the other itself ([Signalling.cs](Harness/Signalling.cs)), so every step of an exchange happens
+  in the order the test says: what glare and rollback tests need.
+- **No camera or microphone.** The page's audio is a Web Audio oscillator and its video a
+  canvas, so there are no permission prompts or fake-device flags, which Safari doesn't have.
+  SIPSorcery sends placeholder payloads in the negotiated format: the browser counts the packets
+  but isn't expected to decode them. These tests are about SDP and ICE, not codecs.
+- **The checks read the SDP text** ([SdpView.cs](Harness/SdpView.cs)), not SIPSorcery's parser:
+  the library's output isn't judged by its own reading of it. Media checks use RTP packet
+  counts on both sides (the browser's from `getStats`).
+- **Browsers keep their default WebRTC behaviour**, host candidates hidden behind mDNS names
+  included, since that's what SIPSorcery meets in the field.
+- One browser serves the whole run, with the page loaded afresh for each test, except Firefox,
+  which gets a new browser for each test (see below).
+
+Each test writes both sides' descriptions and events to its output, so a failure in CI can be
+read from the `.trx` the job uploads.
+
+## Running them
+
+```powershell
+dotnet test test/browser/SIPSorcery.BrowserTests.csproj
+```
+
+| Variable | |
+|---|---|
+| `SIPSORCERY_BROWSER` | `chrome` (default), `edge`, `firefox` or `safari`. |
+| `SIPSORCERY_BROWSER_HEADLESS` | `0` to watch the browser. Safari is never headless. |
+| `SIPSORCERY_BROWSER_ARGS` | Extra command line arguments for the browser, space separated. |
+| `SIPSORCERY_BROWSER_PER_TEST` | `1` for a new browser for each test, `0` for one for the whole run. Firefox defaults to `1`. |
+| `SIPSORCERY_BROWSER_TEST_LOG` | Serilog level for the test output: `Debug` (default), `Information` (descriptions and events only), `Verbose`. |
+
+Selenium Manager finds the browser's driver, or downloads it. Safari needs remote automation
+turned on once, with `safaridriver --enable` (sudo on a CI runner), and a desktop session.
+
+## What they cover
+
+| File | Scenarios |
+|---|---|
+| [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0. |
+| [RenegotiationTests](RenegotiationTests.cs) | Video added to an audio call; a data channel added to an audio call; video removed (`removeTrack`); hold and resume by direction (sendonly, inactive, sendrecv); a re-offer that changes nothing; the browser stopping its video transceiver, and a new video track taking the stopped m-line's place. Each for every pairing of who made the first offer and who makes the re-offer. Payload type numbers checked against RFC 3264 section 8.3.2 throughout. |
+| [GlareTests](GlareTests.cs) | Both sides offering at once, with each as the polite side (W3C "perfect negotiation": the polite side's offer is rolled back by the other's); SIPSorcery rolling back its own offer. |
+| [IceTests](IceTests.cs) | Candidates only in the descriptions (no trickle); candidates only trickled, with end-of-candidates; ICE restart from either side; media relayed through SIPSorcery's own TURN server, with the browser, SIPSorcery or both relay-only, the browser over UDP or TCP. |
+
+Not covered yet: codecs (the payloads aren't real media), a remote offer rolled back
+(SIPSorcery doesn't support it), real NAT, IPv6, and connections that fail or recover
+(consent freshness).
+
+## Known failures
+
+The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs,
+still open, so these tests fail:
+
+| Tests | Bug |
+|---|---|
+| `AddVideo`, browser re-offering | Answering a re-offer that adds a stream ignores the track the application adds between `setRemoteDescription` and `createAnswer`, which goes on a second stream: the answer's m-line is inactive, with every format of the offer echoed back (Chrome and Edge refuse it; Firefox takes it and no video flows). |
+| `AddDataChannel`, SIPSorcery re-offering | `createDataChannel` on a connected call without a data channel throws "No SCTP transport is available" instead of adding one in the next offer. |
+| `HoldAndResume`, SIPSorcery re-offering | A track set inactive with `SetMediaStreamStatus` is offered as sendrecv. |
+| `RemoveVideo`, SIPSorcery re-offering | After `removeTrack` the m-line is offered inactive; W3C makes it recvonly. |
+| `IceRestart(Browser, Sipsorcery)`, now and then | SIPSorcery keeps its ICE role through a restart and doesn't repair role conflicts (RFC 8445 sections 7.2.5.1 and 7.3.1.1). Chrome and Edge make a restart's offerer controlling, so both sides can end up controlled; when the tiebreakers say SIPSorcery should switch, the browser answers its checks with errors and ICE fails. |
+
+## Firefox
+
+Firefox 162 (Windows, December 2026) stops gathering ICE candidates in a session after a couple
+of pages that used peer connections: `createOffer` then has no candidates at all and ICE fails
+at once. It happens with two Firefox peer connections talking to each other in the page, with no
+SIPSorcery involved, and neither a new tab nor turning off mDNS host names or the socket process
+stops it. A new browser for each test does, at about six seconds a test, so that's Firefox's
+default here.

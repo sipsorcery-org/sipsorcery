@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SIPSorcery browser interop harness</title>
+</head>
+<body>
+<!-- The test clicks this once the page loads: Web Audio stays suspended until a user gesture in
+     browsers that enforce autoplay rules (Safari), and a WebDriver click counts as one. -->
+<button id="start" type="button">start</button>
+<div id="media"></div>
+<script>
+'use strict';
+
+// The browser side of the interop tests. The test (C#, through WebDriver's executeAsyncScript)
+// calls these one at a time and carries every description and candidate between this page and
+// the SIPSorcery peer connection itself, so each step of an exchange happens in the order the
+// test chooses. Each test loads the page afresh: nothing here outlives a test.
+//
+// Media needs no camera or microphone, so there are no permission prompts or fake device flags:
+// audio is a Web Audio oscillator and video a canvas with a frame counter drawn on it.
+const h = (() => {
+  let pc = null;
+  let candidates = [];             // Local candidates the test hasn't taken yet; null is end-of-candidates.
+  const events = [];               // State changes and other events, in order.
+  let negotiationNeeded = 0;
+  const channels = new Map();      // label -> RTCDataChannel
+  const messages = new Map();      // label -> messages received
+  const tracks = new Map();        // id -> { track, sender, stop }
+  let audioCtx = null;
+  let nextTrackId = 1;
+
+  const log = (type, value) => events.push({ type, value: value === undefined ? null : value, t: Math.round(performance.now()) });
+
+  window.addEventListener('error', e => log('error', String(e.message)));
+  window.addEventListener('unhandledrejection', e => log('error', String(e.reason)));
+
+  document.getElementById('start').addEventListener('click', () => {
+    audioCtx = audioCtx || new AudioContext();
+    audioCtx.resume();
+  });
+
+  function requirePc() {
+    if (!pc) {
+      throw new Error('No peer connection: call create first.');
+    }
+    return pc;
+  }
+
+  function wireChannel(dc) {
+    channels.set(dc.label, dc);
+    if (!messages.has(dc.label)) {
+      messages.set(dc.label, []);
+    }
+    dc.onmessage = e => messages.get(dc.label).push(typeof e.data === 'string' ? e.data : '[binary]');
+    dc.onopen = () => log('datachannel-open', dc.label);
+    dc.onclose = () => log('datachannel-close', dc.label);
+  }
+
+  function transceiverForMid(mid) {
+    const t = requirePc().getTransceivers().find(x => x.mid === mid);
+    if (!t) {
+      throw new Error(`No transceiver has mid ${mid}.`);
+    }
+    return t;
+  }
+
+  function transceiverForTrack(id) {
+    const entry = tracks.get(id);
+    if (!entry) {
+      throw new Error(`No track ${id}.`);
+    }
+    return requirePc().getTransceivers().find(x => x.sender === entry.sender) || null;
+  }
+
+  function audioTrack() {
+    audioCtx = audioCtx || new AudioContext();
+    const osc = audioCtx.createOscillator();
+    osc.frequency.value = 440;
+    const dest = audioCtx.createMediaStreamDestination();
+    osc.connect(dest);
+    osc.start();
+    return { track: dest.stream.getAudioTracks()[0], stop: () => osc.stop() };
+  }
+
+  function videoTrack() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    document.getElementById('media').appendChild(canvas);
+    const ctx = canvas.getContext('2d');
+    let frame = 0;
+    const draw = () => {
+      ctx.fillStyle = `hsl(${(frame * 7) % 360}, 70%, 45%)`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#fff';
+      ctx.font = '48px sans-serif';
+      ctx.fillText(String(frame++), 24, 140);
+    };
+    draw();
+    const timer = setInterval(draw, 66);
+    return { track: canvas.captureStream(15).getVideoTracks()[0], stop: () => clearInterval(timer) };
+  }
+
+  function addTrack(kind, codecs) {
+    const p = requirePc();
+    const media = kind === 'audio' ? audioTrack() : videoTrack();
+    const sender = p.addTrack(media.track, new MediaStream([media.track]));
+    const id = nextTrackId++;
+    tracks.set(id, { track: media.track, sender, stop: media.stop });
+    if (codecs && codecs.length > 0) {
+      const wanted = codecs.map(c => c.toLowerCase());
+      const prefs = RTCRtpReceiver.getCapabilities(kind).codecs.filter(c => wanted.includes(c.mimeType.toLowerCase()));
+      if (prefs.length === 0) {
+        throw new Error(`This browser supports none of ${codecs.join(', ')}.`);
+      }
+      transceiverForTrack(id).setCodecPreferences(prefs);
+    }
+    return id;
+  }
+
+  function waitUntil(test, describe, timeoutMs) {
+    const deadline = performance.now() + timeoutMs;
+    return new Promise((resolve, reject) => {
+      const poll = () => {
+        let result;
+        try {
+          result = test();
+        } catch (e) {
+          reject(e);
+          return;
+        }
+        if (result !== undefined && result !== false) {
+          resolve(result);
+        } else if (performance.now() > deadline) {
+          reject(new Error(`Timed out after ${timeoutMs} ms waiting for ${describe()}.`));
+        } else {
+          setTimeout(poll, 25);
+        }
+      };
+      poll();
+    });
+  }
+
+  async function sumStats(report, type) {
+    let packets = 0;
+    (await report).forEach(s => {
+      if (s.type === type) {
+        packets += (type === 'inbound-rtp' ? s.packetsReceived : s.packetsSent) || 0;
+      }
+    });
+    return packets;
+  }
+
+  return {
+    create(config) {
+      if (pc) {
+        pc.close();
+      }
+      pc = new RTCPeerConnection(config || {});
+      pc.onicecandidate = e => candidates.push(e.candidate ? e.candidate.toJSON() : null);
+      pc.onnegotiationneeded = () => { negotiationNeeded++; log('negotiationneeded'); };
+      pc.onsignalingstatechange = () => log('signalingstate', pc.signalingState);
+      pc.oniceconnectionstatechange = () => log('iceconnectionstate', pc.iceConnectionState);
+      pc.onconnectionstatechange = () => log('connectionstate', pc.connectionState);
+      pc.onicegatheringstatechange = () => log('icegatheringstate', pc.iceGatheringState);
+      pc.onicecandidateerror = e => log('icecandidateerror', `${e.url || ''} ${e.errorCode} ${e.errorText}`);
+      pc.ondatachannel = e => { log('datachannel', e.channel.label); wireChannel(e.channel); };
+      pc.ontrack = e => log('track', { kind: e.track.kind, mid: e.transceiver.mid });
+      return true;
+    },
+
+    addAudio(codecs) { return addTrack('audio', codecs); },
+    addVideo(codecs) { return addTrack('video', codecs); },
+
+    removeTrack(id) {
+      requirePc().removeTrack(tracks.get(id).sender);
+      return true;
+    },
+
+    trackMid(id) {
+      const t = transceiverForTrack(id);
+      return t ? t.mid : null;
+    },
+
+    setDirection(mid, direction) {
+      transceiverForMid(mid).direction = direction;
+      return true;
+    },
+
+    stopTransceiver(mid) {
+      transceiverForMid(mid).stop();
+      return true;
+    },
+
+    createDataChannel(label) {
+      wireChannel(requirePc().createDataChannel(label));
+      return label;
+    },
+
+    send(label, text) {
+      const dc = channels.get(label);
+      if (!dc) {
+        throw new Error(`No data channel ${label}.`);
+      }
+      dc.send(text);
+      return true;
+    },
+
+    messages(label) { return messages.get(label) || []; },
+
+    channelState(label) {
+      const dc = channels.get(label);
+      return dc ? dc.readyState : null;
+    },
+
+    async createOffer(options) {
+      const offer = await requirePc().createOffer(options || {});
+      return { type: offer.type, sdp: offer.sdp };
+    },
+
+    async createAnswer() {
+      const answer = await requirePc().createAnswer();
+      return { type: answer.type, sdp: answer.sdp };
+    },
+
+    // With no description, setLocalDescription creates the offer or answer itself.
+    async setLocal(desc) {
+      const p = requirePc();
+      await (desc ? p.setLocalDescription(desc) : p.setLocalDescription());
+      return { type: p.localDescription.type, sdp: p.localDescription.sdp };
+    },
+
+    // For signalling without trickle: the description once every candidate is in it.
+    async setLocalAndGather(desc, timeoutMs) {
+      const p = requirePc();
+      await (desc ? p.setLocalDescription(desc) : p.setLocalDescription());
+      await waitUntil(() => p.iceGatheringState === 'complete', () => `ICE gathering to complete (it is ${p.iceGatheringState})`, timeoutMs || 15000);
+      return { type: p.localDescription.type, sdp: p.localDescription.sdp };
+    },
+
+    async setRemote(desc) {
+      await requirePc().setRemoteDescription(desc);
+      return true;
+    },
+
+    async rollback() {
+      await requirePc().setLocalDescription({ type: 'rollback' });
+      return true;
+    },
+
+    // null is end-of-candidates.
+    async addCandidate(candidate) {
+      const p = requirePc();
+      await (candidate ? p.addIceCandidate(candidate) : p.addIceCandidate());
+      return true;
+    },
+
+    takeCandidates() {
+      const taken = candidates;
+      candidates = [];
+      return taken;
+    },
+
+    restartIce() {
+      requirePc().restartIce();
+      return true;
+    },
+
+    // Waits for a peer connection property (connectionState, signalingState, ...) to be one of the
+    // values, and fails at once if it becomes one of the failures.
+    async waitFor(property, values, failures, timeoutMs) {
+      const p = requirePc();
+      return await waitUntil(() => {
+        const v = p[property];
+        if ((failures || []).includes(v)) {
+          throw new Error(`${property} became ${v}.`);
+        }
+        return values.includes(v) ? v : undefined;
+      }, () => `${property} to be ${values.join(' or ')} (it is ${p[property]})`, timeoutMs || 15000);
+    },
+
+    async waitForChannel(label, timeoutMs) {
+      return await waitUntil(() => {
+        const dc = channels.get(label);
+        return dc && dc.readyState === 'open' ? true : undefined;
+      }, () => `data channel ${label} to open (${channels.has(label) ? channels.get(label).readyState : 'not announced'})`, timeoutMs || 15000);
+    },
+
+    state() {
+      const p = requirePc();
+      return {
+        signalingState: p.signalingState,
+        iceConnectionState: p.iceConnectionState,
+        connectionState: p.connectionState,
+        iceGatheringState: p.iceGatheringState,
+        negotiationNeeded,
+        localSdp: p.localDescription ? p.localDescription.sdp : null,
+        remoteSdp: p.remoteDescription ? p.remoteDescription.sdp : null,
+        transceivers: p.getTransceivers().map(t => ({
+          mid: t.mid,
+          kind: t.receiver.track.kind,
+          direction: t.direction,
+          currentDirection: t.currentDirection
+        }))
+      };
+    },
+
+    // RTP packets in and out on each transceiver, by mid.
+    async rtp() {
+      const result = [];
+      for (const t of requirePc().getTransceivers()) {
+        result.push({
+          mid: t.mid,
+          kind: t.receiver.track.kind,
+          received: await sumStats(t.receiver.getStats(), 'inbound-rtp'),
+          sent: t.sender ? await sumStats(t.sender.getStats(), 'outbound-rtp') : 0
+        });
+      }
+      return result;
+    },
+
+    // The candidate pair ICE is using, or null.
+    async selectedPair() {
+      const report = await requirePc().getStats();
+      let pair = null;
+      report.forEach(s => {
+        if (s.type === 'transport' && s.selectedCandidatePairId) {
+          pair = report.get(s.selectedCandidatePairId);
+        }
+      });
+      if (!pair) {
+        report.forEach(s => {
+          if (s.type === 'candidate-pair' && (s.selected || (s.nominated && s.state === 'succeeded')) && !pair) {
+            pair = s;
+          }
+        });
+      }
+      if (!pair) {
+        return null;
+      }
+      const describe = c => c ? { candidateType: c.candidateType, protocol: c.protocol, address: c.address || c.ip || null, port: c.port, relayProtocol: c.relayProtocol || null } : null;
+      return { local: describe(report.get(pair.localCandidateId)), remote: describe(report.get(pair.remoteCandidateId)) };
+    },
+
+    events() { return events; },
+
+    close() {
+      for (const entry of tracks.values()) {
+        entry.stop();
+        entry.track.stop();
+      }
+      if (pc) {
+        pc.close();
+      }
+      return true;
+    }
+  };
+})();
+window.h = h;
+</script>
+</body>
+</html>
