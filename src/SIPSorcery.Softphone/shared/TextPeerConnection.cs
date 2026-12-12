@@ -32,7 +32,8 @@ public sealed class TextPeerConnection : RTCPeerConnection
     /// <summary>Text from them, as it arrives.</summary>
     public event Action<string>? TextReceived;
 
-    public TextPeerConnection()
+    /// <param name="configuration">Its STUN and TURN servers (Settings › Network), or null for none.</param>
+    public TextPeerConnection(RTCConfiguration? configuration = null) : base(configuration)
     {
         // A far end that opens its T.140 channel in band (DCEP) rather than in the SDP.
         ondatachannel += dc =>

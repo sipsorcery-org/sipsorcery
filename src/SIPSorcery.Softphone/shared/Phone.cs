@@ -166,10 +166,25 @@ public sealed class Phone : IDisposable
         internal bool Quiet;
         /// <summary>An incoming call's caller, as their From had it: the address and the display name.</summary>
         internal string? CallerUri, CallerName;
+        /// <summary>Its WebRTC session asks STUN or TURN servers for candidates (see <see cref="CandidatesAsync"/>).</summary>
+        internal bool IceServers;
     }
 
     /// <summary>Plugins that answer calls (PluginHost.cs), or null for none.</summary>
     public PluginHost? Plugins { get; set; }
+
+    /// <summary>
+    /// STUN, and the desktop's TURN relay, for WebRTC calls (Settings › Network), or null for
+    /// neither: a WebRTC call then offers only this device's own addresses.
+    /// </summary>
+    public NetworkSettings? Network { get; set; }
+
+    /// <summary>
+    /// How long an offer or answer waits for a WebRTC call's candidates from its STUN and TURN
+    /// servers. They normally take a fraction of a second; a server that doesn't answer is given up
+    /// on, and the SDP goes with what's been found.
+    /// </summary>
+    private const int CandidatesWaitMs = 4000;
     /// <summary>The most lines of a plugin's transcript kept on a call.</summary>
     private const int AgentLinesKept = 20;
 
@@ -1099,6 +1114,30 @@ public sealed class Phone : IDisposable
         }
     }
 
+    /// <summary>
+    /// Waits, up to <see cref="CandidatesWaitMs"/>, for a WebRTC call's candidates from its STUN and
+    /// TURN servers, so the offer or answer about to be made has them: SIP has no trickle ICE, and
+    /// the SDP the library makes for SIP (CreateOffer, CreateAnswer) has only the candidates
+    /// gathered so far. Gathering starts as the session's made.
+    /// </summary>
+    private async Task CandidatesAsync(Call c, RTPSession rtp, string sdp)
+    {
+        if (!c.IceServers || rtp is not RTCPeerConnection pc || pc.iceGatheringState == RTCIceGatheringState.complete) return;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Gathering(RTCIceGatheringState s) { if (s == RTCIceGatheringState.complete) done.TrySetResult(); }
+        pc.onicegatheringstatechange += Gathering;
+        try
+        {
+            if (pc.iceGatheringState == RTCIceGatheringState.complete) return;
+            var started = DateTime.Now;
+            if (await Task.WhenAny(done.Task, Task.Delay(CandidatesWaitMs)) == done.Task)
+                Log?.Invoke($"call {c.Id}: ICE: the {sdp} waited {(DateTime.Now - started).TotalMilliseconds:0} ms for the STUN and TURN candidates");
+            else
+                Log?.Invoke($"call {c.Id}: ICE: still gathering after {CandidatesWaitMs / 1000} s; the {sdp} has the candidates found so far");
+        }
+        finally { pc.onicegatheringstatechange -= Gathering; }
+    }
+
     /// <summary>One INVITE: whether it was answered, and if not, why and the response that said so.</summary>
     private async Task<(bool Ok, string? Failure, SIPResponse? Response)> CallOnceAsync(Call c, SIPUserAgent ua, RTPSession rtp)
     {
@@ -1130,6 +1169,7 @@ public sealed class Phone : IDisposable
         var a = c.Account;
         try
         {
+            await CandidatesAsync(c, rtp, "offer");
             if (a == null) return (await ua.Call(c.Remote, null, null, rtp), failure, response);
             // From the account's address and display name, with its credentials if challenged.
             var dst = SIPURI.ParseSIPURIRelaxed(c.Remote);
@@ -1207,6 +1247,7 @@ public sealed class Phone : IDisposable
             rtp = NewSession(c, c.IncomingVideo, c.IncomingOffer);
             c.Rtp = rtp;
         }
+        await CandidatesAsync(c, rtp, "answer");
         if (ua != null && uas != null && await ua.Answer(uas, rtp)) await ConnectedAsync(c, rtp);
         else End(c, "Couldn't answer");
     }
@@ -2070,7 +2111,11 @@ public sealed class Phone : IDisposable
         // SRTP whenever we can: a phone that requires it offers RTP/SAVP, which plain RTP can't
         // answer, so take it even with --no-srtp.
         bool srtp = _settings.OfferSrtp || (theirOffer != null && OffersSavp(theirOffer));
-        var rtp = _media.CreateSession(video, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp);
+        // A WebRTC call's STUN and TURN servers: plain RTP has no ICE, so no use for them.
+        var ice = c.WebRtc ? Network?.ForCall() : null;
+        c.IceServers = ice != null;
+        if (ice != null) Log?.Invoke($"call {c.Id}: ICE: {ice.Describe}");
+        var rtp = _media.CreateSession(video, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp, ice?.Configuration);
         // Who's sending, per kind: a transfer needs the old far end's sources (ForgetOldSources).
         rtp.OnRtpPacketReceived += (from, kind, pkt) =>
         {
@@ -2840,6 +2885,7 @@ public sealed class Phone : IDisposable
         }
         WireLink(c, link);
         Changed?.Invoke();
+        await CandidatesAsync(c, rtp, "answer");
         if (ua != null && uas != null && await ua.Answer(uas, rtp)) PluginConnected(c, rtp, link);
         else End(c, "Couldn't answer");
     }

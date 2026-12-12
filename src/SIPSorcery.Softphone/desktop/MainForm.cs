@@ -48,7 +48,7 @@ internal sealed class MainForm : Form
     {
         private readonly MainForm _form;
 
-        public Host(MainForm form, Settings settings, PluginHost plugins) : base(settings, plugins) => _form = form;
+        public Host(MainForm form, Settings settings, PluginHost plugins) : base(settings, plugins, canRelay: true) => _form = form;
 
         // The library's log, and the phone's events, can come on their own threads as soon as the
         // base constructor has hooked them up, a moment before _form is set here: dropped till then.
