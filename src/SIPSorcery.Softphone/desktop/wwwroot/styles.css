@@ -1212,6 +1212,13 @@ body.dev-resizing { cursor: ns-resize; user-select: none; }
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
 }
 .settings-field select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* Network's text boxes (the STUN server, the relay's key ID and API token): like the device lists. */
+.settings-field input[type="text"], .settings-field input[type="password"] {
+  height: 36px; padding: 0 8px; font: inherit; font-size: 14px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.settings-field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.settings-note[data-tone="bad"] { color: var(--danger); }
 .settings .check-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; cursor: pointer; }
 .settings .check-row input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .settings-note { margin: -2px 0 8px 26px; font-size: 12.5px; color: var(--muted); }

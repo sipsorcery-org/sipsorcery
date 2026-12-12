@@ -535,8 +535,10 @@ What that doesn't show, and what needs work:
   `NameServer.ResolveNameServers`. On an iPhone that finds none (.NET reads `/etc/resolv.conf`,
   which an app can't, and gets an empty list:
   [DnsClient #143](https://github.com/MichaCo/DnsClient.NET/issues/143)), so `SIPDns` falls back to
-  Google's public DNS, and `RtpIceChannel`'s `new LookupClient()`, which has no fallback, would throw
-  ("List of configured name servers must not be empty") when a STUN or TURN server is given by name.
+  Google's public DNS, as `STUNDns` does for STUN and TURN servers given by name (Settings › Network's
+  default is `stun.cloudflare.com`). `RtpIceChannel`'s own `new LookupClient()`, which has no
+  fallback, is only for a far end's candidates given by a name that isn't mDNS, and would throw
+  there ("List of configured name servers must not be empty").
   Even with the right servers, asking them directly bypasses the system resolver, and with it DNS64
   (IPv6-only networks), VPN and split DNS. Needed: a resolver seam in the library, so on iOS A and
   AAAA lookups go through the system (`Dns.GetHostAddressesAsync`, which uses `getaddrinfo`), and SRV
@@ -561,10 +563,15 @@ What that doesn't show, and what needs work:
   iOS may close its sockets. The app shuts the transport down when it goes idle into the background
   and starts it again on a push or on coming forward; the library should notice a dead socket and
   say so rather than spin.
-- **NAT on mobile networks.** Plain SIP calls have no ICE in SIPSorcery, and the desktop and web
-  offer host candidates only (no STUN or TURN yet). A phone on cellular is behind carrier NAT, so a
-  call to another NATted phone has no media path unless something relays it: TURN for WebRTC legs,
-  or an RTP relay on the server for plain SIP. Today sipsorcery.com relays no media.
+- **NAT on mobile networks.** Plain SIP calls have no ICE in SIPSorcery. A phone on cellular is
+  behind carrier NAT, so a call to another NATted phone has no media path unless something relays
+  it: TURN for WebRTC legs, or an RTP relay on the server for plain SIP. Today sipsorcery.com relays
+  no media. Since 12 December 2026 WebRTC calls have STUN in both apps (Settings › Network, on by
+  default) and a Cloudflare TURN relay on the desktop, with the key's API token entered there
+  ([README.md](README.md#calls-over-mobile-data)). For the phone the relay should come from the
+  server: sipsorcery.com handing registered accounts short-lived TURN passwords (it would fetch
+  them from Cloudflare, holding the key as it holds the APNs key), so the phone gets a relay with
+  nothing to enter.
 - **BouncyCastle DTLS and SRTP**: managed, analyser-clean. Speed on ARM64 (above) and the DTLS
   handshake's key generation time on call set-up are for the spike to measure.
 - **TLS**: SIP over TLS uses `SslStream`, which on iOS by default uses Apple's older Secure

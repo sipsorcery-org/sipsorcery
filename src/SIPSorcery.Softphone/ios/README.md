@@ -95,6 +95,27 @@ The phone offers G.722, then PCMU and PCMA; the desktop sends the first of those
 the other way ring on the phone as a phone call does while the app is open (PushKit, for when
 it isn't, is phase 5). Accounts are added in the page as on the desktop.
 
+## Calls over mobile data
+
+On cellular the phone is behind the carrier's NAT (its `pdp_ip0` address is a private one), so
+plain RTP, the first try for a contact with Media on Automatic, has no way through. A WebRTC call
+does: it has ICE, and the phone's Settings › Network has STUN on by default (Cloudflare's
+server), so the phone offers the address the internet sees as well as its own. The desktop can
+add a relay for when there's no direct way:
+
+1. On the desktop: Settings › Network › *Relay calls through Cloudflare TURN*, with the TURN key's
+   ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The status says *Relay
+   ready* once it has passwords. *Always relay* makes every WebRTC call go through it, to try it
+   at home first.
+2. On whichever end places the call, the contact's **Media** set to **WebRTC** (Contacts, the
+   contact's edit). Calls the other way are answered in kind.
+3. Turn the phone's Wi-Fi off, and call.
+
+The phone's log (Share log) has the call's ICE lines: what it offered (`gathered our candidates:
+1 srflx, 2 host`) and the pair it connected on; with the desktop relaying, the desktop's end of
+that pair is `relay`. One end relaying is usually enough; see the desktop's
+[DESIGN.md](../desktop/DESIGN.md#stun-and-the-relay).
+
 As with any phone call under CallKit, the side button hangs up rather than locking the phone,
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
 carries on, and the lock screen's call screen has mute, the speaker and End.
