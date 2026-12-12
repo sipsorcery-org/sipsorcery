@@ -1297,11 +1297,16 @@ namespace SIPSorcery.Net
                 var ourOffer = _pendingLocalDescription;
                 if (ourOffer?.type == RTCSdpType.offer && ourOffer.sdp != null)
                 {
-                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(ourOffer.sdp, remoteSdp);
+                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(ourOffer.sdp, remoteSdp, out var tolerated);
                     if (mismatch != null)
                     {
                         logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
                         return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
+                    }
+
+                    if (tolerated != null)
+                    {
+                        logger.LogWarning("The remote party's answer doesn't keep to our offer's protocol, accepted as the two differ only in RTCP feedback timing: {Difference}.", tolerated);
                     }
                 }
 
@@ -2081,7 +2086,9 @@ namespace SIPSorcery.Net
                 {
                     try
                     {
-                        _iceCompletedGatheringTask.Task.Wait();
+                        // Wait with the token: a TURN server that never answers, or keeps refusing,
+                        // must not hold up createOffer/createAnswer past X_GatherTimeoutMs.
+                        _iceCompletedGatheringTask.Task.Wait(ct.Token);
                     }
                     catch (OperationCanceledException)
                     {

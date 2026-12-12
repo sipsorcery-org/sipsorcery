@@ -596,17 +596,27 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Extracts the fields required for authentication from a STUN error response.
+        /// Extracts the fields required for authentication from a STUN error response. A response
+        /// without a NONCE or REALM keeps the ones already held: clearing the nonce would make the
+        /// next request go out without credentials, its challenge would look like the first one,
+        /// and HandleAuthenticationChallenge would reset the error count, so a server that sends
+        /// a bare 401 for a failed integrity check would be retried forever.
         /// </summary>
         /// <param name="stunResponse">The STUN authentication required error response.</param>
         internal void SetAuthenticationFields(STUNMessage stunResponse)
         {
             // Set the authentication properties authenticate.
             var nonceAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Nonce);
-            Nonce = nonceAttribute?.Value;
+            if (nonceAttribute != null)
+            {
+                Nonce = nonceAttribute.Value;
+            }
 
             var realmAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Realm);
-            Realm = realmAttribute?.Value;
+            if (realmAttribute != null)
+            {
+                Realm = realmAttribute.Value;
+            }
         }
     }
 }

@@ -363,7 +363,12 @@ counts positions in the parsed list, and answers stop using it.
 
 **A remote answer is checked against our offer** before it's negotiated (RFC 9429 §5.8.3 and
 §5.11, for WebRTC): the same number of m-lines, media types and protocols, and no RTCP feedback
-we didn't offer. For SIP, the LiveKit tolerance (1.6) stays.
+we didn't offer. For SIP, the LiveKit tolerance (1.6) stays. A protocol that differs from the
+offer's only in the feedback profile's F (`UDP/TLS/RTP/SAVP` and `UDP/TLS/RTP/SAVPF`) is accepted
+with a warning: pion, webrtc-rs, werift and aiortc answer `SAVPF` whatever the offer has, and
+SIPSorcery before this refactor answered with its own configured profile, so holding to §5.8.3
+there refused calls that had always worked (the webrtc-interop Peer Connection test against those
+four). §5.1.2 says the F "simply controls the timing rules used for RTCP feedback".
 
 ### 2.3 Supported and agreed formats
 
@@ -654,7 +659,8 @@ channel's `webrtc-datachannel`) aren't payload types and aren't checked.
 `SdpNegotiator.CheckAnswerMatchesOffer` before anything else is applied: the same number of
 m-lines, each with the offer's media type and protocol, and on an accepted m-line no RTCP feedback
 type the offer's format didn't have. One that doesn't match returns the new
-`AnswerDoesNotMatchOffer` (S11). New formats and header extensions in an answer are allowed. The
+`AnswerDoesNotMatchOffer` (S11). A protocol that differs only in the feedback profile's F is the
+exception: accepted, and logged as a warning (2.2). New formats and header extensions in an answer are allowed. The
 check needs our offer as the local description, which `SIPUserAgent`'s path through
 `IMediaSession.CreateOffer` never sets, so that path isn't checked until step 7's signalling.
 

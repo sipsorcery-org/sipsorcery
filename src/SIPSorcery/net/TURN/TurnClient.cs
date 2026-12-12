@@ -136,6 +136,13 @@ public class TurnClient
                 break;
             }
 
+            if (_iceServer.ErrorResponseCount >= IceServer.MAX_ERRORS)
+            {
+                // The server keeps refusing the Allocate, e.g. the credentials are wrong or expired.
+                logger.LogWarning("TURN allocate to {Uri} abandoned after {ErrorResponseCount} error responses.", _iceServer.Uri, _iceServer.ErrorResponseCount);
+                break;
+            }
+
             if (!_allocateRequestSent ||
                 (DateTime.Now.Subtract(_iceServer.LastRequestSentAt).TotalMilliseconds > 500 &&
                  _iceServer.LastResponseReceivedAt < _iceServer.LastRequestSentAt))
@@ -241,15 +248,15 @@ public class TurnClient
                     {
                         logger.LogWarning("TURN client error response code {errorCode} for an Allocate request to {Uri} from {remoteEP}.", errCodeAttribute.ErrorCode, _iceServer.Uri, remoteEndPoint);
 
-                        // Set the authentication properties authenticate.
-                        SetAuthenticationFields(stunResponse);
+                        // Takes the nonce and realm and a new transaction ID. Only the first challenge,
+                        // to a request sent without credentials, resets the error count: a challenge to
+                        // credentials already sent counts, so a rejected credential isn't retried forever.
+                        _iceServer.HandleAuthenticationChallenge(stunResponse);
 
-                        // Set a new transaction ID.
-                        _iceServer.GenerateNewTransactionID();
-
-                        _iceServer.ErrorResponseCount = 1;
-
-                        SendTurnAllocateRequest(_iceServer);
+                        if (_iceServer.ErrorResponseCount < IceServer.MAX_ERRORS)
+                        {
+                            SendTurnAllocateRequest(_iceServer);
+                        }
                     }
                     else if (alternateServerAttribute != null)
                     {
@@ -275,6 +282,10 @@ public class TurnClient
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionSuccessResponse)
             {
                 logger.LogInformation("TURN client received a success response for a CreatePermission request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
+
+                // A success clears the error budget, so stale nonce challenges to the permission
+                // and allocation refreshes of a long call don't add up to MAX_ERRORS.
+                _iceServer.ErrorResponseCount = 0;
 
                 var permissionLifetime = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime);
                 TimeSpan permissionDuration = TimeSpan.FromSeconds(PERMISSION_DEFAULT_LIFETIME_SECONDS);
@@ -315,15 +326,14 @@ public class TurnClient
                     {
                         logger.LogWarning("TURN client error response code {errorCode} for a Create Permission request to {Uri} from {remoteEP}.", errCodeAttribute.ErrorCode, _iceServer.Uri, remoteEndPoint);
 
-                        // Set the authentication properties authenticate.
-                        SetAuthenticationFields(stunResponse);
+                        // As for the Allocate: retry with the new nonce, but a rejected credential
+                        // counts towards MAX_ERRORS rather than being retried forever.
+                        _iceServer.HandleAuthenticationChallenge(stunResponse);
 
-                        // Set a new transaction ID.
-                        _iceServer.GenerateNewTransactionID();
-
-                        _iceServer.ErrorResponseCount = 1;
-
-                        SendTurnCreatePermissionsRequest(_iceServer, _peerEndPoint);
+                        if (_iceServer.ErrorResponseCount < IceServer.MAX_ERRORS)
+                        {
+                            SendTurnCreatePermissionsRequest(_iceServer, _peerEndPoint);
+                        }
                     }
                     else
                     {
@@ -338,6 +348,8 @@ public class TurnClient
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshSuccessResponse)
             {
                 logger.LogInformation("TURN client received a success response for a Refresh request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
+
+                _iceServer.ErrorResponseCount = 0;
 
                 ScheduleAllocateRefresh(stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime));
             }
@@ -385,20 +397,6 @@ public class TurnClient
             _iceServer.GenerateNewTransactionID();
             SendTurnRefreshRequest(_iceServer);
         }, null, renewalMilliseconds, -1);
-    }
-
-    /// <summary>
-    /// Extracts the fields required for authentication from a STUN error response.
-    /// </summary>
-    /// <param name="stunResponse">The STUN authentication required error response.</param>
-    private void SetAuthenticationFields(STUNMessage stunResponse)
-    {
-        // Set the authentication properties authenticate.
-        var nonceAttribute = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Nonce);
-        _iceServer.Nonce = nonceAttribute?.Value;
-
-        var realmAttribute = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Realm);
-        _iceServer.Realm = realmAttribute?.Value;
     }
 
     /// <summary>

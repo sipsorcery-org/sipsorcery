@@ -1258,8 +1258,12 @@ namespace SIPSorcery.Net
                             logger.LogDebug("RTP ICE Channel all ICE server connection checks failed, stopping ICE servers timer.");
                             _processIceServersTimer.Dispose();
 
-                            // If there are no host candidates and no active ICE server then the gathering process is complete even though we don't have any candidates. This can occur if the relay candidates only option was used and the provided ICE servers are unreachable.
-                            if (_candidates.Count == 0)
+                            // Every ICE server has failed (unreachable, or refusing the credentials), so there is
+                            // nothing left to gather: the gathering process is complete with whatever host
+                            // candidates there are, or none if the relay only policy was used. Without this a
+                            // caller waiting for gathering to complete (X_WaitForIceGatheringToComplete) would
+                            // wait forever whenever host candidates had been gathered.
+                            if (IceGatheringState != RTCIceGatheringState.complete)
                             {
                                 IceGatheringState = RTCIceGatheringState.complete;
                                 OnIceGatheringStateChange?.Invoke(IceGatheringState);

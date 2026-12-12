@@ -988,11 +988,10 @@ namespace SIPSorcery.Net
 
             if (!request.CheckIntegrity(requestKey))
             {
+                // RFC 5389 section 10.2.2: a failed integrity check gets a 401 that carries REALM and
+                // NONCE, like the first challenge. A bare 401 leaves the client nothing to retry with.
                 logger.LogWarning("TURN Allocate: integrity check failed from {Client}.", clientId);
-                var errResponse = new STUNMessage(STUNMessageTypesEnum.AllocateErrorResponse);
-                errResponse.Header.TransactionId = request.Header.TransactionId;
-                errResponse.Attributes.Add(new STUNErrorCodeAttribute(401, "Unauthorized"));
-                return (errResponse, null);
+                return (BuildAuthChallenge(request), null);
             }
 
             // Check if there's already an allocation for this client
