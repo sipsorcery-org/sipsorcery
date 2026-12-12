@@ -15,7 +15,13 @@ namespace SIPSorcery.Softphone.iOS;
 /// <see cref="AVCaptureSession"/>, encoded by VideoToolbox (in hardware: H.264 Constrained
 /// Baseline, real time, low-latency rate control, no reordering), made Annex B with SPS and PPS
 /// in front of each keyframe, and sent on the call with the camera's own timestamps. A keyframe
-/// request from the desktop forces one. Camera off stops the camera, so its light goes out.
+/// request from the desktop forces one (one a second at most). Camera off stops the camera, so
+/// its light goes out.
+///
+/// How much it sends follows the far end's RTCP reports on our video and sound
+/// (<see cref="VideoRate"/>): the encoder's bitrate, and at lower rates a smaller picture (the
+/// encoder made at that size, VideoToolbox scaling the camera's frames to it) at 15 frames a
+/// second, or none at all while the uplink can't carry the sound with it.
 /// </summary>
 /// <remarks>
 /// The capture session runs while the app's in the background only with multitasking camera
@@ -25,7 +31,6 @@ namespace SIPSorcery.Softphone.iOS;
 /// </remarks>
 public sealed class NativeSend : IDisposable
 {
-    private const int BitRate = 1_500_000;
 
     // VideoToolbox's names for what the bindings don't have: Constrained Baseline and
     // low-latency rate control (iOS 14.5+), as the WWDC21 session on low-latency encoding sets them.
@@ -60,6 +65,18 @@ public sealed class NativeSend : IDisposable
     private int _width, _height;
     private long _captured, _captureDropped, _encoded, _bytes, _keyframes, _keyframeAsks, _encodeDropped, _errors, _newEncoders;
     private string? _lastError, _interruption;
+
+    // How much to send (from their reports) and what the encoder was last given; the camera's queue
+    // has these, but the rate itself, which takes the reports on the RTCP thread.
+    private readonly VideoRate _rate = new();
+    private readonly long _started = Stopwatch.GetTimestamp();
+    private VideoRate.Setting _applied;
+    private int _encWidth, _encHeight, _scaledFailures;
+    private bool _scaling = true;
+    private double _lastFrameAt = double.NegativeInfinity;
+    private long _lastForcedKey, _rateChanges, _encoderFrames, _checkSize, _firstSentAt;
+    // What the encoder has made lately, for the rate (under _lock).
+    private readonly Queue<(long At, int Bytes)> _recent = new();
 
     /// <summary>What the camera sees, for our corner; mirrored, as a mirror would be.</summary>
     public AVCaptureVideoPreviewLayer Preview { get; }
@@ -162,12 +179,14 @@ public sealed class NativeSend : IDisposable
                 Interlocked.Increment(ref _keyframeAsks);
                 _keyframe = true;
             }
+            Adapt(report);
         };
         rtp.OnReceiveReport += _onReport;
 
         AppLog.Write($"native video: our camera {_device?.LocalizedName ?? "none"} at {_session.SessionPreset}, " +
             $"multitasking camera access {(multitasking ? "on" : "not supported")}; " +
-            $"H.264 {(ConstrainedBaseline != null ? "Constrained Baseline" : "Baseline")}, {BitRate / 1000} kbit/s, low-latency rate control {(LowLatencyKey != null ? "asked for" : "not available")}");
+            $"H.264 {(ConstrainedBaseline != null ? "Constrained Baseline" : "Baseline")}, low-latency rate control {(LowLatencyKey != null ? "asked for" : "not available")}; " +
+            $"starting at {VideoRate.StartKbps} kbit/s, then as their reports say ({VideoRate.MinKbps} to {VideoRate.MaxKbps})");
         _queue.DispatchAsync(() =>
         {
             if (!_disposed && _on) _session.StartRunning();
@@ -182,30 +201,105 @@ public sealed class NativeSend : IDisposable
             f.Header.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR &&
             (ourSsrc == null || f.MediaSSRC == ourSsrc || f.MediaSSRC == 0));
 
+    private TimeSpan Now => Stopwatch.GetElapsedTime(_started);
+
+    // Their receiver reports on our video and our sound, to the rate. On the RTCP thread.
+    private void Adapt(RTCPCompoundPacket report)
+    {
+        if (!_on || _disposed) return;
+        uint? video = _rtp.VideoLocalTrack?.Ssrc, audio = _rtp.AudioLocalTrack?.Ssrc;
+        var blocks = (report.ReceiverReport?.ReceptionReports ?? []).Concat(report.SenderReport?.ReceptionReports ?? []);
+        foreach (var rr in blocks)
+        {
+            bool ours = rr.SSRC == video;
+            if (!ours && rr.SSRC != audio) continue;
+            TimeSpan? rtt = null;
+            if (rr.LastSenderReportTimestamp != 0)
+            {
+                // RFC 3550 6.4.1, in 1/65536 s, worked out as the library does (RTCPSession).
+                int units = unchecked((int)(RTCPSession.DateTimeToNtpTimestamp32(DateTime.Now) - rr.LastSenderReportTimestamp - rr.DelaySinceLastSenderReport));
+                if (units >= 0) rtt = TimeSpan.FromSeconds(units / 65536.0);
+            }
+            if (_rate.OnReport(ours, rr.FractionLost / 256.0, rtt, SentKbps(), Now) is { } change)
+            {
+                Interlocked.Increment(ref _rateChanges);
+                AppLog.Write($"native video: {change}{Shape(_rate.Current)}");
+            }
+        }
+    }
+
+    // What the encoder has made over the last 5 s (less, early on), in kbit/s.
+    private double SentKbps()
+    {
+        lock (_lock)
+        {
+            long now = Stopwatch.GetTimestamp(), from = now - 5 * Stopwatch.Frequency;
+            while (_recent.Count > 0 && _recent.Peek().At < from) _recent.Dequeue();
+            if (_firstSentAt == 0) return 0;
+            double window = Math.Min(5, Stopwatch.GetElapsedTime(_firstSentAt).TotalSeconds);
+            if (window < 0.5) return 0;
+            long bytes = 0;
+            foreach (var (_, b) in _recent) bytes += b;
+            return bytes * 8 / window / 1000;
+        }
+    }
+
+    // ", 360x640 at 15 fps", for the log: the encoder's size for a setting.
+    private string Shape(VideoRate.Setting s) => s.Paused || _width == 0 ? "" :
+        _scaling ? $", {Even(_width * s.Scale)}x{Even(_height * s.Scale)} at {s.Fps} fps" : $", {_width}x{_height} at {s.Fps} fps";
+
+    private static int Even(double v) => Math.Max(2, (int)Math.Round(v / 2) * 2);
+
     // On the camera's queue.
     private void OnCaptured(CMSampleBuffer sample)
     {
         Interlocked.Increment(ref _captured);
         if (!_on || _disposed) return;
+        if (_rate.Poll(Now) is { } resumed)
+        {
+            Interlocked.Increment(ref _rateChanges);
+            _keyframe = true;
+            AppLog.Write($"native video: {resumed}{Shape(_rate.Current)}");
+        }
+        var want = _rate.Current;
+        if (want.Paused) return;
         using var image = sample.GetImageBuffer();
         using var format = sample.GetVideoFormatDescription();
         if (image == null || format == null) return;
         var size = format.Dimensions;
+        var pts = sample.PresentationTimeStamp;
 
-        if (_encoder == null || size.Width != _width || size.Height != _height)
+        // Under 30 frames a second, a frame goes once its time has come on the camera's clock: at
+        // 15, every other one.
+        double at = pts.Seconds;
+        if (want.Fps < 30 && at - _lastFrameAt < 1.0 / want.Fps - 0.005) return;
+
+        // The picture's size for the rate: an encoder of that size, which scales the camera's frames.
+        var (width, height) = _scaling ? (Even(size.Width * want.Scale), Even(size.Height * want.Scale)) : (size.Width, size.Height);
+        if (_encoder == null || size.Width != _width || size.Height != _height || width != _encWidth || height != _encHeight)
         {
             EndEncoder();
-            _encoder = CreateEncoder(size.Width, size.Height);
-            if (_encoder == null) return;
             (_width, _height) = (size.Width, size.Height);
+            _encoder = CreateEncoder(width, height, want);
+            if (_encoder == null) return;
+            (_encWidth, _encHeight, _applied) = (width, height, want);
             _keyframe = true;
         }
+        else if (want.Kbps != _applied.Kbps || want.Fps != _applied.Fps)
+        {
+            var changed = _encoder.SetCompressionProperties(new VTCompressionProperties { AverageBitRate = want.Kbps * 1000, ExpectedFrameRate = want.Fps });
+            if (changed != VTStatus.Ok) AppLog.Write($"native video: the encoder wouldn't take {want.Kbps} kbit/s at {want.Fps} fps: {changed}");
+            _applied = want;
+        }
+        _lastFrameAt = at;
 
-        var pts = sample.PresentationTimeStamp;
         NSDictionary? properties = null;
-        if (_keyframe)
+        // A keyframe when asked, but one a second at most: with heavy loss the far end asks again
+        // and again, and each is many frames' worth.
+        if (_keyframe && Stopwatch.GetElapsedTime(_lastForcedKey).TotalSeconds >= 1)
         {
             _keyframe = false;
+            _lastForcedKey = Stopwatch.GetTimestamp();
             properties = new VTEncodeFrameOptions { ForceKeyFrame = true }.Dictionary;
         }
         lock (_lock)
@@ -220,12 +314,19 @@ public sealed class NativeSend : IDisposable
             _errors++;
             _lastError = $"encode: {status}";
         }
+        // Smaller encoders that take none of the camera's frames, three running: send them at the
+        // camera's size. (Any encoder fails in the background; that's the line after this.)
+        if (width != size.Width && Interlocked.Read(ref _encoderFrames) == 0 && ++_scaledFailures >= 3)
+        {
+            _scaling = false;
+            AppLog.Write($"native video: encoders at {width}x{height} failed on the camera's {size.Width}x{size.Height} frames 3 times running ({status}); sending the camera's size from now on");
+        }
         // The hardware encoder goes when the app's in the background: make a new one next frame.
         EndEncoder();
     }
 
     // On the camera's queue.
-    private VTCompressionSession? CreateEncoder(int width, int height)
+    private VTCompressionSession? CreateEncoder(int width, int height, VideoRate.Setting want)
     {
         var spec = LowLatencyKey != null
             ? new VTVideoEncoderSpecification(new NSMutableDictionary { { LowLatencyKey, NSNumber.FromBoolean(true) } })
@@ -256,8 +357,8 @@ public sealed class NativeSend : IDisposable
         {
             RealTime = true,
             AllowFrameReordering = false,
-            AverageBitRate = BitRate,
-            ExpectedFrameRate = 30,
+            AverageBitRate = want.Kbps * 1000,
+            ExpectedFrameRate = want.Fps,
             MaxKeyFrameIntervalDuration = 10,
         }));
         if (ProfileLevelKey != null && ConstrainedBaseline != null) Check("profile", encoder.SetProperty(ProfileLevelKey, ConstrainedBaseline));
@@ -265,8 +366,11 @@ public sealed class NativeSend : IDisposable
         Check("prepare", encoder.PrepareToEncodeFrames());
 
         _hardware = null;
-        _encoderDescription = $"{width}x{height}{(problems.Count > 0 ? $", refused: {string.Join(", ", problems)}" : "")}";
+        _encoderDescription = $"{width}x{height}{(width != _width ? $" (from the camera's {_width}x{_height})" : "")}, {want.Kbps} kbit/s, {want.Fps} fps" +
+            $"{(problems.Count > 0 ? $", refused: {string.Join(", ", problems)}" : "")}";
         Interlocked.Increment(ref _newEncoders);
+        Interlocked.Exchange(ref _encoderFrames, 0);
+        Interlocked.Exchange(ref _checkSize, 1);
         AppLog.Write($"native video: encoder {_encoderDescription}");
         return encoder;
     }
@@ -302,6 +406,13 @@ public sealed class NativeSend : IDisposable
             data.CopyDataBytes(0, data.DataLength, out byte[]? avcc);
             if (avcc == null) return;
             using var format = key ? buffer.GetVideoFormatDescription() : null;
+            if (Interlocked.Increment(ref _encoderFrames) == 1) _scaledFailures = 0;
+            // The first keyframe from a new encoder: did it make the size it was asked for?
+            if (format != null && Interlocked.Exchange(ref _checkSize, 0) == 1 &&
+                format.Dimensions is var made && (made.Width != _encWidth || made.Height != _encHeight))
+            {
+                AppLog.Write($"native video: asked the encoder for {_encWidth}x{_encHeight}, it made {made.Width}x{made.Height}");
+            }
             var frame = ToAnnexB(avcc, format);
 
             // The camera's clock as the RTP clock: 90 kHz, wrapping.
@@ -313,6 +424,10 @@ public sealed class NativeSend : IDisposable
                 if (_submitted.Remove(pts.Value, out var at)) _encodeMs.Add(Stopwatch.GetElapsedTime(at).TotalMilliseconds);
                 _encoded++;
                 _bytes += frame.Length;
+                long now = Stopwatch.GetTimestamp();
+                _recent.Enqueue((now, frame.Length));
+                while (_recent.Peek().At < now - 5 * Stopwatch.Frequency) _recent.Dequeue();
+                if (_firstSentAt == 0) _firstSentAt = now;
                 if (key) _keyframes++;
             }
         }
@@ -380,7 +495,7 @@ public sealed class NativeSend : IDisposable
         {
             var parts = new List<string>
             {
-                $"ours {_width}x{_height}: camera {(_on ? _session.Running ? "running" : "not running" : "off")}{(_interruption != null ? $" (interrupted: {_interruption})" : "")}, " +
+                $"ours {_width}x{_height}{(_encoder != null && (_encWidth != _width || _encHeight != _height) ? $" sent as {_encWidth}x{_encHeight}" : "")}: camera {(_on ? _session.Running ? "running" : "not running" : "off")}{(_interruption != null ? $" (interrupted: {_interruption})" : "")}, " +
                 $"captured {Interlocked.Exchange(ref _captured, 0) / seconds:0.0} fps, encoded {_encoded / seconds:0.0} fps, {_bytes * 8 / seconds / 1000:0} kbit/s",
             };
             if (_encodeMs.Count > 0)
@@ -392,6 +507,9 @@ public sealed class NativeSend : IDisposable
             parts.Add($"{_keyframes} keyframes ({Interlocked.Exchange(ref _keyframeAsks, 0)} asked for)");
             if (Interlocked.Exchange(ref _captureDropped, 0) is var late and > 0) parts.Add($"{late} late from the camera");
             if (_encodeDropped > 0) parts.Add($"{_encodeDropped} dropped by the encoder");
+            var rate = _rate.Current;
+            parts.Add(rate.Paused ? "paused: the uplink can't carry it with the sound" : $"aiming at {rate.Kbps} kbit/s, {rate.Fps} fps");
+            if (Interlocked.Exchange(ref _rateChanges, 0) is var changes and > 0) parts.Add($"{changes} rate changes");
             if (_errors > 0) parts.Add($"{_errors} errors, the last {_lastError}");
             if (_newEncoders > 1) parts.Add($"encoder made {_newEncoders} times");
             _encoded = _bytes = _keyframes = _encodeDropped = _errors = 0;

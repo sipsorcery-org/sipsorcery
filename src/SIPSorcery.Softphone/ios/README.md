@@ -116,6 +116,12 @@ The phone's log (Share log) has the call's ICE lines: what it offered (`gathered
 that pair is `relay`. One end relaying is usually enough; see the desktop's
 [DESIGN.md](../desktop/DESIGN.md#stun-and-the-relay).
 
+A mobile uplink can carry far less than Wi-Fi, so the phone's video follows what the far end's
+reports say gets through: it starts at 300 kbit/s, goes up to 1.5 Mbit/s when there's room, and
+on a weak signal goes down to a smaller picture at 15 frames a second, or pauses, so the sound
+gets through ([PLAN.md](PLAN.md#video-native)). The log's `native video:` lines say what it's
+aiming at and why it changed.
+
 As with any phone call under CallKit, the side button hangs up rather than locking the phone,
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
 carries on, and the lock screen's call screen has mute, the speaker and End.
