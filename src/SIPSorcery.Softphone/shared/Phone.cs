@@ -2210,7 +2210,11 @@ public sealed class Phone : IDisposable
         var log = c.Streams;
         long Now() => StreamLog.PageTime(DateTime.Now);
         string Addr(RTCIceCandidate? x) => x == null ? "?" : $"{(x.address.Contains(':') ? $"[{x.address}]" : x.address)}:{x.port}";
-        string Cand(RTCIceCandidate? x) => x == null ? "?" : $"{x.type} {x.protocol.ToString().ToUpperInvariant()} {Addr(x)}";
+        string Cand(RTCIceCandidate? x) => x == null ? "?" : $"{x.type} {x.protocol.ToString().ToUpperInvariant()} {Addr(x)}{Via(x)}";
+        // A relay candidate is the relay's UDP address whichever way we reach the relay: say which.
+        static string Via(RTCIceCandidate x) => x.type != RTCIceCandidateType.relay || x.IceServer is not { } s ? ""
+            : s.Uri.Scheme == STUNSchemesEnum.turns ? " (TURN over TLS)"
+            : $" (TURN over {(s.Protocol == System.Net.Sockets.ProtocolType.Tcp ? "TCP" : "UDP")})";
         // The checklist, copied: each candidate pair, its state, and the checks each way on it.
         // Copied again as checks go and come; once the channel's closed the copy is empty, so the
         // last one stands. icePeers is the same by their address (what saved diagnostics had before).
@@ -2246,7 +2250,7 @@ public sealed class Phone : IDisposable
         {
             if (m.Header.MessageType is STUNMessageTypesEnum.BindingSuccessResponse or STUNMessageTypesEnum.BindingRequest) Stun();
         };
-        string Kinds() => ice.Candidates.Count == 0 ? "none" : string.Join(", ", ice.Candidates.GroupBy(x => x.type).Select(g => $"{g.Count()} {g.Key}"));
+        string Kinds() => ice.Candidates.Count == 0 ? "none" : string.Join(", ", ice.Candidates.GroupBy(x => x.type).Select(g => $"{g.Count()} {g.Key}{Via(g.First())}"));
         pc.onicegatheringstatechange += s =>
         {
             if (c.Rtp != pc) return;
