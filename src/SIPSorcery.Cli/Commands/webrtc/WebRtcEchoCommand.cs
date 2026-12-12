@@ -13,7 +13,14 @@
 // ends of that socket (the TURN server's address when the pair is relayed), so
 // a run shows whether the connection went direct, via STUN or through TURN.
 //
-// See: https://github.com/sipsorcery/webrtc-echoes
+// Optionally it also sends media and checks the echo server sends it back:
+// --send-audio sends a PCMU tone over the audio track, --send-video adds a VP8
+// video track and sends a test pattern, both for --duration seconds. Both are
+// off by default: the interop echo servers (webrtc-interop) only have to
+// complete the DTLS handshake and echo the data channel, and the default offer
+// must stay the one they are all tested with (an audio track and a data channel).
+//
+// See: https://github.com/sipsorcery/webrtc-interop
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -21,6 +28,7 @@
 // History:
 // 13 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
 // 12 Dec 2026	Aaron Clauson	Report the nominated candidate pair and its socket.
+// 12 Dec 2026	Aaron Clauson	Optionally send audio and video and count what is echoed back.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -32,22 +40,34 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Media;
 using SIPSorcery.Net;
 using SIPSorcery.Sys;
 using SIPSorceryMedia.Abstractions;
+using Vpx.Net;
 
 namespace SIPSorcery.Cli.Commands;
 
 public sealed class WebRtcEchoCommand : CommandBase
 {
     private const int DEFAULT_TIMEOUT_SECONDS = 15;
+    private const int DEFAULT_MEDIA_SECONDS = 5;
     private const int VP8_PAYLOAD_ID = 96;
+    private const int VIDEO_FPS = 15;
     private const string DATA_CHANNEL_LABEL = "dcx";
+
+    // Let the echo server install its SRTP context before the first media packet, so the opening
+    // VP8 key frame isn't dropped ("packet received before secure context ready").
+    private const int MEDIA_SETTLE_MS = 200;
+
+    // After the sources stop, how long to wait for the packets still on their way back.
+    private const int MEDIA_DRAIN_MS = 500;
 
     /// <summary>
     /// The result shape written to stdout with --json. Stable field names; additive changes only.
     /// SelectedCandidatePair is present once ICE has nominated a pair, even if the connection
-    /// went on to fail (DTLS, SCTP or the echo itself).
+    /// went on to fail (DTLS, SCTP or the echo itself). The packet counts are RTP packets:
+    /// sent is non-zero only with --send-audio/--send-video, echoed is whatever the server sent.
     /// </summary>
     private sealed record EchoResult(
         bool Success,
@@ -58,7 +78,9 @@ public sealed class WebRtcEchoCommand : CommandBase
         int AudioPacketsEchoed,
         int VideoPacketsEchoed,
         string? Error,
-        SelectedPairResult? SelectedCandidatePair = null);
+        SelectedPairResult? SelectedCandidatePair = null,
+        int AudioPacketsSent = 0,
+        int VideoPacketsSent = 0);
 
     /// <summary>One ICE candidate, as it appears in the SDP.</summary>
     private sealed record CandidateResult(
@@ -121,6 +143,24 @@ public sealed class WebRtcEchoCommand : CommandBase
             Description = "Do not include a data channel (then the connection state is the only success signal)."
         };
 
+        // Off by default: the interop echo servers only have to echo the data channel, and the
+        // default offer (audio track + data channel) must stay the one they are tested with.
+        var sendAudioOption = new Option<bool>("--send-audio")
+        {
+            Description = "Send a PCMU tone over the audio track for --duration seconds and require the echo server to send audio back."
+        };
+
+        var sendVideoOption = new Option<bool>("--send-video")
+        {
+            Description = "Add a VP8 video track to the offer, send a test pattern over it for --duration seconds and require the echo server to send video back."
+        };
+
+        var durationOption = new Option<int>("--duration", "-d")
+        {
+            Description = "Seconds to send media for with --send-audio/--send-video.",
+            DefaultValueFactory = _ => DEFAULT_MEDIA_SECONDS
+        };
+
         // Cloudflare TURN options (same as the "cloudflare turn" verb). When a key ID and token are
         // supplied, short lived TURN credentials are fetched and added as an ICE server before the
         // connection is offered.
@@ -129,12 +169,16 @@ public sealed class WebRtcEchoCommand : CommandBase
         var ttlOption = CloudflareTurn.CreateTtlOption();
         var transportOption = CloudflareTurn.CreateTransportOption();
 
-        var command = new Command("echo", "Run a WebRTC echo test against an echo server and verify the data channel round trips (webrtccmdline --echoclient).");
+        var command = new Command("echo", "Run a WebRTC echo test against an echo server: verify the data channel round trips (webrtccmdline --echoclient) " +
+            "and, with --send-audio/--send-video, that media is echoed back.");
         command.Arguments.Add(urlArg);
         command.Options.Add(stunOption);
         command.Options.Add(relayOnlyOption);
         command.Options.Add(noAudioOption);
         command.Options.Add(noDataOption);
+        command.Options.Add(sendAudioOption);
+        command.Options.Add(sendVideoOption);
+        command.Options.Add(durationOption);
         command.Options.Add(keyIdOption);
         command.Options.Add(tokenOption);
         command.Options.Add(ttlOption);
@@ -147,6 +191,9 @@ public sealed class WebRtcEchoCommand : CommandBase
             parseResult.GetValue(relayOnlyOption),
             parseResult.GetValue(noAudioOption),
             parseResult.GetValue(noDataOption),
+            parseResult.GetValue(sendAudioOption),
+            parseResult.GetValue(sendVideoOption),
+            parseResult.GetValue(durationOption),
             parseResult.GetValue(keyIdOption),
             parseResult.GetValue(tokenOption),
             parseResult.GetValue(ttlOption),
@@ -160,6 +207,7 @@ public sealed class WebRtcEchoCommand : CommandBase
     }
 
     private static async Task<int> RunAsync(string url, string? stun, bool relayOnly, bool noAudio, bool noData,
+        bool sendAudio, bool sendVideo, int mediaSeconds,
         string? turnKeyId, string? turnToken, int turnTtl, string turnTransport,
         int timeoutSeconds, bool asJson, bool verbose, CancellationToken ct)
     {
@@ -171,6 +219,21 @@ public sealed class WebRtcEchoCommand : CommandBase
         {
             return WriteResult(asJson,
                 new EchoResult(false, url, "new", null, false, 0, 0, $"Could not parse \"{url}\" as an HTTP or HTTPS URL."),
+                ExitCodes.InvalidArgument);
+        }
+
+        if (sendAudio && noAudio)
+        {
+            return WriteResult(asJson,
+                new EchoResult(false, url, "new", null, false, 0, 0, "--send-audio needs the audio track that --no-audio leaves out."),
+                ExitCodes.InvalidArgument);
+        }
+
+        bool sendMedia = sendAudio || sendVideo;
+        if (sendMedia && mediaSeconds <= 0)
+        {
+            return WriteResult(asJson,
+                new EchoResult(false, url, "new", null, false, 0, 0, $"--duration must be at least 1 second to send media, not {mediaSeconds}."),
                 ExitCodes.InvalidArgument);
         }
 
@@ -238,6 +301,16 @@ public sealed class WebRtcEchoCommand : CommandBase
         int videoEchoed = 0;
         var dataChannelEcho = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        AudioExtrasSource? audioSource = null;
+        VideoTestPatternSource? videoSource = null;
+
+        // Adds the RTP packets sent on each stream, as its RTCP session counted them, to a result.
+        EchoResult WithSentCounts(EchoResult result) => result with
+        {
+            AudioPacketsSent = (int)(pc.AudioStream?.RtcpSession?.PacketsSentCount ?? 0),
+            VideoPacketsSent = (int)(pc.VideoStream?.RtcpSession?.PacketsSentCount ?? 0)
+        };
+
         try
         {
             if (!noAudio)
@@ -245,8 +318,27 @@ public sealed class WebRtcEchoCommand : CommandBase
                 pc.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
             }
 
-            // Count any media the echo server reflects back (only non-zero if media is being sent,
-            // which this verb does not do; kept for symmetry and future media echo support).
+            if (sendVideo)
+            {
+                pc.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_ID)));
+
+                // Answer the echo server's key frame requests: one that decodes and re-encodes the
+                // video (aiortc) has nothing to send back until it has a key frame.
+                pc.OnReceiveReport += (remoteEndPoint, mediaType, report) =>
+                {
+                    if (mediaType == SDPMediaTypesEnum.video &&
+                        report.FeedbackMessages.Any(f =>
+                            f.Header.PacketType == RTCPReportTypesEnum.PSFB &&
+                            f.Header.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR))
+                    {
+                        logger.LogDebug("The echo server asked for a key frame.");
+                        videoSource?.ForceKeyFrame();
+                    }
+                };
+            }
+
+            // Count the media the echo server sends back. Without --send-audio/--send-video nothing is
+            // sent, so these stay zero unless the server sends media of its own.
             pc.OnRtpPacketReceived += (remoteEndPoint, mediaType, rtpPacket) =>
             {
                 if (mediaType == SDPMediaTypesEnum.audio) { Interlocked.Increment(ref audioEchoed); }
@@ -350,6 +442,38 @@ public sealed class WebRtcEchoCommand : CommandBase
 
             long connectTimeMs = stopwatch.ElapsedMilliseconds;
 
+            // Media runs alongside the data channel check, for --duration seconds from here.
+            Task? mediaWindow = null;
+            if (sendMedia)
+            {
+                await Task.Delay(MEDIA_SETTLE_MS, ct).ConfigureAwait(false);
+
+                if (sendAudio)
+                {
+                    audioSource = new AudioExtrasSource(new AudioEncoder(), new AudioSourceOptions { AudioSource = AudioSourcesEnum.SineWave });
+                    audioSource.RestrictFormats(f => f.Codec == AudioCodecsEnum.PCMU);
+                    audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
+                    audioSource.SetAudioSourceFormat(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU));
+                    await audioSource.StartAudio().ConfigureAwait(false);
+                }
+
+                if (sendVideo)
+                {
+                    videoSource = new VideoTestPatternSource(new VP8Codec());
+                    videoSource.RestrictFormats(f => f.Codec == VideoCodecsEnum.VP8);
+                    videoSource.SetFrameRate(VIDEO_FPS);
+                    videoSource.OnVideoSourceEncodedSample += pc.SendVideo;
+                    videoSource.SetVideoSourceFormat(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_ID));
+                    await videoSource.StartVideo().ConfigureAwait(false);
+                }
+
+                logger.LogDebug("Sending {Audio}{Video} for {Seconds}s.", sendAudio ? "a PCMU tone " : "",
+                    sendVideo ? $"a VP8 test pattern at {VIDEO_FPS}fps " : "", mediaSeconds);
+
+                // Stops the sources after --duration, even if the data channel check is still waiting.
+                mediaWindow = StopMediaAfterAsync(TimeSpan.FromSeconds(mediaSeconds), pc, audioSource, videoSource, ct);
+            }
+
             bool echoOk = noData;
             if (!noData)
             {
@@ -357,29 +481,76 @@ public sealed class WebRtcEchoCommand : CommandBase
                 echoOk = echoCompleted == dataChannelEcho.Task && await dataChannelEcho.Task.ConfigureAwait(false);
             }
 
+            if (mediaWindow != null)
+            {
+                await mediaWindow.ConfigureAwait(false);
+                await Task.Delay(MEDIA_DRAIN_MS, ct).ConfigureAwait(false);
+            }
+
+            var problems = new List<string>();
+            if (!echoOk) { problems.Add("the data channel did not echo the probe message"); }
+            if (sendAudio && audioEchoed == 0) { problems.Add("no audio was echoed back"); }
+            if (sendVideo && videoEchoed == 0) { problems.Add("no video was echoed back"); }
+            bool success = problems.Count == 0;
+
             return WriteResult(asJson,
-                new EchoResult(echoOk, url, pc.connectionState.ToString(), connectTimeMs, !noData && echoOk, audioEchoed, videoEchoed,
-                    echoOk ? null : "The connection succeeded but the data channel did not echo the probe message.",
-                    GetSelectedPair(pc)),
-                echoOk ? ExitCodes.Ok : ExitCodes.Failed);
+                WithSentCounts(new EchoResult(success, url, pc.connectionState.ToString(), connectTimeMs, !noData && echoOk, audioEchoed, videoEchoed,
+                    success ? null : $"The connection succeeded but {string.Join(", and ", problems)}.",
+                    GetSelectedPair(pc))),
+                success ? ExitCodes.Ok : ExitCodes.Failed);
         }
         catch (OperationCanceledException)
         {
             return WriteResult(asJson,
-                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, "Cancelled or the request timed out.",
-                    GetSelectedPair(pc)),
+                WithSentCounts(new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, "Cancelled or the request timed out.",
+                    GetSelectedPair(pc))),
                 ExitCodes.Timeout);
         }
         catch (Exception excp)
         {
             return WriteResult(asJson,
-                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, excp.Message,
-                    GetSelectedPair(pc)),
+                WithSentCounts(new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, excp.Message,
+                    GetSelectedPair(pc))),
                 ExitCodes.TransportError);
         }
         finally
         {
+            await StopMediaAsync(pc, audioSource, videoSource).ConfigureAwait(false);
+            videoSource?.Dispose();
             pc.Close("echo test complete");
+        }
+    }
+
+    /// <summary>Waits for the media window to pass, or the run to be cancelled, then stops the media sources.</summary>
+    private static async Task StopMediaAfterAsync(TimeSpan window, RTCPeerConnection pc,
+        AudioExtrasSource? audioSource, VideoTestPatternSource? videoSource, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(window, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await StopMediaAsync(pc, audioSource, videoSource).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Stops the media sources so nothing more is sent. Safe to call more than once, and with
+    /// sources that were never created.
+    /// </summary>
+    private static async Task StopMediaAsync(RTCPeerConnection pc, AudioExtrasSource? audioSource, VideoTestPatternSource? videoSource)
+    {
+        if (audioSource != null)
+        {
+            audioSource.OnAudioSourceEncodedSample -= pc.SendAudio;
+            try { await audioSource.CloseAudio().ConfigureAwait(false); } catch { /* best effort */ }
+        }
+
+        if (videoSource != null)
+        {
+            videoSource.OnVideoSourceEncodedSample -= pc.SendVideo;
+            try { await videoSource.CloseVideo().ConfigureAwait(false); } catch { /* best effort */ }
         }
     }
 
@@ -537,14 +708,29 @@ public sealed class WebRtcEchoCommand : CommandBase
             string echo = result.DataChannelEcho ? "data channel echo OK" : "connected (no data channel)";
             Console.WriteLine($"WebRTC echo test to {result.Url} succeeded in {result.ConnectTimeMs}ms: {echo}.");
             WritePair(Console.Out, result.SelectedCandidatePair);
+            WriteMedia(Console.Out, result);
         }
         else
         {
             Console.Error.WriteLine($"WebRTC echo test to {result.Url} failed (state {result.ConnectionState}): {result.Error}");
             WritePair(Console.Error, result.SelectedCandidatePair);
+            WriteMedia(Console.Error, result);
         }
 
         return exitCode;
+    }
+
+    /// <summary>Writes the RTP packet counts, when any media was sent or came back.</summary>
+    private static void WriteMedia(TextWriter writer, EchoResult result)
+    {
+        if (result.AudioPacketsSent == 0 && result.AudioPacketsEchoed == 0 &&
+            result.VideoPacketsSent == 0 && result.VideoPacketsEchoed == 0)
+        {
+            return;
+        }
+
+        writer.WriteLine($"  Media:    audio {result.AudioPacketsSent} RTP packets sent, {result.AudioPacketsEchoed} echoed; " +
+            $"video {result.VideoPacketsSent} sent, {result.VideoPacketsEchoed} echoed.");
     }
 
     private static void WritePair(TextWriter writer, SelectedPairResult? pair)

@@ -230,9 +230,20 @@ sipsorcery webrtc browser-test --mode echo --video-codec h264 -d 10 --open
 # nominated and the socket carrying it (selectedCandidatePair in --json): local and remote
 # candidates, the transport (udp, or tcp/tls to a TURN server) and the socket's two ends, where the
 # remote end is the TURN server when the pair is relayed.
+#
+# Media is opt in. By default the client offers a PCMU audio track and a data channel and sends no
+# media, which is all the webrtc-interop echo servers are required to handle. --send-audio sends a
+# PCMU tone on that track, --send-video adds a VP8 video track (the offer only changes with this one)
+# and sends a test pattern; either runs for --duration seconds (default 5) and the run then also
+# needs media of that kind back. The result carries RTP packet counts both ways (audioPacketsSent,
+# audioPacketsEchoed, videoPacketsSent, videoPacketsEchoed). A server that bounces RTP returns every
+# packet; one that decodes and re-encodes (aiortc) returns its own packets, so its counts differ.
+# Of the webrtc-interop echo servers, pion, webrtc-rs and aiortc have no data channel echo (they only
+# do the Peer Connection test and reflect media): run those with --no-data.
 sipsorcery webrtc echo-server --listen http://localhost:8080/    # run the echo server (ctrl-c to stop)
 sipsorcery webrtc echo http://localhost:8080/offer               # echo client against any echo server
 sipsorcery webrtc echo http://localhost:8080/offer --stun "turn:turn.example.com;user;pass" --relay-only
+sipsorcery webrtc echo http://localhost:8080/offer --send-audio --send-video -d 10   # media round trip too
 
 # WebRTC video bench: measure the video SEND pipeline (no peer connection, DTLS or socket) to
 # answer "can this machine sustain a target resolution and frame rate", default 1080p30. The
