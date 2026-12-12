@@ -1248,13 +1248,16 @@ on cellular), Settings has **Network: WebRTC calls** (`shared/NetworkSettings.cs
   server reflexive candidate, the address the internet sees, as well as the PC's own. The box
   takes `stun:host[:port]`, or a bare host; anything else is turned down with a note under it.
   The iPhone app has this too.
-- **Relay calls through Cloudflare TURN when there's no direct way** (the desktop only), with the
-  TURN key's ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The token is
-  kept protected like account passwords and never goes back to the page; the box shows *Saved*.
+- **Relay calls through Cloudflare TURN when there's no direct way** (both apps; the iPhone's
+  since 12 December 2026, below), with the TURN key's ID and API token from Cloudflare's dashboard
+  (Realtime › TURN Server). The token is kept protected like account passwords (on the iPhone with
+  a key in its Keychain) and never goes back to the page; the box shows *Saved*.
   It only gets relay passwords from Cloudflare's API
   (`POST rtc.live.cloudflare.com/v1/turn/keys/<id>/credentials/generate-ice-servers`), which last
   a day: fetched as the app starts and again after twelve hours, retried after a minute and then
-  every five if that fails. A call takes the passwords there are as it starts, so it never waits
+  every five if that fails. The iPhone app's timers stop while it's suspended, which can be for
+  days, so it also gets new ones if they're half spent as it comes forward or a call rings, and a
+  call that finds none starts getting them for the next. A call takes the passwords there are as it starts, so it never waits
   for them; one placed before they've come has no relay, and its log line says so. The relay is
   Cloudflare's TURN on port 3478, over UDP and over TCP, given to ICE as two servers: from a home
   broadband line on 12 December 2026, Cloudflare answered TURN over UDP from only one source port
@@ -1274,11 +1277,22 @@ on cellular), Settings has **Network: WebRTC calls** (`shared/NetworkSettings.cs
   policy), so a call between two PCs on one network still goes through Cloudflare. Without relay
   passwords a call doesn't wait for them, and uses its other addresses.
 
-One end relaying is usually enough. The relay lets in packets from the addresses the other end
+One end relaying should be enough. The relay lets in packets from the addresses the other end
 offered, and a phone on cellular offers its carrier NAT's public address through STUN; its checks
 to the relay then come from that address, on another port, and ICE takes them as a new
 (peer reflexive) candidate. A carrier that gives a phone a different public address for each
 destination would need the relay at the phone's end too.
+
+On 12 December 2026 it wasn't enough. Calls from this desktop, relaying (TURN over TCP), to the
+iPhone on 5G: one connected and carried some of the phone's media; three, one of them audio only,
+never connected, with not a single packet from the phone reaching the desktop in 16 s (no checks,
+no audio, no RTCP), though the phone's STUN request had just got its public address. A relay
+always talks UDP to the far end, so the phone's leg is UDP whichever way the desktop reaches
+Cloudflare; the likeliest cause is UDP from that network to Cloudflare's relay addresses getting
+through for some flows and not others, as from the home line UDP to `turn.cloudflare.com`
+answered one source port in five. So the iPhone app has the relay too: with its own, the phone
+reaches Cloudflare over TCP when UDP gets no answer, and relay talks to relay. Not yet tried on
+the phone.
 
 SIP has no trickle ICE, and the SDP the library makes for SIP (`CreateOffer`, `CreateAnswer`) has
 only the candidates gathered so far. So before an INVITE or an answer on a WebRTC call with STUN

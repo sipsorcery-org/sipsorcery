@@ -100,20 +100,24 @@ it isn't, is phase 5). Accounts are added in the page as on the desktop.
 On cellular the phone is behind the carrier's NAT (its `pdp_ip0` address is a private one), so
 plain RTP, the first try for a contact with Media on Automatic, has no way through. A WebRTC call
 does: it has ICE, and the phone's Settings › Network has STUN on by default (Cloudflare's
-server), so the phone offers the address the internet sees as well as its own. The desktop can
-add a relay for when there's no direct way:
+server), so the phone offers the address the internet sees as well as its own. Both apps can add
+a relay for when there's no direct way, and on mobile data the phone may need its own: a relay
+talks UDP to the far end, and from some mobile networks UDP to Cloudflare's relays gets through
+for some calls and not others, where the phone's own relay can be reached over TCP.
 
-1. On the desktop: Settings › Network › *Relay calls through Cloudflare TURN*, with the TURN key's
-   ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The status says *Relay
-   ready* once it has passwords. *Always relay* makes every WebRTC call go through it, to try it
-   at home first.
+1. On the desktop, and on the phone: Settings › Network › *Relay calls through Cloudflare TURN*,
+   with the TURN key's ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The
+   status says *Relay ready* once it has passwords. *Always relay* makes every WebRTC call go
+   through it, to try it at home first. On the phone the token is kept like the account
+   passwords, with a key in the Keychain.
 2. On whichever end places the call, the contact's **Media** set to **WebRTC** (Contacts, the
    contact's edit). Calls the other way are answered in kind.
 3. Turn the phone's Wi-Fi off, and call.
 
 The phone's log (Share log) has the call's ICE lines: what it offered (`gathered our candidates:
 1 srflx, 2 host`) and the pair it connected on; with the desktop relaying, the desktop's end of
-that pair is `relay`. One end relaying is usually enough; see the desktop's
+that pair is `relay`, and with the phone relaying too its end is `relay` as well (`gathered our
+candidates: 1 relay (TURN over TCP), …` says how it reached Cloudflare). See the desktop's
 [DESIGN.md](../desktop/DESIGN.md#stun-and-the-relay).
 
 A mobile uplink can carry far less than Wi-Fi, so the phone's video follows what the far end's

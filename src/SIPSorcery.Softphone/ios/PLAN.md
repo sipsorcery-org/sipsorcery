@@ -584,9 +584,11 @@ What that doesn't show, and what needs work:
   behind carrier NAT, so a call to another NATted phone has no media path unless something relays
   it: TURN for WebRTC legs, or an RTP relay on the server for plain SIP. Today sipsorcery.com relays
   no media. Since 12 December 2026 WebRTC calls have STUN in both apps (Settings › Network, on by
-  default) and a Cloudflare TURN relay on the desktop, with the key's API token entered there
-  ([README.md](README.md#calls-over-mobile-data)). For the phone the relay should come from the
-  server: sipsorcery.com handing registered accounts short-lived TURN passwords (it would fetch
+  default) and a Cloudflare TURN relay in both, with the key's API token entered in each
+  ([README.md](README.md#calls-over-mobile-data)). The phone got its own the same day: with only
+  the desktop relaying, calls to the phone on 5G mostly never connected, not one packet from the
+  phone reaching the relay (the desktop's [DESIGN.md](../desktop/DESIGN.md#stun-and-the-relay)).
+  In the end the phone's relay should come from the server: sipsorcery.com handing registered accounts short-lived TURN passwords (it would fetch
   them from Cloudflare, holding the key as it holds the APNs key), so the phone gets a relay with
   nothing to enter.
 - **BouncyCastle DTLS and SRTP**: managed, analyser-clean. Speed on ARM64 (above) and the DTLS
