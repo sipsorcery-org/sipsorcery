@@ -21,8 +21,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using OpenQA.Selenium;
-using Serilog;
-using Serilog.Extensions.Logging;
 using SIPSorcery.Net;
 using Xunit;
 using Xunit.Abstractions;
@@ -41,6 +39,7 @@ namespace SIPSorcery.BrowserTests
 
         public BrowserFixture()
         {
+            TestLog.Initialise();
             Kind = BrowserFactory.FromEnvironment();
             Server = new PageServer();
             Driver = Start();
@@ -128,8 +127,6 @@ namespace SIPSorcery.BrowserTests
     [Collection(BrowserCollection.Name)]
     public abstract class BrowserTestBase : IDisposable
     {
-        public const string LOG_LEVEL_ENV = "SIPSORCERY_BROWSER_TEST_LOG";
-
         protected BrowserFixture Fixture { get; }
         protected ITestOutputHelper Output { get; }
         protected Microsoft.Extensions.Logging.ILogger Logger { get; }
@@ -143,21 +140,9 @@ namespace SIPSorcery.BrowserTests
         {
             Fixture = fixture;
             Output = output;
-            Logger = InitLogging(output);
+            TestLog.Attach(output);
+            Logger = TestLog.Factory.CreateLogger("browser-test");
             Browser = fixture.OpenPage();
-        }
-
-        private static Microsoft.Extensions.Logging.ILogger InitLogging(ITestOutputHelper output)
-        {
-            var level = Enum.TryParse<Serilog.Events.LogEventLevel>(Environment.GetEnvironmentVariable(LOG_LEVEL_ENV), true, out var parsed)
-                ? parsed : Serilog.Events.LogEventLevel.Debug;
-            var serilog = new LoggerConfiguration()
-                .MinimumLevel.Is(level)
-                .WriteTo.TestOutput(output, outputTemplate: "{Timestamp:HH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-                .CreateLogger();
-            var factory = new SerilogLoggerFactory(serilog);
-            SIPSorcery.LogFactory.Set(factory);
-            return factory.CreateLogger("browser-test");
         }
 
         /// <summary>The SIPSorcery peer connection and the browser's, created with the given configurations.</summary>
@@ -330,6 +315,8 @@ namespace SIPSorcery.BrowserTests
             {
                 // The page may already be gone.
             }
+
+            TestLog.Detach(Output);
         }
     }
 }

@@ -46,7 +46,7 @@ dotnet test test/browser/SIPSorcery.BrowserTests.csproj
 | `SIPSORCERY_BROWSER_HEADLESS` | `0` to watch the browser. Safari is never headless. |
 | `SIPSORCERY_BROWSER_ARGS` | Extra command line arguments for the browser, space separated. |
 | `SIPSORCERY_BROWSER_PER_TEST` | `1` for a new browser for each test, `0` for one for the whole run. Safari defaults to `1`. |
-| `SIPSORCERY_BROWSER_TEST_LOG` | Serilog level for the test output: `Debug` (default), `Information` (descriptions and events only), `Verbose`. |
+| `SIPSORCERY_BROWSER_TEST_LOG` | Serilog level for each test's output, which carries SIPSorcery's own log (ICE checks and all) as well as the harness's descriptions and events: `Debug` (default), `Information`, `Verbose`. |
 
 Selenium Manager finds the browser's driver, or downloads it. Safari needs remote automation
 turned on once, with `safaridriver --enable` (sudo on a CI runner), and a desktop session.
@@ -67,8 +67,7 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 ## Known failures
 
 The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs,
-still open, so these tests fail. The CI jobs fail the same ones, Safari included (where its
-video lets the test get that far):
+still open, so these tests fail. The CI jobs fail the same ones on all four browsers:
 
 | Tests | Bug |
 |---|---|
@@ -76,7 +75,7 @@ video lets the test get that far):
 | `AddDataChannel`, SIPSorcery re-offering | `createDataChannel` on a connected call without a data channel throws "No SCTP transport is available" instead of adding one in the next offer. |
 | `HoldAndResume`, SIPSorcery re-offering | A track set inactive with `SetMediaStreamStatus` is offered as sendrecv. |
 | `RemoveVideo`, SIPSorcery re-offering | After `removeTrack` the m-line is offered inactive; W3C makes it recvonly. |
-| `IceRestart(Browser, Sipsorcery)`, now and then | SIPSorcery keeps its ICE role through a restart and doesn't repair role conflicts (RFC 8445 sections 7.2.5.1 and 7.3.1.1). Chrome and Edge make a restart's offerer controlling, so both sides can end up controlled; when the tiebreakers say SIPSorcery should switch, the browser answers its checks with errors and ICE fails. |
+| `IceRestart`, SIPSorcery restarting, now and then on CI | After the restart SIPSorcery goes from checking to failed within 0.1 to 0.3 s while the browser stays connected (Chrome and Safari). SIPSorcery fails a check on any error response, where a 487 role conflict should make it switch role and check again (RFC 8445 section 7.2.5.1), and it never looks for a conflict in the checks it receives (section 7.3.1.1); with one candidate pair, one error fails ICE. Not seen locally. Each test's output carries SIPSorcery's ICE log, to show the error when it happens. |
 
 ## Firefox
 
@@ -103,6 +102,6 @@ connects, on peer-reflexive candidates), and the prompt takes the focus from Saf
 Audio then stays suspended. Each test therefore makes Safari the active app (`open -a Safari`)
 before it starts the page's audio, and the job uploads a screenshot of the desktop at the end.
 
-Safari's canvas video isn't sent yet: its video sender's `media-source` stats count no frames
-from the canvas. The canvas is kept in memory (`willReadFrequently`) and asks for each frame it
-draws (`requestFrame`) in case either helps; each test's output gives the frame counts.
+Safari sent no canvas video, its video sender's `media-source` stats counting no frames, until
+the canvas was kept in memory (`willReadFrequently`) and asked for each frame it draws
+(`requestFrame`). Each test's output gives the frame counts.
