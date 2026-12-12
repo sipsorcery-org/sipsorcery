@@ -124,8 +124,11 @@ public sealed class Phone : IDisposable
         /// that failed): the user agent hangs up on it, and the call ends with this, not "They hung up".</summary>
         internal string? TimedOut;
         public bool Live => State is CallState.Calling or CallState.Ringing or CallState.Connected;
-        /// <summary>The call's SIP Call-ID (its latest, after a transfer), for SelfCallPartner.</summary>
-        internal string? SipCallId;
+        /// <summary>
+        /// The call's SIP Call-ID (its latest, after a transfer), for SelfCallPartner, and for the
+        /// iPhone to tell which push an incoming call is (a push names its INVITE's Call-ID).
+        /// </summary>
+        public string? SipCallId { get; internal set; }
         /// <summary>An incoming call's caller and who it's to (user@host, From and To), for SelfCallPartner.</summary>
         internal string? CallerAor, CalledAor;
         /// <summary>A call to yourself: its other leg, once paired (SelfCallPartner). It stays paired.</summary>
@@ -315,6 +318,8 @@ public sealed class Phone : IDisposable
         public string? RegisteredAs { get; set; }
         public string State { get; set; } = "off";
         public string? Detail { get; set; }
+        /// <summary>The server said it does push (Feature-Caps: sip.pns), when this device has a push address.</summary>
+        public bool? PushSupported { get; set; }
     }
 
     /// <summary>A snapshot of every account's registration, for the page.</summary>
@@ -701,7 +706,7 @@ public sealed class Phone : IDisposable
     /// still free, so the direct address stays the same (unless the network changed), and
     /// registers each account that registers.
     /// </summary>
-    public void ResumeChannels()
+    public void ResumeChannels(string why = "back from the background")
     {
         lock (_channelsLock)
         {
@@ -722,11 +727,89 @@ public sealed class Phone : IDisposable
             {
                 foreach (var reg in _accounts.Values)
                 {
-                    if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, "back from the background");
+                    if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, why);
                 }
             }
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// A push says a call is on its way (the iPhone): SIP opens again if it's closed, and every
+    /// account that registers registers again, even one that looks registered, since the server
+    /// pushed because it couldn't reach this phone on its connection. The server then sends the
+    /// call to the new registration.
+    /// </summary>
+    public void Wake(string why)
+    {
+        if (ChannelsSuspended)
+        {
+            ResumeChannels(why);
+            return;
+        }
+        lock (_accounts)
+        {
+            foreach (var reg in _accounts.Values)
+                if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, why);
+        }
+        Changed?.Invoke();
+    }
+
+    // ---- Push (the iPhone): RFC 8599 parameters on each registration's Contact ----
+
+    /// <summary>
+    /// How a push service reaches this device (RFC 8599): pn-provider, pn-param and
+    /// pn-prid, put on each registration's Contact so a server that does push can wake the app for
+    /// a call. For Apple's: apns, the team ID, bundle ID and ".voip", and the PushKit token in hex.
+    /// </summary>
+    public sealed record PushContact(string Provider, string Param, string Prid);
+
+    /// <summary>This device's push address, or null where there's none (the desktop).</summary>
+    public PushContact? Push { get; private set; }
+
+    /// <summary>
+    /// How long a registration with a push address asks to last: a week, the longest sipsorcery.com
+    /// gives. A suspended app can't refresh its registration, so the binding has to outlast the
+    /// time between uses; the phone registers again whenever it's opened or pushed.
+    /// </summary>
+    public const int PushExpirySeconds = 7 * 24 * 3600;
+
+    /// <summary>
+    /// The device's push address changed (a token from PushKit, or none any more): each account
+    /// registers again with it. A server that doesn't do push ignores the parameters, as it does
+    /// any URI parameter it doesn't know.
+    /// </summary>
+    public void SetPush(PushContact? push)
+    {
+        lock (_accounts)
+        {
+            if (Push == push) return;
+            var old = Push;
+            Push = push;
+            if (ChannelsSuspended) return;   // they register with it on the way back
+            foreach (var reg in _accounts.Values)
+            {
+                if (!reg.Account.Enabled || !reg.Account.Register) continue;
+                // Another token is another contact (RFC 3261 section 19.1.4 compares parameters
+                // both URIs have), so the old binding goes; adding or dropping the parameters is
+                // the same contact, which the new REGISTER updates.
+                if (old != null && push != null && old.Prid != push.Prid) StopRegistration(reg, unregister: true);
+                StartRegistration(reg, push != null ? "push address" : "no push address any more");
+            }
+        }
+        Changed?.Invoke();
+    }
+
+    // Whether the server said it does push (RFC 8599: Feature-Caps with sip.pns in its answer to a
+    // REGISTER with pn- parameters), logged when it changes.
+    private void NotePush(AccountRegistration reg, SIPResponse? resp)
+    {
+        if (Push == null) return;
+        bool pns = resp?.Header.UnknownHeaders.Any(h => h.StartsWith("Feature-Caps", StringComparison.OrdinalIgnoreCase) && h.Contains("sip.pns", StringComparison.OrdinalIgnoreCase)) == true;
+        if (reg.PushSupported == pns) return;
+        reg.PushSupported = pns;
+        Log?.Invoke(pns ? $"{reg.Account.Label}: the server wakes this phone by push for calls"
+            : $"{reg.Account.Label}: the server didn't say it does push (no Feature-Caps: sip.pns), so calls reach this phone only while the app's open");
     }
 
     /// <summary>
@@ -783,6 +866,7 @@ public sealed class Phone : IDisposable
         // A new transport is a new contact, so the old binding goes.
         bool same = a.Enabled && a.Register && reg.RegisteredAs == $"{a.Username}\n{a.Server}\n{a.Transport}";
         StopRegistration(reg, unregister: !same);
+        if (!same) reg.PushSupported = null;   // another server says again whether it does push
         if (!a.Enabled || !a.Register)
         {
             SetRegistration(reg, "off", !a.Enabled ? "Disabled" : "Doesn't register: calls out only");
@@ -808,13 +892,33 @@ public sealed class Phone : IDisposable
         // server that calls us on the contact (rewriting To to it, as sipsorcery.com does) then
         // still says which account the call is for.
         var contact = new SIPURI(aor.Scheme, new SIPEndPoint(a.Protocol, IPAddress.Any, 0)) { User = a.Username };
+        if (Push is { } push)
+        {
+            contact.Parameters.Set("pn-provider", push.Provider);
+            contact.Parameters.Set("pn-param", push.Param);
+            contact.Parameters.Set("pn-prid", push.Prid);
+        }
         var agent = new SIPRegistrationUserAgent(_transport, null, aor, a.AuthUser, a.Password, null, a.RegistrarUri,
             contact, a.Expiry, null);
+        // With a push address the REGISTER asks for PushExpirySeconds, until the registrar has said
+        // it doesn't do push (then the account's own expiry, as without one). The agent caps its own
+        // expiry at 2 hours, so this sets the request's Expires and leaves the agent's refresh timing,
+        // which only runs while the app's open. An unregister (Expires: 0) is left alone.
+        agent.AdjustRegister = req =>
+        {
+            if (req.Header.Expires > 0 && Push != null && reg.PushSupported != false) req.Header.Expires = PushExpirySeconds;
+            return req;
+        };
         reg.Agent = agent;
         reg.RegisteredAs = $"{a.Username}\n{a.Server}\n{a.Transport}";
         // Events from an agent that's since been replaced or stopped are ignored: its final
         // unregister would otherwise show over the new one's state.
-        agent.RegistrationSuccessful += (_, _) => { if (reg.Agent == agent) SetRegistration(reg, "registered", null); };
+        agent.RegistrationSuccessful += (_, resp) =>
+        {
+            if (reg.Agent != agent) return;
+            NotePush(reg, resp);
+            SetRegistration(reg, "registered", null);
+        };
         agent.RegistrationTemporaryFailure += (_, resp, err) => { if (reg.Agent == agent) SetRegistration(reg, "failed", Explain(a, resp, err) + ". Retrying…"); };
         agent.RegistrationFailed += (_, resp, err) => { if (reg.Agent == agent) SetRegistration(reg, "failed", Explain(a, resp, err)); };
         agent.RegistrationRemoved += (_, _) => { if (reg.Agent == agent) SetRegistration(reg, "off", null); };
