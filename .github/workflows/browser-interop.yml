@@ -1,0 +1,116 @@
+name: browser-interop
+
+# Interop tests of RTCPeerConnection's SDP, renegotiation and ICE against real browsers:
+# test/browser, whose README.md says what they cover and how to run them locally.
+#
+# One job per browser: Chrome and Firefox headless on Linux, Edge headless on Windows, and
+# Safari on macOS, where it runs in the runner's desktop session (Safari has no headless mode)
+# once "safaridriver --enable" has turned on remote automation.
+#
+# Non-blocking for now (continue-on-error): the first runs found bugs that are still open, and
+# Safari on a hosted runner is new ground. Each job uploads its results (.trx, with both sides'
+# descriptions and events for every test) as an artifact.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/SIPSorcery/**'
+      - 'src/SIPSorceryMedia.Abstractions/**'
+      - 'test/browser/**'
+      - 'test/Test.Packages.props'
+      - '.github/workflows/browser-interop.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'src/SIPSorcery/**'
+      - 'src/SIPSorceryMedia.Abstractions/**'
+      - 'test/browser/**'
+      - 'test/Test.Packages.props'
+      - '.github/workflows/browser-interop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-interop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.browser }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, browser: chrome }
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: windows-latest, browser: edge }
+          - { os: macos-latest, browser: safari }
+    env:
+      SIPSORCERY_BROWSER: ${{ matrix.browser }}
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Ubuntu 24.04 keeps unprivileged user namespaces from applications through AppArmor, and
+      # browsers' sandboxes need them: without this Firefox logs "CanCreateUserNamespace()
+      # unshare(CLONE_NEWPID): EPERM".
+      - name: Allow browser sandboxes
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Lets WebDriver sessions drive Safari without a prompt. Hosted macOS runners allow sudo
+      # without a password.
+      - name: Turn on Safari remote automation
+        if: matrix.browser == 'safari'
+        run: sudo safaridriver --enable
+
+      - name: Browser version
+        shell: bash
+        run: |
+          case "$SIPSORCERY_BROWSER" in
+            chrome)  google-chrome --version ;;
+            firefox) firefox --version ;;
+            edge)    powershell -NoProfile -Command "(Get-Item 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe').VersionInfo.ProductVersion" ;;
+            safari)  defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString ;;
+          esac || true
+
+      - name: Build
+        run: dotnet build test/browser/SIPSorcery.BrowserTests.csproj -c Release
+
+      # Firefox's own ICE and transport logs (MOZ_LOG) go with the results: they showed why it
+      # gathered no candidates here before the page held a microphone.
+      - name: Test
+        env:
+          MOZ_LOG: ${{ matrix.browser == 'firefox' && 'timestamp,nicer:5,mtransport:5,signaling:4' || '' }}
+          MOZ_LOG_FILE: ${{ matrix.browser == 'firefox' && format('{0}/TestResults/firefox-log', github.workspace) || '' }}
+        run: >
+          dotnet test test/browser/SIPSorcery.BrowserTests.csproj -c Release --no-build
+          --logger "trx;LogFileName=${{ matrix.browser }}.trx"
+          --logger "console;verbosity=normal"
+          --results-directory TestResults
+
+      # What's on Safari's desktop at the end. In the fourth run it was macOS asking whether the
+      # runner's agent may find devices on local networks: the prompt that took Safari's focus.
+      - name: Desktop screenshot
+        if: always() && matrix.browser == 'safari'
+        run: screencapture -x TestResults/safari-desktop.png || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-interop-${{ matrix.browser }}
+          path: TestResults
+          if-no-files-found: ignore
