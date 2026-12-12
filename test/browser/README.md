@@ -56,7 +56,7 @@ turned on once, with `safaridriver --enable` (sudo on a CI runner), and a deskto
 | File | Scenarios |
 |---|---|
 | [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0. |
-| [RenegotiationTests](RenegotiationTests.cs) | Video added to an audio call; a data channel added to an audio call; video removed (`removeTrack`); hold and resume by direction (sendonly, inactive, sendrecv); a re-offer that changes nothing; the browser stopping its video transceiver, and a new video track taking the stopped m-line's place. Each for every pairing of who made the first offer and who makes the re-offer. Payload type numbers checked against RFC 3264 section 8.3.2 throughout. |
+| [RenegotiationTests](RenegotiationTests.cs) | Video added to an audio call; a data channel added to an audio call; video removed (`removeTrack`); hold and resume by direction (sendonly, inactive, sendrecv); a re-offer that changes nothing; the browser stopping its video transceiver, and a new video track taking the stopped m-line's place. Each for every pairing of who made the first offer and who makes the re-offer. Payload type numbers in SIPSorcery's descriptions checked against RFC 3264 section 8.3.2 throughout. |
 | [GlareTests](GlareTests.cs) | Both sides offering at once, with each as the polite side (W3C "perfect negotiation": the polite side's offer is rolled back by the other's); SIPSorcery rolling back its own offer. |
 | [IceTests](IceTests.cs) | Candidates only in the descriptions (no trickle); candidates only trickled, with end-of-candidates; ICE restart from either side; media relayed through SIPSorcery's own TURN server, with the browser, SIPSorcery or both relay-only, the browser over UDP or TCP. |
 
@@ -67,7 +67,8 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 ## Known failures
 
 The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs,
-still open, so these tests fail:
+still open, so these tests fail. The CI jobs fail the same ones, Safari included (where its
+video lets the test get that far):
 
 | Tests | Bug |
 |---|---|
@@ -92,10 +93,16 @@ each test. With the microphone held, one browser serves the whole run.
 
 ## Safari
 
-Safari runs on GitHub's macOS runner (Safari 27.2 on macOS 26), with no headless mode. Each test
-gets a new Safari, since in one session its Web Audio stayed suspended after the first page. Two
-things there are still being worked out: its Web Audio stays suspended once its window has lost
-focus, so it sends no audio, and it hasn't sent the canvas's video since the first run. Each
-test makes Safari the active app (`open -a Safari`) before it starts the page's audio. The job
-uploads a screenshot of the desktop at the end, and each test's output gives the page's focus,
-its audio context's state and its video encoder's frame counts.
+Safari runs on GitHub's macOS runner (Safari 27.2 on macOS 26), with no headless mode, and gets
+a new browser for each test.
+
+Part way through a run macOS asks whether the runner's agent (shown as "hosted-compute-") may
+"find devices on local networks", most likely because of SIPSorcery's mDNS queries for Safari's
+`.local` candidates. Nobody answers it on a hosted runner, so those queries time out (ICE still
+connects, on peer-reflexive candidates), and the prompt takes the focus from Safari, whose Web
+Audio then stays suspended. Each test therefore makes Safari the active app (`open -a Safari`)
+before it starts the page's audio, and the job uploads a screenshot of the desktop at the end.
+
+Safari's canvas video isn't sent yet: its video sender's `media-source` stats count no frames
+from the canvas. The canvas is kept in memory (`willReadFrequently`) and asks for each frame it
+draws (`requestFrame`) in case either helps; each test's output gives the frame counts.

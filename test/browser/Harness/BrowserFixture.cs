@@ -92,9 +92,9 @@ namespace SIPSorcery.BrowserTests
         }
 
         /// <summary>
-        /// Makes Safari the active app. On GitHub's macOS runner its window lost focus part way
-        /// through a run, and from then on every page's Web Audio stayed suspended despite the
-        /// start click, so Safari sent no audio.
+        /// Makes Safari the active app. On GitHub's macOS runner a macOS prompt (may the runner's
+        /// agent find devices on local networks?) takes the focus part way through a run, and
+        /// without it every page's Web Audio stayed suspended despite the start click.
         /// </summary>
         private static void BringSafariToFront()
         {
@@ -221,32 +221,37 @@ namespace SIPSorcery.BrowserTests
         }
 
         /// <summary>
-        /// RFC 3264 section 8.3.2: a payload type number keeps the codec it was first mapped to for
-        /// the whole session. Checked over every description either side sent, m-line by m-line (mid).
+        /// RFC 3264 section 8.3.2: a payload type number keeps its codec for the whole session.
+        /// Checked m-line by m-line (mid) on the descriptions SIPSorcery sent, against the mapping
+        /// the last description from either side gave the number. Browsers' own descriptions aren't
+        /// judged: Firefox without H264 reused, in its re-offer, a number SIPSorcery's first offer had
+        /// given H264, and an answer has to follow the offer it answers.
         /// </summary>
         protected static void AssertPayloadTypesStable(Signalling signalling)
         {
-            var seen = new Dictionary<(string Mid, string PayloadType), (string Codec, string Where)>();
+            var mapped = new Dictionary<(string Mid, string PayloadType), (string Codec, string Where)>();
             int n = 0;
             foreach (var exchange in signalling.Exchanges)
             {
                 n++;
-                foreach (var (view, what) in new[] { (exchange.OfferView, $"offer {n} ({exchange.Offerer})"), (exchange.AnswerView, $"answer {n}") })
+                var descriptions = new[]
+                {
+                    (exchange.OfferView, exchange.Offerer, $"offer {n} ({exchange.Offerer})"),
+                    (exchange.AnswerView, Signalling.Other(exchange.Offerer), $"answer {n} ({Signalling.Other(exchange.Offerer)})")
+                };
+                foreach (var (view, from, what) in descriptions)
                 {
                     foreach (var section in view.Sections.Where(s => s.Mid != null && !s.Rejected))
                     {
                         foreach (var (pt, rtpmap) in section.Rtpmaps)
                         {
                             string codec = rtpmap.ToLowerInvariant();
-                            if (seen.TryGetValue((section.Mid!, pt), out var first))
+                            if (from == Side.Sipsorcery && mapped.TryGetValue((section.Mid!, pt), out var before))
                             {
-                                Assert.True(first.Codec == codec,
-                                    $"Payload type {pt} on mid {section.Mid} was {first.Codec} in {first.Where} and is {codec} in {what} (RFC 3264 section 8.3.2).");
+                                Assert.True(before.Codec == codec,
+                                    $"Payload type {pt} on mid {section.Mid} was {before.Codec} in {before.Where} and is {codec} in {what} (RFC 3264 section 8.3.2).");
                             }
-                            else
-                            {
-                                seen[(section.Mid!, pt)] = (codec, what);
-                            }
+                            mapped[(section.Mid!, pt)] = (codec, what);
                         }
                     }
                 }

@@ -101,8 +101,8 @@ jobs:
           --logger "console;verbosity=normal"
           --results-directory TestResults
 
-      # What's on Safari's desktop at the end: its window lost focus part way through earlier runs,
-      # and from then on its Web Audio stayed suspended.
+      # What's on Safari's desktop at the end. In the fourth run it was macOS asking whether the
+      # runner's agent may find devices on local networks: the prompt that took Safari's focus.
       - name: Desktop screenshot
         if: always() && matrix.browser == 'safari'
         run: screencapture -x TestResults/safari-desktop.png || true

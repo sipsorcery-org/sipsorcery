@@ -89,7 +89,11 @@ const h = (() => {
     canvas.width = 320;
     canvas.height = 240;
     document.getElementById('media').appendChild(canvas);
-    const ctx = canvas.getContext('2d');
+    // Safari on GitHub's macOS runner captured no frames at all from a plain canvas (its sender's
+    // media-source stats counted none), so this one is kept in memory rather than on the GPU
+    // (willReadFrequently) and asks for each frame it draws (requestFrame) as well.
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const track = canvas.captureStream(15).getVideoTracks()[0];
     let frame = 0;
     const draw = () => {
       ctx.fillStyle = `hsl(${(frame * 7) % 360}, 70%, 45%)`;
@@ -97,10 +101,13 @@ const h = (() => {
       ctx.fillStyle = '#fff';
       ctx.font = '48px sans-serif';
       ctx.fillText(String(frame++), 24, 140);
+      if (track.requestFrame) {
+        track.requestFrame();
+      }
     };
     draw();
     const timer = setInterval(draw, 66);
-    return { track: canvas.captureStream(15).getVideoTracks()[0], stop: () => clearInterval(timer) };
+    return { track, stop: () => clearInterval(timer) };
   }
 
   function addTrack(kind, codecs) {
