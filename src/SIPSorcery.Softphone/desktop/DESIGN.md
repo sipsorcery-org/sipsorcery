@@ -1256,8 +1256,20 @@ on cellular), Settings has **Network: WebRTC calls** (`shared/NetworkSettings.cs
   a day: fetched as the app starts and again after twelve hours, retried after a minute and then
   every five if that fails. A call takes the passwords there are as it starts, so it never waits
   for them; one placed before they've come has no relay, and its log line says so. The relay is
-  Cloudflare's TURN over UDP (port 3478). The status under the switch says whether it's ready,
-  until when, or what's wrong (a token Cloudflare turns down, an unknown key ID).
+  Cloudflare's TURN on port 3478, over UDP and over TCP, given to ICE as two servers: from a home
+  broadband line on 12 December 2026, Cloudflare answered TURN over UDP from only one source port
+  in five (each socket all or nothing; its STUN server, and Google's, answered every one), and
+  TURN over TCP and TLS every time. ICE tries one server at a time and moves on once 25 requests
+  go unanswered, about 1.3 s, well inside the 4 s a call waits for its candidates. Which of the
+  two it tries first isn't up to us: the library keeps its servers in a hashed dictionary, so it
+  changes from run to run. TCP blocked outright (its connect dropped, not refused) would hold the
+  relay up past the 4 s. The library also takes candidates from only the first server that
+  answers, trying TURN before STUN, so with the relay on the STUN server is asked only if both
+  relay servers fail. A relay answering over UDP reports the public address too, but one
+  answering over TCP reports the TCP connection's, which the library offers as a UDP server
+  reflexive candidate nothing can reach: a call that could have gone direct over the internet
+  goes through the relay instead (a library follow-up). The status under the switch says whether
+  it's ready, until when, or what's wrong (a token Cloudflare turns down, an unknown key ID).
 - **Always relay, to test the relay**: WebRTC calls offer only the relay's address (ICE's relay
   policy), so a call between two PCs on one network still goes through Cloudflare. Without relay
   passwords a call doesn't wait for them, and uses its other addresses.
@@ -1275,7 +1287,7 @@ normally takes a fraction of a second. Plain RTP calls, Automatic's first try, h
 use neither: a call to a phone on a mobile network needs the contact's Media set to WebRTC.
 
 The debug log has each WebRTC call's servers and what came of them:
-`call 1: ICE: STUN stun.cloudflare.com:3478, TURN turn.cloudflare.com:3478 (UDP)`, then
+`call 1: ICE: STUN stun.cloudflare.com:3478, TURN turn.cloudflare.com:3478 (UDP, then TCP)`, then
 `gathered our candidates: 1 relay, 1 srflx, 5 host` and the pair ICE settled on.
 
 `--turn-api <url>` points the relay at a stand-in for Cloudflare's API, for testing without
