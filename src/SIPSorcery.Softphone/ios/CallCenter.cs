@@ -21,7 +21,7 @@ namespace SIPSorcery.Softphone.iOS;
 /// sends a beep instead, so the call still shows what the network does.</para>
 /// <para>Everything here runs on the main thread.</para>
 /// </remarks>
-public sealed class CallCenter
+public sealed partial class CallCenter
 {
     private readonly Phone _phone;
     private readonly AudioIO _audio = new();
@@ -122,6 +122,7 @@ public sealed class CallCenter
             else if (c.State == Phone.CallState.Ended) Ended(t);
         }
         foreach (var t in _calls.Values) SyncHold(t);
+        CheckPushed();
         // Calls the Phone has stopped listing: ended, if that wasn't seen.
         foreach (var id in _calls.Keys.Where(id => !calls.Any(c => c.Id == id)).ToList())
         {
@@ -163,7 +164,10 @@ public sealed class CallCenter
         {
             t.Video = c.IncomingVideo;
             if (_callKit == null) return;
-            var id = new NSUuid();
+            // Announced by a push: that's its CallKit call (CallCenterPush.cs).
+            if (TakePushed(t)) return;
+            // From the Call-ID, as a push for it would be, so a push after the INVITE adds nothing.
+            var id = c.SipCallId is { } sipCallId ? UuidFor(sipCallId) : new NSUuid();
             t.CallKitId = id;
             _callKit.ReportIncoming(id, c.Remote, t.Video, error =>
             {
@@ -395,6 +399,7 @@ public sealed class CallCenter
 
     internal async void OnAnswerCallAction(CXAnswerCallAction action)
     {
+        if (AnswerPushed(action)) return;
         if (ByCallKit(action.CallUuid) is not { } t || t.Call.State != Phone.CallState.Ringing)
         {
             action.Fail();
@@ -411,6 +416,7 @@ public sealed class CallCenter
 
     internal async void OnEndCallAction(CXEndCallAction action)
     {
+        if (EndPushedByCallKit(action)) return;
         if (ByCallKit(action.CallUuid) is { } t)
         {
             t.EndedByCallKit = true;
@@ -474,15 +480,26 @@ public sealed class CallCenter
 
     internal void OnAudioSessionActivated()
     {
+        _sessionActive = true;
         _activationTimer?.Invalidate();
         _activationTimer = null;
         if (_calls.Values.Any(t => t.Call.Live)) StartAudio();
     }
 
-    internal void OnAudioSessionDeactivated() => StopAudio();
+    internal void OnAudioSessionDeactivated()
+    {
+        _sessionActive = false;
+        StopAudio();
+    }
 
     internal void OnCallKitReset()
     {
+        // CallKit has ended them already.
+        foreach (var pushed in _pushed.ToList())
+        {
+            pushed.Ended = true;
+            EndPushed(pushed, CXCallEndedReason.Failed);
+        }
         foreach (var t in _calls.Values.Where(t => t.Call.Live))
         {
             t.EndedByCallKit = true;

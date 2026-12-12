@@ -1,8 +1,9 @@
 # Softphone v2 – iOS
 
-The softphone for the iPhone, at phase 3 of [PLAN.md](PLAN.md): the desktop's page, in a
-WKWebView, over the desktop's host code (`../shared`), with each call's audio and video native.
-Built, signed and put on TestFlight by a GitHub workflow, with no Mac.
+The softphone for the iPhone, at phase 5 of [PLAN.md](PLAN.md) (the phone's half of incoming
+calls by push): the desktop's page, in a WKWebView, over the desktop's host code (`../shared`),
+with each call's audio and video native under CallKit. Built, signed and put on TestFlight by a
+GitHub workflow, with no Mac.
 
 The page is the desktop's `wwwroot`, bundled and served at `app://softphone/`. It talks to the app
 through the `chrome.webview` it has in WebView2, which a script put in before the page's own
@@ -37,6 +38,9 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `PageViewController.cs` | The screen: the page in a WKWebView, served from the bundle at `app://softphone/`, with the `chrome.webview` shim, the page's errors into the log, and a reload if iOS ends the web view's process. Puts the call's video under the page where the page says (`native-layout`), paints the page's colour behind it, and shows the audio route menu and the share sheet. |
 | `IosHost.cs` | The shared host (`../shared/PageHost.cs`) on the phone: messages to the page through the web view, the log into `AppLog`, the microphone and camera asked for before a call, answering and ending through CallKit, what only the phone answers (the level bars, mute, the camera and the self view, the route menu, Share log, Bench, copy), and SIP closed before the app's suspended and opened again on the way back (iOS takes back a suspended app's sockets). |
 | `CallCenter.cs` | The shared `Phone`'s calls as iOS sees them: each reported to CallKit (out and in), the audio session, the microphone and speaker given to the connected call that isn't on hold, its video started, mute per call through CallKit, and music on hold or silence for the rest. |
+| `VoipPush.cs` | PushKit's VoIP pushes: the token onto each registration's Contact (RFC 8599's `pn-` parameters, through `Phone.SetPush`), kept for the next launch; each push handed to `CallCenterPush.cs`. |
+| `CallCenterPush.cs` | Calls announced by a push, before their INVITE: rung through CallKit at once, SIP woken, and the INVITE taking over the push's CallKit call (by Call-ID); answered or declined before the INVITE, and given up on when it doesn't come. |
+| `push-test/send-voip-push.cs` | Sends the phone a VoIP push as the server will, with the team's APNs key (`dotnet run`; not part of the app). [Incoming calls by push](#incoming-calls-by-push) says how. |
 | `NativeMedia.cs` | The calls' media seam (`../shared/CallMedia.cs`) done natively: the RTP session (G.722, PCMU, PCMA; H.264 for video; SRTP with SDES keys when the far end takes them), DTMF, and the far end's RTCP reports as call quality. |
 | `CallAudio.cs` | One call's audio over its RTP session: the codec, 20 ms packets out, decoding into the jitter buffer, mute, and taps for the level bars. |
 | `Levels.cs` | The level bars' numbers, as the page's WebAudio analyser would have them (FFT 512, the same smoothing, range and 28 bands). |
@@ -253,6 +257,53 @@ $openssl = "C:\Program Files\Git\mingw64\bin\openssl.exe"
 
 Phase 0 is done when the iPhone shows the app's screen with the run's build number.
 
+## Incoming calls by push
+
+While the app's open it's registered and calls ring it directly. Once it's suspended (seconds
+after leaving the screen) it holds nothing open, so a server that does push wakes it with a VoIP
+push: the app rings the call through CallKit at once, opens SIP, registers again, and the server
+then sends the INVITE (PLAN.md section 3). The app puts its push token on every registration and
+asks for a week's registration, since a suspended app can't refresh it; the log says whether each account's server does push (`the server wakes this phone by push` or
+`calls reach this phone only while the app's open`). sipsorcery.com doesn't yet.
+
+**Turning push on** (yours, in the Apple Developer account):
+
+1. *Certificates, Identifiers & Profiles › Identifiers*, the app's ID (`com.sipsorcery.softphone`):
+   tick **Push Notifications** and save. No certificate is needed: the key below does.
+2. *Profiles*: edit the App Store profile (`Softphone App Store`), save it again so it picks up Push
+   Notifications, download it, and put it in the `IOS_PROVISIONING_PROFILE_BASE64` secret as in
+   step 7 of [Setting up TestFlight](#setting-up-testflight). The workflow builds with the push
+   entitlement only when the profile has it (its log says `push: production`); with the old
+   profile it warns and builds without push.
+3. *Keys*, **+**: a key with **Apple Push Notifications service (APNs)** (*Sandbox & Production*).
+   Download the `.p8` (once only) and note its *Key ID*; the *Team ID* is in *Membership details*.
+   It's what the server will hold, and what the push test below needs. Keep it out of the
+   repository.
+
+**Trying the phone's half without the server.** Once a build with push is on the phone, open the
+app once: its log has `push: VoIP token <hex>` (Share log). Then, from this folder:
+
+```powershell
+dotnet run --file push-test/send-voip-push.cs -- --key C:\path\AuthKey_KEYID.p8 --key-id KEYID --team TEAMID --token <hex> --name "Push test"
+```
+
+`--file` makes `dotnet run` run the script itself; without it, it picks up the app's project in
+this folder and tries to start the app on a device.
+
+- **Rings while locked:** lock the phone, wait a minute (the app's suspended and SIP's closed), and
+  send it. The lock screen rings; with no INVITE coming, the call ends by itself about 10 s after
+  the app has registered again. The log shows the push, SIP opening and registering, and the end.
+- **Declined:** send it again and decline. The log says it's turned away if an INVITE comes.
+- **Answered before the INVITE:** call the phone directly from the desktop softphone
+  (`sip:<the phone's address>:<its SIP port>`, which the app's log shows as `SIP listening again on
+  …`), and send the push while the desktop's calling. Answer on the lock screen: the desktop's
+  INVITE, sent again until the phone's port is open, takes over the push's call and is answered,
+  with audio both ways.
+
+A TestFlight build takes pushes from APNs' production server (the tool's default); `400
+BadDeviceToken` means the token and the server don't match, `403 InvalidProviderToken` the key ID
+or team ID.
+
 ## When the workflow fails
 
 - **"The iOS workload (...) wants Xcode X, which this runner image doesn't have"**: the iOS
@@ -260,6 +311,9 @@ Phase 0 is done when the iPhone shows the app's screen with the run's build numb
   image label, once GitHub adds one, or pinning the workload, fixes it.
 - **"No Apple Distribution identity"**: the `.p12` lacks its private key, or the password secret
   is wrong.
+- **"… doesn't have Push Notifications"** (a warning): the profile was made before Push
+  Notifications was ticked for the App ID. The app still builds, without push; see
+  [Incoming calls by push](#incoming-calls-by-push).
 - **"SecKeychainItemImport: The user name or passphrase you entered is not correct"**: the
   password secret doesn't match the `.p12`. In the step's log a set secret shows as `***`, so a
   blank `P12_PASSWORD` means the secret is empty. macOS can't import a `.p12` openssl made with

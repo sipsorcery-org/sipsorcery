@@ -32,6 +32,20 @@ public sealed class IosHost : PageHost
         Calls.FocusChanged += OnFocusChanged;
         Calls.FocusChanged += PostRoute;
         Calls.RouteChanged += PostRoute;
+        // A push: SIP opens and registers, so the server can send the call, under a background
+        // task so the app keeps running while it waits for the INVITE (even for a call the user's
+        // declined, whose INVITE gets busy); SIP closes again once that's over.
+        Calls.PushArrived += () =>
+        {
+            if (_pushTask == UIApplication.BackgroundTaskInvalid)
+                _pushTask = UIApplication.SharedApplication.BeginBackgroundTask("push call", EndPushTask);
+            Phone.Wake("a call by push");
+        };
+        Calls.PushWaitOver += () =>
+        {
+            if (!Calls.WaitingForPush) EndPushTask();
+            SuspendWhenIdle();
+        };
         _levelsTimer = new Timer(_ => SendLevels(), null, Timeout.Infinite, Timeout.Infinite);
         // The bars only while they can be seen.
         UIApplication.Notifications.ObserveDidBecomeActive((_, _) => { _foreground = true; OnFocusChanged(); });
@@ -55,6 +69,12 @@ public sealed class IosHost : PageHost
         SuspendWhenIdle();
     }
 
+    /// <summary>
+    /// iOS launched the app in the background (for a push): no scene comes, so nothing says it's in
+    /// the background but this. SIP closes once the push's call is over.
+    /// </summary>
+    public void LaunchedInBackground() => _inBackground = true;
+
     /// <summary>From the scene: the app's coming back, so SIP listens again.</summary>
     public void ComingBack()
     {
@@ -63,19 +83,29 @@ public sealed class IosHost : PageHost
     }
 
     /// <summary>
-    /// In the background with no call: closes SIP a second later, which lets a call's last
+    /// In the background with no call (nor a push waiting for one): closes SIP a second later, which lets a call's last
     /// messages go (the 200 OK to a BYE), under a background task so it's done before the app's
     /// suspended. Coming back in that second leaves it open.
     /// </summary>
     private void SuspendWhenIdle()
     {
-        if (!_inBackground || Phone.ChannelsSuspended || _suspendTask != UIApplication.BackgroundTaskInvalid || !Phone.Idle) return;
+        if (!_inBackground || Phone.ChannelsSuspended || _suspendTask != UIApplication.BackgroundTaskInvalid || !Phone.Idle || Calls.WaitingForPush) return;
         _suspendTask = UIApplication.SharedApplication.BeginBackgroundTask("close SIP", EndSuspendTask);
         NSTimer.CreateScheduledTimer(1, _ =>
         {
-            if (_inBackground) Phone.SuspendChannels();
+            // A push that came in that second waits for its INVITE.
+            if (_inBackground && !Calls.WaitingForPush) Phone.SuspendChannels();
             EndSuspendTask();
         });
+    }
+
+    private nint _pushTask = UIApplication.BackgroundTaskInvalid;
+
+    private void EndPushTask()
+    {
+        if (_pushTask == UIApplication.BackgroundTaskInvalid) return;
+        UIApplication.SharedApplication.EndBackgroundTask(_pushTask);
+        _pushTask = UIApplication.BackgroundTaskInvalid;
     }
 
     private void EndSuspendTask()
