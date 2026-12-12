@@ -2816,6 +2816,8 @@ public sealed class Phone : IDisposable
                 c.AgentStatus = "Answering…";
             }
             SetState(c, CallState.Ringing);
+            // Relay passwords a suspended iPhone app let go stale: new ones while it rings.
+            Network?.Refresh("a call is ringing");
         }
         c.Incoming!.Progress(SIPResponseStatusCodesEnum.Ringing, null, null, null, null);
         if (toPlugin) _ = SendToPluginAsync(c.Id, PluginProtocol.OfferReasons.Busy);

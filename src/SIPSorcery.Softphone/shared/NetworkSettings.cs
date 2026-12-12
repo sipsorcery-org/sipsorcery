@@ -13,8 +13,9 @@ namespace SIPSorcery.Softphone;
 /// <list type="bullet">
 /// <item>STUN, on unless turned off: the far end gets the address the internet sees as well as this
 /// device's own (a server reflexive candidate).</item>
-/// <item>On the desktop, a TURN relay at Cloudflare, for when there's no direct way: from the
-/// Cloudflare Realtime TURN key's ID and API token.</item>
+/// <item>A TURN relay at Cloudflare, for when there's no direct way: from the Cloudflare Realtime
+/// TURN key's ID and API token. Both apps have it: a phone on mobile data may get no UDP through
+/// to the far end's relay, and with its own it reaches Cloudflare over TCP if need be.</item>
 /// </list>
 /// Plain RTP calls use neither: they have no ICE, and go to the addresses in their SDP as before.
 ///
@@ -22,7 +23,9 @@ namespace SIPSorcery.Softphone;
 /// (<see cref="AppData.Protect"/>). The token only gets relay passwords from Cloudflare's API; those
 /// last <see cref="TurnTtlSeconds"/> and are fetched as the app starts and again before they run
 /// out, so a call never waits for them. A call takes what's current as it starts
-/// (<see cref="ForCall"/>) and keeps it.
+/// (<see cref="ForCall"/>) and keeps it. On the iPhone, whose timers stop while it's suspended,
+/// <see cref="Refresh"/> gets new ones when it comes forward or a call rings, if they're half
+/// spent.
 /// </summary>
 public sealed class NetworkSettings : IDisposable
 {
@@ -75,7 +78,7 @@ public sealed class NetworkSettings : IDisposable
     private bool _disposed;
 
     /// <param name="profile">The profile (--profile): each has its own file.</param>
-    /// <param name="canRelay">This app offers the TURN relay (the desktop's); elsewhere it's off and not shown.</param>
+    /// <param name="canRelay">This app offers the TURN relay (the desktop's and the iPhone's); elsewhere it's off and not shown.</param>
     /// <param name="testApi">Testing (--turn-api): a stand-in for Cloudflare's TURN API, in place of rtc.live.cloudflare.com.</param>
     /// <param name="testRelayOnly">Testing (--relay-only): this run's WebRTC calls use only the relay, as if Always relay were on.</param>
     /// <param name="http">For tests: how the API is reached.</param>
@@ -105,7 +108,7 @@ public sealed class NetworkSettings : IDisposable
     /// <summary>Why the last STUN server typed wasn't taken, until one is.</summary>
     public string? StunError { get; private set; }
 
-    /// <summary>This app offers the TURN relay (the desktop's).</summary>
+    /// <summary>This app offers the TURN relay (the desktop's and the iPhone's).</summary>
     public bool CanRelay { get; }
     /// <summary>The Cloudflare TURN relay is turned on.</summary>
     public bool Turn { get { lock (_lock) return CanRelay && _file.Turn; } }
@@ -142,6 +145,23 @@ public sealed class NetworkSettings : IDisposable
             gen = _generation;
         }
         Fetch(gen, "as the app starts");
+    }
+
+    /// <summary>
+    /// New relay passwords if the ones there are half spent or gone, and none are on the way: the
+    /// renewal timer doesn't run while an iPhone app is suspended, which can be for days. As it
+    /// comes forward, as a call rings, and as a call finds them stale (for the next one).
+    /// </summary>
+    public void Refresh(string why)
+    {
+        int gen;
+        lock (_lock)
+        {
+            if (!CanRelay || !_file.Turn || _fetching) return;
+            if (_relay is { } r && r.Expires > DateTime.UtcNow.AddSeconds(TurnTtlSeconds / 2)) return;
+            gen = _generation;
+        }
+        Fetch(gen, why);
     }
 
     /// <summary>Settings' STUN switch and server. An empty server means the default; one that isn't a STUN address isn't taken.</summary>
@@ -234,6 +254,7 @@ public sealed class NetworkSettings : IDisposable
             words.Add($"TURN {relay.Host}{(onlyRelay ? ", relay only" : "")}");
         }
         else if (turn) words.Add($"no relay ({TurnStatus?.Split(". ")[0].TrimEnd('.') ?? "no passwords yet"}){(relayOnly ? ", so not relay only" : "")}");
+        if (turn && relay == null) Refresh("a call found none");
         if (servers.Count == 0) return null;
         var config = new RTCConfiguration
         {
