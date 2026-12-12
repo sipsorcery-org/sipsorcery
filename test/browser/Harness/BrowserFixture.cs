@@ -56,16 +56,18 @@ namespace SIPSorcery.BrowserTests
         private int _pageCount;
 
         /// <summary>
-        /// Whether each test gets a browser of its own. Firefox does by default: Firefox 162 (Windows,
-        /// December 2026) stops gathering ICE candidates in a session after a few pages that used peer
-        /// connections, with or without SIPSorcery on the other end, and a new tab doesn't help.
-        /// SIPSORCERY_BROWSER_PER_TEST set to 1 or 0 overrides it for any browser.
+        /// Whether each test gets a browser of its own. Firefox and Safari do by default. Firefox 162
+        /// (Windows, December 2026) stops gathering ICE candidates in a session after a few pages that
+        /// used peer connections, with or without SIPSorcery on the other end, and a new tab doesn't
+        /// help. Safari on GitHub's macOS runner kept Web Audio suspended on every page after a
+        /// session's first, so it sent no audio. SIPSORCERY_BROWSER_PER_TEST set to 1 or 0 overrides
+        /// it for any browser.
         /// </summary>
         private bool BrowserPerTest => Environment.GetEnvironmentVariable(BrowserFactory.PER_TEST_ENV) switch
         {
             "1" => true,
             "0" => false,
-            _ => Kind == BrowserKind.Firefox
+            _ => Kind == BrowserKind.Firefox || Kind == BrowserKind.Safari
         };
 
         public BrowserPeer OpenPage()

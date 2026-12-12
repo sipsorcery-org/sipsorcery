@@ -89,7 +89,13 @@ jobs:
       - name: Build
         run: dotnet build test/browser/SIPSorcery.BrowserTests.csproj -c Release
 
+      # Firefox on ubuntu-latest gathered no ICE candidates at all, sandbox or not: its own ICE and
+      # transport logs (MOZ_LOG) go with the results. Each test's Firefox overwrites them, and every
+      # test failed the same way.
       - name: Test
+        env:
+          MOZ_LOG: ${{ matrix.browser == 'firefox' && 'timestamp,nicer:5,mtransport:5,signaling:4' || '' }}
+          MOZ_LOG_FILE: ${{ matrix.browser == 'firefox' && format('{0}/TestResults/firefox-log', github.workspace) || '' }}
         run: >
           dotnet test test/browser/SIPSorcery.BrowserTests.csproj -c Release --no-build
           --logger "trx;LogFileName=${{ matrix.browser }}.trx"

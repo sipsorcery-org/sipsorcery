@@ -291,6 +291,8 @@ const h = (() => {
     // for a browser that sends no media.
     media() {
       return {
+        visibility: document.visibilityState,
+        focus: document.hasFocus(),
         audioContext: audioCtx ? { state: audioCtx.state, currentTime: audioCtx.currentTime, sampleRate: audioCtx.sampleRate } : null,
         tracks: [...tracks.entries()].map(([id, e]) => ({
           id, kind: e.track.kind, readyState: e.track.readyState, enabled: e.track.enabled, muted: e.track.muted
@@ -363,6 +365,10 @@ const h = (() => {
       }
       if (pc) {
         pc.close();
+      }
+      if (audioCtx) {
+        audioCtx.close();
+        audioCtx = null;
       }
       return true;
     }
