@@ -226,7 +226,10 @@ sipsorcery webrtc browser-test --mode echo --video-codec h264 -d 10 --open
 
 # WebRTC echo test (https://github.com/sipsorcery/webrtc-echoes): the echo-server answers offers
 # and echoes RTP and data channel messages; the echo client verifies the data channel round trips.
-# The two pair for a self-contained interop test:
+# The two pair for a self-contained interop test. The client reports the candidate pair ICE
+# nominated and the socket carrying it (selectedCandidatePair in --json): local and remote
+# candidates, the transport (udp, or tcp/tls to a TURN server) and the socket's two ends, where the
+# remote end is the TURN server when the pair is relayed.
 sipsorcery webrtc echo-server --listen http://localhost:8080/    # run the echo server (ctrl-c to stop)
 sipsorcery webrtc echo http://localhost:8080/offer               # echo client against any echo server
 sipsorcery webrtc echo http://localhost:8080/offer --stun "turn:turn.example.com;user;pass" --relay-only

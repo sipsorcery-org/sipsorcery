@@ -8,6 +8,11 @@
 // channel round trips a message back. The equivalent of the webrtccmdline
 // "--echoclient" option.
 //
+// Once connected it reports the candidate pair ICE nominated and the socket
+// that carries it: the local and remote candidates, the transport and the two
+// ends of that socket (the TURN server's address when the pair is relayed), so
+// a run shows whether the connection went direct, via STUN or through TURN.
+//
 // See: https://github.com/sipsorcery/webrtc-echoes
 //
 // Author(s):
@@ -15,6 +20,7 @@
 //
 // History:
 // 13 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
+// 12 Dec 2026	Aaron Clauson	Report the nominated candidate pair and its socket.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -27,6 +33,7 @@ using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
+using SIPSorcery.Sys;
 using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.Cli.Commands;
@@ -39,6 +46,8 @@ public sealed class WebRtcEchoCommand : CommandBase
 
     /// <summary>
     /// The result shape written to stdout with --json. Stable field names; additive changes only.
+    /// SelectedCandidatePair is present once ICE has nominated a pair, even if the connection
+    /// went on to fail (DTLS, SCTP or the echo itself).
     /// </summary>
     private sealed record EchoResult(
         bool Success,
@@ -48,7 +57,39 @@ public sealed class WebRtcEchoCommand : CommandBase
         bool DataChannelEcho,
         int AudioPacketsEchoed,
         int VideoPacketsEchoed,
-        string? Error);
+        string? Error,
+        SelectedPairResult? SelectedCandidatePair = null);
+
+    /// <summary>One ICE candidate, as it appears in the SDP.</summary>
+    private sealed record CandidateResult(
+        string Type,
+        string Protocol,
+        string Address,
+        ushort Port,
+        string? RelatedAddress,
+        ushort? RelatedPort);
+
+    /// <summary>
+    /// The socket that carries the nominated pair. Transport is udp, or tcp/tls when the pair is
+    /// relayed by a TURN server reached over TCP or TLS. RemoteEndPoint is the address this socket
+    /// sends to: the TURN server when the pair is relayed, otherwise the remote candidate.
+    /// LocalEndPoint is where the packets leave from: for a socket bound to every address, the
+    /// address the OS routes to RemoteEndPoint from, with the socket's port.
+    /// </summary>
+    private sealed record SocketResult(
+        string Transport,
+        string? LocalEndPoint,
+        string? RemoteEndPoint);
+
+    /// <summary>
+    /// The candidate pair ICE nominated: the path the data channel and media take. TurnServer is
+    /// the TURN server's URI when the local candidate is a relay.
+    /// </summary>
+    private sealed record SelectedPairResult(
+        CandidateResult Local,
+        CandidateResult Remote,
+        SocketResult Socket,
+        string? TurnServer);
 
     public WebRtcEchoCommand() : base(DEFAULT_TIMEOUT_SECONDS)
     { }
@@ -296,7 +337,8 @@ public sealed class WebRtcEchoCommand : CommandBase
                     new EchoResult(false, url, pc.connectionState.ToString(), stopwatch.ElapsedMilliseconds, false, audioEchoed, videoEchoed,
                         connectCompleted == connected.Task
                             ? $"The peer connection failed (state {pc.connectionState})."
-                            : $"The peer connection did not reach connected within {timeoutSeconds}s."),
+                            : $"The peer connection did not reach connected within {timeoutSeconds}s.",
+                        GetSelectedPair(pc)),
                     ExitCodes.Timeout);
             }
 
@@ -311,19 +353,22 @@ public sealed class WebRtcEchoCommand : CommandBase
 
             return WriteResult(asJson,
                 new EchoResult(echoOk, url, pc.connectionState.ToString(), connectTimeMs, !noData && echoOk, audioEchoed, videoEchoed,
-                    echoOk ? null : "The connection succeeded but the data channel did not echo the probe message."),
+                    echoOk ? null : "The connection succeeded but the data channel did not echo the probe message.",
+                    GetSelectedPair(pc)),
                 echoOk ? ExitCodes.Ok : ExitCodes.Failed);
         }
         catch (OperationCanceledException)
         {
             return WriteResult(asJson,
-                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, "Cancelled or the request timed out."),
+                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, "Cancelled or the request timed out.",
+                    GetSelectedPair(pc)),
                 ExitCodes.Timeout);
         }
         catch (Exception excp)
         {
             return WriteResult(asJson,
-                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, excp.Message),
+                new EchoResult(false, url, pc.connectionState.ToString(), null, false, audioEchoed, videoEchoed, excp.Message,
+                    GetSelectedPair(pc)),
                 ExitCodes.TransportError);
         }
         finally
@@ -331,6 +376,86 @@ public sealed class WebRtcEchoCommand : CommandBase
             pc.Close("echo test complete");
         }
     }
+
+    /// <summary>
+    /// Reads the candidate pair ICE nominated and the socket that carries it. Null until a pair
+    /// has been nominated. A relayed pair is carried by the socket to its TURN server: the RTP
+    /// channel's UDP socket, or the TCP socket opened for a turn:?transport=tcp or turns: server.
+    /// </summary>
+    private static SelectedPairResult? GetSelectedPair(RTCPeerConnection pc)
+    {
+        try
+        {
+            return ReadSelectedPair(pc);
+        }
+        catch (Exception)
+        {
+            // Diagnostic only: a socket closed under us must not replace the result being reported.
+            return null;
+        }
+    }
+
+    private static SelectedPairResult? ReadSelectedPair(RTCPeerConnection pc)
+    {
+        var iceChannel = pc.GetRtpChannel();
+        var nominated = iceChannel?.NominatedEntry;
+        var local = nominated?.LocalCandidate;
+        var remote = nominated?.RemoteCandidate;
+
+        if (iceChannel == null || local == null || remote == null)
+        {
+            return null;
+        }
+
+        var turnServer = local.type == RTCIceCandidateType.relay ? local.IceServer : null;
+
+        IPEndPoint? remoteEndPoint = turnServer != null
+            ? turnServer.ServerEndPoint
+            : remote.DestinationEndPoint ?? (IPAddress.TryParse(remote.address, out var remoteAddress) ? new IPEndPoint(remoteAddress, remote.port) : null);
+
+        string transport = "udp";
+        IPEndPoint? localEndPoint = iceChannel.RTPLocalEndPoint;
+
+        if (turnServer?.Uri != null && turnServer.Protocol == ProtocolType.Tcp)
+        {
+            transport = turnServer.Uri.Scheme == STUNSchemesEnum.turns ? "tls" : "tcp";
+            localEndPoint = iceChannel.RtpTcpSocketByUri.TryGetValue(turnServer.Uri, out var tcpSocket)
+                ? tcpSocket.LocalEndPoint as IPEndPoint
+                : null;
+        }
+        else if (localEndPoint != null && remoteEndPoint != null &&
+            (localEndPoint.Address.Equals(IPAddress.Any) || localEndPoint.Address.Equals(IPAddress.IPv6Any)))
+        {
+            // The RTP socket is bound to every address (and so is the host candidate ICE holds for
+            // it). Report the address the OS routes to the remote end from instead.
+            var sourceAddress = NetServices.GetLocalAddressForRemote(remoteEndPoint.Address);
+            if (sourceAddress != null)
+            {
+                localEndPoint = new IPEndPoint(sourceAddress, localEndPoint.Port);
+            }
+        }
+
+        return new SelectedPairResult(
+            ToCandidateResult(local),
+            ToCandidateResult(remote),
+            new SocketResult(transport, Unmap(localEndPoint)?.ToString(), Unmap(remoteEndPoint)?.ToString()),
+            turnServer?.Uri?.ToString());
+    }
+
+    /// <summary>Shows an IPv4 address a dual mode socket reports as ::ffff:a.b.c.d in its IPv4 form.</summary>
+    private static IPEndPoint? Unmap(IPEndPoint? endPoint) =>
+        endPoint != null && endPoint.Address.IsIPv4MappedToIPv6 ? new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port) : endPoint;
+
+    private static CandidateResult ToCandidateResult(RTCIceCandidate candidate) =>
+        new(candidate.type.ToString(),
+            candidate.protocol.ToString(),
+            candidate.address,
+            candidate.port,
+            string.IsNullOrWhiteSpace(candidate.relatedAddress) ? null : candidate.relatedAddress,
+            candidate.relatedPort > 0 ? candidate.relatedPort : null);
+
+    private static string FormatEndPoint(string address, int port) =>
+        IPAddress.TryParse(address, out var ip) ? new IPEndPoint(ip, port).ToString() : $"{address}:{port}";
 
     /// <summary>
     /// Parses the candidate addresses out of the remote answer SDP and, if every one is a
@@ -405,12 +530,27 @@ public sealed class WebRtcEchoCommand : CommandBase
         {
             string echo = result.DataChannelEcho ? "data channel echo OK" : "connected (no data channel)";
             Console.WriteLine($"WebRTC echo test to {result.Url} succeeded in {result.ConnectTimeMs}ms: {echo}.");
+            WritePair(Console.Out, result.SelectedCandidatePair);
         }
         else
         {
             Console.Error.WriteLine($"WebRTC echo test to {result.Url} failed (state {result.ConnectionState}): {result.Error}");
+            WritePair(Console.Error, result.SelectedCandidatePair);
         }
 
         return exitCode;
+    }
+
+    private static void WritePair(TextWriter writer, SelectedPairResult? pair)
+    {
+        if (pair == null)
+        {
+            return;
+        }
+
+        string turn = pair.TurnServer != null ? $" (TURN server {pair.TurnServer})" : string.Empty;
+        writer.WriteLine($"  ICE pair: local {pair.Local.Type} {FormatEndPoint(pair.Local.Address, pair.Local.Port)} -> " +
+            $"remote {pair.Remote.Type} {FormatEndPoint(pair.Remote.Address, pair.Remote.Port)}.");
+        writer.WriteLine($"  Socket:   {pair.Socket.Transport} {pair.Socket.LocalEndPoint ?? "?"} -> {pair.Socket.RemoteEndPoint ?? "?"}{turn}.");
     }
 }
