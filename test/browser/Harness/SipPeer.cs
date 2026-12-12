@@ -108,6 +108,18 @@ namespace SIPSorcery.BrowserTests
             Pc.oniceconnectionstatechange += state => Log($"iceconnectionstate {state}");
             Pc.onconnectionstatechange += state => Log($"connectionstate {state}");
             Pc.onicecandidateerror += (candidate, error) => Log($"icecandidateerror {candidate} {error}");
+            // The code of each error the browser answers a connectivity check with, which SIPSorcery's
+            // own log leaves out, and the role SIPSorcery held: a 487 is a role conflict (RFC 8445
+            // section 7.2.5.1).
+            var iceChannel = Pc.GetRtpChannel();
+            iceChannel.OnStunMessageReceived += (message, endPoint, wasRelayed) =>
+            {
+                if (message.Header.MessageType == STUNMessageTypesEnum.BindingErrorResponse)
+                {
+                    var error = message.Attributes.OfType<STUNErrorCodeAttribute>().FirstOrDefault();
+                    Log($"stun {message.Header.MessageType} {error?.ErrorCode} {error?.ReasonPhrase} from {endPoint}, SIPSorcery {(iceChannel.IsController ? "controlling" : "controlled")}");
+                }
+            };
             Pc.ondatachannel += channel =>
             {
                 Log($"datachannel {channel.label}");

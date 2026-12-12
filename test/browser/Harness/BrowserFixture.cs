@@ -140,9 +140,11 @@ namespace SIPSorcery.BrowserTests
         {
             Fixture = fixture;
             Output = output;
-            TestLog.Attach(output);
             Logger = TestLog.Factory.CreateLogger("browser-test");
             Browser = fixture.OpenPage();
+            // Once the page is open: a new Safari takes seconds, long enough for the last test's
+            // mDNS lookups to time out and log into this test's output.
+            TestLog.Attach(output);
         }
 
         /// <summary>The SIPSorcery peer connection and the browser's, created with the given configurations.</summary>
