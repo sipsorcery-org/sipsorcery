@@ -182,10 +182,23 @@ namespace SIPSorcery.Net
         /// Checks a WebRTC answer against our offer (RFC 9429 section 5.8.3): the same number of m-lines, each
         /// with the offer's media type and protocol; and no RTCP feedback type on an accepted m-line's format
         /// that the offer's format didn't have (section 5.11). New formats and header extensions are allowed.
+        /// A protocol that differs from the offer's only in the feedback profile's F is accepted, see
+        /// <see cref="IsSameProfileButFeedback"/>.
         /// </summary>
         /// <returns>Null if it matches, otherwise why not.</returns>
-        public static string CheckAnswerMatchesOffer(SDP offer, SDP answer)
+        public static string CheckAnswerMatchesOffer(SDP offer, SDP answer) => CheckAnswerMatchesOffer(offer, answer, out _);
+
+        /// <summary>
+        /// Checks a WebRTC answer against our offer, as <see cref="CheckAnswerMatchesOffer(SDP, SDP)"/> does.
+        /// </summary>
+        /// <param name="tolerated">The first m-line whose protocol differs from the offer's only in the feedback
+        /// profile's F, which is accepted but breaks RFC 9429's rule that it be the same: for the caller to log.
+        /// Null if there's none.</param>
+        /// <returns>Null if it matches, otherwise why not.</returns>
+        public static string CheckAnswerMatchesOffer(SDP offer, SDP answer, out string tolerated)
         {
+            tolerated = null;
+
             if (answer.Media.Count != offer.Media.Count)
             {
                 return $"The answer has {answer.Media.Count} m-lines, our offer {offer.Media.Count}.";
@@ -203,7 +216,12 @@ namespace SIPSorcery.Net
 
                 if (answered.Transport != offered.Transport)
                 {
-                    return $"m-line {i} has protocol {answered.Transport} in the answer, {offered.Transport} in our offer.";
+                    if (!IsSameProfileButFeedback(answered.Transport, offered.Transport))
+                    {
+                        return $"m-line {i} has protocol {answered.Transport} in the answer, {offered.Transport} in our offer.";
+                    }
+
+                    tolerated ??= $"m-line {i} has protocol {answered.Transport} in the answer, {offered.Transport} in our offer";
                 }
 
                 if (answered.Port == 0)
@@ -236,6 +254,23 @@ namespace SIPSorcery.Net
 
             return null;
         }
+
+        /// <summary>
+        /// Whether two m-line protocols are the same RTP profile but for the F of the feedback profile: RTP/AVP and
+        /// RTP/AVPF, or UDP/TLS/RTP/SAVP and UDP/TLS/RTP/SAVPF. RFC 9429 section 5.8.3 wants an answer's protocol
+        /// exactly as offered, but the F only "controls the timing rules used for RTCP feedback" (section 5.1.2),
+        /// and peers get it wrong both ways: pion, webrtc-rs, werift and aiortc answer UDP/TLS/RTP/SAVPF whatever
+        /// the offer has, and SIPSorcery before 2026-12 answered with its own configured profile. Rejecting their
+        /// answers would refuse calls that work.
+        /// </summary>
+        internal static bool IsSameProfileButFeedback(string a, string b) =>
+            a != null && b != null && a != b && WithoutFeedback(a) == WithoutFeedback(b);
+
+        /// <summary>The RTP profile without the F of feedback: UDP/TLS/RTP/SAVPF gives UDP/TLS/RTP/SAVP.</summary>
+        private static string WithoutFeedback(string profile) =>
+            profile.EndsWith("/AVPF", StringComparison.Ordinal) || profile.EndsWith("/SAVPF", StringComparison.Ordinal)
+                ? profile.Substring(0, profile.Length - 1)
+                : profile;
 
         /// <summary>
         /// Negotiates one audio, video or text m-line, filling in <paramref name="media"/>.

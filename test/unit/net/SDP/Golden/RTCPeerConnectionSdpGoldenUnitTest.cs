@@ -234,7 +234,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// Our offer, and an answer with another protocol and feedback we didn't offer (S11).
+        /// Our offer, and an answer with another protocol and feedback we didn't offer (S11). The protocol differs
+        /// only in the feedback profile's F, which on its own is accepted; the feedback is what rejects it.
         /// </summary>
         [Fact]
         public void OurOfferAnswerBreaksOffer()
