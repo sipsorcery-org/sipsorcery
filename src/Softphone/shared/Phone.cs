@@ -182,6 +182,8 @@ public sealed class Phone : IDisposable
         internal PathTestRunner? PathRun;
         /// <summary>How many tests have started on the call: Test again starts the next.</summary>
         public int TestCount { get; internal set; }
+        /// <summary>The ids the call's tests have had (lock it): a late packet from one never starts or joins another.</summary>
+        internal readonly HashSet<uint> TestIds = new();
         /// <summary>A test is running on the call now.</summary>
         public bool Testing => PathRun is { Finished: false };
         /// <summary>The latest test's result, once it's done.</summary>
@@ -2731,20 +2733,29 @@ public sealed class Phone : IDisposable
     /// <summary>
     /// Starts test <paramref name="n"/> on a test call (1 as it connects, the next for Test again),
     /// unless it has already started (their hello can start it first) or one is still running.
+    /// <paramref name="theirId"/>: the test id from their hello, when theirs started it; otherwise
+    /// a new one (PathTest.TestId says why it isn't from the Call-ID).
     /// </summary>
-    private void StartPathTest(Call c, RTPSession rtp, int n)
+    private void StartPathTest(Call c, RTPSession rtp, int n, uint theirId = 0)
     {
         PathTestRunner run;
         lock (_lock)
         {
             if (c.Rtp != rtp || c.State != CallState.Connected || !c.Test || n != c.TestCount + 1 || c.Testing) return;
+            uint id;
+            lock (c.TestIds)
+            {
+                if (theirId != 0 && !c.TestIds.Add(theirId)) return;
+                id = theirId != 0 ? theirId : PathTest.NewId(c.TestIds.Contains);
+                c.TestIds.Add(id);
+            }
             c.PathRun?.Dispose();
             c.TestCount = n;
-            var callId = c.Ua?.Dialogue?.CallId ?? c.SipCallId ?? c.Id;
             bool metered = false;
             try { metered = MeteredNetwork?.Invoke() == true; } catch { }
-            run = new PathTestRunner(rtp, c.Outgoing, n, PathTest.IdFor(callId, n), metered, ShortName(c.Remote),
+            run = new PathTestRunner(rtp, c.Outgoing, n, id, metered, ShortName(c.Remote),
                 s => Log?.Invoke($"call {c.Id}: {s}"), report => SendPathReportAsync(c, report));
+            run.Test.ClaimId = other => { lock (c.TestIds) return c.TestIds.Add(other); };
             run.Progress += p => { if (c.PathRun == run) PathTestProgress?.Invoke(c, p); };
             run.Done += s =>
             {
@@ -2760,14 +2771,17 @@ public sealed class Phone : IDisposable
         Changed?.Invoke();
     }
 
-    /// <summary>A probe packet while no test is running: their hello for the next test starts ours.</summary>
+    /// <summary>
+    /// A probe packet while no test is running: their hello for a test this call hasn't had starts
+    /// ours, with its id (Test again at their end, or their first test's hello before ours started).
+    /// </summary>
     private void TheirTestStarting(Call c, RTPSession rtp, byte[] payload)
     {
-        if (!PathProbe.Header.TryRead(payload, out var h) || h.Type != PathProbe.Kind.Hello) return;
+        if (!PathProbe.Header.TryRead(payload, out var h) || h.Type != PathProbe.Kind.Hello || h.TestId == 0) return;
+        lock (c.TestIds)
+            if (c.TestIds.Contains(h.TestId)) return;
         int next = c.TestCount + 1;
-        var callId = c.Ua?.Dialogue?.CallId ?? c.SipCallId ?? c.Id;
-        if (h.TestId != PathTest.IdFor(callId, next)) return;
-        _ = Task.Run(() => StartPathTest(c, rtp, next));
+        _ = Task.Run(() => StartPathTest(c, rtp, next, h.TestId));
     }
 
     /// <summary>Test again: the next test on a test call, once the last one's done. The far end's side starts on our hello.</summary>

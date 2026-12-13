@@ -40,14 +40,15 @@ public class PathTestSimTests(ITestOutputHelper output)
     /// <summary>
     /// Runs a test from start to results: <paramref name="up"/> carries the caller's packets,
     /// <paramref name="down"/> the callee's. <paramref name="callerStopsAtUs"/>: the caller's user
-    /// presses Stop test then.
+    /// presses Stop test then. <paramref name="calleeId"/>: the test id the callee starts with (the
+    /// caller's is 77); <paramref name="claim"/>, the callee's <see cref="PathTest.ClaimId"/>.
     /// </summary>
-    private Result Run(Link up, Link down, bool metered = false, long callerStopsAtUs = -1)
+    private Result Run(Link up, Link down, bool metered = false, long callerStopsAtUs = -1, uint calleeId = 77, Func<uint, bool>? claim = null)
     {
         const int Overhead = 12 + 8 + 20;          // RTP, UDP and IPv4 headers
         const long Step = 2_000, CalleeLate = 37_000;   // poll every 2 ms; the callee's clock starts 37 ms later
         var a = new PathTest(true, 77, PathCaps.For(metered), new PathHalf("direct", "host", "udp"));
-        var b = new PathTest(false, 77, PathCaps.For(false), new PathHalf("direct", "srflx", "udp"));
+        var b = new PathTest(false, calleeId, PathCaps.For(false), new PathHalf("direct", "srflx", "udp")) { ClaimId = claim };
         a.Log += s => output.WriteLine($"A {s}");
         b.Log += s => output.WriteLine($"B {s}");
         var events = new PriorityQueue<Action, long>();
@@ -223,6 +224,47 @@ public class PathTestSimTests(ITestOutputHelper output)
     }
 
     /// <summary>The probe's header goes and comes back intact, and a packet of another test is ignored.</summary>
+    /// <summary>
+    /// Through a B2BUA (sipsorcery.com) each leg has its own Call-ID, so the two ends start a call's
+    /// first test with ids of their own: the callee takes the caller's from its first hello, and the
+    /// test runs as if they'd agreed.
+    /// </summary>
+    [Fact]
+    public void CalleeTakesTheCallersTestId()
+    {
+        var claimed = new List<uint>();
+        var r = Run(new Link(20_000, 100, 20), new Link(20_000, 100, 25), calleeId: 0x5eed, claim: id => { claimed.Add(id); return true; });
+        Assert.Equal(77u, r.Caller.TestId);
+        Assert.Equal(77u, r.Callee.TestId);
+        Assert.Equal([77u], claimed);
+        Assert.Equal("carries", r.Caller.Sent.Outcome);
+        Assert.Equal("carries", r.Callee.Sent.Outcome);
+        Assert.StartsWith("Video both ways: yes", r.Summary.Verdict);
+    }
+
+    /// <summary>An earlier test's id is never taken: its late hellos are ignored, and the callee hears nothing.</summary>
+    [Fact]
+    public void CalleeNeverTakesAnEarlierTestsId()
+    {
+        var r = Run(new Link(20_000, 100, 20), new Link(20_000, 100, 25), calleeId: 0x5eed, claim: id => id != 77);
+        Assert.Equal(0x5eedu, r.Callee.TestId);
+        Assert.Equal("nothing arrived from the other end", r.Callee.Aborted);
+        Assert.Equal("nothing arrived from the other end", r.Caller.Aborted);
+    }
+
+    /// <summary>New ids are never 0 nor one the call's tests have had.</summary>
+    [Fact]
+    public void NewIdsAreNewForTheCall()
+    {
+        var had = new HashSet<uint>();
+        for (int i = 0; i < 1000; i++)
+        {
+            uint id = PathTest.NewId(had.Contains);
+            Assert.NotEqual(0u, id);
+            Assert.True(had.Add(id));
+        }
+    }
+
     [Fact]
     public void HeaderRoundTrips()
     {
@@ -233,6 +275,5 @@ public class PathTestSimTests(ITestOutputHelper output)
         Assert.Equal(h, back);
         b[0] = 2;
         Assert.False(PathProbe.Header.TryRead(b, out _));
-        Assert.NotEqual(PathTest.IdFor("abc@host", 1), PathTest.IdFor("abc@host", 2));
     }
 }
