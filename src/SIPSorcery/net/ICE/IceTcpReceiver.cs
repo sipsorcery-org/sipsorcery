@@ -228,116 +228,85 @@ public class IceTcpReceiver : UdpReceiver
         }
     }
 
-    // TODO: If we miss any package because slow internet connection
-    // and initial byte in buffer is not a STUNHeader (starts with 0x00 0x00)
-    // and our receive buffer is full, we need a way to discard whole buffer
-    // or check for 0x00 0x00 start again.
+    /// <summary>
+    /// Splits what has been read off the connection into the messages it carries and passes each one on:
+    /// STUN messages, framed by the length in their 20 byte header, and TURN ChannelData, framed by the
+    /// length in its 4 byte header and padded to a multiple of four bytes over TCP (RFC 8656 Section 12.5).
+    /// The padding isn't passed on. A message not all read yet is kept at the start of the buffer for the
+    /// next read to add to.
+    /// </summary>
+    /// <param name="bytesRead">The bytes in the buffer, those kept from before included.</param>
+    /// <param name="remoteEP">Where they came from.</param>
+    /// <returns>The number of messages passed on.</returns>
     protected virtual int ProcessRawBuffer(int bytesRead, IPEndPoint remoteEP)
     {
-        var extractCount = 0;
-        if (bytesRead > 0)
+        int extractCount = 0;
+        int offset = 0;
+
+        // Four bytes hold the length field of either kind of message. Waiting for a whole STUN header
+        // instead held back a message that was only a header, and ChannelData shorter than one.
+        while (bytesRead - offset >= TurnChannelData.HEADER_LENGTH)
         {
-            // During experiments IPPacketInformation wasn't getting set on Linux. Without it the local IP address
-            // cannot be determined when a listener was bound to IPAddress.Any (or IPv6 equivalent). If the caller
-            // is relying on getting the local IP address on Linux then something may fail.
-            //if (packetInfo != null && packetInfo.Address != null)
-            //{
-            //    localEndPoint = new IPEndPoint(packetInfo.Address, localEndPoint.Port);
-            //}
+            byte firstByte = m_recvBuffer[offset];
+            int length = (m_recvBuffer[offset + 2] << 8) | m_recvBuffer[offset + 3];
+            int messageLength;
+            int frameLength;
 
-            //Try extract all StunMessages from current receive buffer
-            var isFragmented = true;
-            var recvRemainingSegment = new ArraySegment<byte>(m_recvBuffer, 0, bytesRead);
-
-            while (recvRemainingSegment.Count > STUNHeader.STUN_HEADER_LENGTH)
+            if (TurnChannelData.IsChannelData(firstByte))
             {
-                isFragmented = false;
-                STUNHeader header = null;
-                try
-                {
-                    header = STUNHeader.ParseSTUNHeader(recvRemainingSegment);
-                }
-                catch
-                {
-                    header = null;
-                }
-                if (header != null)
-                {
-                    int stunMsgBytes = STUNHeader.STUN_HEADER_LENGTH + header.MessageLength;
-                    if (stunMsgBytes % 4 != 0)
-                    {
-                        stunMsgBytes = stunMsgBytes - (stunMsgBytes % 4) + 4;
-                    }
-
-                    //We have the packet count all inside current receiving buffer
-                    if (recvRemainingSegment.Count >= stunMsgBytes)
-                    {
-                        extractCount++;
-                        m_recvOffset = recvRemainingSegment.Offset + recvRemainingSegment.Count;
-
-                        byte[] packetBuffer = new byte[stunMsgBytes];
-                        Buffer.BlockCopy(recvRemainingSegment.Array, recvRemainingSegment.Offset, packetBuffer, 0, stunMsgBytes);
-
-                        // A throw from the packet handler must not escape the framing loop. Unwinding here
-                        // would leave m_recvOffset at the value set above and skip the fragmentation
-                        // bookkeeping at the end of the method, so the next read would be written at a stale
-                        // offset and every subsequent message on the stream would be mis-framed. Log the bad
-                        // packet, keep the framing state consistent and carry on with the rest of the buffer.
-                        try
-                        {
-                            CallOnPacketReceivedCallback(m_localEndPoint.Port, remoteEP, packetBuffer);
-                        }
-                        catch (Exception excp)
-                        {
-                            logger.LogError(excp, "Exception IceTcpReceiver processing a received packet from {RemoteEndPoint}. {ErrorMessage}", remoteEP, excp.Message);
-                        }
-
-                        var newOffset = recvRemainingSegment.Offset + stunMsgBytes;
-                        var newCount = recvRemainingSegment.Count - stunMsgBytes;
-                        if (newCount > STUNHeader.STUN_HEADER_LENGTH && newOffset >= 0)
-                        {
-                            recvRemainingSegment = new ArraySegment<byte>(recvRemainingSegment.Array, newOffset, newCount);
-                        }
-                        else
-                        {
-                            if (newCount > 0 && newOffset >= 0)
-                            {
-                                recvRemainingSegment = new ArraySegment<byte>(recvRemainingSegment.Array, newOffset, newCount);
-                                isFragmented = true;
-                            }
-                            else
-                            {
-                                recvRemainingSegment = new ArraySegment<byte>();
-                                isFragmented = false;
-                            }
-                            break;
-                        }
-                    }
-                    //We have a fragmentation but the header is intact, we need to cache the fragmentation for the next receive cycle
-                    else
-                    {
-                        isFragmented = true;
-                        break;
-                    }
-                }
-                //Save Remaining Buffer in start of m_recvBuffer
-                else
-                {
-                    isFragmented = true;
-                    break;
-                }
+                messageLength = TurnChannelData.HEADER_LENGTH + length;
+                frameLength = messageLength + TurnChannelData.GetPadding(length);
             }
-
-            if (isFragmented)
+            else if ((firstByte & 0xC0) == 0)
             {
-                m_recvOffset = recvRemainingSegment.Count;
-                Buffer.BlockCopy(recvRemainingSegment.Array, recvRemainingSegment.Offset, m_recvBuffer, 0, recvRemainingSegment.Count);
+                // A STUN message's length is a multiple of four. One that isn't is taken to be padded, as
+                // it always has been here.
+                frameLength = STUNHeader.STUN_HEADER_LENGTH + length;
+                frameLength += (4 - (frameLength % 4)) % 4;
+                messageLength = frameLength;
             }
             else
             {
-                m_recvOffset = 0;
+                // Neither a STUN message nor ChannelData, so the stream has lost its framing and nothing
+                // before the next read can be trusted to start a message.
+                logger.LogWarning("IceTcpReceiver discarded {Bytes} bytes from {RemoteEndPoint} that didn't start with a STUN message or TURN ChannelData.", bytesRead - offset, remoteEP);
+                offset = bytesRead;
+                break;
+            }
+
+            if (bytesRead - offset < frameLength)
+            {
+                // The rest of the message is still to come.
+                break;
+            }
+
+            byte[] packetBuffer = new byte[messageLength];
+            Buffer.BlockCopy(m_recvBuffer, offset, packetBuffer, 0, messageLength);
+            offset += frameLength;
+            extractCount++;
+
+            // A throw from the packet handler must not escape the framing loop. Unwinding here would skip
+            // the bookkeeping below, so the next read would be written at a stale offset and every
+            // subsequent message on the stream would be mis-framed. Log the bad packet, keep the framing
+            // state consistent and carry on with the rest of the buffer.
+            try
+            {
+                CallOnPacketReceivedCallback(m_localEndPoint.Port, remoteEP, packetBuffer);
+            }
+            catch (Exception excp)
+            {
+                logger.LogError(excp, "Exception IceTcpReceiver processing a received packet from {RemoteEndPoint}. {ErrorMessage}", remoteEP, excp.Message);
             }
         }
+
+        // Keep the start of a message not all read yet at the start of the buffer, where the next read
+        // adds to it.
+        int remaining = bytesRead - offset;
+        if (remaining > 0 && offset > 0)
+        {
+            Buffer.BlockCopy(m_recvBuffer, offset, m_recvBuffer, 0, remaining);
+        }
+        m_recvOffset = remaining;
 
         return extractCount;
     }

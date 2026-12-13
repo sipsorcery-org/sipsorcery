@@ -124,6 +124,81 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// TURN ChannelData over TLS is padded to a multiple of four bytes (RFC 8656 Section 12.5). The
+        /// loop framed it by its length alone, so the padding was read as the start of the next message and
+        /// everything after was mis-framed. The padding is consumed, not passed on, and the STUN message
+        /// after it arrives whole.
+        /// </summary>
+        [Fact]
+        public async Task TlsReadLoopFramesPaddedChannelData()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var acceptTask = listener.AcceptTcpClientAsync();
+
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+            using var server = await acceptTask;
+
+            var channel = new CapturingIceChannel(2);
+            var uri = new STUNUri(STUNSchemesEnum.turns, IPAddress.Loopback.ToString(), 5349);
+
+            try
+            {
+                _ = channel.StartTlsReadLoop(uri, client.GetStream(), new IPEndPoint(IPAddress.Loopback, 5349));
+
+                var rtp = new byte[173];
+                rtp[0] = 0x80;
+                var channelData = TurnChannelData.Build(0x4000, rtp, true);
+                var stun = new STUNMessage(STUNMessageTypesEnum.BindingRequest).ToByteBuffer(null, false);
+
+                var bytes = new byte[channelData.Length + stun.Length];
+                Buffer.BlockCopy(channelData, 0, bytes, 0, channelData.Length);
+                Buffer.BlockCopy(stun, 0, bytes, channelData.Length, stun.Length);
+                await server.GetStream().WriteAsync(bytes, 0, bytes.Length);
+
+                Assert.True(channel.AllReceived.Wait(TimeSpan.FromSeconds(TEST_TIMEOUT_SECONDS)), "The TLS read loop didn't frame the message after the padded ChannelData.");
+                Assert.Equal(4 + rtp.Length, channel.Packets[0].Length);
+                Assert.Equal(stun, channel.Packets[1]);
+            }
+            finally
+            {
+                channel.Close("normal");
+                client.Close();
+                listener.Stop();
+            }
+        }
+
+        /// <summary>
+        /// Records the packets the read loop passes on.
+        /// </summary>
+        private sealed class CapturingIceChannel : RtpIceChannel
+        {
+            private readonly int _expected;
+
+            public readonly List<byte[]> Packets = new List<byte[]>();
+
+            public readonly ManualResetEventSlim AllReceived = new ManualResetEventSlim(false);
+
+            public CapturingIceChannel(int expected) => _expected = expected;
+
+            protected override void OnRTPPacketReceived(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+            {
+                lock (Packets)
+                {
+                    Packets.Add(packet);
+                    if (Packets.Count == _expected)
+                    {
+                        AllReceived.Set();
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Stands in for any packet handler failure. The first packet throws the exception the advisory's
         /// short relayed payload produced; the second records that the loop was still reading.
         /// </summary>
