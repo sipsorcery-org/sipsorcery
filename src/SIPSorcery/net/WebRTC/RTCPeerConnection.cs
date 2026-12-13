@@ -1475,6 +1475,9 @@ namespace SIPSorcery.Net
         /// by the initial offer/answer exchange (RFC 8445 Section 6.1.1) and kept through later ones,
         /// ICE restarts included (RFC 8445 Section 9). The remote peer keeps its role as well, so an
         /// answerer that later made an offer, and became controlling, left both ends controlling.
+        /// A remote peer that does determine the roles again in a restart, as libwebrtc does by
+        /// default, can claim this end's role: the ICE agent repairs that role conflict with the
+        /// tiebreakers (RFC 8445 Section 7.3.1.1).
         /// </summary>
         /// <param name="isControlling">Whether the description makes the ICE agent controlling.</param>
         private void SetInitialIceRole(bool isControlling)

@@ -14,6 +14,7 @@
 //
 // History:
 // 09 Dec 2026  Claude          Created.
+// 12 Dec 2026  Claude          A restart's checklist doesn't pair the ICE generation before it.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -258,6 +259,174 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
+        /// <summary>
+        /// After a restart of this end, the remote peer's socket from before it checks with this end's new
+        /// credentials and its own old username fragment, as libwebrtc's ports gathered before a restart do
+        /// until it prunes them. Safari did so after SIPSorcery's restart, and the socket answered our
+        /// check with the new credentials with a 401. It's answered, both before and after the remote
+        /// peer's new credentials are set, but it isn't paired and its nomination is ignored (RFC 8445
+        /// Section 9): the channel never checks that socket, and connects on the restart's own pair.
+        /// </summary>
+        [Fact]
+        public async Task RestartDoesNotPairChecksFromBeforeIt()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            using var first = new PeerSocket(channel, Before);
+            using var second = new PeerSocket(channel, After);
+            try
+            {
+                first.Nominate();
+                await WaitFor(() => IsConnectedTo(channel, first), "connected over the first path");
+
+                channel.Restart();
+
+                var early = await first.SendAndReceive(useCandidate: false, channel.LocalIceUser, channel.LocalIcePassword);
+                Assert.Equal(STUNMessageTypesEnum.BindingSuccessResponse, early.Header.MessageType);
+
+                channel.SetRemoteCredentials(After.User, After.Password);
+
+                var late = await first.SendAndReceive(useCandidate: true, channel.LocalIceUser, channel.LocalIcePassword);
+                Assert.Equal(STUNMessageTypesEnum.BindingSuccessResponse, late.Header.MessageType);
+
+                await Task.Delay(500);
+
+                Assert.Equal(RTCIceConnectionState.checking, channel.IceConnectionState);
+                Assert.DoesNotContain(channel.GetChecklistSnapshot(), x => x.RemoteCandidate.DestinationEndPoint?.Port == first.Port);
+                Assert.Equal(0, first.InvalidChecksReceived);
+
+                await WaitFor(() =>
+                {
+                    second.Nominate();
+                    return IsConnectedTo(channel, second);
+                }, "connected over the second path after the restart");
+
+                Assert.Equal(0, first.InvalidChecksReceived);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// A candidate from before a restart whose mDNS name is still being resolved when the restart
+        /// starts isn't paired once it's resolved. A candidate of the restart is.
+        /// </summary>
+        [Fact]
+        public async Task RestartDoesNotPairCandidateResolvedAfterIt()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const int OLD_PORT = 50000;
+            var channel = NewChannel(controlling: false);
+            using var second = new PeerSocket(channel, After);
+
+            var resolving = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resolution = new TaskCompletionSource<IPAddress[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            channel.MdnsGetAddresses = name =>
+            {
+                resolving.TrySetResult(true);
+                return resolution.Task;
+            };
+            try
+            {
+                channel.AddRemoteCandidate(RTCIceCandidate.Parse(
+                    $"candidate:1 1 udp 2113937151 6f2e9a1c-2d3b-4c5d-8e7f-0a1b2c3d4e5f.local {OLD_PORT} typ host generation 0"));
+                Assert.True(await Task.WhenAny(resolving.Task, Task.Delay(5000)) == resolving.Task, "The mDNS name wasn't looked up within 5 s.");
+
+                channel.Restart();
+                channel.SetRemoteCredentials(After.User, After.Password);
+                channel.AddRemoteCandidate(second.Candidate());
+
+                resolution.SetResult(new[] { IPAddress.Loopback });
+
+                await WaitFor(() => channel.GetChecklistSnapshot().Any(x => x.RemoteCandidate.DestinationEndPoint?.Port == second.Port), "the restart's candidate paired");
+                await Task.Delay(300);
+
+                Assert.DoesNotContain(channel.GetChecklistSnapshot(), x => x.RemoteCandidate.DestinationEndPoint?.Port == OLD_PORT);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// A candidate trickled with the remote username fragment a restart of this end is replacing,
+        /// before the remote peer's new credentials are set, is from before the restart and isn't paired.
+        /// </summary>
+        [Fact]
+        public async Task RestartDoesNotPairCandidatesTrickledFromBeforeIt()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            using var first = new PeerSocket(channel, Before);
+            try
+            {
+                channel.Restart();
+
+                var candidate = first.Candidate();
+                candidate.usernameFragment = Before.User;
+                channel.AddRemoteCandidate(candidate);
+
+                channel.SetRemoteCredentials(After.User, After.Password);
+                await Task.Delay(500);
+
+                Assert.DoesNotContain(channel.GetChecklistSnapshot(), x => x.RemoteCandidate.DestinationEndPoint?.Port == first.Port);
+                Assert.Equal(0, first.InvalidChecksReceived);
+                Assert.True(channel.IsKnownRemoteEndPoint(new IPEndPoint(IPAddress.Loopback, first.Port)), "The candidate isn't known to the source filter.");
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// The remote peer keeps a port through a restart, as SIPSorcery does. Its check from it with the
+        /// new remote credentials is of the restart's ICE generation, so it is paired, with a candidate of
+        /// that generation rather than the one from before, and the channel connects on it.
+        /// </summary>
+        [Fact]
+        public async Task RestartPairsAPortTheRemotePeerKeeps()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            var first = new PeerSocket(channel, Before);
+            try
+            {
+                first.Nominate();
+                await WaitFor(() => IsConnectedTo(channel, first), "connected over the first path");
+                var nominated = channel.NominatedEntry;
+                int port = first.Port;
+
+                channel.Restart();
+                channel.SetRemoteCredentials(After.User, After.Password);
+                first.Dispose();
+
+                using var kept = new PeerSocket(channel, After, port);
+                await WaitFor(() =>
+                {
+                    kept.Nominate();
+                    return IsConnectedTo(channel, kept);
+                }, "connected over the kept port after the restart");
+
+                Assert.NotSame(nominated, channel.NominatedEntry);
+                Assert.NotSame(nominated.RemoteCandidate, channel.NominatedEntry.RemoteCandidate);
+                await WaitFor(() => kept.ValidChecksReceived > 0, "a check with the new remote credentials", 10);
+                Assert.Equal(0, kept.InvalidChecksReceived);
+            }
+            finally
+            {
+                first.Dispose();
+                channel.Close();
+            }
+        }
+
         private static RtpIceChannel NewChannel(bool controlling)
         {
             var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp);
@@ -309,7 +478,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             private readonly RtpIceChannel _channel;
             private readonly IceCredentials _credentials;
-            private readonly UdpClient _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            private readonly UdpClient _udp;
             private readonly CancellationTokenSource _cts = new CancellationTokenSource();
             private readonly ConcurrentDictionary<string, TaskCompletionSource<STUNMessage>> _transactions =
                 new ConcurrentDictionary<string, TaskCompletionSource<STUNMessage>>();
@@ -323,10 +492,11 @@ namespace SIPSorcery.Net.UnitTests
             public int InvalidChecksReceived => _invalidChecks;
             public int NominationsReceived => _nominations;
 
-            public PeerSocket(RtpIceChannel channel, IceCredentials credentials)
+            public PeerSocket(RtpIceChannel channel, IceCredentials credentials, int port = 0)
             {
                 _channel = channel;
                 _credentials = credentials;
+                _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
                 _ = Task.Run(Receive);
             }
 
@@ -441,8 +611,11 @@ namespace SIPSorcery.Net.UnitTests
 
             public void Dispose()
             {
-                _cts.Cancel();
-                _udp.Dispose();
+                if (!_cts.IsCancellationRequested)
+                {
+                    _cts.Cancel();
+                    _udp.Dispose();
+                }
             }
         }
     }
