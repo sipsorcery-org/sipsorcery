@@ -403,7 +403,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// A recvonly offer answered sendonly, and the narrowed direction kept in our next offer.
+        /// A recvonly offer answered sendonly, and our next offer in the application's direction, sendrecv,
+        /// not the one the answer narrowed it to (RFC 9429 section 4.2.3; RFC 6337 section 5.1: an offer says
+        /// what we want "without regard for what the other party in the call may have indicated previously").
         /// </summary>
         [Fact]
         public void RecvOnlyOfferThenOurOffer()

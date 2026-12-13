@@ -129,6 +129,18 @@ namespace SIPSorcery.Net
         /// True once the transport has been closed. A closed transport can't be started again.
         /// </summary>
         internal bool IsClosed => _isClosed;
+
+        /// <summary>
+        /// True if the association was ended by an ABORT from the remote party. The transport then closed with an
+        /// error (W3C WebRTC section 6.2.5).
+        /// </summary>
+        internal bool IsAbortedByRemote { get; private set; }
+
+        /// <summary>
+        /// The reason the remote party's ABORT gave, if it gave one.
+        /// </summary>
+        internal string RemoteAbortReason { get; private set; }
+
         private Thread _receiveThread;
         private readonly object _lock = new object();
 
@@ -145,6 +157,7 @@ namespace SIPSorcery.Net
 
             RTCSctpAssociation = new RTCPeerSctpAssociation(this, sourcePort, destinationPort, dtlsPort);
             RTCSctpAssociation.OnAssociationStateChanged += OnAssociationStateChanged;
+            RTCSctpAssociation.OnAbortReceived += OnAssociationAbortReceived;
         }
 
         /// <summary>
@@ -262,6 +275,11 @@ namespace SIPSorcery.Net
         /// SCTP transport state.
         /// </summary>
         /// <param name="associationState">The state of the SCTP association.</param>
+        /// <remarks>
+        /// The association only returns to the closed state when it ends: by an ABORT, received or sent, at the end
+        /// of a shutdown, or when it can't be set up. It can't be set up again, so the transport closes with it
+        /// and stops receiving (W3C WebRTC section 6.1.2).
+        /// </remarks>
         private void OnAssociationStateChanged(SctpAssociationState associationState)
         {
             if (associationState == SctpAssociationState.CookieWait)
@@ -274,8 +292,19 @@ namespace SIPSorcery.Net
             }
             else if (associationState == SctpAssociationState.Closed)
             {
+                _isClosed = true;
                 SetState(RTCSctpTransportState.Closed);
             }
+        }
+
+        /// <summary>
+        /// Event handler for an ABORT from the remote party. It comes just before the association closes.
+        /// </summary>
+        /// <param name="reason">The reason the ABORT gave, if any.</param>
+        private void OnAssociationAbortReceived(string reason)
+        {
+            RemoteAbortReason = reason;
+            IsAbortedByRemote = true;
         }
 
         /// <summary>
@@ -433,7 +462,11 @@ namespace SIPSorcery.Net
                 logger.LogWarning("SCTP association {ID} receive thread stopped.", RTCSctpAssociation.ID);
             }
 
-            SetState(RTCSctpTransportState.Closed);
+            if (this.state != RTCSctpTransportState.Closed)
+            {
+                // Not already closed with the association.
+                SetState(RTCSctpTransportState.Closed);
+            }
         }
 
         /// <summary>

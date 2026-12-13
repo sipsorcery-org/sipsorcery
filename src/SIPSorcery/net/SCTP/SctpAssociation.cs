@@ -423,11 +423,7 @@ namespace SIPSorcery.Net
                     return;
                 }
 
-                if (_t1Init != null)
-                {
-                    _t1Init.Dispose();
-                    _t1Init = null;
-                }
+                Interlocked.Exchange(ref _t1Init, null)?.Dispose();
 
                 if (initAckChunk.InitiateTag == 0 ||
                     initAckChunk.NumberInboundStreams == 0 ||
@@ -468,8 +464,9 @@ namespace SIPSorcery.Net
                     SendPacket(cookieEchoPkt);
                     SetState(SctpAssociationState.CookieEchoed);
 
-                    _t1Cookie = new Timer(T1CookieTimerExpired, cookieEchoPkt, Timeout.Infinite, Timeout.Infinite);
-                    _t1Cookie.Change(T1_COOKIE_TIMER_MILLISECONDS, T1_COOKIE_TIMER_MILLISECONDS);
+                    var t1Cookie = new Timer(T1CookieTimerExpired, cookieEchoPkt, Timeout.Infinite, Timeout.Infinite);
+                    _t1Cookie = t1Cookie;
+                    t1Cookie.Change(T1_COOKIE_TIMER_MILLISECONDS, T1_COOKIE_TIMER_MILLISECONDS);
                 }
             }
         }
@@ -492,6 +489,11 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("SCTP packet dropped due to wrong verification tag, expected {VerificationTag} got {VerificationTagHeader}.", VerificationTag, packet.Header.VerificationTag);
             }
+            else if (IsAbortWithOurTagAndTheTBit(packet))
+            {
+                // RFC 9260 section 8.5.1, rule B: an ABORT with our tag is accepted only with the T bit clear.
+                logger.LogWarning("SCTP packet with an ABORT chunk dropped, it has our verification tag and the T bit set.");
+            }
             else if (!_sctpTransport.IsPortAgnostic && packet.Header.DestinationPort != _sctpSourcePort)
             {
                 logger.LogWarning("SCTP packet dropped due to wrong SCTP destination port, expected {SourcePort} got {DestinationPort}.", _sctpSourcePort, packet.Header.DestinationPort);
@@ -504,16 +506,19 @@ namespace SIPSorcery.Net
             {
                 foreach (var chunk in packet.Chunks)
                 {
+                    if (_wasAborted)
+                    {
+                        // The association ended on an earlier chunk of this packet, an ABORT received or one sent.
+                        // Chunks after an ABORT are ignored (RFC 9260 section 3.3.7).
+                        break;
+                    }
+
                     var chunkType = (SctpChunkType)chunk.ChunkType;
 
                     switch (chunkType)
                     {
                         case SctpChunkType.ABORT:
-                            string abortReason = (chunk as SctpAbortChunk).GetAbortReason();
-                            logger.LogWarning("SCTP packet ABORT chunk received from remote party, reason {AbortReason}.", abortReason);
-                            _wasAborted = true;
-                            _dataSender?.Close();
-                            OnAbortReceived?.Invoke(abortReason);
+                            GotAbort(chunk as SctpAbortChunk);
                             break;
 
                         case var _ when chunkType == SctpChunkType.COOKIE_ACK && State != SctpAssociationState.CookieEchoed:
@@ -766,6 +771,29 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Ends the association on a valid ABORT from the remote party, in any state: set up, or still being set
+        /// up. RFC 9260 section 9.1: the association is removed and the upper layer told, first by
+        /// <see cref="OnAbortReceived"/> with the reason, then by the change to the closed state. Nothing is sent in
+        /// answer.
+        /// </summary>
+        private void GotAbort(SctpAbortChunk abortChunk)
+        {
+            string abortReason = abortChunk?.GetAbortReason();
+            logger.LogWarning("SCTP packet ABORT chunk received from remote party, reason {AbortReason}.", abortReason);
+
+            // Under the set-up lock so a set-up step on another thread, such as Init, can't move the association
+            // on from closed after this.
+            lock (_setupLock)
+            {
+                _wasAborted = true;
+                CancelTimers();
+                _dataSender?.Close();
+                OnAbortReceived?.Invoke(abortReason);
+                SetState(SctpAssociationState.Closed);
+            }
+        }
+
+        /// <summary>
         /// Whether a packet is an ABORT or a SHUTDOWN COMPLETE with the T bit set and the other end's own
         /// verification tag, which RFC 9260 section 8.5.1 (rules B and C) says to accept as well as one with ours.
         /// It's the form an end sends when it doesn't know our tag, or doesn't have the association. SIPSorcery sent
@@ -778,6 +806,15 @@ namespace SIPSorcery.Net
             (packet.Chunks[0].KnownType == SctpChunkType.SHUTDOWN_COMPLETE ||
                 packet.Chunks[0].KnownType == SctpChunkType.ABORT) &&
             (packet.Chunks[0].ChunkFlags & CHUNK_TBIT_FLAG) != 0;
+
+        /// <summary>
+        /// Whether a packet with our verification tag has an ABORT chunk with the T bit set, which RFC 9260 section
+        /// 8.5.1 (rule B) says to discard: with the T bit set the tag must be the other end's own.
+        /// </summary>
+        private bool IsAbortWithOurTagAndTheTBit(SctpPacket packet) =>
+            packet.Header.VerificationTag == VerificationTag &&
+            packet.Header.VerificationTag != _remoteVerificationTag &&
+            packet.Chunks.Any(x => x.KnownType == SctpChunkType.ABORT && (x.ChunkFlags & CHUNK_TBIT_FLAG) != 0);
 
         /// <summary>
         /// Initiates the shutdown of the association by sending a shutdown
@@ -815,8 +852,8 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// The ABORT carries the remote party's verification tag with the T bit clear once that's known, and
         /// before then, as while waiting for an INIT ACK, this end's own tag with the T bit set (RFC 9260 section
-        /// 8.5.1, rule B). Nothing more is sent on the association after it. With no association, neither set up
-        /// nor being set up, there's nothing to abort and nothing is sent.
+        /// 8.5.1, rule B). Nothing more is sent on the association after it, and it moves to the closed state. With
+        /// no association, neither set up nor being set up, there's nothing to abort and nothing is sent.
         /// </remarks>
         public void Abort(ISctpErrorCause errorCause)
         {
@@ -842,9 +879,15 @@ namespace SIPSorcery.Net
                     _sctpTransport.Send(ID, buffer, 0, buffer.Length);
                 }
 
+                CancelTimers();
                 OnAborted?.Invoke(errorCause.CauseCode.ToString());
 
                 _dataSender.Close();
+
+                if (State != SctpAssociationState.Closed)
+                {
+                    SetState(SctpAssociationState.Closed);
+                }
             }
         }
 
@@ -887,8 +930,9 @@ namespace SIPSorcery.Net
                 byte[] buffer = init.GetBytes();
                 _sctpTransport.Send(ID, buffer, 0, buffer.Length);
 
-                _t1Init = new Timer(T1InitTimerExpired, init, Timeout.Infinite, Timeout.Infinite);
-                _t1Init.Change(T1_INIT_TIMER_MILLISECONDS, T1_INIT_TIMER_MILLISECONDS);
+                var t1Init = new Timer(T1InitTimerExpired, init, Timeout.Infinite, Timeout.Infinite);
+                _t1Init = t1Init;
+                t1Init.Change(T1_INIT_TIMER_MILLISECONDS, T1_INIT_TIMER_MILLISECONDS);
             }
         }
 
@@ -926,25 +970,30 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Stops the T1-init and T1-cookie timers.
+        /// </summary>
+        /// <remarks>
+        /// Each timer is taken from its field atomically, as <see cref="Abort"/> cancels them without the set-up lock:
+        /// it's called with the transport's own lock held, which the timers take inside the set-up lock when they send.
+        /// </remarks>
         private void CancelTimers()
         {
-            if (_t1Init != null)
-            {
-                _t1Init.Dispose();
-                _t1Init = null;
-            }
-
-            if (_t1Cookie != null)
-            {
-                _t1Cookie.Dispose();
-                _t1Cookie = null;
-            }
+            Interlocked.Exchange(ref _t1Init, null)?.Dispose();
+            Interlocked.Exchange(ref _t1Cookie, null)?.Dispose();
         }
 
         private void T1InitTimerExpired(object state)
         {
             lock (_setupLock)
             {
+                if (_wasAborted)
+                {
+                    // A timer an abort's cancel missed, set as the abort happened: stop it.
+                    CancelTimers();
+                    return;
+                }
+
                 if (_t1Init == null || State != SctpAssociationState.CookieWait)
                 {
                     // The INIT was answered, or the remote party's COOKIE ECHO set the association up, as the timer fired.
@@ -953,8 +1002,7 @@ namespace SIPSorcery.Net
 
                 if (_initRetransmits >= MAX_INIT_RETRANSMITS)
                 {
-                    _t1Init.Dispose();
-                    _t1Init = null;
+                    Interlocked.Exchange(ref _t1Init, null)?.Dispose();
                     _initialisationFailed = true;
 
                     logger.LogWarning("SCTP timed out waiting for INIT ACK chunk from remote peer.");
@@ -974,6 +1022,13 @@ namespace SIPSorcery.Net
         {
             lock (_setupLock)
             {
+                if (_wasAborted)
+                {
+                    // A timer an abort's cancel missed, set as the abort happened: stop it.
+                    CancelTimers();
+                    return;
+                }
+
                 if (_t1Cookie == null || State != SctpAssociationState.CookieEchoed)
                 {
                     // The COOKIE ACK arrived, or the remote party's COOKIE ECHO set the association up, as the timer fired.
@@ -982,8 +1037,7 @@ namespace SIPSorcery.Net
 
                 if (_cookieEchoRetransmits >= MAX_COOKIE_ECHO_RETRANSMITS)
                 {
-                    _t1Cookie.Dispose();
-                    _t1Cookie = null;
+                    Interlocked.Exchange(ref _t1Cookie, null)?.Dispose();
                     _initialisationFailed = true;
 
                     logger.LogWarning("SCTP timed out waiting for COOKIE ACK chunk from remote peer.");

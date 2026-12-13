@@ -10,6 +10,9 @@
 // History:
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
 // 29 Nov 2026	Vadim Genkin	Inactive answers to re-INVITEs keep the media ports.
+// 13 Dec 2026	Claude Code - Opus 5.5	Holding a call the far end holds offers inactive, and the far end
+//                                      resuming after an inactive answer is answered sendrecv.
+// 13 Dec 2026	Claude Code - Opus 5.5	This end's re-INVITEs offer what it wants: sendrecv while only the far end holds, and after an inactive answer.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -170,6 +173,82 @@ namespace SIPSorcery.SIP.App.UnitTests
             return WaitForOkAnswerAsync(channel, reInvite.Header.CallId, reInvite.Header.CSeq);
         }
 
+        /// <summary>
+        /// Waits for the re-INVITE the agent sends and returns the SDP offer in it.
+        /// </summary>
+        private async Task<SDP> WaitForReInviteOfferAsync(RecordingMockSIPChannel channel)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                var reInvite = channel.AllSentMessages.FirstOrDefault(m => m.StartsWith("INVITE "));
+
+                if (reInvite != null)
+                {
+                    logger.LogDebug("re-INVITE:\n{Request}", reInvite);
+                    int bodyStart = reInvite.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
+                    return SDP.ParseSDPDescription(reInvite.Substring(bodyStart));
+                }
+
+                await Task.Delay(50);
+            }
+
+            throw new TimeoutException("The agent sent no re-INVITE.");
+        }
+
+        /// <summary>
+        /// Waits for the agent's re-INVITE number <paramref name="count"/> (1 for its first) and returns it.
+        /// Retransmissions, with the same CSeq, count once.
+        /// </summary>
+        private async Task<SIPRequest> WaitForReInviteAsync(RecordingMockSIPChannel channel, int count)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                var reInvites = channel.AllSentMessages
+                    .Where(m => m.StartsWith("INVITE "))
+                    .Select(m => SIPRequest.ParseSIPRequest(m))
+                    .GroupBy(r => r.Header.CSeq)
+                    .OrderBy(g => g.Key)
+                    .Select(g => g.First())
+                    .ToList();
+
+                if (reInvites.Count >= count)
+                {
+                    logger.LogDebug("re-INVITE {Count}:\n{Request}", count, reInvites[count - 1]);
+                    return reInvites[count - 1];
+                }
+
+                await Task.Delay(50);
+            }
+
+            throw new TimeoutException($"The agent sent no re-INVITE number {count}.");
+        }
+
+        /// <summary>
+        /// The far end's 200 OK to the agent's re-INVITE, with its SDP answer, and waits for the agent's ACK.
+        /// </summary>
+        private async Task AcceptReInviteAsync(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPRequest reInvite, string answer)
+        {
+            int acks = channel.AllSentMessages.Count(m => m.StartsWith("ACK "));
+
+            var ok = SIPResponse.GetResponse(reInvite, SIPResponseStatusCodesEnum.Ok, null);
+            ok.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI("sip:caller@127.0.0.1")) };
+            ok.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+            ok.Header.ContentLength = Encoding.UTF8.GetByteCount(answer);
+            ok.Body = answer;
+
+            channel.FireMessageReceived(
+                new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint),
+                new SIPEndPoint(SIPProtocolsEnum.udp, RemoteEndPoint),
+                Encoding.UTF8.GetBytes(ok.ToString()));
+
+            for (int i = 0; i < 100 && channel.AllSentMessages.Count(m => m.StartsWith("ACK ")) == acks; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(channel.AllSentMessages.Count(m => m.StartsWith("ACK ")) > acks, "The agent didn't ACK the 200 OK to its re-INVITE.");
+        }
+
         private static void AssertDirection(SDP answer, MediaStreamStatusEnum expected)
         {
             SdpAssert.HasDirection(SdpAssert.Audio(answer), expected);
@@ -296,6 +375,43 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// The far end holds the call with an inactive re-INVITE, answered inactive, and takes it off
+        /// with a sendrecv one, answered sendrecv: the inactive answer this end gave isn't taken as
+        /// this end's own hold.
+        /// </summary>
+        [Fact]
+        public async Task InactiveReInviteThenResume_AnsweredSendRecv()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6176);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("inactive", 1)),
+                    MediaStreamStatusEnum.Inactive);
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
+                    MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.VideoStream.LocalTrack.StreamStatus);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// With the call on hold at this end, a sendrecv re-INVITE from the far end is answered
         /// sendonly: the hold stays.
         /// </summary>
@@ -332,7 +448,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// <summary>
         /// With the call on hold at this end, the far end holds it too with a sendonly re-INVITE.
         /// Both ends on hold is answered inactive, on the media ports: port 0 would remove the
-        /// streams.
+        /// streams. When the far end takes its hold off, the answer is sendonly: this end's hold stays.
         /// </summary>
         [Fact]
         public async Task BothEndsOnHold_ReInviteAnsweredInactiveOnTheMediaPorts()
@@ -356,6 +472,187 @@ namespace SIPSorcery.SIP.App.UnitTests
                 AssertDirection(answer, MediaStreamStatusEnum.Inactive);
                 SdpAssert.IsAccepted(SdpAssert.Audio(answer));
                 SdpAssert.IsAccepted(SdpAssert.Video(answer));
+
+                // The far end takes its hold off; this end's stays.
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
+                    MediaStreamStatusEnum.SendOnly);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// The far end holds the call (sendonly, answered recvonly), then this end holds it too. A
+        /// recvonly stream is put on hold by marking it inactive (RFC 3264 section 8.4), so the
+        /// re-INVITE offers inactive, on the media ports, not the tracks' default sendrecv, which
+        /// would take the call off hold at both ends.
+        /// </summary>
+        [Fact]
+        public async Task RemoteHoldThenLocalHold_ReInviteOffersInactive()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6175);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 1)),
+                    MediaStreamStatusEnum.RecvOnly);
+                Assert.True(agent.IsOnRemoteHold);
+
+                agent.PutOnHold();
+
+                SDP offer = await WaitForReInviteOfferAsync(channel);
+                AssertDirection(offer, MediaStreamStatusEnum.Inactive);
+                SdpAssert.IsAccepted(SdpAssert.Audio(offer));
+                SdpAssert.IsAccepted(SdpAssert.Video(offer));
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// The far end holds the call, this end holds it too (inactive), then takes its own hold off while
+        /// the far end's is still on. A UA that didn't start a hold offers sendrecv (RFC 6337 section 5.3),
+        /// and nothing is sent into the far end's hold: not once the offer is sent, and not after the far
+        /// end's sendonly answer, which leaves this end receiving only (RFC 3264 section 7).
+        /// </summary>
+        [Fact]
+        public async Task RemoteHold_LocalHoldTakenOff_ReInviteOffersSendRecv()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6177);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 1)),
+                    MediaStreamStatusEnum.RecvOnly);
+
+                agent.PutOnHold();
+                var hold = await WaitForReInviteAsync(channel, 1);
+                AssertDirection(SDP.ParseSDPDescription(hold.Body), MediaStreamStatusEnum.Inactive);
+                await AcceptReInviteAsync(channel, channelEndPoint, hold, RemoteSdp("inactive", 2));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                agent.TakeOffHold();
+                var resume = await WaitForReInviteAsync(channel, 2);
+                AssertDirection(SDP.ParseSDPDescription(resume.Body), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                await AcceptReInviteAsync(channel, channelEndPoint, resume, RemoteSdp("sendonly", 3));
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.VideoStream.LocalTrack.StreamStatus);
+                Assert.True(agent.IsOnRemoteHold);
+                Assert.False(agent.IsOnLocalHold);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// The far end answers this end's sendonly hold inactive (RFC 3264 section 6.1 allows it), which
+        /// leaves the stream inactive at both ends. Taking the hold off offers sendrecv again, and the
+        /// far end's sendrecv answer has this end sending.
+        /// </summary>
+        [Fact]
+        public async Task LocalHoldAnsweredInactive_TakeOffHold_ReInviteOffersSendRecv()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6178);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                agent.PutOnHold();
+                var hold = await WaitForReInviteAsync(channel, 1);
+                AssertDirection(SDP.ParseSDPDescription(hold.Body), MediaStreamStatusEnum.SendOnly);
+                await AcceptReInviteAsync(channel, channelEndPoint, hold, RemoteSdp("inactive", 1));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                agent.TakeOffHold();
+                var resume = await WaitForReInviteAsync(channel, 2);
+                AssertDirection(SDP.ParseSDPDescription(resume.Body), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                await AcceptReInviteAsync(channel, channelEndPoint, resume, RemoteSdp("sendrecv", 2));
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.VideoStream.LocalTrack.StreamStatus);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Held by the far end (its sendonly offer answered recvonly), this end's re-INVITE for another
+        /// reason, adding video, offers audio sendrecv, what this end wants (RFC 6337 section 5.3), not the
+        /// recvonly its answer narrowed audio to; the audio still doesn't send until the far end's answer.
+        /// </summary>
+        [Fact]
+        public async Task RemoteHold_AddVideo_ReInviteOffersAudioSendRecv()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6179);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 1)),
+                    MediaStreamStatusEnum.RecvOnly);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                agent.AddVideo();
+                var reInvite = await WaitForReInviteAsync(channel, 1);
+                var offer = SDP.ParseSDPDescription(reInvite.Body);
+                SdpAssert.HasDirection(SdpAssert.Audio(offer), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
+
+                await AcceptReInviteAsync(channel, channelEndPoint, reInvite, RemoteSdp("sendonly", 2));
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
             }
             finally
             {

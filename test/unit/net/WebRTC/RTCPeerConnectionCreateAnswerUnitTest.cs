@@ -20,6 +20,7 @@
 // 22 May 2026	Claude Code - Opus 4.7	Created.
 // 13 Dec 2026	Claude Code - Opus 5.5	A track added between the remote offer and the answer.
 // 13 Dec 2026	Claude Code - Opus 5.5	No rtx in an answer for a format it doesn't have.
+// 13 Dec 2026	Claude Code - Opus 5.5	A track the application set inactive is answered inactive.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -576,5 +577,96 @@ namespace SIPSorcery.Net.UnitTests
             new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
             new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264", 90000, 1, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"),
         });
+
+        /// <summary>
+        /// A track the application set inactive, to hold the call, is answered inactive, not in its default
+        /// direction: an answer has the offered direction intersected with the transceiver's (RFC 9429 section
+        /// 5.3.1). It stays inactive once the answer is set, so the next offer is answered inactive too, until
+        /// the application sets it sendrecv again.
+        /// </summary>
+        [Fact]
+        public async Task InactiveSetByApplication_IsAnsweredInactive()
+        {
+            using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                await ExchangeAsync(offerer, answerer);
+
+                answerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+                var (offer, answer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(offer));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, Direction(answer));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, answerer.AudioStream.LocalTrack.StreamStatus);
+
+                var (again, againAnswer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(again));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, Direction(againAnswer));
+
+                answerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                var (_, resumeAnswer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(resumeAnswer));
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, answerer.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// A sendonly hold the other side answers inactive leaves the track inactive. A sendrecv offer from
+        /// the other side after that is answered from the application's direction, sendonly, not the track's
+        /// default: sendrecv would take the call off hold.
+        /// </summary>
+        [Fact]
+        public async Task SendOnlyHoldAnsweredInactive_SendRecvOfferAnsweredSendOnly()
+        {
+            using (var holder = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var other = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                await ExchangeAsync(holder, other);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var hold = holder.createOffer(new RTCOfferOptions());
+                Assert.Equal(SetDescriptionResultEnum.OK, await holder.setLocalDescription(hold));
+                Assert.Equal(SetDescriptionResultEnum.OK, other.setRemoteDescription(hold));
+                var holdAnswer = other.createAnswer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await other.setLocalDescription(holdAnswer));
+                Assert.Equal(SetDescriptionResultEnum.OK, holder.setRemoteDescription(new RTCSessionDescriptionInit
+                {
+                    type = RTCSdpType.answer,
+                    sdp = holdAnswer.sdp.Replace("a=recvonly", "a=inactive"),
+                }));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, holder.AudioStream.LocalTrack.StreamStatus);
+
+                // The other side offers sendrecv (whatever direction its own answer left its track at).
+                var offer = other.createOffer(new RTCOfferOptions());
+                Assert.Equal(SetDescriptionResultEnum.OK, await other.setLocalDescription(offer));
+                Assert.Equal(SetDescriptionResultEnum.OK, holder.setRemoteDescription(new RTCSessionDescriptionInit
+                {
+                    type = RTCSdpType.offer,
+                    sdp = offer.sdp.Replace("a=recvonly", "a=sendrecv"),
+                }));
+                var answer = holder.createAnswer();
+
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, Direction(answer));
+                Assert.Equal(SetDescriptionResultEnum.OK, await holder.setLocalDescription(answer));
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, holder.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// One offer/answer exchange between two peer connections, each setting its own description.
+        /// </summary>
+        private static async Task<(RTCSessionDescriptionInit Offer, RTCSessionDescriptionInit Answer)> ExchangeAsync(
+            RTCPeerConnection offerer, RTCPeerConnection answerer)
+        {
+            var offer = offerer.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(offer));
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            var answer = answerer.createAnswer();
+            Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+            return (offer, answer);
+        }
+
+        private static MediaStreamStatusEnum? Direction(RTCSessionDescriptionInit description) =>
+            SdpAssert.Parse(description.sdp).Media.Single().MediaStreamStatus;
     }
 }

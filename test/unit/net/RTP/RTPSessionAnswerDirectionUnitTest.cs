@@ -10,6 +10,8 @@
 // History:
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
 // 29 Nov 2026	Vadim Genkin	An inactive offer is answered on the media port, not declined.
+// 13 Dec 2026	Claude Code - Opus 5.5	A track the application set inactive is answered inactive.
+// 13 Dec 2026	Claude Code - Opus 5.5	The answer to our offer says whether we send (RFC 3264 section 7).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -297,20 +299,84 @@ a={direction}";
         }
 
         /// <summary>
-        /// Our own offer's answer isn't narrowed by this: as the offerer we already said what we
-        /// want, and a recvonly answer to it leaves the local track as we offered it.
+        /// A track the application set inactive, to hold the call (RFC 3264 section 8.4), is answered
+        /// inactive, on its media port, not in its default direction. It stays inactive once the answer is
+        /// set, so the next offer is answered inactive too, until the application sets it sendrecv again.
         /// </summary>
         [Fact]
-        public void RemoteAnswer_DoesNotChangeLocalDirection()
+        public void InactiveSetByApplication_SendRecvOfferAnsweredInactive()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+
+                SDP answer = Answer(session, AudioSdp("sendrecv", 0));
+                SdpAssert.HasDirection(SdpAssert.Audio(answer), MediaStreamStatusEnum.Inactive);
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, session.AudioStream.LocalTrack.StreamStatus);
+
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 1))), MediaStreamStatusEnum.Inactive);
+
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 2))), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, session.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// A sendonly hold the far end answers inactive leaves the track inactive. A sendrecv offer from
+        /// the far end after that is answered from the application's direction, sendonly, not the track's
+        /// default: sendrecv would take the call off hold.
+        /// </summary>
+        [Fact]
+        public void SendOnlyHoldAnsweredInactive_SendRecvOfferAnsweredSendOnly()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                session.CreateAndSetOffer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp("inactive", 0))));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, session.AudioStream.LocalTrack.StreamStatus);
+
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 1))), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, session.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// Sets the far end's offer, and creates and sets the answer to it.
+        /// </summary>
+        private static SDP Answer(RTPSession session, string offer)
+        {
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer)));
+            SDP answer = session.CreateAnswer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetLocalDescription(SdpType.answer, answer));
+            return answer;
+        }
+
+        /// <summary>
+        /// The answer to our own offer says whether we send: only if it's sendrecv or recvonly (RFC 3264
+        /// section 7). The local track takes the answer's direction reversed (RFC 9429 section 4.2.5's
+        /// currentDirection), so a sendonly answer stops it sending. The next offer still has what we
+        /// offered, the application's direction (RFC 9429 section 4.2.3).
+        /// </summary>
+        [Theory]
+        [InlineData("sendrecv", MediaStreamStatusEnum.SendRecv)]
+        [InlineData("recvonly", MediaStreamStatusEnum.SendOnly)]
+        [InlineData("sendonly", MediaStreamStatusEnum.RecvOnly)]
+        [InlineData("inactive", MediaStreamStatusEnum.Inactive)]
+        public void RemoteAnswer_LocalTrackTakesItsDirectionReversed(string answered, MediaStreamStatusEnum expected)
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
                 session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
-                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp("recvonly"))));
+                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp(answered))));
 
-                Assert.Equal(MediaStreamStatusEnum.SendRecv, session.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(expected, session.AudioStream.LocalTrack.StreamStatus);
+                SdpAssert.HasDirection(SdpAssert.Audio(session.CreateOffer(IPAddress.Loopback)), MediaStreamStatusEnum.SendRecv);
             }
         }
 
