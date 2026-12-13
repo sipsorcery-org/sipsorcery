@@ -50,7 +50,7 @@ public abstract class PageHost : IDisposable
     private readonly Dictionary<string, string> _diagPending = new();
 
     /// <param name="media">How calls' media is done: by default the page's WebRTC (see <see cref="Phone"/>'s).</param>
-    /// <param name="canRelay">The app offers a TURN relay at Cloudflare in Settings (the desktop does).</param>
+    /// <param name="canRelay">The app offers a TURN relay at Cloudflare in Settings (the desktop and the iPhone do).</param>
     protected PageHost(Settings settings, PluginHost? plugins = null, ICallMediaFactory? media = null, bool canRelay = false)
     {
         Settings = settings;

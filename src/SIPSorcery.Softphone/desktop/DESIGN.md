@@ -1248,25 +1248,51 @@ on cellular), Settings has **Network: WebRTC calls** (`shared/NetworkSettings.cs
   server reflexive candidate, the address the internet sees, as well as the PC's own. The box
   takes `stun:host[:port]`, or a bare host; anything else is turned down with a note under it.
   The iPhone app has this too.
-- **Relay calls through Cloudflare TURN when there's no direct way** (the desktop only), with the
-  TURN key's ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The token is
-  kept protected like account passwords and never goes back to the page; the box shows *Saved*.
+- **Relay calls through Cloudflare TURN when there's no direct way** (both apps; the iPhone's
+  since 12 December 2026, below), with the TURN key's ID and API token from Cloudflare's dashboard
+  (Realtime › TURN Server). The token is kept protected like account passwords (on the iPhone with
+  a key in its Keychain) and never goes back to the page; the box shows *Saved*.
   It only gets relay passwords from Cloudflare's API
   (`POST rtc.live.cloudflare.com/v1/turn/keys/<id>/credentials/generate-ice-servers`), which last
   a day: fetched as the app starts and again after twelve hours, retried after a minute and then
-  every five if that fails. A call takes the passwords there are as it starts, so it never waits
+  every five if that fails. The iPhone app's timers stop while it's suspended, which can be for
+  days, so it also gets new ones if they're half spent as it comes forward or a call rings, and a
+  call that finds none starts getting them for the next. A call takes the passwords there are as it starts, so it never waits
   for them; one placed before they've come has no relay, and its log line says so. The relay is
-  Cloudflare's TURN over UDP (port 3478). The status under the switch says whether it's ready,
-  until when, or what's wrong (a token Cloudflare turns down, an unknown key ID).
+  Cloudflare's TURN on port 3478, over UDP and over TCP, given to ICE as two servers: from a home
+  broadband line on 12 December 2026, Cloudflare answered TURN over UDP from only one source port
+  in five (each socket all or nothing; its STUN server, and Google's, answered every one), and
+  TURN over TCP and TLS every time. ICE tries one server at a time and moves on once 25 requests
+  go unanswered, about 1.3 s, well inside the 4 s a call waits for its candidates. Which of the
+  two it tries first isn't up to us: the library keeps its servers in a hashed dictionary, so it
+  changes from run to run. TCP blocked outright (its connect dropped, not refused) would hold the
+  relay up past the 4 s. The library also takes candidates from only the first server that
+  answers, trying TURN before STUN, so with the relay on the STUN server is asked only if both
+  relay servers fail. A relay answering over UDP reports the public address too, but one
+  answering over TCP reports the TCP connection's, which the library offers as a UDP server
+  reflexive candidate nothing can reach: a call that could have gone direct over the internet
+  goes through the relay instead (a library follow-up). The status under the switch says whether
+  it's ready, until when, or what's wrong (a token Cloudflare turns down, an unknown key ID).
 - **Always relay, to test the relay**: WebRTC calls offer only the relay's address (ICE's relay
   policy), so a call between two PCs on one network still goes through Cloudflare. Without relay
   passwords a call doesn't wait for them, and uses its other addresses.
 
-One end relaying is usually enough. The relay lets in packets from the addresses the other end
+One end relaying should be enough. The relay lets in packets from the addresses the other end
 offered, and a phone on cellular offers its carrier NAT's public address through STUN; its checks
 to the relay then come from that address, on another port, and ICE takes them as a new
 (peer reflexive) candidate. A carrier that gives a phone a different public address for each
 destination would need the relay at the phone's end too.
+
+On 12 December 2026 it wasn't enough. Calls from this desktop, relaying (TURN over TCP), to the
+iPhone on 5G: one connected and carried some of the phone's media; three, one of them audio only,
+never connected, with not a single packet from the phone reaching the desktop in 16 s (no checks,
+no audio, no RTCP), though the phone's STUN request had just got its public address. A relay
+always talks UDP to the far end, so the phone's leg is UDP whichever way the desktop reaches
+Cloudflare; the likeliest cause is UDP from that network to Cloudflare's relay addresses getting
+through for some flows and not others, as from the home line UDP to `turn.cloudflare.com`
+answered one source port in five. So the iPhone app has the relay too: with its own, the phone
+reaches Cloudflare over TCP when UDP gets no answer, and relay talks to relay. Not yet tried on
+the phone.
 
 SIP has no trickle ICE, and the SDP the library makes for SIP (`CreateOffer`, `CreateAnswer`) has
 only the candidates gathered so far. So before an INVITE or an answer on a WebRTC call with STUN
@@ -1275,7 +1301,7 @@ normally takes a fraction of a second. Plain RTP calls, Automatic's first try, h
 use neither: a call to a phone on a mobile network needs the contact's Media set to WebRTC.
 
 The debug log has each WebRTC call's servers and what came of them:
-`call 1: ICE: STUN stun.cloudflare.com:3478, TURN turn.cloudflare.com:3478 (UDP)`, then
+`call 1: ICE: STUN stun.cloudflare.com:3478, TURN turn.cloudflare.com:3478 (UDP, then TCP)`, then
 `gathered our candidates: 1 relay, 1 srflx, 5 host` and the pair ICE settled on.
 
 `--turn-api <url>` points the relay at a stand-in for Cloudflare's API, for testing without
@@ -1531,7 +1557,12 @@ is marked, and it says why, as far as the call can tell:
   with a table of the candidate pairs: ours and theirs, the pair's state (frozen, waiting,
   checking, succeeded, failed; the one in use marked), our checks, their answers, their checks, and
   the round trip time of the latest answered check, with any candidate of theirs that was never
-  paired; *Connected* with the pair, our candidates, whether we're controlling, how long it took
+  paired. A pair we never sent a check on says *not checked*, not *failed*, and why: the relay
+  refused a permission for that address (Cloudflare's 403 for a private address, with its reason),
+  the relay didn't answer for it, or another pair connected first. The library fails such relay
+  pairs, and its count of checks included the permission requests, so the table showed checks that
+  were never sent (`IceCandidatePairStats.BindingChecksSent`, `PermissionGranted` and
+  `PermissionError` since 13 December 2026); *Connected* with the pair, our candidates, whether we're controlling, how long it took
   and the pair's RTT, the table folded under it (unfolded, it stays so as the row redraws);
   *Disconnected* (their phone stopped
   answering the checks that keep the path up); *Lost* (connected, then gone for good); *Failed*
@@ -1883,7 +1914,9 @@ removed. The file remembers which config accounts it has already added (`seeded`
   controls, so a click on End with the popover open only closed it. It closes on click now.
 - **The page caps its camera at 1.5 Mbit/s.** Its connection to the host is local, so its own
   bandwidth estimate would grow without limit. The real fix is to pass the far end's RTCP
-  feedback through to the page.
+  feedback through to the page. The iPhone's own encoder follows those reports since 12 December
+  2026 (`shared/VideoRate.cs`, which works from loss and round trip alone); the same could set the
+  page's sender's `maxBitrate` from the SIP leg's reports.
 - **A call you placed that was taken over in place stayed up when the new party hung up.** The
   user agent answered their BYE but still matched it against the call it had placed, and your
   own hang-up went to the old call. Fixed in the library (`SIPUserAgent.AcceptAttendedTransfer`):

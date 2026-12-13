@@ -260,7 +260,8 @@ public static class RuntimeCheck
             ns.Contains("JitterBuffer", StringComparison.Ordinal) || ns.Contains("AesEngine", StringComparison.Ordinal) ||
             ns.Contains("Sha1Digest", StringComparison.Ordinal) || ns.Contains("HMac", StringComparison.Ordinal) ||
             ns.Contains("Srtp", StringComparison.Ordinal) || ns.Contains("CallAudio", StringComparison.Ordinal) ||
-            ns.Contains("AudioIO", StringComparison.Ordinal) || ns.Contains("PlayPath", StringComparison.Ordinal);
+            ns.Contains("AudioIO", StringComparison.Ordinal) || ns.Contains("PlayPath", StringComparison.Ordinal) ||
+            ns.StartsWith("Concentus", StringComparison.Ordinal) || ns.Contains("OpusAudio", StringComparison.Ordinal);
 
         private static string Short(string ns)
         {
