@@ -54,6 +54,7 @@ And the part shared with the iPhone app ([../ios](../ios/README.md)), in [../sha
 | `MediaRelay.cs` | One per call: passes its SIP media to and from the page's WebRTC connection without decoding it. |
 | `StreamLog.cs` | One per call: its offers and answers as they went over the wire, for Diagnostics' Streams tab. |
 | `TextPeerConnection.cs` | A WebRTC call's SIP leg, with real-time text on a data channel. |
+| `NetworkSettings.cs` | Settings › Network: STUN for WebRTC calls, and the desktop's TURN relay at Cloudflare (its relay passwords fetched with the TURN key's API token, which is kept protected), per profile. |
 | `LiveStream.cs` | Go live: the WHIP exchange for a call's broadcast (POST the page's offer, DELETE to stop), and the endpoint last used. |
 | `PluginHost.cs` | Plugins ([PLUGINS.md](PLUGINS.md)): the named pipe they connect to, your answers about them and which calls go to one (kept per profile), and offering a call. |
 | `PluginMedia.cs` | A call a plugin has: its SIP audio decoded to PCM for the plugin, and the plugin's encoded and sent on a 20 ms clock. |
@@ -167,6 +168,8 @@ Switches, mostly for testing:
 | `--loss-audio <percent>`, `--loss-video <percent>` | Start with the Network tab's loss sliders at these values. |
 | `--ws-port <n>` | Listen for SIP over WebSocket on this port, for browser phones (off unless given). Only for testing the web softphone with no SIP server: `--ws-port 8081`. |
 | `--webrtc` | Calls we place use WebRTC media whatever the transport, for browsers registered with a server. A plain SIP phone won't take them. (Will be per account.) |
+| `--turn-api <url>` | A stand-in for Cloudflare's TURN API, in place of `rtc.live.cloudflare.com`, for testing the relay without Cloudflare (see [STUN and the relay](DESIGN.md#stun-and-the-relay)). |
+| `--relay-only` | This run's WebRTC calls offer only the TURN relay's address, as Settings' *Always relay* does (nothing saved). |
 | `--no-srtp` | No SRTP offered on plain SIP calls (see [SRTP](DESIGN.md#srtp)); an offer that requires it (`RTP/SAVP`) is still answered with it. |
 | `--no-text` | No real-time text: it's left out of offers and answers (no `m=text`, and on WebRTC calls no T.140 data channel), so the other side adding it is turned down. (Will be per account.) |
 | `--say <text>` | Once text is up on a call, send this message. |

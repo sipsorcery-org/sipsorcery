@@ -58,8 +58,10 @@ public interface ICallMediaFactory
     /// The SIP side's media session for a new call: WebRTC (<paramref name="webRtc"/>) for a
     /// browser phone, or RTP with SRTP offered best effort (<paramref name="srtp"/>) or required
     /// (<paramref name="requireSrtp"/>). With our codecs on it, video's too if <paramref name="offerVideo"/>.
+    /// A WebRTC session's STUN and TURN servers are <paramref name="ice"/> (null for none: only this
+    /// device's own addresses).
     /// </summary>
-    RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp);
+    RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp, RTCConfiguration? ice);
 
     /// <summary>Adds our video codecs to a session: to add video to an audio call, or take theirs.</summary>
     void AddVideoTrack(RTPSession rtp);

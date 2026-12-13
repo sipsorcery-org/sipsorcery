@@ -66,8 +66,19 @@
     <BundleResource Include="CallKitIcon.png" />
   </ItemGroup>
 
+  <!-- Push Notifications, which PushKit's VoIP pushes need (VoipPush.cs), only when the
+       provisioning profile has it: the workflow passes the profile's aps-environment as
+       SoftphonePush. Signing with an entitlement the profile lacks would fail, so a profile made
+       before Push Notifications was turned on for the App ID still builds, without push. -->
+  <ItemGroup Condition="'$(SoftphonePush)' != ''">
+    <CustomEntitlements Include="aps-environment" Type="String" Value="$(SoftphonePush)" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Remove="*.md;make-icon.py" />
+    <!-- A tool run on its own (dotnet run), not part of the app. -->
+    <Compile Remove="push-test/**" />
+    <None Remove="push-test/**" />
   </ItemGroup>
 
 </Project>

@@ -1297,11 +1297,16 @@ namespace SIPSorcery.Net
                 var ourOffer = _pendingLocalDescription;
                 if (ourOffer?.type == RTCSdpType.offer && ourOffer.sdp != null)
                 {
-                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(ourOffer.sdp, remoteSdp);
+                    var mismatch = SdpNegotiator.CheckAnswerMatchesOffer(ourOffer.sdp, remoteSdp, out var tolerated);
                     if (mismatch != null)
                     {
                         logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
                         return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
+                    }
+
+                    if (tolerated != null)
+                    {
+                        logger.LogWarning("The remote party's answer doesn't keep to our offer's protocol, accepted as the two differ only in RTCP feedback timing: {Difference}.", tolerated);
                     }
                 }
 
@@ -1470,6 +1475,9 @@ namespace SIPSorcery.Net
         /// by the initial offer/answer exchange (RFC 8445 Section 6.1.1) and kept through later ones,
         /// ICE restarts included (RFC 8445 Section 9). The remote peer keeps its role as well, so an
         /// answerer that later made an offer, and became controlling, left both ends controlling.
+        /// A remote peer that does determine the roles again in a restart, as libwebrtc does by
+        /// default, can claim this end's role: the ICE agent repairs that role conflict with the
+        /// tiebreakers (RFC 8445 Section 7.3.1.1).
         /// </summary>
         /// <param name="isControlling">Whether the description makes the ICE agent controlling.</param>
         private void SetInitialIceRole(bool isControlling)
@@ -2081,7 +2089,9 @@ namespace SIPSorcery.Net
                 {
                     try
                     {
-                        _iceCompletedGatheringTask.Task.Wait();
+                        // Wait with the token: a TURN server that never answers, or keeps refusing,
+                        // must not hold up createOffer/createAnswer past X_GatherTimeoutMs.
+                        _iceCompletedGatheringTask.Task.Wait(ct.Token);
                     }
                     catch (OperationCanceledException)
                     {

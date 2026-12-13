@@ -133,17 +133,25 @@ jobs:
             echo "::error::'$name' is for a wildcard App ID ($bundle_id); it needs an explicit one."
             exit 1;;
           esac
+          # Push Notifications (for incoming calls by VoIP push) if the profile has them: the
+          # app's built with the entitlement only then, as signing with one the profile lacks fails.
+          push=$(plist Entitlements:aps-environment 2>/dev/null) || push=""
+          case "$push" in development|production) ;; *) push="";; esac
+          if [ -z "$push" ]; then
+            echo "::warning::'$name' doesn't have Push Notifications, so the app is built without push and takes calls only while it's open. ios/README.md says how to add them."
+          fi
           for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
             mkdir -p "$dir"
             cp "$profile" "$dir/$uuid.mobileprovision"
           done
 
-          echo "Signing as '$identity' with profile '$name' ($uuid) for $bundle_id, team $team"
+          echo "Signing as '$identity' with profile '$name' ($uuid) for $bundle_id, team $team, push: ${push:-none}"
           {
             echo "KEYCHAIN=$keychain"
             echo "CODESIGN_KEY=$identity"
             echo "PROFILE_NAME=$name"
             echo "BUNDLE_ID=$bundle_id"
+            echo "SOFTPHONE_PUSH=$push"
           } >> "$GITHUB_ENV"
 
       - name: Build and sign the .ipa
@@ -156,6 +164,7 @@ jobs:
             -p:CodesignKey="$CODESIGN_KEY" \
             -p:CodesignKeychain="$KEYCHAIN" \
             -p:CodesignProvision="$PROFILE_NAME" \
+            -p:SoftphonePush="$SOFTPHONE_PUSH" \
             -p:BuildIpa=true \
             -p:IpaPackageDir="$RUNNER_TEMP/ipa/"
           ipa=$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -1)

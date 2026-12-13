@@ -184,6 +184,132 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(tcs.Task.IsCompleted);
             Assert.Equal(sha256Hash, await tcs.Task);
         }
+
+        /// <summary>
+        /// One end shuts down and both close: the SHUTDOWN COMPLETE carries the other end's verification tag
+        /// and no T bit (RFC 4960 section 8.5.1, rule C), so the other end accepts it. It used to reflect the
+        /// tag with the T bit set, which a SIPSorcery end dropped, leaving it in SHUTDOWN-ACK-SENT.
+        /// </summary>
+        [Fact]
+        public async Task ShutdownClosesBothEnds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            aAssoc.Shutdown();
+
+            await WaitForState(aAssoc, SctpAssociationState.Closed);
+            await WaitForState(bAssoc, SctpAssociationState.Closed);
+
+            var complete = aTransport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == SctpChunkType.SHUTDOWN_COMPLETE));
+            Assert.Equal(bAssoc.VerificationTag, complete.Header.VerificationTag);
+            Assert.Equal(0, complete.Chunks.Single().ChunkFlags);
+        }
+
+        /// <summary>
+        /// Both ends send a SHUTDOWN at once, as they do when both close together (RFC 4960 section 9.2):
+        /// each answers the other's with a SHUTDOWN ACK, each answers that with a SHUTDOWN COMPLETE, and both
+        /// close. A SHUTDOWN in SHUTDOWN-SENT used to have no rule ("no rule for SHUTDOWN in state of
+        /// ShutdownSent"), and both ends stayed there.
+        /// </summary>
+        [Fact]
+        public void SimultaneousShutdownClosesBothEnds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            // Hold every packet from here on and hand them over in the order a collision brings them, one at a
+            // time on this thread, so each association sees one packet at a time as it would from its transport.
+            aTransport.DropOutgoing = _ => true;
+            bTransport.DropOutgoing = _ => true;
+            SctpPacket Sent(MockB2BSctpTransport transport, SctpChunkType type) =>
+                transport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == type));
+
+            aAssoc.Shutdown();
+            bAssoc.Shutdown();
+            Assert.Equal(SctpAssociationState.ShutdownSent, aAssoc.State);
+            Assert.Equal(SctpAssociationState.ShutdownSent, bAssoc.State);
+
+            // Each gets the other's SHUTDOWN while waiting for the ACK of its own.
+            bAssoc.OnPacketReceived(Sent(aTransport, SctpChunkType.SHUTDOWN));
+            aAssoc.OnPacketReceived(Sent(bTransport, SctpChunkType.SHUTDOWN));
+            Assert.Equal(SctpAssociationState.ShutdownAckSent, aAssoc.State);
+            Assert.Equal(SctpAssociationState.ShutdownAckSent, bAssoc.State);
+
+            // Each gets the other's SHUTDOWN ACK.
+            aAssoc.OnPacketReceived(Sent(bTransport, SctpChunkType.SHUTDOWN_ACK));
+            bAssoc.OnPacketReceived(Sent(aTransport, SctpChunkType.SHUTDOWN_ACK));
+            Assert.Equal(SctpAssociationState.Closed, aAssoc.State);
+            Assert.Equal(SctpAssociationState.Closed, bAssoc.State);
+
+            // And then the other's SHUTDOWN COMPLETE, once closed, which changes nothing.
+            aAssoc.OnPacketReceived(Sent(bTransport, SctpChunkType.SHUTDOWN_COMPLETE));
+            bAssoc.OnPacketReceived(Sent(aTransport, SctpChunkType.SHUTDOWN_COMPLETE));
+            Assert.Equal(SctpAssociationState.Closed, aAssoc.State);
+            Assert.Equal(SctpAssociationState.Closed, bAssoc.State);
+        }
+
+        /// <summary>
+        /// A SHUTDOWN COMPLETE with the T bit set and the sender's own verification tag, the form an end
+        /// without the association sends and SIPSorcery sent before, is accepted (RFC 4960 section 8.5.1,
+        /// rule C) rather than dropped for having the wrong tag.
+        /// </summary>
+        [Fact]
+        public async Task ReflectedShutdownCompleteIsAccepted()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            // B answers A's SHUTDOWN, but A never sees the answer, so the only SHUTDOWN COMPLETE B gets is ours.
+            bTransport.DropOutgoing = pkt => pkt.Chunks.Any(c => c.KnownType == SctpChunkType.SHUTDOWN_ACK);
+            aAssoc.Shutdown();
+            await WaitForState(bAssoc, SctpAssociationState.ShutdownAckSent);
+
+            var reflected = new SctpPacket(5000, 5000, aAssoc.VerificationTag);
+            reflected.AddChunk(new SctpChunk(SctpChunkType.SHUTDOWN_COMPLETE, 0x01));
+            bAssoc.OnPacketReceived(reflected);
+
+            Assert.Equal(SctpAssociationState.Closed, bAssoc.State);
+        }
+
+        /// <summary>
+        /// The same SHUTDOWN COMPLETE with the other end's tag but no T bit is still dropped.
+        /// </summary>
+        [Fact]
+        public async Task ShutdownCompleteWithTheirTagAndNoTBitIsDropped()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, bTransport) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            bTransport.DropOutgoing = pkt => pkt.Chunks.Any(c => c.KnownType == SctpChunkType.SHUTDOWN_ACK);
+            aAssoc.Shutdown();
+            await WaitForState(bAssoc, SctpAssociationState.ShutdownAckSent);
+
+            var wrongTag = new SctpPacket(5000, 5000, aAssoc.VerificationTag);
+            wrongTag.AddChunk(new SctpChunk(SctpChunkType.SHUTDOWN_COMPLETE));
+            bAssoc.OnPacketReceived(wrongTag);
+
+            Assert.Equal(SctpAssociationState.ShutdownAckSent, bAssoc.State);
+        }
+
+        private static async Task WaitForState(SctpAssociation association, SctpAssociationState state)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (association.State != state && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.Equal(state, association.State);
+        }
     }
 
     internal static class AssociationTestHelper

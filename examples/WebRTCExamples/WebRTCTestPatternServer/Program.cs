@@ -10,6 +10,7 @@
 // History:
 // 17 Jan 2020	Aaron Clauson	Created, Dublin, Ireland.
 // 27 Jan 2021  Aaron Clauson   Switched from node-dss to REST signaling.
+// 12 Dec 2026  Aaron Clauson   Switched to basic ASP.NET API for receiving browser offer.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -29,196 +30,162 @@ using Serilog.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
-using SIPSorceryMedia.FFmpeg;
+using SIPSorcery.VP9;
 
-namespace demo
+namespace demo;
+
+class Program
 {
-    class Program
+    private const int TEST_PATTERN_FRAMES_PER_SECOND = 5; //30;
+
+    private static Microsoft.Extensions.Logging.ILogger _logger = NullLogger.Instance;
+
+    private static int _frameCount = 0;
+    private static DateTime _startTime;
+
+    static async Task Main(string[] args)
     {
-        // Install with: winget install "FFmpeg (Shared)" 
-        private const string ffmpegLibFullPath = null; //@"C:\ffmpeg-4.4.1-full_build-shared\bin"; //  /!\ A valid path to FFmpeg library
+        Log.Logger = new LoggerConfiguration()
+        .MinimumLevel.Debug()
+        .Enrich.FromLogContext()
+        .WriteTo.Console()
+        .CreateLogger();
 
-        private const string STUN_URL = "stun:stun.cloudflare.com";
-        private const int TEST_PATTERN_FRAMES_PER_SECOND = 5; //30;
+        Log.Information("WebRTC Test Pattern Server Demo");
 
-        private static Microsoft.Extensions.Logging.ILogger _logger = NullLogger.Instance;
+        var factory = new SerilogLoggerFactory(Log.Logger);
+        SIPSorcery.LogFactory.Set(factory);
+        _logger = factory.CreateLogger<Program>();
 
-        private static int _frameCount = 0;
-        private static DateTime _startTime;
+        var builder = WebApplication.CreateBuilder();
 
-        static async Task Main(string[] args)
+        builder.Host.UseSerilog();
+
+        builder.Services.AddLogging(builder =>
         {
-            Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .Enrich.FromLogContext()
-            .WriteTo.Console()
-            .CreateLogger();
+            builder.AddSerilog(dispose: true);
+        });
 
-            Log.Information("WebRTC Test Pattern Server Demo");
+        var app = builder.Build();
 
-            var factory = new SerilogLoggerFactory(Log.Logger);
-            SIPSorcery.LogFactory.Set(factory);
-            _logger = factory.CreateLogger<Program>();
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
 
-            var builder = WebApplication.CreateBuilder();
-
-            builder.Host.UseSerilog();
-
-            builder.Services.AddLogging(builder =>
-            {
-                builder.AddSerilog(dispose: true);
-            });
-
-            var app = builder.Build();
-
-            app.UseDefaultFiles();
-            app.UseStaticFiles();
-
-            app.MapPost("/offer", async (HttpRequest request) =>
-            {
-                string sdpOffer;
-                using (var reader = new StreamReader(request.Body))
-                {
-                    sdpOffer = await reader.ReadToEndAsync().ConfigureAwait(false);
-                }
-
-                _logger.LogInformation("Received SDP Offer:\n{Sdp}", sdpOffer);
-
-                var pc = await CreatePeerConnection();
-
-                var result = pc.setRemoteDescription(new RTCSessionDescriptionInit { sdp = sdpOffer, type = RTCSdpType.offer });
-
-                if(result == SetDescriptionResultEnum.OK)
-                {
-                    var answerSdp = pc.createAnswer();
-
-                    await pc.setLocalDescription(answerSdp);
-
-                    _logger.LogInformation("Returning answer SDP:\n{Sdp}", answerSdp.sdp);
-
-                    return Results.Text(pc.localDescription.sdp.ToString());
-                }
-                else
-                {
-                    _logger.LogError("Failed to set remote description: {Result}", result);
-                    return Results.BadRequest(result.ToString());
-                }
-            });
-
-            await app.RunAsync();
-        }
-
-        private static Task<RTCPeerConnection> CreatePeerConnection()
+        app.MapPost("/offer", async (HttpRequest request) =>
         {
-            //RTCConfiguration config = new RTCConfiguration
-            //{
-            //    iceServers = new List<RTCIceServer> { new RTCIceServer { urls = STUN_URL } },
-            //    certificates = new List<RTCCertificate> { new RTCCertificate { Certificate = cert } }
-            //};
-            //var pc = new RTCPeerConnection(config);
-            var pc = new RTCPeerConnection(null);
-
-            //var testPatternSource = new VideoTestPatternSource(new SIPSorceryMedia.Encoders.VideoEncoder());
-            SIPSorceryMedia.FFmpeg.FFmpegInit.Initialise(SIPSorceryMedia.FFmpeg.FfmpegLogLevelEnum.AV_LOG_VERBOSE, ffmpegLibFullPath, _logger);
-            var testPatternSource = new VideoTestPatternSource(new FFmpegVideoEncoder());
-            testPatternSource.SetFrameRate(TEST_PATTERN_FRAMES_PER_SECOND);
-            //testPatternSource.SetMaxFrameRate(true);
-            //var videoEndPoint = new SIPSorceryMedia.FFmpeg.FFmpegVideoEndPoint();
-            //videoEndPoint.RestrictFormats(format => format.Codec == VideoCodecsEnum.H264);
-            //testPatternSource.RestrictFormats(format => format.Codec == VideoCodecsEnum.H264);
-            //var videoEndPoint = new SIPSorceryMedia.Windows.WindowsEncoderEndPoint();
-            //var videoEndPoint = new SIPSorceryMedia.Encoders.VideoEncoderEndPoint();
-
-            MediaStreamTrack track = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
-            pc.addTrack(track);
-
-            //testPatternSource.OnVideoSourceRawSample += videoEndPoint.ExternalVideoSourceRawSample;
-            testPatternSource.OnVideoSourceRawSample += MesasureTestPatternSourceFrameRate;
-            testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
-            pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());
-
-            AudioExtrasSource audioSource = new AudioExtrasSource(new AudioEncoder(includeOpus: false), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
-            //audioSource.RestrictFormats(x => x.FormatName == "OPUS");
-            audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
-
-            MediaStreamTrack audioTrack = new MediaStreamTrack(audioSource.GetAudioSourceFormats(), MediaStreamStatusEnum.SendOnly);
-            pc.addTrack(audioTrack);
-            pc.OnAudioFormatsNegotiated += (audioFormats) => audioSource.SetAudioSourceFormat(audioFormats.First());
-
-            pc.onconnectionstatechange += async (state) =>
+            string sdpOffer;
+            using (var reader = new StreamReader(request.Body))
             {
-                _logger.LogDebug($"Peer connection state change to {state}.");
-
-                if (state == RTCPeerConnectionState.failed)
-                {
-                    pc.Close("ice disconnection");
-                }
-                else if (state == RTCPeerConnectionState.closed)
-                {
-                    await audioSource.CloseAudio();
-                    await testPatternSource.CloseVideo();
-                    testPatternSource.Dispose();
-                }
-                else if (state == RTCPeerConnectionState.connected)
-                {
-                    await audioSource.StartAudio();
-                    await testPatternSource.StartVideo();
-                }
-            };
-
-            // Diagnostics.
-            //pc.OnReceiveReport += (re, media, rr) => logger.LogDebug($"RTCP Receive for {media} from {re}\n{rr.GetDebugSummary()}");
-            //pc.OnSendReport += (media, sr) => logger.LogDebug($"RTCP Send for {media}\n{sr.GetDebugSummary()}");
-            //pc.GetRtpChannel().OnStunMessageReceived += (msg, ep, isRelay) => logger.LogDebug($"STUN {msg.Header.MessageType} received from {ep}.");
-            pc.oniceconnectionstatechange += (state) => _logger.LogDebug($"ICE connection state change to {state}.");
-            pc.onsignalingstatechange += () =>
-            {
-                if (pc.signalingState == RTCSignalingState.have_local_offer)
-                {
-                    _logger.LogDebug($"Local SDP set, type {pc.localDescription.type}.");
-                    _logger.LogDebug(pc.localDescription.sdp.ToString());
-                }
-                else if (pc.signalingState == RTCSignalingState.have_remote_offer)
-                {
-                    _logger.LogDebug($"Remote SDP set, type {pc.remoteDescription.type}.");
-                    _logger.LogDebug(pc.remoteDescription.sdp.ToString());
-                }
-            };
-
-            return Task.FromResult(pc);
-        }
-
-        private static void MesasureTestPatternSourceFrameRate(uint durationMilliseconds, int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat)
-        {
-            if (_startTime == DateTime.MinValue)
-            {
-                _startTime = DateTime.Now;
+                sdpOffer = await reader.ReadToEndAsync().ConfigureAwait(false);
             }
 
-            _frameCount++;
+            _logger.LogInformation("Received SDP Offer:\n{Sdp}", sdpOffer);
 
-            if (DateTime.Now.Subtract(_startTime).TotalSeconds > 5)
+            var pc = await CreatePeerConnection();
+
+            var result = pc.setRemoteDescription(new RTCSessionDescriptionInit { sdp = sdpOffer, type = RTCSdpType.offer });
+
+            if(result == SetDescriptionResultEnum.OK)
             {
-                double fps = _frameCount / DateTime.Now.Subtract(_startTime).TotalSeconds;
-                _logger.LogDebug($"Frame rate {fps:0.##}fps.");
-                _startTime = DateTime.Now;
-                _frameCount = 0;
+                var answerSdp = pc.createAnswer();
+
+                await pc.setLocalDescription(answerSdp);
+
+                _logger.LogInformation("Returning answer SDP:\n{Sdp}", answerSdp.sdp);
+
+                return Results.Text(pc.localDescription.sdp.ToString());
             }
+            else
+            {
+                _logger.LogError("Failed to set remote description: {Result}", result);
+                return Results.BadRequest(result.ToString());
+            }
+        });
+
+        await app.RunAsync();
+    }
+
+    private static Task<RTCPeerConnection> CreatePeerConnection()
+    {
+        var pc = new RTCPeerConnection(null);
+
+        var testPatternSource = new VideoTestPatternSource(new VP9Codec());
+        testPatternSource.SetFrameRate(TEST_PATTERN_FRAMES_PER_SECOND);
+
+        MediaStreamTrack track = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
+        pc.addTrack(track);
+
+        //testPatternSource.OnVideoSourceRawSample += videoEndPoint.ExternalVideoSourceRawSample;
+        testPatternSource.OnVideoSourceRawSample += MesasureTestPatternSourceFrameRate;
+        testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
+        pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());
+
+        AudioExtrasSource audioSource = new AudioExtrasSource(new AudioEncoder(includeOpus: false), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
+        //audioSource.RestrictFormats(x => x.FormatName == "OPUS");
+        audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
+
+        MediaStreamTrack audioTrack = new MediaStreamTrack(audioSource.GetAudioSourceFormats(), MediaStreamStatusEnum.SendOnly);
+        pc.addTrack(audioTrack);
+        pc.OnAudioFormatsNegotiated += (audioFormats) => audioSource.SetAudioSourceFormat(audioFormats.First());
+
+        pc.onconnectionstatechange += async (state) =>
+        {
+            _logger.LogDebug($"Peer connection state change to {state}.");
+
+            if (state == RTCPeerConnectionState.failed)
+            {
+                pc.Close("ice disconnection");
+            }
+            else if (state == RTCPeerConnectionState.closed)
+            {
+                await audioSource.CloseAudio();
+                await testPatternSource.CloseVideo();
+                testPatternSource.Dispose();
+            }
+            else if (state == RTCPeerConnectionState.connected)
+            {
+                await audioSource.StartAudio();
+                await testPatternSource.StartVideo();
+            }
+        };
+
+        // Diagnostics.
+        //pc.OnReceiveReport += (re, media, rr) => logger.LogDebug($"RTCP Receive for {media} from {re}\n{rr.GetDebugSummary()}");
+        //pc.OnSendReport += (media, sr) => logger.LogDebug($"RTCP Send for {media}\n{sr.GetDebugSummary()}");
+        //pc.GetRtpChannel().OnStunMessageReceived += (msg, ep, isRelay) => logger.LogDebug($"STUN {msg.Header.MessageType} received from {ep}.");
+        pc.oniceconnectionstatechange += (state) => _logger.LogDebug($"ICE connection state change to {state}.");
+        pc.onsignalingstatechange += () =>
+        {
+            if (pc.signalingState == RTCSignalingState.have_local_offer)
+            {
+                _logger.LogDebug($"Local SDP set, type {pc.localDescription.type}.");
+                _logger.LogDebug(pc.localDescription.sdp.ToString());
+            }
+            else if (pc.signalingState == RTCSignalingState.have_remote_offer)
+            {
+                _logger.LogDebug($"Remote SDP set, type {pc.remoteDescription.type}.");
+                _logger.LogDebug(pc.remoteDescription.sdp.ToString());
+            }
+        };
+
+        return Task.FromResult(pc);
+    }
+
+    private static void MesasureTestPatternSourceFrameRate(uint durationMilliseconds, int width, int height, byte[] sample, VideoPixelFormatsEnum pixelFormat)
+    {
+        if (_startTime == DateTime.MinValue)
+        {
+            _startTime = DateTime.Now;
         }
 
-        /// <summary>
-        ///  Adds a console logger. Can be omitted if internal SIPSorcery debug and warning messages are not required.
-        /// </summary>
-        private static Microsoft.Extensions.Logging.ILogger AddConsoleLogger()
+        _frameCount++;
+
+        if (DateTime.Now.Subtract(_startTime).TotalSeconds > 5)
         {
-            var seriLogger = new LoggerConfiguration()
-                .Enrich.FromLogContext()
-                .MinimumLevel.Is(Serilog.Events.LogEventLevel.Debug)
-                .WriteTo.Console()
-                .CreateLogger();
-            var factory = new SerilogLoggerFactory(seriLogger);
-            SIPSorcery.LogFactory.Set(factory);
-            return factory.CreateLogger<Program>();
+            double fps = _frameCount / DateTime.Now.Subtract(_startTime).TotalSeconds;
+            _logger.LogDebug($"Frame rate {fps:0.##}fps.");
+            _startTime = DateTime.Now;
+            _frameCount = 0;
         }
     }
 }

@@ -399,6 +399,9 @@ away:
   [Focus and grid views](#focus-and-grid-views)). Accounts are the dial bar's Call from and
   accounts (server) button (see [SIP accounts](#sip-accounts)). Calls are answered automatically
   only with `--auto-answer`, a testing switch, as Video call would start.
+- **Network: WebRTC calls.** STUN, and the TURN relay at Cloudflare: see
+  [STUN and the relay](#stun-and-the-relay). Kept by the host, not the page, since the host makes
+  the calls' media sessions.
 - **Appearance.** Theme: System, Light or Dark. System follows Windows' light or dark mode.
   *Show Gravatar pictures for people*: kept, though it has no button, since it decides whether
   hashes of addresses go to gravatar.com.
@@ -1233,6 +1236,50 @@ no server between them. When it's on, the SIP log's first lines give the address
   `https` page can only open `wss://`, which the app doesn't listen on yet. So for now the
   browser runs on the same PC.
 
+
+## STUN and the relay
+
+So a WebRTC call can connect when one end is behind a router or a mobile network's NAT (an iPhone
+on cellular), Settings has **Network: WebRTC calls** (`shared/NetworkSettings.cs`, kept in
+`network-<profile>.json` in the data folder):
+
+- **Find my public address with STUN**, on by default, with Cloudflare's server
+  (`stun:stun.cloudflare.com:3478`, no account needed). A WebRTC call's SIP leg then offers a
+  server reflexive candidate, the address the internet sees, as well as the PC's own. The box
+  takes `stun:host[:port]`, or a bare host; anything else is turned down with a note under it.
+  The iPhone app has this too.
+- **Relay calls through Cloudflare TURN when there's no direct way** (the desktop only), with the
+  TURN key's ID and API token from Cloudflare's dashboard (Realtime › TURN Server). The token is
+  kept protected like account passwords and never goes back to the page; the box shows *Saved*.
+  It only gets relay passwords from Cloudflare's API
+  (`POST rtc.live.cloudflare.com/v1/turn/keys/<id>/credentials/generate-ice-servers`), which last
+  a day: fetched as the app starts and again after twelve hours, retried after a minute and then
+  every five if that fails. A call takes the passwords there are as it starts, so it never waits
+  for them; one placed before they've come has no relay, and its log line says so. The relay is
+  Cloudflare's TURN over UDP (port 3478). The status under the switch says whether it's ready,
+  until when, or what's wrong (a token Cloudflare turns down, an unknown key ID).
+- **Always relay, to test the relay**: WebRTC calls offer only the relay's address (ICE's relay
+  policy), so a call between two PCs on one network still goes through Cloudflare. Without relay
+  passwords a call doesn't wait for them, and uses its other addresses.
+
+One end relaying is usually enough. The relay lets in packets from the addresses the other end
+offered, and a phone on cellular offers its carrier NAT's public address through STUN; its checks
+to the relay then come from that address, on another port, and ICE takes them as a new
+(peer reflexive) candidate. A carrier that gives a phone a different public address for each
+destination would need the relay at the phone's end too.
+
+SIP has no trickle ICE, and the SDP the library makes for SIP (`CreateOffer`, `CreateAnswer`) has
+only the candidates gathered so far. So before an INVITE or an answer on a WebRTC call with STUN
+or TURN, the phone waits for gathering to finish, 4 s at most (`Phone.CandidatesAsync`); it
+normally takes a fraction of a second. Plain RTP calls, Automatic's first try, have no ICE, and
+use neither: a call to a phone on a mobile network needs the contact's Media set to WebRTC.
+
+The debug log has each WebRTC call's servers and what came of them:
+`call 1: ICE: STUN stun.cloudflare.com:3478, TURN turn.cloudflare.com:3478 (UDP)`, then
+`gathered our candidates: 1 relay, 1 srflx, 5 host` and the pair ICE settled on.
+
+`--turn-api <url>` points the relay at a stand-in for Cloudflare's API, for testing without
+Cloudflare, and `--relay-only` turns on Always relay for one run.
 
 ## Video and no video
 

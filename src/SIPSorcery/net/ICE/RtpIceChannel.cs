@@ -65,6 +65,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -166,6 +167,61 @@ namespace SIPSorcery.Net
         /// </summary>
         public static uint ALLOCATION_TIME_TO_EXPIRY_VALUE = 600;
 
+        /// <summary>
+        /// The longest, in milliseconds, RTP relayed through a TURN server reached over TCP or TLS can wait
+        /// to be sent. TCP turns a stall on the path into delay: media that can't be sent waits, then
+        /// arrives in a burst, too late to be played. RTP that waits longer than this is dropped instead,
+        /// as it would be over UDP, and counted in <see cref="TurnTcpMediaPacketsDropped"/>. STUN, TURN
+        /// requests, DTLS and RTCP are never dropped. Applies to connections made after it's set.
+        /// </summary>
+        public static int TURN_TCP_MAX_MEDIA_DELAY = 100;
+
+        /// <summary>
+        /// The most unsent data, in bytes, the operating system holds for a TURN server reached over TCP
+        /// or TLS, where it can be told (TCP_NOTSENT_LOWAT, on Linux, Android and Apple's platforms). Data
+        /// the system holds can't be dropped, so it's kept small and the rest waits where it can be, for
+        /// at most <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>. Applies to channels created after it's set.
+        /// </summary>
+        public static int TURN_TCP_NOTSENT_LOWAT = 1024;
+
+        /// <summary>
+        /// The send buffer size, in bytes, for a TURN server reached over TCP or TLS where the operating
+        /// system can't limit only the unsent data (Windows, and .NET Framework and .NET Standard builds).
+        /// The buffer holds data sent but not yet acknowledged too, so it also caps the connection's
+        /// rate, at about this much per round trip. Applies to channels created after it's set.
+        /// </summary>
+        public static int TURN_TCP_SEND_BUFFER_SIZE = 8192;
+
+        /// <summary>
+        /// The most RTP, in bytes, waiting to go to a TURN server over TCP or TLS, however recent.
+        /// <see cref="TURN_TCP_MAX_MEDIA_DELAY"/> is the limit that normally applies; this one stops a
+        /// burst from taking unbounded memory.
+        /// </summary>
+        private const int TURN_TCP_MAX_MEDIA_BYTES = 256 * 1024;
+
+        /// <summary>
+        /// How long after a TURN channel binding is made or refreshed it's refreshed again. A binding
+        /// lasts 10 minutes (RFC 8656 Section 12).
+        /// </summary>
+        private const int TURN_CHANNEL_REFRESH_SECONDS = 300;
+
+        /// <summary>
+        /// How long a TURN channel binding is used for after it was last made or refreshed: its 10
+        /// minutes, less a margin for a refresh's response to arrive.
+        /// </summary>
+        private const int TURN_CHANNEL_USE_SECONDS = 570;
+
+        /// <summary>
+        /// How long to wait for a response to a ChannelBind request before sending it again.
+        /// </summary>
+        private const int TURN_CHANNEL_RETRY_SECONDS = 2;
+
+        /// <summary>
+        /// How many ChannelBind requests are sent without a response before the channel is given up on
+        /// and relayed data goes on in Send indications.
+        /// </summary>
+        private const int TURN_CHANNEL_MAX_REQUESTS = 5;
+
         private IPAddress _bindAddress;
         private List<RTCIceServer> _iceServers;
         private RTCIceTransportPolicy _policy;
@@ -183,6 +239,25 @@ namespace SIPSorcery.Net
         // connectivity checks + TURN permission refreshes + framed SCTP data)
         // race. We also use this to make the lazy handshake atomic.
         private ConcurrentDictionary<STUNUri, SemaphoreSlim> _tlsWriteLocks = new ConcurrentDictionary<STUNUri, SemaphoreSlim>();
+
+        /// <summary>
+        /// The send side of each TCP or TLS connection to a TURN or STUN server, made on the first send.
+        /// Guarded by itself.
+        /// </summary>
+        private readonly Dictionary<STUNUri, TurnTcpSendQueue> _tcpSendQueues = new Dictionary<STUNUri, TurnTcpSendQueue>();
+
+        /// <summary>
+        /// The TURN channels bound, or being bound, to peers, by channel number (RFC 8656 Section 12).
+        /// </summary>
+        private readonly ConcurrentDictionary<ushort, TurnChannelBinding> _channelBindings = new ConcurrentDictionary<ushort, TurnChannelBinding>();
+
+        /// <summary>
+        /// The channel binding for the peer the nominated relay pair sends to, once there is one.
+        /// Checked on every relayed send, so kept to hand.
+        /// </summary>
+        private volatile TurnChannelBinding _mediaChannelBinding;
+
+        private int _nextChannelNumber = TurnChannelData.MIN_CHANNEL_NUMBER;
 
         private IceServer _activeIceServer;
 
@@ -237,6 +312,21 @@ namespace SIPSorcery.Net
         /// are waiting to be processed to determine if they will create a new checklist entry.
         /// </summary>
         private ConcurrentQueue<RTCIceCandidate> _pendingRemoteCandidates = new ConcurrentQueue<RTCIceCandidate>();
+
+        /// <summary>
+        /// The remote candidates of the ICE generations before a restart: every one known when the
+        /// restart's checklist starts. That checklist doesn't pair them (RFC 8445 Section 9), while
+        /// <see cref="_remoteCandidates"/> keeps them for the source address filter, as media goes on over
+        /// the pair in use until the restart nominates another. Compared by reference, RTCIceCandidate
+        /// having no equality of its own. Guarded by <see cref="_checklistLock"/>.
+        /// </summary>
+        private readonly HashSet<RTCIceCandidate> _previousGenerationRemoteCandidates = new HashSet<RTCIceCandidate>();
+
+        /// <summary>
+        /// The remote candidates being paired by <see cref="UpdateChecklist"/>, which can wait on an mDNS
+        /// or DNS lookup. The checklist isn't failed while any are (RFC 8838 Section 8).
+        /// </summary>
+        private int _remoteCandidatesBeingPaired;
 
         /// <summary>
         /// The state of the checklist as the ICE checks are carried out.
@@ -304,6 +394,40 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The RTP packets relayed through a TURN server reached over TCP or TLS that were dropped because
+        /// the connection couldn't send them within <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>. A count that
+        /// keeps rising means the path to the TURN server can't carry the media at the rate it's sent.
+        /// </summary>
+        public long TurnTcpMediaPacketsDropped => SumTcpSendQueues(x => x.MediaPacketsDropped);
+
+        /// <summary>
+        /// The bytes of the RTP packets counted in <see cref="TurnTcpMediaPacketsDropped"/>, as framed for
+        /// the TURN server.
+        /// </summary>
+        public long TurnTcpMediaBytesDropped => SumTcpSendQueues(x => x.MediaBytesDropped);
+
+        /// <summary>
+        /// The TURN channel relayed data to the nominated peer goes in, or null while it goes in Send
+        /// indications: before the channel is bound, or if it couldn't be.
+        /// </summary>
+        internal ushort? MediaChannelNumber
+        {
+            get
+            {
+                var binding = _mediaChannelBinding;
+                return binding != null && binding.IsUsable(DateTime.UtcNow) ? binding.ChannelNumber : null;
+            }
+        }
+
+        private long SumTcpSendQueues(Func<TurnTcpSendQueue, long> count)
+        {
+            lock (_tcpSendQueues)
+            {
+                return _tcpSendQueues.Values.Sum(count);
+            }
+        }
+
+        /// <summary>
         /// Retransmission timer for STUN transactions, measured in milliseconds.
         /// </summary>
         /// <remarks>
@@ -365,7 +489,11 @@ namespace SIPSorcery.Net
         private Timer _refreshTurnTimer;
         private DateTime _checklistStartedAt = DateTime.MinValue;
         private bool _includeAllInterfaceAddresses = false;
-        private ulong _iceTiebreaker;
+        /// <summary>
+        /// The tiebreaker sent in the ICE-CONTROLLING or ICE-CONTROLLED attribute of our checks (RFC 8445
+        /// Section 16.1), held as a long for Interlocked: see <see cref="IceTiebreaker"/>.
+        /// </summary>
+        private long _iceTiebreaker;
 
         public event Action<RTCIceCandidate> OnIceCandidate;
         public event Action<RTCIceConnectionState> OnIceConnectionStateChange;
@@ -447,7 +575,7 @@ namespace SIPSorcery.Net
             _iceServers = iceServers != null ? new List<RTCIceServer>(iceServers) : null;
             _policy = policy;
             _includeAllInterfaceAddresses = includeAllInterfaceAddresses;
-            _iceTiebreaker = Crypto.GetRandomULong();
+            _iceTiebreaker = (long)Crypto.GetRandomULong();
 
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
             LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
@@ -512,6 +640,7 @@ namespace SIPSorcery.Net
                                 throw new ApplicationException("The RTP channel was not able to create an RTP socket.");
                             }
 
+                            ConfigureTurnTcpSocket(rtpTcpSocket, uri);
 
                             RtpTcpSocketByUri.Add(uri, rtpTcpSocket);
                         }
@@ -532,6 +661,89 @@ namespace SIPSorcery.Net
             {
                 _dnsLookupClient = new DnsClient.LookupClient();
             }
+        }
+
+        /// <summary>
+        /// Sets up a socket for a TCP or TLS connection to a TURN or STUN server, which carries the
+        /// relayed media as well as the TURN requests. Nagle's algorithm is turned off, as it holds a small
+        /// packet back while an earlier one is unacknowledged. The operating system is kept from holding
+        /// more than a little unsent data, so what can't be sent at once waits in the channel's own queue,
+        /// where stale RTP can be dropped: see <see cref="TurnTcpSendQueue"/>.
+        /// </summary>
+        /// <param name="socket">The socket, not yet connected.</param>
+        /// <param name="uri">The server's URI, for the log.</param>
+        internal static void ConfigureTurnTcpSocket(Socket socket, STUNUri uri)
+        {
+            try
+            {
+                socket.NoDelay = true;
+            }
+            catch (SocketException sockExcp)
+            {
+                logger.LogDebug("RTP ICE channel couldn't turn Nagle's algorithm off for {Uri}. {ErrorMessage}", uri, sockExcp.Message);
+            }
+
+            if (TrySetNotSentLowWaterMark(socket, TURN_TCP_NOTSENT_LOWAT))
+            {
+                logger.LogDebug("RTP ICE channel TCP socket for {Uri} holds at most {LowWaterMark} bytes unsent.", uri, TURN_TCP_NOTSENT_LOWAT);
+            }
+            else
+            {
+                // Without TCP_NOTSENT_LOWAT the send buffer is the only limit there is. It's otherwise
+                // the size set for an RTP socket, which is a megabyte: over a minute of a voice call.
+                try
+                {
+                    socket.SendBufferSize = TURN_TCP_SEND_BUFFER_SIZE;
+                    logger.LogDebug("RTP ICE channel TCP socket for {Uri} has a {SendBufferSize} byte send buffer.", uri, TURN_TCP_SEND_BUFFER_SIZE);
+                }
+                catch (SocketException sockExcp)
+                {
+                    logger.LogWarning("RTP ICE channel couldn't set the send buffer size for {Uri}. {ErrorMessage}", uri, sockExcp.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets TCP_NOTSENT_LOWAT: the system then reports a socket writable only while it holds less
+        /// than this much unsent data, however much more its send buffer could take, which it needs for
+        /// data in flight. Linux and Android have it, as do Apple's platforms, with different option
+        /// numbers; Windows has nothing like it. Setting a raw option needs .NET 5 or later.
+        /// </summary>
+        /// <returns>True if it was set.</returns>
+        private static bool TrySetNotSentLowWaterMark(Socket socket, int bytes)
+        {
+#if NET5_0_OR_GREATER
+            const int IPPROTO_TCP = 6;
+            const int LINUX_TCP_NOTSENT_LOWAT = 25;
+            const int APPLE_TCP_NOTSENT_LOWAT = 0x201;
+
+            int optionName;
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
+            {
+                optionName = LINUX_TCP_NOTSENT_LOWAT;
+            }
+            else if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst() || OperatingSystem.IsTvOS())
+            {
+                optionName = APPLE_TCP_NOTSENT_LOWAT;
+            }
+            else
+            {
+                return false;
+            }
+
+            try
+            {
+                socket.SetRawSocketOption(IPPROTO_TCP, optionName, BitConverter.GetBytes(bytes));
+                return true;
+            }
+            catch (Exception excp) when (excp is SocketException || excp is PlatformNotSupportedException)
+            {
+                logger.LogDebug("RTP ICE channel couldn't set TCP_NOTSENT_LOWAT. {ErrorMessage}", excp.Message);
+                return false;
+            }
+#else
+            return false;
+#endif
         }
 
         /// <summary>
@@ -641,6 +853,22 @@ namespace SIPSorcery.Net
                     pair.Value.Close();
                 }
             }
+
+            CloseTcpSendQueues();
+        }
+
+        /// <summary>
+        /// Stops the TCP and TLS send queues, dropping anything they still hold. Their drop counts are kept.
+        /// </summary>
+        private void CloseTcpSendQueues()
+        {
+            lock (_tcpSendQueues)
+            {
+                foreach (var queue in _tcpSendQueues.Values)
+                {
+                    queue.Dispose();
+                }
+            }
         }
 
         protected void CloseTcp(IceTcpReceiver target, string reason)
@@ -728,6 +956,10 @@ namespace SIPSorcery.Net
                 _connectivityChecksTimer?.Dispose();
                 _processIceServersTimer?.Dispose();
                 _refreshTurnTimer?.Dispose();
+
+                // The TCP and TLS send queues are left running: a peer connection closes this before its
+                // DTLS close_notify and RTCP BYE are sent, and over a TURN server reached by TCP those go
+                // through a queue. They stop when the channel's sockets close, see CloseTcp.
             }
         }
 
@@ -793,7 +1025,28 @@ namespace SIPSorcery.Net
                 logger.LogDebug("RTP ICE Channel received remote candidate: {candidate}", candidate);
 
                 _remoteCandidates.Add(candidate);
-                _pendingRemoteCandidates.Enqueue(candidate);
+
+                if (IsBeforeRestartRemoteIceUser(candidate.usernameFragment))
+                {
+                    // A candidate of the remote peer's ICE generation from before a restart. It's kept
+                    // for the source address filter, but not paired (RFC 8445 Section 9).
+                    logger.LogDebug("RTP ICE Channel not pairing remote candidate {Candidate}, it's from before the ICE restart.", candidate.ToShortString());
+
+                    lock (_checklistLock)
+                    {
+                        _previousGenerationRemoteCandidates.Add(candidate);
+                    }
+                }
+                else
+                {
+                    lock (_checklistLock)
+                    {
+                        _previousGenerationRemoteCandidates.Remove(candidate);
+                    }
+
+                    _pendingRemoteCandidates.Enqueue(candidate);
+                }
+
                 RefreshRemoteCandidatesSnapshot();
             }
         }
@@ -936,7 +1189,14 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// The nominated entry is kept until the restart nominates a new one, so media can go on
         /// using it meanwhile. So are the remote candidates, as the source address filter
-        /// (<see cref="IsKnownRemoteEndPoint"/>) has to go on letting that media through.
+        /// (<see cref="IsKnownRemoteEndPoint"/>) has to go on letting that media through, but the new
+        /// checklist only pairs the candidates of the restart's ICE generation.
+        /// The ICE role is kept: RFC 8445 Sections 6.1.1 and 9 say it isn't determined again in a
+        /// restart. A peer that does determine it again, as libwebrtc does unless its
+        /// redetermine_role_on_ice_restart setting is off, can claim the same role as this end, and the
+        /// role conflict that follows is repaired by the tiebreakers (RFC 8445 Section 7.3.1.1).
+        /// The ICE servers are used again for the restart's server reflexive and relay candidates, see
+        /// <see cref="RestartIceServers"/>.
         /// </remarks>
         public void Restart()
         {
@@ -952,11 +1212,65 @@ namespace SIPSorcery.Net
 
             _candidates = new ConcurrentBag<RTCIceCandidate>();
             ResetChecklist();
-            _iceServerResolver.InitialiseIceServers(_iceServers, _policy);
+            RestartIceServers();
             IceGatheringState = RTCIceGatheringState.@new;
             IceConnectionState = RTCIceConnectionState.@new;
 
             StartGathering();
+        }
+
+        /// <summary>
+        /// Readies the ICE servers to gather the server reflexive and relay candidates of an ICE restart.
+        /// The relay candidate from before is the earlier ICE generation's, so the restart's checklist
+        /// doesn't pair it, and the restart's is gathered (RFC 8445 Section 9).
+        /// </summary>
+        /// <remarks>
+        /// A TURN allocation is kept, as the pair in use may be relayed by it until the restart nominates
+        /// another, and as the server would refuse another Allocate from the same 5-tuple with a 437
+        /// (RFC 8656 Section 7.2). A Refresh confirms the server still has it, and its relay and server
+        /// reflexive addresses are then the restart's candidates too (RFC 8445 Section 9 and RFC 8839
+        /// Section 4.4.1.1.1 allow a restart to reuse candidates). A 437 answer says the server no longer
+        /// has it (RFC 8656 Section 8.3), as when it has expired, the server has restarted, or this end's
+        /// address has changed, and a new one is allocated. A TURN server whose Allocate is still to be
+        /// answered is kept too, and goes on with it, as the allocation it makes would refuse a new one.
+        /// The other ICE servers start afresh: a STUN server's binding is done again, and a server that
+        /// failed before is tried again.
+        /// </remarks>
+        private void RestartIceServers()
+        {
+            // Waits for a CheckIceServers the disposed timer may still be running.
+            lock (_iceServerResolver)
+            {
+                var turnServer = _activeIceServer != null &&
+                    _activeIceServer.Error == SocketError.Success &&
+                    (_activeIceServer.Uri.Scheme == STUNSchemesEnum.turn || _activeIceServer.Uri.Scheme == STUNSchemesEnum.turns) ?
+                    _activeIceServer : null;
+
+                _relayChecklistCandidate = null;
+                _iceServerResolver.InitialiseIceServers(_iceServers, _policy, turnServer);
+                _activeIceServer = turnServer;
+
+                if (turnServer?.RelayEndPoint != null)
+                {
+                    turnServer.StartConfirmingAllocation();
+                }
+            }
+        }
+
+        /// <summary>
+        /// The TURN server whose allocation relays the binding requests that come through it: the one the
+        /// relay candidate is from or, during an ICE restart before the restart's relay candidate is
+        /// gathered, the one whose allocation the restart keeps. Null without an allocation.
+        /// </summary>
+        private IceServer RelayIceServer
+        {
+            get
+            {
+                var relayCandidate = _relayChecklistCandidate;
+                var activeIceServer = _activeIceServer;
+                return relayCandidate?.IceServer ??
+                    (activeIceServer?.RelayEndPoint != null ? activeIceServer : null);
+            }
         }
 
         /// <summary>
@@ -986,13 +1300,16 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Discards the checklist, any remote candidates still waiting to be added to it, and the
-        /// remote peer's end-of-candidates indication, for an ICE restart.
+        /// remote peer's end-of-candidates indication, for an ICE restart. The remote candidates known
+        /// so far are from before the restart, so the new checklist won't pair them, but they stay
+        /// known to the source address filter.
         /// </summary>
         private void ResetChecklist()
         {
             lock (_checklistLock)
             {
                 _checklist?.Clear();
+                _previousGenerationRemoteCandidates.UnionWith(_remoteCandidates);
                 _checklistState = ChecklistState.Running;
             }
 
@@ -1012,11 +1329,14 @@ namespace SIPSorcery.Net
         /// Records the remote peer's end-of-candidates indication (RFC 8838 Section 14).
         /// </summary>
         /// <remarks>
-        /// The checklist isn't failed early on it. A checklist with entries already fails once they
-        /// have all failed and local gathering is complete. An empty one is given the failed timeout,
-        /// as a remote peer whose candidates can't be used, mDNS host names say, can still connect
-        /// with a peer reflexive candidate learnt from its checks, which arrive after its
-        /// end-of-candidates when it gathered quickly.
+        /// Until it, the remote peer may still trickle candidates, so a checklist whose entries have
+        /// all failed keeps running (RFC 8838 Section 8). With it, such a checklist fails once local
+        /// gathering is complete and no remote candidate is still waiting to be paired (an mDNS name
+        /// being resolved, say). A peer that never sends one gets the failed timeout,
+        /// <see cref="FAILED_TIMEOUT_PERIOD"/> from the start of the checks. An empty checklist is given
+        /// the failed timeout either way, as a remote peer whose candidates can't be used, mDNS host
+        /// names say, can still connect with a peer reflexive candidate learnt from its checks, which
+        /// arrive after its end-of-candidates when it gathered quickly.
         /// </remarks>
         /// <param name="usernameFragment">The username fragment the indication is for, null if it
         /// doesn't say. An indication for credentials other than the current remote ones is
@@ -1045,6 +1365,27 @@ namespace SIPSorcery.Net
         internal bool IsPreviousRemoteIceUser(string usernameFragment) =>
             usernameFragment != null && usernameFragment != RemoteIceUser &&
             _previousRemoteIceUsers.ContainsKey(usernameFragment);
+
+        /// <summary>
+        /// Whether a remote username fragment is from the remote peer's ICE generation before a restart:
+        /// one it used before a restart, or, while a restart of this end waits for the remote peer's new
+        /// credentials, the one still in use, which the restart is replacing.
+        /// </summary>
+        private bool IsBeforeRestartRemoteIceUser(string usernameFragment) =>
+            IsPreviousRemoteIceUser(usernameFragment) ||
+            (_restartAwaitingRemoteCredentials && usernameFragment != null && usernameFragment == RemoteIceUser);
+
+        /// <summary>
+        /// The remote candidates of the current ICE generation, the ones the checklist may pair: all
+        /// those known but the ones from before an ICE restart.
+        /// </summary>
+        private List<RTCIceCandidate> GetGenerationRemoteCandidates()
+        {
+            lock (_checklistLock)
+            {
+                return _remoteCandidates.Where(x => !_previousGenerationRemoteCandidates.Contains(x)).ToList();
+            }
+        }
 
         /// <summary>
         /// Whether the checklist has still to nominate an entry: before ICE first connects, and
@@ -1200,6 +1541,8 @@ namespace SIPSorcery.Net
                         NominatedEntry.TurnPermissionsRequestSent, NominatedEntry.LocalCandidate.IceServer._uri, NominatedEntry.RemoteCandidate.DestinationEndPoint, NominatedEntry.RequestTransactionID);
                     SendTurnCreatePermissionsRequest(NominatedEntry.RequestTransactionID, NominatedEntry.LocalCandidate.IceServer, NominatedEntry.RemoteCandidate.DestinationEndPoint);
                 }
+
+                MaintainChannelBinding(NominatedEntry);
             }
             catch (Exception excp)
             {
@@ -1258,8 +1601,12 @@ namespace SIPSorcery.Net
                             logger.LogDebug("RTP ICE Channel all ICE server connection checks failed, stopping ICE servers timer.");
                             _processIceServersTimer.Dispose();
 
-                            // If there are no host candidates and no active ICE server then the gathering process is complete even though we don't have any candidates. This can occur if the relay candidates only option was used and the provided ICE servers are unreachable.
-                            if (_candidates.Count == 0)
+                            // Every ICE server has failed (unreachable, or refusing the credentials), so there is
+                            // nothing left to gather: the gathering process is complete with whatever host
+                            // candidates there are, or none if the relay only policy was used. Without this a
+                            // caller waiting for gathering to complete (X_WaitForIceGatheringToComplete) would
+                            // wait forever whenever host candidates had been gathered.
+                            if (IceGatheringState != RTCIceGatheringState.complete)
                             {
                                 IceGatheringState = RTCIceGatheringState.complete;
                                 OnIceGatheringStateChange?.Invoke(IceGatheringState);
@@ -1275,13 +1622,14 @@ namespace SIPSorcery.Net
                         logger.LogDebug("RTP ICE Channel was not able to acquire an active ICE server, stopping ICE servers timer.");
                         _processIceServersTimer.Dispose();
                     }
-                    else if (((_activeIceServer._uri.Scheme == STUNSchemesEnum.turn || _activeIceServer._uri.Scheme == STUNSchemesEnum.turns) && _activeIceServer.RelayEndPoint != null) ||
-                        ((_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns) && _activeIceServer.ServerReflexiveEndPoint != null))
+                    else if (!_activeIceServer.ConfirmingAllocation &&
+                        (((_activeIceServer._uri.Scheme == STUNSchemesEnum.turn || _activeIceServer._uri.Scheme == STUNSchemesEnum.turns) && _activeIceServer.RelayEndPoint != null) ||
+                        ((_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns) && _activeIceServer.ServerReflexiveEndPoint != null)))
                     {
                         // Successfully set up the ICE server. Do nothing.
                     }
                     // If the ICE server hasn't yet been resolved skip and retry again when the next ICE server check runs.
-                    if (_activeIceServer.ServerEndPoint == null &&
+                    else if (_activeIceServer.ServerEndPoint == null &&
                         DateTime.Now.Subtract(_activeIceServer.DnsLookupSentAt).TotalSeconds < IceServer.DNS_LOOKUP_TIMEOUT_SECONDS)
                     {
                         // Do nothing.
@@ -1303,6 +1651,12 @@ namespace SIPSorcery.Net
                     {
                         logger.LogWarning("Connection attempt to ICE server {Uri} cancelled after {ErrorResponseCount} error responses.", _activeIceServer._uri, _activeIceServer.ErrorResponseCount);
                         _activeIceServer.Error = SocketError.AccessDenied;
+                    }
+                    // Confirm the TURN allocation an ICE restart keeps.
+                    else if (_activeIceServer.ConfirmingAllocation)
+                    {
+                        logger.LogDebug("Sending TURN refresh request to ICE server {Uri} to confirm its allocation for an ICE restart.", _activeIceServer._uri);
+                        _activeIceServer.Error = SendTurnRefreshRequest(_activeIceServer);
                     }
                     // Send STUN binding request.
                     else if (_activeIceServer.ServerReflexiveEndPoint == null && (_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns))
@@ -1375,9 +1729,9 @@ namespace SIPSorcery.Net
                     OnIceCandidate?.Invoke(relayCandidate);
                 }
 
-                foreach (var remoteCandidate in _remoteCandidates)
+                foreach (var remoteCandidate in GetGenerationRemoteCandidates())
                 {
-                    await UpdateChecklist(_relayChecklistCandidate, remoteCandidate).ConfigureAwait(false);
+                    await UpdateChecklist(relayCandidate, remoteCandidate).ConfigureAwait(false);
                 }
             }
 
@@ -1407,6 +1761,10 @@ namespace SIPSorcery.Net
                 logger.LogError("{Method} the remote candidate supplied to UpdateChecklist was null.", nameof(UpdateChecklist));
                 return;
             }
+
+            // Counted from before the first await, so a candidate taken off the pending queue is always
+            // either still queued or counted here while the checklist decides whether it has failed.
+            Interlocked.Increment(ref _remoteCandidatesBeingPaired);
 
             // This method is called in a fire and forget fashion so any exceptions need to be handled here.
             try
@@ -1492,7 +1850,13 @@ namespace SIPSorcery.Net
 
                     lock (_checklistLock)
                     {
-                        if (remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetwork && supportsIPv4 ||
+                        if (_previousGenerationRemoteCandidates.Contains(remoteCandidate))
+                        {
+                            // An ICE restart came while the candidate's name was being resolved. It's from the
+                            // ICE generation before the restart, so it isn't paired (RFC 8445 Section 9).
+                            logger.LogDebug("RTP ICE Channel not pairing remote candidate {RemoteCandidate}, it's from before an ICE restart.", remoteCandidate.ToShortString());
+                        }
+                        else if (remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetwork && supportsIPv4 ||
                             remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetworkV6 && supportsIPv6)
                         {
                             ChecklistEntry entry = new ChecklistEntry(localCandidate, remoteCandidate, IsController);
@@ -1525,6 +1889,10 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception in {Method}.", nameof(UpdateChecklist));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _remoteCandidatesBeingPaired);
             }
         }
 
@@ -1636,11 +2004,12 @@ namespace SIPSorcery.Net
                         }
 
                         // If a relay server is available add a checklist entry for it as well.
-                        if (_relayChecklistCandidate != null)
+                        var relayChecklistCandidate = _relayChecklistCandidate;
+                        if (relayChecklistCandidate != null)
                         {
                             // The local relay candidate has already been checked and any hostnames 
                             // resolved when the ICE servers were checked.
-                            await UpdateChecklist(_relayChecklistCandidate, candidate).ConfigureAwait(false);
+                            await UpdateChecklist(relayChecklistCandidate, candidate).ConfigureAwait(false);
                         }
                     }
                 }
@@ -1726,36 +2095,66 @@ namespace SIPSorcery.Net
                                         }
                                     }
 
-                                    // If this point is reached and all entries are in a failed state then the overall result 
-                                    // of the ICE check is a failure.
+                                    // If this point is reached and all entries are in a failed state then the overall result
+                                    // of the ICE check is a failure, once no more candidates are to come (RFC 8838 Section 8).
                                     if (_checklist.All(x => x.State == ChecklistEntryState.Failed))
                                     {
-                                        _checklistState = ChecklistState.Failed;
-                                        IceConnectionState = RTCIceConnectionState.failed;
-
-                                        logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
-
-                                        OnIceConnectionStateChange?.Invoke(IceConnectionState);
+                                        if (AreRemoteCandidatesComplete)
+                                        {
+                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
+                                            FailChecklist();
+                                        }
+                                        else if (HasChecklistTimedOut)
+                                        {
+                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state, and the remote peer sent no end-of-candidates indication within {FailedTimeout}s.",
+                                                FAILED_TIMEOUT_PERIOD);
+                                            FailChecklist();
+                                        }
                                     }
                                 }
                             }
                         }
-                        else if (_checklistStartedAt != DateTime.MinValue &&
-                            DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD)
+                        else if (HasChecklistTimedOut)
                         {
                             // No checklist entries were made available before the failed timeout.
                             logger.LogWarning("ICE RTP channel failed to connect as no checklist entries became available within {ElapsedSeconds}s.", DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds);
 
-                            _checklistState = ChecklistState.Failed;
-                            //IceConnectionState = RTCIceConnectionState.disconnected;
                             // No point going to an ICE disconnected state as there was never a connection and therefore
                             // nothing to monitor for a re-connection.
-                            IceConnectionState = RTCIceConnectionState.failed;
-                            OnIceConnectionStateChange?.Invoke(IceConnectionState);
+                            FailChecklist();
                         }
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether the remote peer has no more candidates to give for the checklist: it has sent its
+        /// end-of-candidates indication, and the ones it gave have all been paired, none waiting on an
+        /// mDNS or DNS lookup. Until then a Trickle ICE agent keeps a checklist whose entries have all
+        /// failed running (RFC 8838 Section 8).
+        /// </summary>
+        private bool AreRemoteCandidatesComplete =>
+            _remoteEndOfCandidates &&
+            _pendingRemoteCandidates.IsEmpty &&
+            Volatile.Read(ref _remoteCandidatesBeingPaired) == 0;
+
+        /// <summary>
+        /// Whether the checks have run for <see cref="FAILED_TIMEOUT_PERIOD"/>, after which the checklist
+        /// fails without a connection, end-of-candidates indication or not.
+        /// </summary>
+        private bool HasChecklistTimedOut =>
+            _checklistStartedAt != DateTime.MinValue &&
+            DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD;
+
+        /// <summary>
+        /// Sets the checklist and the connection failed. The caller holds <see cref="_checklistLock"/>.
+        /// </summary>
+        private void FailChecklist()
+        {
+            _checklistState = ChecklistState.Failed;
+            IceConnectionState = RTCIceConnectionState.failed;
+            OnIceConnectionStateChange?.Invoke(IceConnectionState);
         }
 
         /// <summary>
@@ -1950,14 +2349,14 @@ namespace SIPSorcery.Net
             stunRequest.AddUsernameAttribute($"{RemoteIceUser}:{LocalIceUser}");
             stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Priority, BitConverter.GetBytes(candidatePair.LocalPriority)));
 
-            if (IsController)
-            {
-                stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.IceControlling, NetConvert.GetBytes(_iceTiebreaker)));
-            }
-            else
-            {
-                stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.IceControlled, NetConvert.GetBytes(_iceTiebreaker)));
-            }
+            bool isController = IsController;
+            ulong tiebreaker = IceTiebreaker;
+            stunRequest.Attributes.Add(new STUNAttribute(
+                isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled,
+                NetConvert.GetBytes(tiebreaker)));
+
+            // A 487 Role Conflict answer is acted on by the role the check claimed (RFC 8445 Section 7.2.5.1).
+            candidatePair.RecordCheckRole(candidatePair.RequestTransactionID, isController);
 
             if (setUseCandidate)
             {
@@ -2075,6 +2474,11 @@ namespace SIPSorcery.Net
 
             remoteEndPoint = (!remoteEndPoint.Address.IsIPv4MappedToIPv6) ? remoteEndPoint : new IPEndPoint(remoteEndPoint.Address.MapToIPv4(), remoteEndPoint.Port);
 
+            if (GotChannelBindResponse(stunMessage, wasRelayed))
+            {
+                return;
+            }
+
             // Check if the  STUN message is for an ICE server check.
             var iceServer = GetIceServerForTransactionID(stunMessage.Header.TransactionId);
             if (iceServer != null)
@@ -2111,6 +2515,10 @@ namespace SIPSorcery.Net
                             logger.LogWarning("ICE RTP channel received a STUN {MessageType} with a transaction ID that did not match a checklist entry.", stunMessage.Header.MessageType);
                         }
                     }
+                    else if (ChecklistEntry.IsRoleConflictResponse(stunMessage))
+                    {
+                        GotRoleConflictResponse(matchingChecklistEntry, stunMessage, remoteEndPoint);
+                    }
                     else
                     {
                         matchingChecklistEntry.GotStunResponse(stunMessage, remoteEndPoint);
@@ -2145,6 +2553,185 @@ namespace SIPSorcery.Net
                 {
                     logger.LogWarning("ICE RTP channel received an unexpected STUN message {MessageType} from {RemoteEndPoint}.\nJson: {StunMessage}", stunMessage.Header.MessageType, remoteEndPoint, stunMessage);
                 }
+            }
+        }
+
+        /// <summary>
+        /// The tiebreaker this agent claims its role with (RFC 8445 Section 16.1). A role conflict answered
+        /// with a 487 changes it (RFC 8445 Section 7.2.5.1).
+        /// </summary>
+        internal ulong IceTiebreaker => (ulong)Interlocked.Read(ref _iceTiebreaker);
+
+        /// <summary>
+        /// Acts on a 487 Role Conflict answer to one of our checks (RFC 8445 Section 7.2.5.1): the remote
+        /// peer claims the role the check claimed and its tiebreaker won. This agent takes the other role,
+        /// changes its tiebreaker, and checks the pair again claiming the new role. The pair isn't failed.
+        /// </summary>
+        /// <param name="entry">The checklist entry the check was sent on.</param>
+        /// <param name="response">The 487 error response.</param>
+        /// <param name="remoteEndPoint">The end point the response came from.</param>
+        private void GotRoleConflictResponse(ChecklistEntry entry, STUNMessage response, IPEndPoint remoteEndPoint)
+        {
+            // The role the check claimed, or the one held now for a check too old to be remembered.
+            bool checkWasControlling = entry.GetCheckRole(Encoding.ASCII.GetString(response.Header.TransactionId)) ?? IsController;
+
+            logger.LogDebug("ICE RTP channel role conflict response from {RemoteEndPoint} to a check claiming the {Role} role, taking the {NewRole} role.",
+                remoteEndPoint, checkWasControlling ? "controlling" : "controlled", checkWasControlling ? "controlled" : "controlling");
+
+            Interlocked.Exchange(ref _iceTiebreaker, (long)Crypto.GetRandomULong());
+
+            bool isInUse;
+            lock (_checklistLock)
+            {
+                // The pair media is using, outside a restart, carries on: its next check claims the new role.
+                isInUse = entry == NominatedEntry && !IsNominationPending;
+
+                if (!isInUse)
+                {
+                    entry.GotStunResponse(response, remoteEndPoint);
+                }
+            }
+
+            SwitchRole(!checkWasControlling);
+        }
+
+        /// <summary>
+        /// Takes the controlling or the controlled role after a role conflict (RFC 8445 Sections 7.2.5.1 and
+        /// 7.3.1.1). The pair priorities depend on the role, so they're worked out again. Controlled, any
+        /// nomination of ours not yet in use is withdrawn; controlling, the pairs that have succeeded can
+        /// be nominated.
+        /// </summary>
+        /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
+        private void SwitchRole(bool controlling)
+        {
+            lock (_checklistLock)
+            {
+                if (IsController == controlling)
+                {
+                    return;
+                }
+
+                IsController = controlling;
+
+                foreach (var entry in _checklist)
+                {
+                    entry.IsLocalController = controlling;
+
+                    if (!controlling && entry.Nominated && entry != NominatedEntry)
+                    {
+                        // A controlled agent doesn't nominate, so a nomination of ours still in progress is void.
+                        entry.Nominated = false;
+                    }
+                }
+
+                _checklist.Sort();
+            }
+
+            logger.LogDebug("ICE RTP channel switched to the {Role} role after a role conflict.", controlling ? "controlling" : "controlled");
+
+            if (controlling && IsNominationPending && _checklistState == ChecklistState.Running)
+            {
+                // Pairs that succeeded while controlled had no nomination considered for them.
+                ProcessNominateLogicAsController(null);
+            }
+        }
+
+        /// <summary>
+        /// Detects and repairs a role conflict from a binding request (RFC 8445 Section 7.3.1.1): the remote
+        /// peer claims the role this agent has. The agent with the larger tiebreaker keeps the role. When
+        /// that's this agent, the request is answered with a 487 Role Conflict and goes no further.
+        /// Otherwise this agent takes the other role and the request is processed.
+        /// </summary>
+        /// <param name="bindingRequest">The authenticated binding request.</param>
+        /// <param name="remoteEndPoint">The end point the request came from.</param>
+        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
+        /// <returns>True if the request can be processed, false if it was answered with a 487.</returns>
+        private bool ResolveRoleConflict(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed)
+        {
+            bool isController = IsController;
+            var roleAttribute = bindingRequest.Attributes.FirstOrDefault(x =>
+                x.AttributeType == (isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled));
+
+            if (roleAttribute == null)
+            {
+                return true;
+            }
+
+            if (roleAttribute.Value == null || roleAttribute.Value.Length != 8)
+            {
+                // RFC 8445 Section 16.1: the attribute holds a 64 bit tiebreaker.
+                logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a {AttributeType} attribute of {Length} bytes, rejecting.",
+                    remoteEndPoint, roleAttribute.AttributeType, roleAttribute.Value?.Length ?? 0);
+                SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
+                return false;
+            }
+
+            ulong remoteTiebreaker = BinaryPrimitives.ReadUInt64BigEndian(roleAttribute.Value);
+
+            if (IceTiebreaker >= remoteTiebreaker)
+            {
+                if (isController)
+                {
+                    // Both controlling and ours is the larger tiebreaker: this agent stays controlling.
+                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too, answering 487.", remoteEndPoint);
+                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed);
+                    return false;
+                }
+
+                // Both controlled and ours is the larger tiebreaker: this agent becomes controlling.
+                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too.", remoteEndPoint);
+                SwitchRole(true);
+            }
+            else
+            {
+                if (!isController)
+                {
+                    // Both controlled and theirs is the larger tiebreaker: this agent stays controlled.
+                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too, answering 487.", remoteEndPoint);
+                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed);
+                    return false;
+                }
+
+                // Both controlling and theirs is the larger tiebreaker: this agent becomes controlled.
+                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too.", remoteEndPoint);
+                SwitchRole(false);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Answers a binding request with a 487 Role Conflict (RFC 8445 Section 7.3.1.1). The request has
+        /// been authenticated, so the response carries a MESSAGE-INTEGRITY with the local password (RFC 8489
+        /// Section 9.1.4), as well as the FINGERPRINT ICE requires (RFC 8445 Section 7.2.2).
+        /// </summary>
+        private void SendRoleConflictResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed)
+        {
+            var response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
+            response.Header.TransactionId = bindingRequest.Header.TransactionId;
+            response.Attributes.Add(new STUNErrorCodeAttribute(ChecklistEntry.ROLE_CONFLICT_ERROR_CODE, "Role Conflict"));
+            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, RelayIceServer);
+        }
+
+        /// <summary>
+        /// Sends a response to a binding request, through our TURN relay if the request came through it.
+        /// </summary>
+        /// <param name="response">The response, for the <see cref="OnStunMessageSent"/> event.</param>
+        /// <param name="responseBytes">The response's bytes.</param>
+        /// <param name="remoteEndPoint">The end point the request came from.</param>
+        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
+        /// <param name="relayServer">The TURN server the request was relayed by.</param>
+        private void SendBindingResponse(STUNMessage response, byte[] responseBytes, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
+        {
+            if (wasRelayed && relayServer != null)
+            {
+                SendRelay(relayServer.Protocol, remoteEndPoint, responseBytes, relayServer.ServerEndPoint, relayServer);
+                OnStunMessageSent?.Invoke(response, remoteEndPoint, true);
+            }
+            else
+            {
+                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseBytes);
+                OnStunMessageSent?.Invoke(response, remoteEndPoint, false);
             }
         }
 
@@ -2259,6 +2846,9 @@ namespace SIPSorcery.Net
                 var usernameAttribute = bindingRequest.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
                 bool hasMessageIntegrity = bindingRequest.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.MessageIntegrity);
 
+                // Read once, as an ICE restart clears it.
+                var relayChecklistCandidate = _relayChecklistCandidate;
+
                 if (usernameAttribute == null || !hasMessageIntegrity)
                 {
                     // RFC 8489 Section 9.1.3: a request without both USERNAME and MESSAGE-INTEGRITY is rejected with a 400.
@@ -2277,6 +2867,29 @@ namespace SIPSorcery.Net
                     // RFC 8489 Section 9.1.3: a failed MESSAGE-INTEGRITY check is rejected with a 401.
                     logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} failed an integrity check, rejecting.", remoteEndPoint);
                     SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
+                }
+                else if (!ResolveRoleConflict(bindingRequest, remoteEndPoint, wasRelayed))
+                {
+                    // Answered with a 487 Role Conflict (RFC 8445 Section 7.3.1.1), the request goes no further.
+                }
+                else if (IsBeforeRestartRemoteIceUser(GetRemoteUsernameFragment(usernameAttribute.Value)))
+                {
+                    // A check of the remote peer's ICE generation from before a restart: its USERNAME has the
+                    // remote username fragment the restart replaced. libwebrtc sends these from the ports it
+                    // gathered before the restart, until it prunes them, and they don't answer checks with
+                    // the new credentials. It's answered, as media goes on over the pair in use until the
+                    // restart nominates another, but nothing from it joins the restart's checklist or
+                    // nominates a pair (RFC 8445 Section 9).
+                    logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from before an ICE restart, answering it without pairing it.", remoteEndPoint);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, RelayIceServer);
+                }
+                else if (wasRelayed && relayChecklistCandidate == null)
+                {
+                    // Relayed by the allocation an ICE restart keeps before the restart's relay candidate is
+                    // gathered, so there's no local candidate of this ICE generation to pair it with yet. It's
+                    // answered, and paired when the remote peer checks again.
+                    logger.LogDebug("ICE RTP channel relayed STUN binding request from {RemoteEndPoint} came before the relay candidate was gathered, answering it without pairing it.", remoteEndPoint);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, RelayIceServer);
                 }
                 else
                 {
@@ -2301,10 +2914,13 @@ namespace SIPSorcery.Net
                             remoteEndPoint, canonicalEndPoint, wasRelayed);
                     }
 
+                    // Only the current ICE generation's candidates: one from before a restart at the same end
+                    // point is the remote peer reusing it, and gets a peer reflexive candidate of this generation.
+                    var generationRemoteCandidates = matchingChecklistEntry == null ? GetGenerationRemoteCandidates() : null;
+
                     if (matchingChecklistEntry == null &&
-                        (_remoteCandidates == null ||
-                         (!_remoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
-                          !_remoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)))))
+                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
+                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)))
                     {
                         // This STUN request has come from a socket not in the remote ICE candidates list.
                         // Add a new remote peer reflexive candidate.
@@ -2316,7 +2932,7 @@ namespace SIPSorcery.Net
                         RefreshRemoteCandidatesSnapshot();
 
                         // Add a new entry to the check list for the new peer reflexive candidate.
-                        ChecklistEntry entry = new ChecklistEntry(wasRelayed ? _relayChecklistCandidate : _localChecklistCandidate,
+                        ChecklistEntry entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
                             peerRflxCandidate, IsController);
                         entry.State = ChecklistEntryState.Waiting;
 
@@ -2335,7 +2951,7 @@ namespace SIPSorcery.Net
                     {
                         // A resolved known candidate can be visible before UpdateChecklist inserts its pair.
                         // Reuse or create the pair for both untranslated and translated sources.
-                        var canonicalCandidate = _remoteCandidates.First(
+                        var canonicalCandidate = generationRemoteCandidates.First(
                             x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint) ||
                                  x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint));
 
@@ -2346,7 +2962,7 @@ namespace SIPSorcery.Net
                                 remoteEndPoint, canonicalEndPoint, wasRelayed);
                             if (entry == null)
                             {
-                                entry = new ChecklistEntry(wasRelayed ? _relayChecklistCandidate : _localChecklistCandidate,
+                                entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
                                     canonicalCandidate, IsController);
                                 entry.State = ChecklistEntryState.Waiting;
                                 if (wasRelayed)
@@ -2402,25 +3018,38 @@ namespace SIPSorcery.Net
                         matchingChecklistEntry.LastBindingRequestReceivedAt = DateTime.Now;
                         matchingChecklistEntry.BindingRequestsReceived++;
 
-                        STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
-                        stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-                        stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
-                        byte[] stunRespBytes = stunResponse.ToByteBufferStringKey(LocalIcePassword, true);
-
-                        if (wasRelayed)
-                        {
-                            var protocol = matchingChecklistEntry.LocalCandidate.IceServer.Protocol;
-                            SendRelay(protocol, remoteEndPoint, stunRespBytes, matchingChecklistEntry.LocalCandidate.IceServer.ServerEndPoint, matchingChecklistEntry.LocalCandidate.IceServer);
-                            OnStunMessageSent?.Invoke(stunResponse, remoteEndPoint, true);
-                        }
-                        else
-                        {
-                            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunRespBytes);
-                            OnStunMessageSent?.Invoke(stunResponse, remoteEndPoint, false);
-                        }
+                        SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, matchingChecklistEntry.LocalCandidate.IceServer);
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Answers an authenticated binding request with a success response carrying the address it came
+        /// from (RFC 8445 Section 7.3.1.2).
+        /// </summary>
+        private void SendBindingSuccessResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
+        {
+            STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
+            stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
+            stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
+            SendBindingResponse(stunResponse, stunResponse.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
+        }
+
+        /// <summary>
+        /// The remote username fragment in a binding request's USERNAME, the part after the colon (RFC 8445
+        /// Section 7.2.2), or null if it has none.
+        /// </summary>
+        private static string GetRemoteUsernameFragment(byte[] usernameValue)
+        {
+            if (usernameValue == null)
+            {
+                return null;
+            }
+
+            string username = Encoding.UTF8.GetString(usernameValue);
+            int colonIndex = username.IndexOf(':');
+            return colonIndex >= 0 ? username.Substring(colonIndex + 1) : null;
         }
 
         /// <summary>
@@ -2693,7 +3322,367 @@ namespace SIPSorcery.Net
             return sendResult;
         }
 
+        /// <summary>
+        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
+        /// if need be. The message is queued, and sent as soon as the connection can take it: see
+        /// <see cref="TurnTcpSendQueue"/>. It's never dropped for want of time.
+        /// </summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The message, framed for the server.</param>
+        /// <returns>The result of connecting and queueing the message. Like a datagram's, it says nothing
+        /// about whether the message arrives.</returns>
         protected virtual SocketError SendOverTCP(IceServer iceServer, byte[] buffer)
+        {
+            return SendOverTCP(iceServer, buffer, false);
+        }
+
+        /// <summary>
+        /// A TURN channel bound, or being bound, to a peer (RFC 8656 Section 12). Once bound, data to and
+        /// from the peer goes in ChannelData, with a 4 byte header, instead of Send and Data indications,
+        /// with 36 bytes. Changed under its own lock, by the TURN refresh timer and by responses.
+        /// </summary>
+        internal sealed class TurnChannelBinding
+        {
+            public TurnChannelBinding(IceServer iceServer, IPEndPoint peer, ushort channelNumber)
+            {
+                IceServer = iceServer;
+                Peer = peer;
+                ChannelNumber = channelNumber;
+            }
+
+            /// <summary>The TURN server the channel is on.</summary>
+            public IceServer IceServer { get; }
+
+            /// <summary>The peer the channel is bound to.</summary>
+            public IPEndPoint Peer { get; }
+
+            /// <summary>The channel number, 0x4000 to 0x4FFF.</summary>
+            public ushort ChannelNumber { get; }
+
+            /// <summary>The transaction ID of the ChannelBind request awaiting a response, if any.</summary>
+            public string TransactionID { get; set; }
+
+            /// <summary>The ChannelBind requests sent since the last response.</summary>
+            public int RequestsSent { get; set; }
+
+            /// <summary>When the last ChannelBind request was sent, UTC.</summary>
+            public DateTime RequestSentAt { get; set; } = DateTime.MinValue;
+
+            /// <summary>When the channel was last bound or refreshed, UTC, or MinValue if it never was.</summary>
+            public DateTime BoundAt { get; set; } = DateTime.MinValue;
+
+            /// <summary>Set if the server refused the channel or never answered: data to the peer goes on in
+            /// Send indications.</summary>
+            public bool Failed { get; set; }
+
+            /// <summary>
+            /// Whether data to the peer can go in ChannelData now: the channel was bound and hasn't
+            /// expired.
+            /// </summary>
+            public bool IsUsable(DateTime utcNow) =>
+                !Failed && BoundAt != DateTime.MinValue && (utcNow - BoundAt).TotalSeconds < TURN_CHANNEL_USE_SECONDS;
+        }
+
+        /// <summary>
+        /// The channel to send data to a peer in, if one is bound to it on that TURN server.
+        /// </summary>
+        private TurnChannelBinding GetUsableChannelBinding(IceServer iceServer, IPEndPoint peer)
+        {
+            var binding = _mediaChannelBinding;
+            return binding != null && binding.IceServer == iceServer && binding.Peer.Equals(peer) && binding.IsUsable(DateTime.UtcNow) ?
+                binding : null;
+        }
+
+        /// <summary>
+        /// Binds a TURN channel to the peer the nominated relay pair sends to, and refreshes it before it
+        /// expires, so that relayed data goes in ChannelData (RFC 8656 Section 12). Until it's bound, or if
+        /// the server refuses it, data goes in Send indications. Called by the TURN refresh timer.
+        /// </summary>
+        /// <param name="entry">The nominated checklist entry.</param>
+        private void MaintainChannelBinding(ChecklistEntry entry)
+        {
+            var iceServer = entry?.LocalCandidate?.IceServer;
+            var peer = entry?.RemoteCandidate?.DestinationEndPoint;
+
+            // The binding also installs a permission for the peer, but the permission is made first, as
+            // it is for the connectivity checks, so a server that refuses the peer is known about.
+            if (entry == null || entry.LocalCandidate.type != RTCIceCandidateType.relay || iceServer == null || peer == null ||
+                entry.TurnPermissionsResponseAt == DateTime.MinValue || entry.State == ChecklistEntryState.Failed)
+            {
+                return;
+            }
+
+            var binding = _mediaChannelBinding;
+            if (binding == null || binding.IceServer != iceServer || !binding.Peer.Equals(peer))
+            {
+                // The timer's callbacks can overlap, if a send is slow to connect.
+                lock (_channelBindings)
+                {
+                    binding = _channelBindings.Values.FirstOrDefault(x => x.IceServer == iceServer && x.Peer.Equals(peer));
+
+                    if (binding == null)
+                    {
+                        if (_nextChannelNumber > TurnChannelData.MAX_CHANNEL_NUMBER)
+                        {
+                            // A channel can't be bound to another peer, or rebound, within its lifetime (RFC
+                            // 8656 Section 12), so a channel number is never reused. 4096 of them won't run out.
+                            return;
+                        }
+
+                        binding = new TurnChannelBinding(iceServer, peer, (ushort)_nextChannelNumber++);
+                        _channelBindings.TryAdd(binding.ChannelNumber, binding);
+                    }
+
+                    _mediaChannelBinding = binding;
+                }
+            }
+
+            lock (binding)
+            {
+                if (binding.Failed)
+                {
+                    return;
+                }
+
+                var now = DateTime.UtcNow;
+
+                if (binding.RequestsSent > 0)
+                {
+                    if ((now - binding.RequestSentAt).TotalSeconds < TURN_CHANNEL_RETRY_SECONDS)
+                    {
+                        return;
+                    }
+                    else if (binding.RequestsSent >= TURN_CHANNEL_MAX_REQUESTS)
+                    {
+                        binding.Failed = true;
+                        logger.LogWarning("ICE RTP channel TURN server {Uri} didn't answer {Requests} ChannelBind requests for channel 0x{ChannelNumber:X4} to peer {Peer}: relayed data goes on in Send indications.",
+                            iceServer._uri, binding.RequestsSent, (int)binding.ChannelNumber, peer);
+                        return;
+                    }
+
+                    // A retransmission, with the same transaction ID (RFC 8489 Section 6.2.1).
+                    SendTurnChannelBindRequest(binding, false);
+                }
+                else if (binding.BoundAt == DateTime.MinValue || (now - binding.BoundAt).TotalSeconds >= TURN_CHANNEL_REFRESH_SECONDS)
+                {
+                    SendTurnChannelBindRequest(binding, true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sends a ChannelBind request, to bind a channel to a peer or to refresh it. Must be called with
+        /// the binding's lock held.
+        /// </summary>
+        /// <param name="binding">The channel.</param>
+        /// <param name="newTransaction">True for a new request, false to send the last one again.</param>
+        private SocketError SendTurnChannelBindRequest(TurnChannelBinding binding, bool newTransaction)
+        {
+            var iceServer = binding.IceServer;
+
+            if (newTransaction || binding.TransactionID == null)
+            {
+                binding.TransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
+            }
+
+            binding.RequestsSent++;
+            binding.RequestSentAt = DateTime.UtcNow;
+
+            var request = new STUNMessage(STUNMessageTypesEnum.ChannelBind);
+            request.Header.TransactionId = Encoding.ASCII.GetBytes(binding.TransactionID);
+            // The channel number, then two bytes reserved for future use (RFC 8656 Section 18.1).
+            request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.ChannelNumber, (uint)binding.ChannelNumber << 16));
+            request.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, binding.Peer.Port, binding.Peer.Address, request.Header.TransactionId));
+
+            byte[] requestBytes = iceServer.Nonce != null && iceServer.Realm != null && iceServer._username != null && iceServer._password != null ?
+                GetAuthenticatedStunRequest(request, iceServer._username, iceServer.Realm, iceServer._password, iceServer.Nonce) :
+                request.ToByteBuffer(null, false);
+
+            logger.LogDebug("ICE RTP channel sending TURN ChannelBind request {Requests} for channel 0x{ChannelNumber:X4} to peer {Peer} to server {Uri}.",
+                binding.RequestsSent, (int)binding.ChannelNumber, binding.Peer, iceServer._uri);
+
+            var sendResult = iceServer.Protocol == ProtocolType.Tcp ?
+                SendOverTCP(iceServer, requestBytes, false) :
+                base.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, requestBytes);
+
+            if (sendResult != SocketError.Success)
+            {
+                logger.LogWarning("Error sending TURN ChannelBind request to {Uri} at {ServerEndPoint}. {SendResult}.", iceServer._uri, iceServer.ServerEndPoint, sendResult);
+            }
+            else
+            {
+                OnStunMessageSent?.Invoke(request, iceServer.ServerEndPoint, false);
+            }
+
+            return sendResult;
+        }
+
+        /// <summary>
+        /// Acts on a response to a ChannelBind request: the channel is bound, or refreshed, or the
+        /// request is made again with the server's new nonce, or, if the server refuses it, relayed data
+        /// goes on in Send indications.
+        /// </summary>
+        /// <param name="response">The STUN message received.</param>
+        /// <param name="wasRelayed">True if it came through the relay from a peer, which no
+        /// response to a request of ours does.</param>
+        /// <returns>True if the message was a ChannelBind response, whether or not it matched a request.</returns>
+        private bool GotChannelBindResponse(STUNMessage response, bool wasRelayed)
+        {
+            var messageType = response.Header.MessageType;
+            if (messageType != STUNMessageTypesEnum.ChannelBindSuccessResponse && messageType != STUNMessageTypesEnum.ChannelBindErrorResponse)
+            {
+                return false;
+            }
+
+            string txID = Encoding.ASCII.GetString(response.Header.TransactionId);
+            var binding = wasRelayed ? null : _channelBindings.Values.FirstOrDefault(x => x.TransactionID == txID);
+
+            if (binding == null)
+            {
+                logger.LogDebug("ICE RTP channel received a TURN {MessageType} that didn't match a request.", messageType);
+                return true;
+            }
+
+            lock (binding)
+            {
+                if (binding.TransactionID != txID)
+                {
+                    return true;
+                }
+
+                binding.TransactionID = null;
+
+                if (messageType == STUNMessageTypesEnum.ChannelBindSuccessResponse)
+                {
+                    bool isNew = binding.BoundAt == DateTime.MinValue;
+                    binding.BoundAt = DateTime.UtcNow;
+                    binding.RequestsSent = 0;
+
+                    if (isNew)
+                    {
+                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} bound to peer {Peer} on {Uri}: relayed data now goes in ChannelData.",
+                            (int)binding.ChannelNumber, binding.Peer, binding.IceServer._uri);
+                    }
+                    else
+                    {
+                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} to peer {Peer} refreshed.", (int)binding.ChannelNumber, binding.Peer);
+                    }
+                }
+                else
+                {
+                    var error = response.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
+
+                    if (error != null && (error.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE || error.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE) &&
+                        binding.RequestsSent < TURN_CHANNEL_MAX_REQUESTS)
+                    {
+                        // A challenge, or a nonce that has gone stale: the request is made again with the new one.
+                        binding.IceServer.SetAuthenticationFields(response);
+                        SendTurnChannelBindRequest(binding, true);
+                    }
+                    else
+                    {
+                        binding.Failed = true;
+                        logger.LogWarning("ICE RTP channel TURN server {Uri} refused channel 0x{ChannelNumber:X4} for peer {Peer} ({ErrorCode} {Reason}): relayed data goes on in Send indications.",
+                            binding.IceServer._uri, (int)binding.ChannelNumber, binding.Peer, error?.ErrorCode, error?.ReasonPhrase);
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Takes TURN ChannelData off the RTP socket, or a TCP or TLS connection to a TURN server, before
+        /// the RTP channel sees it: the data in it goes on as if it had come from the peer the channel is
+        /// bound to, the way data in a Data indication does.
+        /// </summary>
+        protected override void OnRTPPacketReceived(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            if (packet != null && packet.Length >= TurnChannelData.HEADER_LENGTH && TurnChannelData.IsChannelData(packet[0]))
+            {
+                GotChannelData(receiver, localPort, remoteEndPoint, packet);
+            }
+            else
+            {
+                base.OnRTPPacketReceived(receiver, localPort, remoteEndPoint, packet);
+            }
+        }
+
+        /// <summary>
+        /// Unwraps TURN ChannelData (RFC 8656 Section 12.6). Only a channel this end bound is accepted,
+        /// and only from the TURN server it's on: ChannelData says which peer data came from by its
+        /// channel number alone, so a peer sending it straight to the RTP socket could otherwise pass its
+        /// data off as another's.
+        /// </summary>
+        private void GotChannelData(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            if (!TurnChannelData.TryParse(packet, out var channelNumber, out var data))
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData from {RemoteEndPoint} shorter than its length.", remoteEndPoint);
+                return;
+            }
+
+            if (!_channelBindings.TryGetValue(channelNumber, out var binding))
+            {
+                // A channel that was never bound: silently discarded (RFC 8656 Section 12.6).
+                return;
+            }
+
+            bool fromServer;
+            if (receiver is IceTcpReceiver)
+            {
+                // A TCP connection's receive doesn't give the far end's address, but it is the server's
+                // connection.
+                fromServer = m_rtpTcpReceiverByUri.TryGetValue(binding.IceServer._uri, out var serverReceiver) && serverReceiver == receiver;
+            }
+            else
+            {
+                // A datagram on the RTP socket, or a message on a TLS connection, whose read loop gives the
+                // server's address.
+                fromServer = IsSameEndPoint(remoteEndPoint, binding.IceServer.ServerEndPoint);
+            }
+
+            if (!fromServer)
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData for channel 0x{ChannelNumber:X4} from {RemoteEndPoint}, which isn't its TURN server.", (int)channelNumber, remoteEndPoint);
+                return;
+            }
+
+            // The same limit as for the data in a Data indication: nothing shorter can be any of the
+            // packets multiplexed on the channel.
+            if (data.Length < RTPHeader.MIN_HEADER_LEN)
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData for channel 0x{ChannelNumber:X4} with {Length} bytes of data.", (int)channelNumber, data.Length);
+                return;
+            }
+
+            DispatchReceivedPacket(localPort, binding.Peer, data, true);
+        }
+
+        private static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b)
+        {
+            if (a == null || b == null || a.Port != b.Port)
+            {
+                return false;
+            }
+
+            var addressA = a.Address.IsIPv4MappedToIPv6 ? a.Address.MapToIPv4() : a.Address;
+            var addressB = b.Address.IsIPv4MappedToIPv6 ? b.Address.MapToIPv4() : b.Address;
+            return addressA.Equals(addressB);
+        }
+
+        /// <summary>
+        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
+        /// if need be.
+        /// </summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The message, framed for the server.</param>
+        /// <param name="isMedia">True for a message carrying RTP for the peer, which is dropped if the
+        /// connection can't send it within <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>, as it would be lost
+        /// over UDP. Anything else is sent however long it waits.</param>
+        /// <returns>The result of connecting and queueing the message. RTP the queue had no room for
+        /// still reports success, as a datagram the network drops would.</returns>
+        private SocketError SendOverTCP(IceServer iceServer, byte[] buffer, bool isMedia)
         {
             IPEndPoint dstEndPoint = iceServer?.ServerEndPoint;
             if (IsClosed)
@@ -2776,15 +3765,21 @@ namespace SIPSorcery.Net
                                     return SocketError.SocketError;
                                 }
                             }
-
-                            // Write to the SSL stream (serialised by writeLock).
-                            sslStream.Write(buffer);
-                            return SocketError.Success;
                         }
                         finally
                         {
                             writeLock.Release();
                         }
+
+                        // The queue's writer writes to the SSL stream, serialised by the same lock. Writing
+                        // here instead would block the caller, an audio or video sender, for as long as the
+                        // connection is stalled.
+                        var tlsQueue = GetTcpSendQueue(iceServer._uri, () => new TlsStreamTarget(this, iceServer._uri, sendSocket));
+                        if (!tlsQueue.Enqueue(buffer, isMedia) && tlsQueue.IsDisposed)
+                        {
+                            return SocketError.Disconnecting;
+                        }
+                        return SocketError.Success;
                     }
                     else
                     {
@@ -2828,7 +3823,14 @@ namespace SIPSorcery.Net
                             rtpTcpReceiver.BeginReceiveFrom();
                         }
 
-                        sendSocket.BeginSendTo(buffer, 0, buffer.Length, SocketFlags.None, dstEndPoint, EndSendToTCP, sendSocket);
+                        // Not a BeginSendTo per message: nothing bounded those, so when the path stalled
+                        // seconds of RTP built up in pending sends and the kernel's buffer, and arrived in a
+                        // burst once it cleared.
+                        var queue = GetTcpSendQueue(iceServer._uri, () => new TurnTcpSocketTarget(sendSocket));
+                        if (!queue.Enqueue(buffer, isMedia) && queue.IsDisposed)
+                        {
+                            return SocketError.Disconnecting;
+                        }
                         return SocketError.Success;
                     }
                 }
@@ -2844,6 +3846,66 @@ namespace SIPSorcery.Net
                 {
                     logger.LogError(excp, "Exception RTPIceChannel.SendOverTCP. {ErrorMessage}", excp.Message);
                     return SocketError.Fault;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the send queue for the connection to a TURN or STUN server, making it on the first send.
+        /// </summary>
+        /// <param name="uri">The server's URI.</param>
+        /// <param name="createTarget">Makes what the queue writes to, if the queue is new.</param>
+        private TurnTcpSendQueue GetTcpSendQueue(STUNUri uri, Func<TurnTcpSendQueue.ITarget> createTarget)
+        {
+            lock (_tcpSendQueues)
+            {
+                if (!_tcpSendQueues.TryGetValue(uri, out var queue))
+                {
+                    queue = new TurnTcpSendQueue(uri.ToString(), createTarget(), TURN_TCP_MAX_MEDIA_DELAY, TURN_TCP_MAX_MEDIA_BYTES);
+                    _tcpSendQueues.Add(uri, queue);
+                }
+
+                return queue;
+            }
+        }
+
+        /// <summary>
+        /// A TLS connection to a TURN or STUN server, written to through its SSL stream. The stream is
+        /// looked up on each write, as a new one is made if the connection is made again.
+        /// </summary>
+        private sealed class TlsStreamTarget : TurnTcpSendQueue.ITarget
+        {
+            private readonly RtpIceChannel _channel;
+            private readonly STUNUri _uri;
+            private readonly Socket _socket;
+
+            public TlsStreamTarget(RtpIceChannel channel, STUNUri uri, Socket socket)
+            {
+                _channel = channel;
+                _uri = uri;
+                _socket = socket;
+            }
+
+            public bool WaitWritable(int timeoutMilliseconds) => TurnTcpSocketTarget.WaitWritable(_socket, timeoutMilliseconds);
+
+            public void Write(byte[] frame)
+            {
+                if (!_channel._tlsStreams.TryGetValue(_uri, out var sslStream))
+                {
+                    throw new SocketException((int)SocketError.NotConnected);
+                }
+
+                // SslStream.Write isn't thread safe, and a new connection's handshake is made under the
+                // same lock.
+                var writeLock = _channel._tlsWriteLocks.GetOrAdd(_uri, _ => new SemaphoreSlim(1, 1));
+                writeLock.Wait();
+                try
+                {
+                    sslStream.Write(frame, 0, frame.Length);
+                }
+                finally
+                {
+                    writeLock.Release();
                 }
             }
         }
@@ -2886,16 +3948,20 @@ namespace SIPSorcery.Net
                     {
                         int bodyLength = (streamBuffer[2] << 8) | streamBuffer[3];
                         int totalPacketLength = 20 + bodyLength; // STUN/TURN header (20) + body
+                        int packetLength = totalPacketLength;
 
-                        // TURN Channel Data has a 4-byte header; channel range is 0x4000 -> 0x7FFF
-                        if (streamBuffer[0] >= 0x40 && streamBuffer[0] <= 0x7F)
+                        // TURN Channel Data has a 4-byte header; channel range is 0x4000 -> 0x7FFF.
+                        // Over TLS it's padded to a multiple of four bytes (RFC 8656 Section 12.5),
+                        // and the padding isn't part of the message.
+                        if (TurnChannelData.IsChannelData(streamBuffer[0]))
                         {
-                            totalPacketLength = 4 + bodyLength;
+                            packetLength = TurnChannelData.HEADER_LENGTH + bodyLength;
+                            totalPacketLength = packetLength + TurnChannelData.GetPadding(bodyLength);
                         }
 
                         if (streamBuffer.Count >= totalPacketLength)
                         {
-                            byte[] packetBytes = streamBuffer.GetRange(0, totalPacketLength).ToArray();
+                            byte[] packetBytes = streamBuffer.GetRange(0, packetLength).ToArray();
                             streamBuffer.RemoveRange(0, totalPacketLength);
 
                             // The framing above has already consumed exactly this packet's bytes, so one
@@ -2936,6 +4002,13 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Ends an asynchronous send on a TCP socket to a TURN or STUN server.
+        /// </summary>
+        /// <remarks>
+        /// The channel no longer sends that way, so doesn't call this: messages to a server over TCP or
+        /// TLS go through a <see cref="TurnTcpSendQueue"/>. It's kept for subclasses that do.
+        /// </remarks>
         protected virtual void EndSendToTCP(IAsyncResult ar)
         {
             try
@@ -2983,34 +4056,61 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sends a packet via a TURN relay server.
+        /// Sends a packet via a TURN relay server: in ChannelData once a channel is bound to the peer,
+        /// which adds 4 bytes, otherwise in a Send indication, which adds 36 (RFC 8656 Sections 11 and 12).
         /// </summary>
         /// <param name="dstEndPoint">The peer destination end point.</param>
         /// <param name="buffer">The data to send to the peer.</param>
         /// <param name="relayEndPoint">The TURN server end point to send the relayed request to.</param>
-        /// <returns></returns>
-        private SocketError SendRelay(ProtocolType protocol, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint, IceServer iceServer)
+        /// <param name="isMedia">True for RTP, which over TCP or TLS is dropped if it can't be sent in
+        /// time. See <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>.</param>
+        /// <returns>The result of the send.</returns>
+        private SocketError SendRelay(ProtocolType protocol, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint, IceServer iceServer, bool isMedia = false)
         {
-            STUNMessage sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
-            sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
-            sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
+            bool isTcp = protocol == ProtocolType.Tcp;
+            STUNMessage sendReq = null;
+            byte[] request;
 
-            var request = sendReq.ToByteBuffer(null, false);
-            var sendResult = protocol == ProtocolType.Tcp ?
-                SendOverTCP(iceServer, request) :
+            var channel = GetUsableChannelBinding(iceServer, dstEndPoint);
+            if (channel != null)
+            {
+                // Padded over TCP and TLS, which needs it to frame the next message; UDP doesn't
+                // (RFC 8656 Section 12.5).
+                request = TurnChannelData.Build(channel.ChannelNumber, buffer, isTcp);
+            }
+            else
+            {
+                sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
+                sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
+                sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
+                request = sendReq.ToByteBuffer(null, false);
+            }
+
+            var sendResult = isTcp ?
+                SendOverTCP(iceServer, request, isMedia) :
                 base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, request);
 
             if (sendResult != SocketError.Success)
             {
                 logger.LogWarning("Error sending TURN relay request to TURN server at {RelayEndPoint}. {SendResult}.", relayEndPoint, sendResult);
             }
-            else
+            else if (sendReq != null)
             {
                 OnStunMessageSent?.Invoke(sendReq, relayEndPoint, true);
             }
 
             return sendResult;
         }
+
+        /// <summary>
+        /// Whether a packet is RTP, which can be dropped when it can't be sent in time, rather than RTCP,
+        /// DTLS or STUN, which can't. RTP and RTCP have a first byte of 128 to 191 (RFC 7983); RTCP's
+        /// second byte, its packet type, is 192 to 223 (RFC 5761 Section 4).
+        /// </summary>
+        internal static bool IsRtp(byte[] packet) =>
+            packet != null && packet.Length >= RTPHeader.MIN_HEADER_LEN &&
+            packet[0] >= 128 && packet[0] <= 191 &&
+            !(packet[1] >= 192 && packet[1] <= 223);
 
         private async Task<IPAddress[]> ResolveMdnsName(RTCIceCandidate candidate)
         {
@@ -3076,7 +4176,7 @@ namespace SIPSorcery.Net
                 // A TURN relay channel is being used to communicate with the remote peer.
                 var protocol = NominatedEntry.LocalCandidate.IceServer.Protocol;
                 var serverEndPoint = NominatedEntry.LocalCandidate.IceServer.ServerEndPoint;
-                return SendRelay(protocol, dstEndPoint, buffer, serverEndPoint, NominatedEntry.LocalCandidate.IceServer);
+                return SendRelay(protocol, dstEndPoint, buffer, serverEndPoint, NominatedEntry.LocalCandidate.IceServer, IsRtp(buffer));
             }
             else
             {

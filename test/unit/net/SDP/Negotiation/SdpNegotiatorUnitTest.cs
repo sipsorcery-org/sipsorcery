@@ -661,8 +661,12 @@ namespace SIPSorcery.Net.UnitTests
             "m=audio 9 UDP/TLS/RTP/SAVP 0\na=rtpmap:0 PCMU/8000")]
         [InlineData("is text in the answer",
             "m=audio 9 UDP/TLS/RTP/SAVP 0\na=rtpmap:0 PCMU/8000\nm=text 9 UDP/TLS/RTP/SAVP 98\na=rtpmap:98 t140/1000")]
-        [InlineData("protocol UDP/TLS/RTP/SAVPF in the answer",
-            "m=audio 9 UDP/TLS/RTP/SAVPF 0\na=rtpmap:0 PCMU/8000\nm=video 9 UDP/TLS/RTP/SAVP 96\na=rtpmap:96 VP8/90000")]
+        [InlineData(null,
+            "m=audio 9 UDP/TLS/RTP/SAVPF 0\na=rtpmap:0 PCMU/8000\nm=video 9 UDP/TLS/RTP/SAVPF 96\na=rtpmap:96 VP8/90000")]
+        [InlineData("protocol RTP/AVP in the answer",
+            "m=audio 9 RTP/AVP 0\na=rtpmap:0 PCMU/8000\nm=video 9 UDP/TLS/RTP/SAVP 96\na=rtpmap:96 VP8/90000")]
+        [InlineData("protocol TCP/DTLS/RTP/SAVPF in the answer",
+            "m=audio 9 UDP/TLS/RTP/SAVP 0\na=rtpmap:0 PCMU/8000\nm=video 9 TCP/DTLS/RTP/SAVPF 96\na=rtpmap:96 VP8/90000")]
         [InlineData("RTCP feedback our offer didn't have (goog-remb)",
             "m=audio 9 UDP/TLS/RTP/SAVP 0\na=rtpmap:0 PCMU/8000\nm=video 9 UDP/TLS/RTP/SAVP 96\na=rtpmap:96 VP8/90000\na=rtcp-fb:96 nack\na=rtcp-fb:96 goog-remb")]
         public void WebRtcAnswerHasToMatchTheOffer(string mismatch, string answerMedia)
@@ -680,6 +684,64 @@ namespace SIPSorcery.Net.UnitTests
             {
                 Assert.Contains(mismatch, result);
             }
+        }
+
+        /// <summary>
+        /// An answer whose protocol differs from the offer's only in the feedback profile's F is accepted, either
+        /// way round, and the first such m-line is reported for the caller to log. pion, webrtc-rs, werift and
+        /// aiortc answer SAVPF to a SAVP offer; SIPSorcery before 2026-12 answered SAVP to a SAVPF one.
+        /// </summary>
+        [Theory]
+        [InlineData("UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVPF")]
+        [InlineData("UDP/TLS/RTP/SAVPF", "UDP/TLS/RTP/SAVP")]
+        public void WebRtcAnswerDifferingOnlyInFeedbackProfileIsAcceptedAndReported(string offered, string answered)
+        {
+            var offer = SDP.ParseSDPDescription("v=0\no=- 1 1 IN IP4 0.0.0.0\ns=-\nt=0 0\n" +
+                $"m=audio 9 {offered} 0\na=rtpmap:0 PCMU/8000\n" +
+                $"m=video 9 {offered} 96\na=rtpmap:96 VP8/90000");
+            var answer = SDP.ParseSDPDescription("v=0\no=- 2 1 IN IP4 0.0.0.0\ns=-\nt=0 0\n" +
+                $"m=audio 9 {answered} 0\na=rtpmap:0 PCMU/8000\n" +
+                $"m=video 9 {answered} 96\na=rtpmap:96 VP8/90000");
+
+            var result = SdpNegotiator.CheckAnswerMatchesOffer(offer, answer, out var tolerated);
+
+            Assert.Null(result);
+            Assert.Equal($"m-line 0 has protocol {answered} in the answer, {offered} in our offer", tolerated);
+        }
+
+        /// <summary>
+        /// An answer that keeps to the offer exactly has nothing to report.
+        /// </summary>
+        [Fact]
+        public void WebRtcAnswerMatchingTheOfferHasNothingTolerated()
+        {
+            var offer = SDP.ParseSDPDescription(WEBRTC_OFFER);
+            var answer = SDP.ParseSDPDescription("v=0\no=- 2 1 IN IP4 0.0.0.0\ns=-\nt=0 0\n" +
+                "m=audio 9 UDP/TLS/RTP/SAVP 0\na=rtpmap:0 PCMU/8000\nm=video 9 UDP/TLS/RTP/SAVP 96\na=rtpmap:96 VP8/90000");
+
+            Assert.Null(SdpNegotiator.CheckAnswerMatchesOffer(offer, answer, out var tolerated));
+            Assert.Null(tolerated);
+        }
+
+        /// <summary>
+        /// Only the F of the feedback profile is let go: a different transport, security or profile isn't.
+        /// </summary>
+        [Theory]
+        [InlineData("UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVPF", true)]
+        [InlineData("RTP/AVP", "RTP/AVPF", true)]
+        [InlineData("RTP/SAVPF", "RTP/SAVP", true)]
+        [InlineData("TCP/DTLS/RTP/SAVP", "TCP/DTLS/RTP/SAVPF", true)]
+        [InlineData("UDP/TLS/RTP/SAVP", "UDP/TLS/RTP/SAVP", false)]
+        [InlineData("UDP/TLS/RTP/SAVP", "TCP/DTLS/RTP/SAVPF", false)]
+        [InlineData("UDP/TLS/RTP/SAVPF", "RTP/SAVPF", false)]
+        [InlineData("RTP/AVP", "RTP/SAVP", false)]
+        [InlineData("RTP/AVPF", "RTP/SAVPF", false)]
+        [InlineData("UDP/DTLS/SCTP", "DTLS/SCTP", false)]
+        [InlineData("UDP/TLS/RTP/SAVP", null, false)]
+        public void OnlyTheFeedbackProfilesFIsLetGo(string a, string b, bool same)
+        {
+            Assert.Equal(same, SdpNegotiator.IsSameProfileButFeedback(a, b));
+            Assert.Equal(same, SdpNegotiator.IsSameProfileButFeedback(b, a));
         }
 
         private const string BUNDLED_OPUS_AND_VP8 =

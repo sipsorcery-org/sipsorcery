@@ -14,6 +14,11 @@
 //    starts the host listening; here too are the address and stream key to give the publisher,
 //    whether one is sending, and an ffmpeg command line to try it with. It's picked for a call
 //    from the ▾ on Camera or Mute, or Your devices, like a device.
+//  - Network: WebRTC calls (the desktop and iPhone apps, whose SIP is their own): STUN, on by
+//    default with Cloudflare's server, so a WebRTC call behind a router or a mobile network offers
+//    the address the internet sees; and on the desktop a TURN relay at Cloudflare, from the TURN
+//    key's ID and API token (the token's kept by the host, encrypted, and never sent back here),
+//    with Always relay to test it. Plain RTP calls use neither (NetworkSettings.cs).
 //  - Diagnostics: opens the panel F12 opens, handy where a browser keeps F12 for itself.
 // Every change applies straight away. They're kept in the page's storage: on the desktop that's
 // the WebView2 profile's (--profile), so each profile has its own; on the web, this browser's.
@@ -128,6 +133,24 @@ export function initSettings(app) {
           <ul class="plug-list" id="setPlugList" aria-label="Plugins allowed"></ul>
           <p class="settings-note" id="setPlugPipe"></p>
         </div>
+      </section>
+      <section class="settings-section" aria-labelledby="setIceHead" id="setIce" hidden>
+        <h3 id="setIceHead">Network: WebRTC calls</h3>
+        <label class="check-row"><input type="checkbox" data-ice="stun">Find my public address with STUN</label>
+        <p class="settings-note">So a WebRTC call can connect from behind a router or a mobile network: the other end is offered the address the internet sees as well as this ${ios ? "phone" : "PC"}'s own. The STUN server sees only that address.</p>
+        <label class="settings-field" id="setStunField"><span>STUN server</span><input type="text" data-ice="stun-server" spellcheck="false" autocomplete="off"></label>
+        <p class="settings-note" id="setStunError" data-tone="bad" hidden></p>
+        <div id="setTurn" hidden>
+          <label class="check-row"><input type="checkbox" data-ice="turn">Relay calls through Cloudflare TURN when there's no direct way</label>
+          <div class="net-details" id="setTurnDetails" hidden>
+            <p class="net-status" id="setTurnStatus" role="status"></p>
+            <label class="settings-field"><span>TURN key ID</span><input type="text" data-ice="key-id" spellcheck="false" autocomplete="off"></label>
+            <label class="settings-field"><span>API token</span><input type="password" data-ice="token" spellcheck="false" autocomplete="new-password"></label>
+            <p class="settings-note">From Cloudflare's dashboard: Realtime › TURN Server, the key's ID and API token. The token stays on this PC, encrypted for you, and only gets the relay's passwords, which last a day. Relayed calls count towards your Cloudflare TURN usage. One end relaying is usually enough: with the relay here, a phone on a mobile network needs only STUN.</p>
+            <label class="check-row"><input type="checkbox" data-ice="relay-only">Always relay, to test the relay</label>
+          </div>
+        </div>
+        <p class="settings-note">Only WebRTC calls use ${ios ? "STUN" : "STUN and the relay"}: calls to a contact whose Media is WebRTC, and browser phones. Plain RTP calls, Automatic's first try, go to the addresses in their SDP as before.</p>
       </section>
       <section class="settings-section" aria-labelledby="setThemeHead">
         <h3 id="setThemeHead">Appearance</h3>
@@ -245,9 +268,37 @@ export function initSettings(app) {
     q("#setPlugPipe").textContent = `Plugins connect to \\\\.\\pipe\\${p.pipe}. Writing one: see PLUGINS.md in the softphone's source.`;
   }
 
+  // Network: shown where the host makes the calls' media sessions (the desktop and the iPhone);
+  // the relay part only where the host has it (the desktop's). A box being typed in is left be.
+  function fillNetwork() {
+    const n = app.network?.();
+    q("#setIce").hidden = !n;
+    if (!n) return;
+    q('[data-ice="stun"]').checked = !!n.stun;
+    q("#setStunField").hidden = !n.stun;
+    const server = q('[data-ice="stun-server"]');
+    if (document.activeElement !== server) server.value = n.stunServer ?? "";
+    q("#setStunError").hidden = !n.stunError;
+    q("#setStunError").textContent = n.stunError ?? "";
+    const t = n.turn;
+    q("#setTurn").hidden = !t;
+    if (!t) return;
+    q('[data-ice="turn"]').checked = !!t.on;
+    q("#setTurnDetails").hidden = !t.on;
+    q("#setTurnStatus").textContent = t.status ?? "";
+    q("#setTurnStatus").dataset.tone = t.tone ?? "";
+    const key = q('[data-ice="key-id"]');
+    if (document.activeElement !== key) key.value = t.keyId ?? "";
+    q('[data-ice="token"]').placeholder = t.hasToken ? "Saved: type a new one to change it" : "";
+    const only = q('[data-ice="relay-only"]');
+    only.checked = !!t.relayOnly || !!t.forced;
+    only.disabled = !!t.forced;   // --relay-only: on for this run
+  }
+
   function fill() {
     fillNet();
     fillPlugins();
+    fillNetwork();
     q('[data-pref="gravatar"]').checked = prefs.gravatar !== false;
     for (const r of dlg.querySelectorAll('input[name="theme"]')) r.checked = r.value === (prefs.theme || "system");
     q("#setDiag").textContent = app.diagnostics() ? "Close diagnostics" : "Open diagnostics";
@@ -288,6 +339,15 @@ export function initSettings(app) {
       app.log(`settings: plugins ${t.checked ? "on" : "off"}`);
     } else if (t.dataset.plug === "ring" || t.dataset.plug === "busy") {
       app.post({ type: "plugin-rules", ringSeconds: Number(q('[data-plug="ring"]').value), whenBusy: q('[data-plug="busy"]').checked });
+    } else if (t.dataset.ice === "stun" || t.dataset.ice === "stun-server") {
+      // The host checks the server and logs the change; one it can't use comes back as stunError.
+      app.post({ type: "network-stun", on: q('[data-ice="stun"]').checked, server: q('[data-ice="stun-server"]').value });
+    } else if (t.dataset.ice) {
+      // The relay: a token goes once, as it's typed, and the box empties (the host keeps it).
+      const token = q('[data-ice="token"]');
+      app.post({ type: "network-turn", on: q('[data-ice="turn"]').checked, keyId: q('[data-ice="key-id"]').value,
+        token: token.value || null, relayOnly: q('[data-ice="relay-only"]').checked });
+      token.value = "";
     } else if (t.name === "theme") {
       savePref("theme", t.value);
       applyTheme();

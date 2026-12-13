@@ -236,6 +236,10 @@ namespace SIPSorcery.Net.IntegrationTests
 
             rtpIceChannel.SetRemoteCredentials("CI7o", "xxxxxxxxxxxx");
 
+            // The remote peer has no more candidates. Without that a Trickle ICE agent keeps a checklist
+            // whose entries have all failed running (RFC 8838 Section 8), until the failed timeout.
+            rtpIceChannel.SetRemoteEndOfCandidates(null);
+
             logger.LogDebug("ICE session retry interval {RTO}ms.", rtpIceChannel.RTO);
 
             await Task.Delay(1000);

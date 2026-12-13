@@ -354,6 +354,13 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(STUNMessageTypesEnum.AllocateErrorResponse, response2.Header.MessageType);
             Assert.Empty(server.Allocations);
+
+            // RFC 5389 section 10.2.2: the failed integrity check is a 401 carrying REALM and NONCE.
+            // A bare 401 made the library's own client alternate between two requests forever.
+            var errorAttr = response2.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.ErrorCode);
+            Assert.Equal(401, errorAttr.Value[2] * 100 + errorAttr.Value[3]);
+            Assert.Contains(response2.Attributes, a => a.AttributeType == STUNAttributeTypesEnum.Realm);
+            Assert.Contains(response2.Attributes, a => a.AttributeType == STUNAttributeTypesEnum.Nonce);
         }
 
         /// <summary>

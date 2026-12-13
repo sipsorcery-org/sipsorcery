@@ -393,7 +393,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("SCTP packet received but association has been aborted, ignoring.");
             }
-            else if (packet.Header.VerificationTag != VerificationTag)
+            else if (packet.Header.VerificationTag != VerificationTag && !IsReflectedShutdownComplete(packet))
             {
                 logger.LogWarning("SCTP packet dropped due to wrong verification tag, expected {VerificationTag} got {VerificationTagHeader}.", VerificationTag, packet.Header.VerificationTag);
             }
@@ -588,19 +588,30 @@ namespace SIPSorcery.Net
                             SetState(SctpAssociationState.ShutdownAckSent);
                             break;
 
-                        case var _ when chunkType == SctpChunkType.SHUTDOWN_ACK && State == SctpAssociationState.ShutdownSent:
-                            SetState(SctpAssociationState.Closed);
-                            var shutCompleteChunk = new SctpChunk(SctpChunkType.SHUTDOWN_COMPLETE,
-                                (byte)(_remoteVerificationTag != 0 ? SHUTDOWN_CHUNK_TBIT_FLAG : 0x00));
-                            var shutCompletePkt = GetControlPacket(shutCompleteChunk);
-                            shutCompletePkt.Header.VerificationTag = packet.Header.VerificationTag;
-                            SendPacket(shutCompletePkt);
+                        case var _ when chunkType == SctpChunkType.SHUTDOWN && State == SctpAssociationState.ShutdownSent:
+                            // Both ends sent a SHUTDOWN at once, as they do when both close together. RFC 4960
+                            // section 9.2: answer theirs with a SHUTDOWN ACK and move to SHUTDOWN-ACK-SENT, then
+                            // their SHUTDOWN ACK to ours completes the shutdown (below).
+                            SendChunk(new SctpChunk(SctpChunkType.SHUTDOWN_ACK));
+                            SetState(SctpAssociationState.ShutdownAckSent);
+                            break;
+
+                        case var _ when chunkType == SctpChunkType.SHUTDOWN_ACK &&
+                                (State == SctpAssociationState.ShutdownSent || State == SctpAssociationState.ShutdownAckSent):
+                            // In SHUTDOWN-ACK-SENT this is the other end's answer to our SHUTDOWN after a
+                            // collision, and it ends the shutdown the same way (RFC 4960 section 9.2).
+                            SendShutdownComplete();
                             break;
 
                         case var ct when ct == SctpChunkType.SHUTDOWN_COMPLETE &&
                                 (State == SctpAssociationState.ShutdownAckSent || State == SctpAssociationState.ShutdownSent):
                             _wasShutdown = true;
                             SetState(SctpAssociationState.Closed);
+                            break;
+
+                        case var ct when ct == SctpChunkType.SHUTDOWN_COMPLETE && State == SctpAssociationState.Closed:
+                            // After a collision both ends send a SHUTDOWN COMPLETE, so theirs can arrive once this
+                            // end has closed. Discard it silently (RFC 4960 section 8.4, rule 6).
                             break;
 
                         default:
@@ -685,6 +696,31 @@ namespace SIPSorcery.Net
 
             return pkt;
         }
+
+        /// <summary>
+        /// Sends the SHUTDOWN COMPLETE that ends a graceful shutdown, and closes the association. The
+        /// association is still in place, so the packet carries the other end's verification tag and no T bit
+        /// (RFC 4960 section 8.5.1, rule C). It used to reflect the tag of the SHUTDOWN ACK with the T bit set,
+        /// the form for an end without the association, which another SIPSorcery end then dropped.
+        /// </summary>
+        private void SendShutdownComplete()
+        {
+            SendChunk(new SctpChunk(SctpChunkType.SHUTDOWN_COMPLETE));
+            _wasShutdown = true;
+            SetState(SctpAssociationState.Closed);
+        }
+
+        /// <summary>
+        /// Whether a packet is a SHUTDOWN COMPLETE with the T bit set and the other end's own verification tag,
+        /// which RFC 4960 section 8.5.1 (rule C) says to accept as well as one with ours. It's the form an end
+        /// without the association sends, and the one SIPSorcery sent before 2026-12.
+        /// </summary>
+        private bool IsReflectedShutdownComplete(SctpPacket packet) =>
+            _remoteVerificationTag != 0 &&
+            packet.Header.VerificationTag == _remoteVerificationTag &&
+            packet.Chunks.Count == 1 &&
+            packet.Chunks[0].KnownType == SctpChunkType.SHUTDOWN_COMPLETE &&
+            (packet.Chunks[0].ChunkFlags & SHUTDOWN_CHUNK_TBIT_FLAG) != 0;
 
         /// <summary>
         /// Initiates the shutdown of the association by sending a shutdown

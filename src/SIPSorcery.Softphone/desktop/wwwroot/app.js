@@ -2277,6 +2277,7 @@ export const settings = initSettings({
   setDiagnostics,
   netInput: netState,   // network input's state from the host (null in the web build)
   plugins: () => hostState.plugins ?? null,   // plugins (PLUGINS.md), likewise
+  network: () => hostState.network ?? null,   // STUN and the relay (NetworkSettings.cs): the apps', not the web build's
   post,
 });
 initYourDevices();

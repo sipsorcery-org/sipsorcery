@@ -40,6 +40,33 @@ internal sealed class KeychainProtector : ISecretProtector
         return key;
     }
 
+    /// <summary>
+    /// Whether the Keychain can be read: not after a restart until the phone's first unlock, which
+    /// a launch for a push can come before (PLAN.md section 3). The passwords can't be read then.
+    /// </summary>
+    public bool Readable
+    {
+        get
+        {
+            try { _ = Key; return true; }
+            catch (CryptographicException) { return false; }
+        }
+    }
+
+    /// <summary>
+    /// The App ID prefix (the team ID, for any app made since 2011), from the access group the
+    /// Keychain gives the app's items: there's no other way to read it on iOS. Null if the Keychain
+    /// can't be read.
+    /// </summary>
+    public static string? AppIdPrefix()
+    {
+        if (AppData.Secrets is not KeychainProtector { Readable: true }) return null;
+        var record = SecKeyChain.QueryAsRecord(Query(), out var status);
+        var group = status == SecStatusCode.Success ? record?.AccessGroup : null;
+        int dot = group?.IndexOf('.') ?? -1;
+        return dot > 0 ? group![..dot] : null;
+    }
+
     public string Protect(string plain)
     {
         var key = Key;

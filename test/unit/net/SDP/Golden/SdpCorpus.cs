@@ -479,7 +479,7 @@ a=ssrc:4001 cname:chromecname";
 
         /// <summary>
         /// An answer to our audio and video offer that doesn't keep to it: UDP/TLS/RTP/SAVPF where our
-        /// offer has UDP/TLS/RTP/SAVP, and goog-remb feedback our offer didn't have (S11).
+        /// offer has UDP/TLS/RTP/SAVP (accepted on its own), and goog-remb feedback our offer didn't have (S11).
         /// </summary>
         public const string AnswerWrongProtocolExtraFeedback =
 @"v=0

@@ -24,7 +24,7 @@ public sealed class MediaRelay : ICallMedia
 
     private sealed class RelayFactory : ICallMediaFactory
     {
-        public RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp) => CreateSipSession(offerVideo, webRtc, srtp, requireSrtp);
+        public RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp, RTCConfiguration? ice) => CreateSipSession(offerVideo, webRtc, srtp, requireSrtp, ice);
         public void AddVideoTrack(RTPSession rtp) => MediaRelay.AddVideoTrack(rtp);
         public ICallMedia Create(RTPSession rtp, Action<string> log) => new MediaRelay(rtp, log);
     }
@@ -202,11 +202,12 @@ public sealed class MediaRelay : ICallMedia
     /// which a phone without SRTP ignores and answers plain RTP, and one with SRTP takes up. An
     /// offer of RTP/SAVP (SRTP required) is answered with SRTP, and one without keys plain RTP.
     /// With <paramref name="requireSrtp"/> our offer is RTP/SAVP, for a phone that requires SRTP
-    /// and so turns down keys on RTP/AVP.
+    /// and so turns down keys on RTP/AVP. A WebRTC session asks <paramref name="ice"/>'s STUN and
+    /// TURN servers for candidates (Settings › Network).
     /// </summary>
-    public static RTPSession CreateSipSession(bool offerVideo = true, bool webRtc = false, bool srtp = true, bool requireSrtp = false)
+    public static RTPSession CreateSipSession(bool offerVideo = true, bool webRtc = false, bool srtp = true, bool requireSrtp = false, RTCConfiguration? ice = null)
     {
-        RTPSession rtp = webRtc ? new TextPeerConnection() : new RTPSession(new RtpSessionConfig
+        RTPSession rtp = webRtc ? new TextPeerConnection(ice) : new RTPSession(new RtpSessionConfig
         {
             RtpSecureMediaOption = requireSrtp ? RtpSecureMediaOptionEnum.SdpCryptoNegotiation
                 : srtp ? RtpSecureMediaOptionEnum.SdpCryptoBestEffort : RtpSecureMediaOptionEnum.None,

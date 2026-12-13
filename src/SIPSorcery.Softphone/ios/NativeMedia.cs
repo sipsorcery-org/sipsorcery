@@ -22,9 +22,9 @@ public sealed class NativeMediaFactory : ICallMediaFactory
         new(SDPWellKnownMediaFormatsEnum.PCMA),
     ];
 
-    public RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp)
+    public RTPSession CreateSession(bool offerVideo, bool webRtc, bool srtp, bool requireSrtp, RTCConfiguration? ice)
     {
-        RTPSession rtp = webRtc ? new TextPeerConnection() : new RTPSession(new RtpSessionConfig
+        RTPSession rtp = webRtc ? new TextPeerConnection(ice) : new RTPSession(new RtpSessionConfig
         {
             RtpSecureMediaOption = requireSrtp ? RtpSecureMediaOptionEnum.SdpCryptoNegotiation
                 : srtp ? RtpSecureMediaOptionEnum.SdpCryptoBestEffort : RtpSecureMediaOptionEnum.None,

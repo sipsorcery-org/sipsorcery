@@ -110,6 +110,12 @@ public sealed class Settings
     /// <summary>Testing: how many calls --dial places, one after another (default 1).</summary>
     public int DialCount { get; set; } = 1;
 
+    /// <summary>Testing: a stand-in for Cloudflare's TURN API (Settings › Network's relay), in place of rtc.live.cloudflare.com.</summary>
+    public string? TurnApi { get; set; }
+
+    /// <summary>Testing: this run's WebRTC calls offer only the TURN relay's address, as Always relay does (nothing saved).</summary>
+    public bool RelayOnly { get; set; }
+
     public bool HasAccount => !string.IsNullOrWhiteSpace(Account?.Server) && !string.IsNullOrWhiteSpace(Account?.Username);
 
     public static Settings Load(string[] args)
@@ -155,6 +161,8 @@ public sealed class Settings
                 case "--loss-audio" when i + 1 < args.Length: settings.AudioLossPercent = int.Parse(args[++i]); break;
                 case "--loss-video" when i + 1 < args.Length: settings.VideoLossPercent = int.Parse(args[++i]); break;
                 case "--dial-count" when i + 1 < args.Length: settings.DialCount = int.Parse(args[++i]); break;
+                case "--turn-api" when i + 1 < args.Length: settings.TurnApi = args[++i]; break;
+                case "--relay-only": settings.RelayOnly = true; break;
             }
         }
         return settings;

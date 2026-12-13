@@ -14,6 +14,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -98,8 +99,22 @@ namespace SIPSorcery.Net
     {
         private static readonly ILogger logger = LogFactory.CreateLogger<ChecklistEntry>();
 
+        /// <summary>
+        /// The STUN error code an ICE agent answers a binding request with when both agents claim the
+        /// same role and its tiebreaker wins (RFC 8445 Section 7.3.1.1).
+        /// </summary>
+        internal const int ROLE_CONFLICT_ERROR_CODE = 487;
+
         //Previous RequestIds
         protected List<string> _cachedRequestTransactionIDs = new List<string>();
+
+        /// <summary>
+        /// Whether each of our checks still in <see cref="_cachedRequestTransactionIDs"/> claimed the
+        /// controlling role, by transaction ID. A 487 Role Conflict answer to a check is acted on by the
+        /// role that check claimed (RFC 8445 Section 7.2.5.1), not the role held when it arrives, which
+        /// may have changed since.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, bool> _checkRoles = new ConcurrentDictionary<string, bool>();
 
         public RTCIceCandidate LocalCandidate;
         public RTCIceCandidate RemoteCandidate;
@@ -194,7 +209,12 @@ namespace SIPSorcery.Net
                     const int MAX_CACHED_REQUEST_IDS = 30;
                     while (_cachedRequestTransactionIDs.Count >= MAX_CACHED_REQUEST_IDS && _cachedRequestTransactionIDs.Count > 0)
                     {
+                        var oldest = _cachedRequestTransactionIDs[_cachedRequestTransactionIDs.Count - 1];
                         _cachedRequestTransactionIDs.RemoveAt(_cachedRequestTransactionIDs.Count - 1);
+                        if (oldest != null)
+                        {
+                            _checkRoles.TryRemove(oldest, out _);
+                        }
                     }
 
                     if (MAX_CACHED_REQUEST_IDS > 0)
@@ -224,7 +244,11 @@ namespace SIPSorcery.Net
         /// </summary>
         public DateTime LastConnectedResponseAt { get; set; }
 
-        public bool IsLocalController { get; private set; }
+        /// <summary>
+        /// Whether the local agent is controlling, which the pair's <see cref="Priority"/> depends on. A
+        /// role conflict can switch it (RFC 8445 Sections 7.2.5.1 and 7.3.1.1).
+        /// </summary>
+        public bool IsLocalController { get; internal set; }
 
         /// <summary>
         /// Timestamp for the most recent binding request received from the remote peer.
@@ -294,6 +318,20 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Puts the entry back to Waiting after a check of ours got a 487 Role Conflict, so that it is
+        /// checked again claiming the role the conflict left (RFC 8445 Section 7.2.5.1). A nomination of
+        /// ours on it is withdrawn: the check that carried it failed, and the role it was made in may be gone.
+        /// </summary>
+        internal void CheckAgainAfterRoleConflict()
+        {
+            State = ChecklistEntryState.Waiting;
+            Nominated = false;
+            ChecksSent = 0;
+            // As after a TURN permission: the next check starts the entry's timeout afresh.
+            FirstCheckSentAt = DateTime.MinValue;
+        }
+
+        /// <summary>
         /// Creates a new entry for the ICE session checklist.
         /// </summary>
         /// <param name="localCandidate">The local candidate for the checklist pair.</param>
@@ -308,6 +346,35 @@ namespace SIPSorcery.Net
             LocalPriority = localCandidate.priority;
             RemotePriority = remoteCandidate.priority;
         }
+
+        /// <summary>
+        /// Records the role a check sent on this entry claimed, ICE-CONTROLLING or ICE-CONTROLLED.
+        /// </summary>
+        /// <param name="transactionID">The check's transaction ID.</param>
+        /// <param name="controlling">True if the check claimed the controlling role.</param>
+        internal void RecordCheckRole(string transactionID, bool controlling)
+        {
+            if (transactionID != null)
+            {
+                _checkRoles[transactionID] = controlling;
+            }
+        }
+
+        /// <summary>
+        /// The role a check sent on this entry claimed, or null if it isn't one of the recent checks.
+        /// </summary>
+        /// <param name="transactionID">The check's transaction ID.</param>
+        /// <returns>True if the check claimed the controlling role, false if the controlled role.</returns>
+        internal bool? GetCheckRole(string transactionID) =>
+            transactionID != null && _checkRoles.TryGetValue(transactionID, out var controlling) ? controlling : null;
+
+        /// <summary>
+        /// Whether a STUN message is a 487 Role Conflict error response to a binding request (RFC 8445
+        /// Section 7.2.5.1).
+        /// </summary>
+        internal static bool IsRoleConflictResponse(STUNMessage message) =>
+            message?.Header.MessageType == STUNMessageTypesEnum.BindingErrorResponse &&
+            message.Attributes.Any(x => x is STUNErrorCodeAttribute error && error.ErrorCode == ROLE_CONFLICT_ERROR_CODE);
 
         public bool IsTransactionIDMatch(string id)
         {
@@ -336,6 +403,46 @@ namespace SIPSorcery.Net
                 throw new ApplicationException("CompareTo is not implemented for ChecklistEntry and arbitrary types.");
             }
         }
+
+        /// <summary>
+        /// Whether a TURN server is at a public address and the peer it's asked to relay to is at an address it
+        /// can't reach: private (RFC 1918), shared (RFC 6598), loopback, link-local, or IPv6 unique-local or
+        /// site-local. A public relay refusing a permission for such a peer is expected.
+        /// </summary>
+        internal static bool IsPrivatePeerOfPublicRelay(IPAddress relay, IPAddress peer) =>
+            relay != null && peer != null && !IsNonPublicAddress(relay) && IsNonPublicAddress(peer);
+
+        private static bool IsNonPublicAddress(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+            {
+                address = address.MapToIPv4();
+            }
+
+            if (IPAddress.IsLoopback(address))
+            {
+                return true;
+            }
+
+            var b = address.GetAddressBytes();
+
+            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                return b[0] == 10 ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 169 && b[1] == 254) ||
+                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+            }
+
+            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || (b[0] & 0xFE) == 0xFC;
+        }
+
+        /// <summary>The attributes a STUN message carried, with their value lengths, or "none".</summary>
+        private static string DescribeAttributes(STUNMessage message) =>
+            message.Attributes == null || message.Attributes.Count == 0
+                ? "none"
+                : string.Join(", ", message.Attributes.Select(x => $"{x.AttributeType} {x.Value?.Length ?? 0} bytes"));
 
         internal void GotStunResponse(STUNMessage stunResponse, IPEndPoint remoteEndPoint)
         {
@@ -407,9 +514,22 @@ namespace SIPSorcery.Net
             }
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingErrorResponse)
             {
-                logger.LogWarning("ICE RTP channel a STUN binding error response was received from {RemoteEndPoint}.", remoteEndPoint);
-                logger.LogWarning("ICE RTP channel check list entry set to failed: {RemoteCandidate}.", RemoteCandidate);
-                State = ChecklistEntryState.Failed;
+                if (IsRoleConflictResponse(stunResponse))
+                {
+                    // RFC 8445 Section 7.2.5.1: a role conflict isn't a failure. The agent switches role,
+                    // which RtpIceChannel does, and checks the pair again with the new one.
+                    logger.LogDebug("ICE RTP channel a STUN binding role conflict response was received from {RemoteEndPoint}, checking {RemoteCandidate} again.",
+                        remoteEndPoint, RemoteCandidate?.ToShortString());
+                    CheckAgainAfterRoleConflict();
+                }
+                else
+                {
+                    var errCodeAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
+                    logger.LogWarning("ICE RTP channel a STUN binding error response {ErrorCode} {ReasonPhrase} was received from {RemoteEndPoint}.",
+                        errCodeAttribute?.ErrorCode, errCodeAttribute?.ReasonPhrase, remoteEndPoint);
+                    logger.LogWarning("ICE RTP channel check list entry set to failed: {RemoteCandidate}.", RemoteCandidate);
+                    State = ChecklistEntryState.Failed;
+                }
             }
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionSuccessResponse)
             {
@@ -441,17 +561,32 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    // A non-auth error (e.g. 403 Forbidden, which a public TURN service such as
-                    // Cloudflare returns when asked to create a permission for a private/RFC1918 peer
-                    // address) is terminal for this candidate pair.
-                    if (errCodeAttribute != null)
+                    // A non-auth error is terminal for this candidate pair. When a TURN server at a public
+                    // address refuses a peer at a private, loopback or link-local address, that's expected:
+                    // a public relay can't reach such a peer (Cloudflare refuses them), so the pair could never
+                    // have worked, and ICE goes on with the others. Every ICE agent that pairs its relay
+                    // candidate with the other end's host candidates gets this, so it's only noted at debug.
+                    // Any other refusal is a warning.
+                    var peer = RemoteCandidate?.DestinationEndPoint;
+                    string error = errCodeAttribute != null
+                        ? $"{errCodeAttribute.ErrorCode} {errCodeAttribute.ReasonPhrase}"
+                        : $"with no ERROR-CODE (attributes: {DescribeAttributes(stunResponse)})";
+
+                    if (IsPrivatePeerOfPublicRelay(remoteEndPoint?.Address, peer?.Address))
+                    {
+                        logger.LogDebug("ICE RTP channel TURN server {RemoteEndPoint} refused a permission for private peer {Peer} ({Error}): a public relay can't reach it, so the candidate pair is failed.",
+                            remoteEndPoint, peer, error);
+                    }
+                    else if (errCodeAttribute != null)
                     {
                         logger.LogWarning("ICE RTP channel TURN Create Permission error response {ErrorCode} {ReasonPhrase} was received from {RemoteEndPoint} for peer {Peer}.",
-                            errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase, remoteEndPoint, RemoteCandidate?.DestinationEndPoint);
+                            errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase, remoteEndPoint, peer);
                     }
                     else
                     {
-                        logger.LogWarning("ICE RTP channel TURN Create Permission error response was received from {RemoteEndPoint} for peer {Peer}.", remoteEndPoint, RemoteCandidate?.DestinationEndPoint);
+                        // RFC 8489 section 6.3.4: an error response carries an ERROR-CODE. Say what it did carry.
+                        logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
+                            error, remoteEndPoint, peer);
                     }
                     TurnPermissionsResponseAt = DateTime.Now;
                     State = ChecklistEntryState.Failed;

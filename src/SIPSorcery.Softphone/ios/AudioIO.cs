@@ -146,6 +146,7 @@ public sealed unsafe class AudioIO
     /// </summary>
     public static void ConfigureSession(bool video = false)
     {
+        s_videoChat = video;
         var session = AVAudioSession.SharedInstance();
         var error = session.SetCategory(AVAudioSessionCategory.PlayAndRecord, video ? AVAudioSessionMode.VideoChat : AVAudioSessionMode.VoiceChat,
             AVAudioSessionCategoryOptions.AllowBluetooth);
@@ -699,10 +700,26 @@ public sealed unsafe class AudioIO
 
     private static double Db(double level) => level > 1e-6 ? 20 * Math.Log10(level) : -120;
 
+    // The session's in video chat mode (a video call), whose own route is the speaker.
+    private static bool s_videoChat;
+
     /// <summary>Sends the audio to the loudspeaker, or back to the earpiece (or headset).</summary>
     public void SetSpeaker(bool on)
     {
         var session = AVAudioSession.SharedInstance();
+        // On a video call, taking the speaker override off leaves the audio on the speaker: that's
+        // video chat mode's own route (29.1: "iPhone" did nothing). Voice chat's is the earpiece,
+        // so the mode changes first; the speaker is an override in either.
+        if (!on && s_videoChat)
+        {
+            var modeError = session.SetCategory(AVAudioSessionCategory.PlayAndRecord, AVAudioSessionMode.VoiceChat, AVAudioSessionCategoryOptions.AllowBluetooth);
+            if (modeError != null) AppLog.Write($"audio: couldn't leave video chat mode for the earpiece: {modeError.LocalizedDescription}");
+            else
+            {
+                s_videoChat = false;
+                AppLog.Write("audio: voice chat mode, for the earpiece");
+            }
+        }
         if (!session.OverrideOutputAudioPort(on ? AVAudioSessionPortOverride.Speaker : AVAudioSessionPortOverride.None, out var error))
             AppLog.Write($"audio: couldn't switch the speaker {(on ? "on" : "off")}: {error?.LocalizedDescription}");
         else AppLog.Write($"audio: speaker {(on ? "on" : "off")}");

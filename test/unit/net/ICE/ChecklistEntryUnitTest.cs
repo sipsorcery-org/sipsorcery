@@ -262,6 +262,58 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A 487 Role Conflict isn't a failure (RFC 8445 Section 7.2.5.1): the pair goes back to Waiting, to
+        /// be checked again claiming the other role, with its timeout started afresh and any nomination of
+        /// ours on it withdrawn.
+        /// </summary>
+        [Fact]
+        public void GotStunResponse_RoleConflict_GoesBackToWaiting()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var entry = Entry();
+            entry.State = ChecklistEntryState.InProgress;
+            entry.Nominated = true;
+            entry.FirstCheckSentAt = DateTime.Now;
+            entry.ChecksSent = 2;
+
+            var response = Response(STUNMessageTypesEnum.BindingErrorResponse);
+            response.Attributes.Add(new STUNErrorCodeAttribute(487, "Role Conflict"));
+            entry.GotStunResponse(response, RemoteEp());
+
+            Assert.Equal(ChecklistEntryState.Waiting, entry.State);
+            Assert.False(entry.Nominated);
+            Assert.Equal(DateTime.MinValue, entry.FirstCheckSentAt);
+            Assert.Equal(0, entry.ChecksSent);
+        }
+
+        /// <summary>
+        /// The role each check claimed is remembered by its transaction ID, as long as the transaction ID is.
+        /// </summary>
+        [Fact]
+        public void CheckRolesAreRememberedByTransactionID()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var entry = Entry();
+            entry.RequestTransactionID = "first";
+            entry.RecordCheckRole("first", true);
+            entry.RequestTransactionID = "second";
+            entry.RecordCheckRole("second", false);
+
+            Assert.True(entry.GetCheckRole("first"));
+            Assert.False(entry.GetCheckRole("second"));
+            Assert.Null(entry.GetCheckRole("unknown"));
+
+            for (int i = 0; i < 40; i++)
+            {
+                entry.RequestTransactionID = $"later{i}";
+            }
+
+            Assert.Null(entry.GetCheckRole("first"));
+        }
+
+        /// <summary>
         /// A TURN Create Permission success response records that permission was granted and, if the entry was
         /// InProgress, moves it back to Waiting and clears the first-check timestamp so the binding check is
         /// re-sent now that the relay permission exists.
@@ -298,6 +350,58 @@ namespace SIPSorcery.Net.UnitTests
             entry.GotStunResponse(Response(STUNMessageTypesEnum.CreatePermissionErrorResponse), RemoteEp());
 
             Assert.Equal(ChecklistEntryState.Failed, entry.State);
+        }
+
+        /// <summary>
+        /// A public TURN server's 403 for a permission to a private peer (Cloudflare refuses them) fails the pair,
+        /// as any non-auth refusal does; it's only logged at debug. So does one without an ERROR-CODE.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void GotStunResponse_CreatePermissionErrorForPrivatePeerOfPublicRelay_SetsFailed(bool withErrorCode)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var remote = Candidate(200);
+            remote.SetDestinationEndPoint(new IPEndPoint(IPAddress.Parse("192.168.1.123"), 63878));
+            var entry = new ChecklistEntry(Candidate(100), remote, isLocalController: true);
+            entry.State = ChecklistEntryState.InProgress;
+
+            var response = Response(STUNMessageTypesEnum.CreatePermissionErrorResponse);
+            if (withErrorCode)
+            {
+                response.Attributes.Add(new STUNErrorCodeAttribute(403, "Forbidden"));
+            }
+
+            entry.GotStunResponse(response, new IPEndPoint(IPAddress.Parse("141.101.90.1"), 443));
+
+            Assert.Equal(ChecklistEntryState.Failed, entry.State);
+        }
+
+        /// <summary>
+        /// Which refusals are expected: a TURN server at a public address can't reach a peer at a private, shared,
+        /// loopback, link-local or IPv6 unique-local address. A TURN server on the same private network can, and a
+        /// public peer is reachable from anywhere, so a refusal for either is worth a warning.
+        /// </summary>
+        [Theory]
+        [InlineData("141.101.90.1", "192.168.1.123", true)]
+        [InlineData("141.101.90.1", "10.1.2.3", true)]
+        [InlineData("141.101.90.1", "172.20.0.1", true)]
+        [InlineData("141.101.90.1", "169.254.10.1", true)]
+        [InlineData("141.101.90.1", "100.64.0.1", true)]
+        [InlineData("141.101.90.1", "127.0.0.1", true)]
+        [InlineData("::ffff:141.101.90.1", "192.168.1.123", true)]
+        [InlineData("2606:4700::6810:1", "fdec:d98b:83d0:4340::1", true)]
+        [InlineData("2606:4700::6810:1", "fe80::1", true)]
+        [InlineData("141.101.90.1", "203.0.113.5", false)]
+        [InlineData("141.101.90.1", "172.32.0.1", false)]
+        [InlineData("2606:4700::6810:1", "2001:db8::1", false)]
+        [InlineData("192.168.1.10", "192.168.1.123", false)]
+        [InlineData("10.0.0.5", "10.0.0.9", false)]
+        public void PrivatePeerOfPublicRelay(string relay, string peer, bool expected)
+        {
+            Assert.Equal(expected, ChecklistEntry.IsPrivatePeerOfPublicRelay(IPAddress.Parse(relay), IPAddress.Parse(peer)));
         }
 
         /// <summary>

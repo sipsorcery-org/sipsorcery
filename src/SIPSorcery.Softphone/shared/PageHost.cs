@@ -35,6 +35,8 @@ public abstract class PageHost : IDisposable
     protected LiveStreams Live { get; }
     /// <summary>Plugins that answer calls (PluginHost.cs): the desktop's; null where there are none.</summary>
     protected PluginHost? Plugins { get; }
+    /// <summary>STUN, and the TURN relay where the app has it, for WebRTC calls (Settings › Network).</summary>
+    protected NetworkSettings Network { get; }
 
     /// <summary>The page has said it's ready: messages to it now arrive.</summary>
     public bool PageReady { get; private set; }
@@ -48,11 +50,16 @@ public abstract class PageHost : IDisposable
     private readonly Dictionary<string, string> _diagPending = new();
 
     /// <param name="media">How calls' media is done: by default the page's WebRTC (see <see cref="Phone"/>'s).</param>
-    protected PageHost(Settings settings, PluginHost? plugins = null, ICallMediaFactory? media = null)
+    /// <param name="canRelay">The app offers a TURN relay at Cloudflare in Settings (the desktop does).</param>
+    protected PageHost(Settings settings, PluginHost? plugins = null, ICallMediaFactory? media = null, bool canRelay = false)
     {
         Settings = settings;
         _dialsLeft = settings.DialCount;
         Phone = new Phone(settings, media);
+        Network = new NetworkSettings(settings.Profile, canRelay, settings.TurnApi, settings.RelayOnly);
+        Network.Log += WriteLog;
+        Network.Changed += PostState;
+        Phone.Network = Network;
         Accounts = new AccountStore(settings.Profile, settings.Account);
         History = new CallHistory(settings.Profile);
         Contacts = new ContactStore(settings.Profile);
@@ -218,6 +225,8 @@ public abstract class PageHost : IDisposable
                     foreach (var c in Phone.Calls) Post(StreamsMessage(c, Phone.StreamsOf(c)));
                     if (Contacts.LoadNote != null) WriteLog(Contacts.LoadNote);
                     if (Live.LoadNote != null) WriteLog(Live.LoadNote);
+                    if (Network.LoadNote != null) WriteLog(Network.LoadNote);
+                    Network.Start();
                     OnPageReady();
                     if (Plugins != null)
                     {
@@ -226,7 +235,16 @@ public abstract class PageHost : IDisposable
                     }
                     PostState();
                     PostContacts();
-                    if (!string.IsNullOrWhiteSpace(Settings.Dial)) DialAtStart();
+                    if (!string.IsNullOrWhiteSpace(Settings.Dial)) _ = DialAtStartAsync();
+                    break;
+                case "network-stun":
+                    // Settings › Network: STUN on WebRTC calls, and its server.
+                    Network.SetStun((bool?)msg["on"] ?? true, (string?)msg["server"]);
+                    break;
+                case "network-turn":
+                    // Settings › Network: the relay (where the app has it). A new API token comes
+                    // once, as it's typed (null keeps the saved one); it's never sent back.
+                    Network.SetTurn((bool?)msg["on"] ?? false, (string?)msg["keyId"], (string?)msg["token"], (bool?)msg["relayOnly"] ?? false);
                     break;
                 case "dnd":
                     // Do not disturb, the page's button: the page keeps the setting and sends it
@@ -531,6 +549,14 @@ public abstract class PageHost : IDisposable
     private object HistoryMessage() => new { type = "history", entries = History.All, max = CallHistory.MaxEntries };
 
     /// <summary>--dial (testing): places its call, and remembers it for --dial-count.</summary>
+    // --dial: once the relay's passwords are in, while they're being fetched (5 s at most), so a
+    // test of the relay doesn't race them.
+    private async Task DialAtStartAsync()
+    {
+        for (int i = 0; i < 50 && Network.Fetching; i++) await Task.Delay(100);
+        DialAtStart();
+    }
+
     private void DialAtStart() => _dialCallId = Phone.Dial(Settings.Dial!, Settings.VideoCall, Accounts.SelectedId)?.Id;
 
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
@@ -601,6 +627,20 @@ public abstract class PageHost : IDisposable
             // Network input (the desktop's NetInput.cs): on, where publishers post and with what
             // key, why it isn't listening, and the publisher sending now. Null where there's none.
             netInput = NetInputState(),
+            // Settings › Network: STUN on WebRTC calls (stunError: why the last server typed wasn't
+            // taken), and the TURN relay where the app has it (the desktop's; null elsewhere): its
+            // key's ID, whether an API token is saved (never the token), Always relay (forced: by
+            // --relay-only), and how it stands (status, tone ok or bad).
+            network = new
+            {
+                stun = Network.Stun, stunServer = Network.StunServer, stunError = Network.StunError,
+                turn = !Network.CanRelay ? null : new
+                {
+                    on = Network.Turn, keyId = Network.TurnKeyId, hasToken = Network.HasTurnToken,
+                    relayOnly = Network.RelayOnly, forced = Network.RelayOnlyForced,
+                    status = Network.TurnStatus, tone = Network.TurnTone,
+                },
+            },
             // Plugins (PluginHost.cs): on, which calls go to one, the pipe, why it isn't open,
             // the plugin calls would go to now, those connected (asking, or allowed), and the
             // names allowed. Null where there are none.
@@ -679,6 +719,7 @@ public abstract class PageHost : IDisposable
     public virtual void Dispose()
     {
         Phone.Dispose();
+        Network.Dispose();
         Live.Dispose();
         Plugins?.Dispose();
         try { History.DropRemovedDiagnostics(); } catch (Exception ex) { WriteLog($"history: {ex.Message}"); }

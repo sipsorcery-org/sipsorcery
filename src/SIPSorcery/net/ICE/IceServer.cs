@@ -96,6 +96,12 @@ namespace SIPSorcery.Net
         /// </summary>
         internal const int STUN_STALE_NONCE_ERROR_CODE = 438;
 
+        /// <summary>
+        /// The TURN error code saying the request's 5-tuple has no allocation, or for an Allocate that
+        /// it already has one (RFC 8656 Sections 7.2 and 8.3).
+        /// </summary>
+        internal const int TURN_ALLOCATION_MISMATCH_ERROR_CODE = 437;
+
         internal STUNUri _uri;
         internal string _username;
         internal string _password;
@@ -160,6 +166,12 @@ namespace SIPSorcery.Net
         /// will hold the relay transport address.
         /// </summary>
         internal IPEndPoint RelayEndPoint { get; set; }
+
+        /// <summary>
+        /// Set by <see cref="StartConfirmingAllocation"/> for an ICE restart that keeps this server's
+        /// TURN allocation, until a Refresh confirms the server still has it or a 437 says it hasn't.
+        /// </summary>
+        internal bool ConfirmingAllocation { get; private set; }
 
         /// <summary>
         /// If requests to the server need to be authenticated this is the nonce to set. 
@@ -535,6 +547,14 @@ namespace SIPSorcery.Net
                                            TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                     }
 
+                    if (ConfirmingAllocation)
+                    {
+                        // The server still has the allocation an ICE restart keeps, so its relay and server
+                        // reflexive addresses are the restart's candidates too.
+                        logger.LogDebug("TURN refresh success response confirmed the allocation on {Uri} for an ICE restart.", _uri);
+                        ConfirmingAllocation = false;
+                        candidatesAvailable = true;
+                    }
                 }
                 else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshErrorResponse)
                 {
@@ -547,6 +567,13 @@ namespace SIPSorcery.Net
                         if (errCodeAttribute.ErrorCode == STUN_UNAUTHORISED_ERROR_CODE || errCodeAttribute.ErrorCode == STUN_STALE_NONCE_ERROR_CODE)
                         {
                             HandleAuthenticationChallenge(stunResponse);
+                        }
+                        else if (ConfirmingAllocation && errCodeAttribute.ErrorCode == TURN_ALLOCATION_MISMATCH_ERROR_CODE)
+                        {
+                            // RFC 8656 Section 8.3: the server no longer has the allocation, as when it has
+                            // expired, the server has restarted, or this end's address has changed.
+                            logger.LogDebug("TURN refresh to {Uri} for an ICE restart was answered with a 437, the allocation is gone, allocating again.", _uri);
+                            ForgetAllocation();
                         }
                         else
                         {
@@ -568,6 +595,36 @@ namespace SIPSorcery.Net
             }
 
             return candidatesAvailable;
+        }
+
+        /// <summary>
+        /// Readies the TURN allocation an ICE restart keeps to be confirmed with a Refresh before the
+        /// restart's candidates are taken from it. It can't be replaced by another: the server refuses an
+        /// Allocate from the 5-tuple of an allocation it has with a 437 (RFC 8656 Section 7.2).
+        /// </summary>
+        internal void StartConfirmingAllocation()
+        {
+            ConfirmingAllocation = true;
+            ErrorResponseCount = 0;
+            OutstandingRequestsSent = 0;
+            LastResponseReceivedAt = DateTime.MinValue;
+            GenerateNewTransactionID();
+        }
+
+        /// <summary>
+        /// Forgets a TURN allocation the server no longer has (RFC 8656 Section 8.3), so that an Allocate
+        /// is sent for a new one.
+        /// </summary>
+        private void ForgetAllocation()
+        {
+            RelayEndPoint = null;
+            ServerReflexiveEndPoint = null;
+            TurnTimeToExpiry = DateTime.MinValue;
+            ConfirmingAllocation = false;
+            ErrorResponseCount = 0;
+            OutstandingRequestsSent = 0;
+            LastResponseReceivedAt = DateTime.MinValue;
+            GenerateNewTransactionID();
         }
 
         /// <summary>
@@ -596,17 +653,27 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Extracts the fields required for authentication from a STUN error response.
+        /// Extracts the fields required for authentication from a STUN error response. A response
+        /// without a NONCE or REALM keeps the ones already held: clearing the nonce would make the
+        /// next request go out without credentials, its challenge would look like the first one,
+        /// and HandleAuthenticationChallenge would reset the error count, so a server that sends
+        /// a bare 401 for a failed integrity check would be retried forever.
         /// </summary>
         /// <param name="stunResponse">The STUN authentication required error response.</param>
         internal void SetAuthenticationFields(STUNMessage stunResponse)
         {
             // Set the authentication properties authenticate.
             var nonceAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Nonce);
-            Nonce = nonceAttribute?.Value;
+            if (nonceAttribute != null)
+            {
+                Nonce = nonceAttribute.Value;
+            }
 
             var realmAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Realm);
-            Realm = realmAttribute?.Value;
+            if (realmAttribute != null)
+            {
+                Realm = realmAttribute.Value;
+            }
         }
     }
 }

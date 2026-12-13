@@ -5,14 +5,17 @@ namespace SIPSorcery.Softphone.iOS;
 /// <summary>
 /// The app's delegate. With the scene life cycle the window belongs to <see cref="SceneDelegate"/>;
 /// this starts the log, the shared host with its phone (<see cref="Host"/>, for the app's life)
-/// and the readings, and notes the phone locking and unlocking. PushKit will start here (PLAN.md
-/// phase 5).
+/// and the readings, and PushKit (<see cref="Push"/>, here so a launch for a push finds it), and
+/// notes the phone locking and unlocking.
 /// </summary>
 [Register("AppDelegate")]
 public class AppDelegate : UIApplicationDelegate
 {
     /// <summary>The shared host and its phone: registered, and the calls, whether the page is up or not.</summary>
     public static IosHost Host { get; private set; } = null!;
+
+    /// <summary>VoIP pushes, for incoming calls while the app's suspended or not running.</summary>
+    public static VoipPush? Push { get; private set; }
 
     public override bool FinishedLaunching(UIApplication application, NSDictionary? launchOptions)
     {
@@ -45,8 +48,26 @@ public class AppDelegate : UIApplicationDelegate
         AppData.Directory = Path.Combine(support, "Softphone");
         AppData.Secrets = new KeychainProtector();
         Host = new IosHost(new Settings());
+        // A launch for a push: no scene comes to say the app's in the background.
+        if (application.ApplicationState == UIApplicationState.Background)
+        {
+            Readings.Place = "in the background";
+            AppLog.Write("app: launched in the background (for a push)");
+            Host.LaunchedInBackground();
+        }
+        // The push address from before, so the first registrations carry it; PushKit confirms
+        // it (or gives a new one) in a moment.
+        if (VoipPush.Saved() is { } push) Host.Phone.SetPush(push);
         // Registers the accounts now, page or not: incoming calls shouldn't wait for it.
         Host.Start();
+        try
+        {
+            Push = new VoipPush(Host.Phone, Host.Calls);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"push: unavailable ({ex.GetType().Name}: {ex.Message}); calls reach the phone only while the app's open");
+        }
 
         try
         {
