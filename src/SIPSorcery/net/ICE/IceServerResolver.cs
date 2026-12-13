@@ -55,12 +55,12 @@ public class IceServerResolver
     /// </summary>
     /// <param name="iceServers">The ICE servers configured.</param>
     /// <param name="policy">The transport policy.</param>
-    /// <param name="keep">An ICE server from an earlier initialisation to keep in place of a new one
-    /// for its URL, as for a TURN allocation an ICE restart keeps. Null to make them all afresh.</param>
+    /// <param name="keep">ICE servers from an earlier initialisation to keep in place of new ones for
+    /// their URLs, as for the TURN allocations an ICE restart keeps. Null to make them all afresh.</param>
     internal void InitialiseIceServers(
         List<RTCIceServer> iceServers,
         RTCIceTransportPolicy policy,
-        IceServer keep)
+        ICollection<IceServer> keep)
     {
         if(iceServers == null || iceServers.Count == 0)
         {
@@ -94,12 +94,13 @@ public class IceServerResolver
                     continue;
                 }
 
-                if (keep != null && keep.Uri.Equals(stunUri))
+                var kept = keep?.FirstOrDefault(x => x.Uri.Equals(stunUri));
+                if (kept != null)
                 {
                     // The same configuration gives it the same ID as before, which its transaction IDs carry,
                     // and its address is already resolved.
                     iceServerID++;
-                    _iceServers[stunUri] = keep;
+                    _iceServers[stunUri] = kept;
                 }
                 else
                 {

@@ -54,6 +54,12 @@ namespace SIPSorcery.Net.UnitTests
         /// </summary>
         public Func<STUNMessage, int> Answer { get; set; } = _ => 0;
 
+        /// <summary>
+        /// How long to wait before answering a check, in milliseconds, by where it came from (as one of the
+        /// channel's relay addresses), or a negative number not to answer it at all. Answered at once if 0.
+        /// </summary>
+        public Func<IPEndPoint, int> AnswerDelay { get; set; } = _ => 0;
+
         /// <summary>The checks received with this socket's credentials, in order.</summary>
         public ConcurrentQueue<STUNMessage> Checks { get; } = new ConcurrentQueue<STUNMessage>();
 
@@ -192,6 +198,12 @@ namespace SIPSorcery.Net.UnitTests
                 CheckSources.Enqueue(received.RemoteEndPoint);
                 Checks.Enqueue(message);
 
+                int delay = AnswerDelay(received.RemoteEndPoint);
+                if (delay < 0)
+                {
+                    continue;
+                }
+
                 int errorCode = Answer(message);
                 STUNMessage response;
                 if (errorCode == 0)
@@ -207,6 +219,16 @@ namespace SIPSorcery.Net.UnitTests
                 response.Header.TransactionId = message.Header.TransactionId;
 
                 var bytes = response.ToByteBufferStringKey(Password, true);
+                if (delay > 0)
+                {
+                    var to = received.RemoteEndPoint;
+                    _ = Task.Delay(delay).ContinueWith(_ =>
+                    {
+                        try { _udp.Send(bytes, bytes.Length, to); } catch (ObjectDisposedException) { }
+                    });
+                    continue;
+                }
+
                 try
                 {
                     _udp.Send(bytes, bytes.Length, received.RemoteEndPoint);
