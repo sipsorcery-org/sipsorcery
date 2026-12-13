@@ -59,6 +59,7 @@
 // 15 Mar 2020	Aaron Clauson	Created, Dublin, Ireland.
 // 23 Jun 2020  Aaron Clauson   Renamed from IceSession to RtpIceChannel.
 // 03 Oct 2022  Rafal Soares	Add support to TCP IceServer
+// 13 Dec 2026  Claude Code - Opus 5.5	A timer callback stops only its own timer, never an ICE restart's.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -513,9 +514,20 @@ namespace SIPSorcery.Net
         private volatile bool _remoteEndOfCandidates;
 
         private bool _closed = false;
-        private Timer _connectivityChecksTimer;
-        private Timer _processIceServersTimer;
+
+        // Each timer's callback is given the timer it belongs to (see StartTimer). An ICE restart replaces the
+        // timers while a callback of one from before it may still be running, on a thread pool thread, and that
+        // callback stops only its own timer, so the restart's go on.
+        internal Timer _connectivityChecksTimer;
+        internal Timer _processIceServersTimer;
         private Timer _refreshTurnTimer;
+
+        /// <summary>
+        /// Held to start, replace and stop the timers, so that a timer callback deciding whether its own timer is
+        /// still the channel's isn't overtaken by an ICE restart or <see cref="Close"/> doing it.
+        /// </summary>
+        private readonly object _timersLock = new object();
+
         private DateTime _checklistStartedAt = DateTime.MinValue;
         private bool _includeAllInterfaceAddresses = false;
         /// <summary>
@@ -808,8 +820,7 @@ namespace SIPSorcery.Net
 
                 if (_iceServerResolver.IceServers?.Count > 0)
                 {
-                    _processIceServersTimer = new Timer(CheckIceServers);
-                    _processIceServersTimer.Change(0, Ta);
+                    StartTimer(ref _processIceServersTimer, CheckIceServers, 0, Ta);
                 }
                 else
                 {
@@ -818,8 +829,49 @@ namespace SIPSorcery.Net
                     OnIceGatheringStateChange?.Invoke(IceGatheringState);
                 }
 
-                _connectivityChecksTimer = new Timer(DoConnectivityCheck);
-                _connectivityChecksTimer.Change(0, Ta);
+                StartTimer(ref _connectivityChecksTimer, DoConnectivityCheck, 0, Ta);
+            }
+        }
+
+        /// <summary>
+        /// Starts one of the channel's timers in place of the one before it, which is stopped. The callback is
+        /// given the timer it belongs to: one still running for a timer that has since been replaced, as by an ICE
+        /// restart, can tell, and leaves the new one alone. A closed channel starts none.
+        /// </summary>
+        /// <param name="timer">The channel's field for the timer.</param>
+        /// <param name="callback">The timer's callback, given its own timer.</param>
+        /// <param name="dueTime">The delay before the first callback, in milliseconds.</param>
+        /// <param name="period">The period of the callbacks, in milliseconds.</param>
+        private void StartTimer(ref Timer timer, Action<Timer> callback, int dueTime, int period)
+        {
+            lock (_timersLock)
+            {
+                timer?.Dispose();
+
+                if (_closed)
+                {
+                    return;
+                }
+
+                // The callback can't run before the Change below, by which time own is set, and the field
+                // holds the timer before it first runs.
+                Timer own = null;
+                own = new Timer(_ => callback(own), null, Timeout.Infinite, Timeout.Infinite);
+                timer = own;
+                own.Change(dueTime, period);
+            }
+        }
+
+        /// <summary>
+        /// Stops the channel's timers, for an ICE restart or <see cref="Close"/>.
+        /// </summary>
+        private void StopTimers()
+        {
+            lock (_timersLock)
+            {
+                _connectivityChecksTimer?.Dispose();
+                _processIceServersTimer?.Dispose();
+                _refreshTurnTimer?.Dispose();
             }
         }
 
@@ -983,9 +1035,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogDebug("RtpIceChannel for {RTPLocalEndPoint} closed.", base.RTPLocalEndPoint);
                 _closed = true;
-                _connectivityChecksTimer?.Dispose();
-                _processIceServersTimer?.Dispose();
-                _refreshTurnTimer?.Dispose();
+                StopTimers();
 
                 // The TCP and TLS send queues are left running: a peer connection closes this before its
                 // DTLS close_notify and RTCP BYE are sent, and over a TURN server reached by TCP those go
@@ -1230,10 +1280,9 @@ namespace SIPSorcery.Net
         /// </remarks>
         public void Restart()
         {
-            // Reset the session state.
-            _connectivityChecksTimer?.Dispose();
-            _processIceServersTimer?.Dispose();
-            _refreshTurnTimer?.Dispose();
+            // Reset the session state. A callback of these timers may still be running, and stops only its own
+            // timer, not the ones StartGathering starts for the restart (see StartTimer).
+            StopTimers();
 
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
             LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
@@ -1355,9 +1404,7 @@ namespace SIPSorcery.Net
             {
                 // Once connected the timer runs at the slower connected check period, and once
                 // failed it has been disposed.
-                _connectivityChecksTimer?.Dispose();
-                _connectivityChecksTimer = new Timer(DoConnectivityCheck);
-                _connectivityChecksTimer.Change(0, Ta);
+                StartTimer(ref _connectivityChecksTimer, DoConnectivityCheck, 0, Ta);
             }
 
             if (IceConnectionState != RTCIceConnectionState.checking)
@@ -1574,11 +1621,11 @@ namespace SIPSorcery.Net
             return hostCandidates;
         }
 
-        private void RefreshTurn(Object state)
+        private void RefreshTurn(Timer own)
         {
             try
             {
-                if (_closed)
+                if (_closed || IsReplaced(own, _refreshTurnTimer))
                 {
                     return;
                 }
@@ -1629,16 +1676,19 @@ namespace SIPSorcery.Net
         /// preferred when both work. Gathering completes when each server has given its candidates or
         /// failed.
         /// </summary>
-        private void CheckIceServers(Object state)
+        /// <param name="own">The timer this callback belongs to.</param>
+        private void CheckIceServers(Timer own)
         {
+            if (IsReplaced(own, _processIceServersTimer))
+            {
+                return;
+            }
+
             if (_closed || IceGatheringState == RTCIceGatheringState.complete ||
                 !(IceConnectionState == RTCIceConnectionState.@new || IceConnectionState == RTCIceConnectionState.checking))
             {
                 logger.LogDebug("ICE RTP channel stopping ICE server checks in gathering state {IceGatheringState} and connection state {IceConnectionState}.", IceGatheringState, IceConnectionState);
-                _refreshTurnTimer?.Dispose();
-                _refreshTurnTimer = new Timer(RefreshTurn);
-                _refreshTurnTimer.Change(0, 2000);
-                _processIceServersTimer.Dispose();
+                StopIceServerChecks(own);
                 return;
             }
 
@@ -1665,7 +1715,7 @@ namespace SIPSorcery.Net
                         // caller waiting for gathering to complete (X_WaitForIceGatheringToComplete) would
                         // wait forever whenever host candidates had been gathered.
                         logger.LogDebug("RTP ICE Channel all ICE server connection checks failed, stopping ICE servers timer.");
-                        _processIceServersTimer.Dispose();
+                        own.Dispose();
                     }
 
                     CompleteGatheringIfDone();
@@ -1676,6 +1726,35 @@ namespace SIPSorcery.Net
                 }
             }
         }
+
+        /// <summary>
+        /// Stops the ICE server checks once gathering is over, and starts refreshing the TURN allocation in use.
+        /// The callback that decided to stop may have found gathering over before an ICE restart that has since
+        /// started the restart's own checks: then it stops only its own timer, and the restart's checks go on.
+        /// Checking that its timer is still the channel's, and starting the refresh, are one step under
+        /// <see cref="_timersLock"/>, which the restart holds too to replace the timers.
+        /// </summary>
+        /// <param name="own">The ICE server checks timer of the callback that stops them.</param>
+        internal void StopIceServerChecks(Timer own)
+        {
+            lock (_timersLock)
+            {
+                own.Dispose();
+
+                if (own == _processIceServersTimer && !_closed)
+                {
+                    StartTimer(ref _refreshTurnTimer, RefreshTurn, 0, 2000);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether a timer callback's own timer has been replaced, as by an ICE restart, and so has nothing more to
+        /// do. Its timer was stopped when it was replaced, and the callback is the last it runs.
+        /// </summary>
+        /// <param name="own">The timer the callback belongs to.</param>
+        /// <param name="current">The channel's timer for the same job.</param>
+        private static bool IsReplaced(Timer own, Timer current) => !ReferenceEquals(own, current);
 
         /// <summary>
         /// Runs the state machine of one ICE server, still gathering: it sends the request due, or
@@ -2065,9 +2144,11 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The periodic logic to run to establish or monitor an ICE connection.
         /// </summary>
-        private void DoConnectivityCheck(Object stateInfo)
+        /// <param name="own">The timer this callback belongs to. An ICE restart replaces it, and then this
+        /// callback, if still running, stops only its own timer, not the restart's.</param>
+        private void DoConnectivityCheck(Timer own)
         {
-            if (_closed)
+            if (_closed || IsReplaced(own, _connectivityChecksTimer))
             {
                 return;
             }
@@ -2082,13 +2163,13 @@ namespace SIPSorcery.Net
                 case RTCIceConnectionState.connected:
                 case RTCIceConnectionState.disconnected:
                     // Periodic checks on the nominated peer.
-                    SendCheckOnConnectedPair(NominatedEntry);
+                    SendCheckOnConnectedPair(NominatedEntry, own);
                     break;
 
                 case RTCIceConnectionState.failed:
                 case RTCIceConnectionState.closed:
                     logger.LogDebug("ICE RTP channel stopping connectivity checks in connection state {IceConnectionState}.", IceConnectionState);
-                    _connectivityChecksTimer?.Dispose();
+                    own.Dispose();
                     break;
             }
         }
@@ -2513,7 +2594,10 @@ namespace SIPSorcery.Net
         /// as the current nominated, connected pair.
         /// </summary>
         /// <param name="candidatePair">The pair to send the connectivity check on.</param>
-        private void SendCheckOnConnectedPair(ChecklistEntry candidatePair)
+        /// <param name="own">The connectivity checks timer of the callback sending the check. It's stopped
+        /// if the pair has failed, and not the timer of an ICE restart that the application may start from
+        /// its handler for the failed state.</param>
+        private void SendCheckOnConnectedPair(ChecklistEntry candidatePair, Timer own)
         {
             if (candidatePair == null)
             {
@@ -2530,7 +2614,7 @@ namespace SIPSorcery.Net
                     IceConnectionState = RTCIceConnectionState.failed;
                     OnIceConnectionStateChange?.Invoke(IceConnectionState);
 
-                    _connectivityChecksTimer?.Dispose();
+                    own.Dispose();
                 }
                 else
                 {

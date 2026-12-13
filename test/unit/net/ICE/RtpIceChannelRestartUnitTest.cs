@@ -15,6 +15,7 @@
 // History:
 // 09 Dec 2026  Claude          Created.
 // 12 Dec 2026  Claude          A restart's checklist doesn't pair the ICE generation before it.
+// 13 Dec 2026  Claude Code - Opus 5.5  A timer callback from before a restart leaves the restart's timers alone.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -22,6 +23,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -427,6 +429,102 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
+        /// <summary>
+        /// The application restarts ICE from its handler for the failed state, as on a connection that's gone
+        /// quiet. The connectivity check that failed the pair raises the event, and the restart's checks go on
+        /// after the handler returns: the channel connects again, and checks the new pair. The check used to
+        /// stop the channel's checks timer after the event, which by then was the restart's, so the restart
+        /// sent no checks of its own.
+        /// </summary>
+        [Fact]
+        public async Task RestartFromTheFailedHandlerChecksAgain()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            using var first = new PeerSocket(channel, Before);
+            using var second = new PeerSocket(channel, After);
+            try
+            {
+                first.Nominate();
+                await WaitFor(() => IsConnectedTo(channel, first), "connected over the first path");
+
+                int restarted = 0;
+                channel.OnIceConnectionStateChange += state =>
+                {
+                    if (state == RTCIceConnectionState.failed && Interlocked.Exchange(ref restarted, 1) == 0)
+                    {
+                        channel.Restart();
+                    }
+                };
+
+                // The remote peer goes quiet, and has been for longer than the failed timeout, so the next
+                // check on the pair (every 3 s once connected) fails it.
+                first.Answers = false;
+                var longAgo = DateTime.Now.AddSeconds(-(RtpIceChannel.FAILED_TIMEOUT_PERIOD + 1));
+                channel.NominatedEntry.LastConnectedResponseAt = longAgo;
+                channel.NominatedEntry.LastBindingRequestReceivedAt = longAgo;
+
+                await WaitFor(() => Volatile.Read(ref restarted) == 1, "restarted from the failed handler", 10);
+
+                channel.SetRemoteCredentials(After.User, After.Password);
+
+                await WaitFor(() =>
+                {
+                    second.Nominate();
+                    return IsConnectedTo(channel, second);
+                }, "connected over the second path after the restart");
+
+                await WaitFor(() => second.ValidChecksReceived > 0, "a check with the new remote credentials", 10);
+                Assert.Equal(0, second.InvalidChecksReceived);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// A callback of the ICE server checks timer from before a restart found gathering complete, and stops
+        /// its checks only once the restart has started its own, as when the restart comes just as the timer
+        /// fires. It stops only its own timer: the restart's checks go on, and its gathering completes. It
+        /// used to stop the channel's timer, which by then was the restart's, so the restart's gathering never
+        /// completed, or, between the restart creating its timer and starting it, Restart threw.
+        /// </summary>
+        /// <remarks>
+        /// The STUN server never answers, so gathering completes only once the timer has sent it every
+        /// request, at one each 50 ms, and timed it out: the restart's timer must run for that.
+        /// </remarks>
+        [Fact]
+        public async Task IceServerCheckFromBeforeARestartLeavesTheRestartsChecks()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var stunServer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var stunPort = ((IPEndPoint)stunServer.Client.LocalEndPoint).Port;
+            var iceServers = new List<RTCIceServer> { new RTCIceServer { urls = $"stun:127.0.0.1:{stunPort}" } };
+
+            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, iceServers, RTCIceTransportPolicy.all);
+            try
+            {
+                channel.StartGathering();
+                await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete, the STUN server timed out", 10);
+                var before = channel._processIceServersTimer;
+
+                channel.Restart();
+                Assert.NotSame(before, channel._processIceServersTimer);
+
+                // What the callback from before the restart does once it has found gathering complete.
+                channel.StopIceServerChecks(before);
+
+                await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "the restart's gathering complete, the STUN server timed out again", 10);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
         private static RtpIceChannel NewChannel(bool controlling)
         {
             var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp);
@@ -491,6 +589,9 @@ namespace SIPSorcery.Net.UnitTests
             public int ValidChecksReceived => _validChecks;
             public int InvalidChecksReceived => _invalidChecks;
             public int NominationsReceived => _nominations;
+
+            /// <summary>Whether the channel's checks are answered. A socket that doesn't answer still counts them.</summary>
+            public bool Answers { get; set; } = true;
 
             public PeerSocket(RtpIceChannel channel, IceCredentials credentials, int port = 0)
             {
@@ -599,6 +700,11 @@ namespace SIPSorcery.Net.UnitTests
                     if (message.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.UseCandidate))
                     {
                         Interlocked.Increment(ref _nominations);
+                    }
+
+                    if (!Answers)
+                    {
+                        continue;
                     }
 
                     var response = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
