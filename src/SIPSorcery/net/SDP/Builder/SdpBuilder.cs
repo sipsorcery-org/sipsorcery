@@ -159,14 +159,20 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// A stream's m-line: its port, formats, direction, MID and SSRC, the profile's lines, and for audio and
-        /// video the header extensions.
+        /// video the header extensions. In an offer an H.264 format without packetization-mode says mode 1, the one
+        /// SIPSorcery sends (<see cref="SdpFmtpConfiguration.WithOurPacketizationMode"/>); an answer's formats have
+        /// the offer's mode, which negotiation agrees only as mode 1.
         /// </summary>
         /// <param name="previous">The last remote description's m-line in the same place, or null. In an answer,
         /// the offer's.</param>
         private static SDPMediaAnnouncement CreateStreamLine(SdpBuildStream stream, SdpType mode, int mindex, string midTag,
             SDPMediaAnnouncement previous, int offerMidExtensionId, ISdpTransportProfile profile, SdpBuildResult result, ILogger logger)
         {
-            var announcement = new SDPMediaAnnouncement(stream.Kind, profile.GetPort(stream, mode, previous), stream.Formats);
+            var formats = mode == SdpType.offer && stream.Kind == SDPMediaTypesEnum.video
+                ? stream.Formats?.Select(SdpFmtpConfiguration.WithOurPacketizationMode).ToList()
+                : stream.Formats;
+
+            var announcement = new SDPMediaAnnouncement(stream.Kind, profile.GetPort(stream, mode, previous), formats);
             announcement.MediaStreamStatus = stream.StreamStatus;
             announcement.MediaID = midTag;
             announcement.MLineIndex = mindex;
