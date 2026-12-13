@@ -399,6 +399,26 @@ a=fmtp:100 packetization-mode=1;profile-level-id=42e015;sprop-parameter-sets=Z0L
 a=sendrecv";
 
         /// <summary>
+        /// A SIP phone offering H.264 only in single NAL unit mode: no packetization-mode, which is mode 0 (RFC
+        /// 6184 section 8.1), as H.241 video phones can.
+        /// </summary>
+        public const string SipPhoneH264SingleNalOffer =
+@"v=0
+o=- 7700 7700 IN IP4 192.0.2.98
+s=-
+c=IN IP4 192.0.2.98
+t=0 0
+m=audio 40018 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+m=video 40020 RTP/AVP 98
+a=rtpmap:98 H264/90000
+a=fmtp:98 profile-level-id=42801E; max-mbps=40500; max-fs=1620
+a=sendrecv";
+
+        /// <summary>
         /// VP9 of the sessions with video limits of their own: up to 1080p at 30 frames a second.
         /// </summary>
         public const string OurVp9Fmtp = "max-fs=8160;max-fr=30";
@@ -527,6 +547,141 @@ a=ssrc:2002 msid:s0 v0";
         /// Chrome's re-offer after the first answer: the same, the version up one.
         /// </summary>
         public static readonly string ChromeReoffer = SdpText.WithVersion(ChromeOffer, 3);
+
+        /// <summary>
+        /// Chrome's offer with its whole list of video codecs: H.264 as Baseline (42001f), Constrained Baseline
+        /// (42e01f), Main (4d001f) and High (64001f), the first three in packetization modes 1 and 0; VP9 profiles 0
+        /// and 2; H.265 profiles 1 and 2; AV1; each with rtx, and red and ulpfec.
+        /// </summary>
+        public static readonly string ChromeVideoCodecsOffer =
+            ChromeOffer.Substring(0, ChromeOffer.IndexOf("m=video", System.StringComparison.Ordinal)) +
+@"m=video 9 UDP/TLS/RTP/SAVPF 96 97 103 104 107 108 109 114 115 116 117 118 39 40 98 99 100 101 119 120 49 50 51 52 45 46 123 124 125
+c=IN IP4 0.0.0.0
+a=rtcp:9 IN IP4 0.0.0.0
+a=ice-ufrag:Chr1
+a=ice-pwd:ChromeIcePasswordPlaceholder1
+a=ice-options:trickle
+" + FINGERPRINT + @"
+a=setup:actpass
+a=mid:1
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
+a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=sendrecv
+a=msid:s0 v0
+a=rtcp-mux
+a=rtcp-rsize
+a=rtpmap:96 VP8/90000
+a=rtcp-fb:96 transport-cc
+a=rtcp-fb:96 ccm fir
+a=rtcp-fb:96 nack
+a=rtcp-fb:96 nack pli
+a=rtpmap:97 rtx/90000
+a=fmtp:97 apt=96
+a=rtpmap:103 H264/90000
+a=rtcp-fb:103 transport-cc
+a=rtcp-fb:103 ccm fir
+a=rtcp-fb:103 nack
+a=rtcp-fb:103 nack pli
+a=fmtp:103 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f
+a=rtpmap:104 rtx/90000
+a=fmtp:104 apt=103
+a=rtpmap:107 H264/90000
+a=rtcp-fb:107 transport-cc
+a=rtcp-fb:107 ccm fir
+a=rtcp-fb:107 nack
+a=rtcp-fb:107 nack pli
+a=fmtp:107 level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42001f
+a=rtpmap:108 rtx/90000
+a=fmtp:108 apt=107
+a=rtpmap:109 H264/90000
+a=rtcp-fb:109 transport-cc
+a=rtcp-fb:109 ccm fir
+a=rtcp-fb:109 nack
+a=rtcp-fb:109 nack pli
+a=fmtp:109 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
+a=rtpmap:114 rtx/90000
+a=fmtp:114 apt=109
+a=rtpmap:115 H264/90000
+a=rtcp-fb:115 transport-cc
+a=rtcp-fb:115 ccm fir
+a=rtcp-fb:115 nack
+a=rtcp-fb:115 nack pli
+a=fmtp:115 level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f
+a=rtpmap:116 rtx/90000
+a=fmtp:116 apt=115
+a=rtpmap:117 H264/90000
+a=rtcp-fb:117 transport-cc
+a=rtcp-fb:117 ccm fir
+a=rtcp-fb:117 nack
+a=rtcp-fb:117 nack pli
+a=fmtp:117 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f
+a=rtpmap:118 rtx/90000
+a=fmtp:118 apt=117
+a=rtpmap:39 H264/90000
+a=rtcp-fb:39 transport-cc
+a=rtcp-fb:39 ccm fir
+a=rtcp-fb:39 nack
+a=rtcp-fb:39 nack pli
+a=fmtp:39 level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=4d001f
+a=rtpmap:40 rtx/90000
+a=fmtp:40 apt=39
+a=rtpmap:98 VP9/90000
+a=rtcp-fb:98 transport-cc
+a=rtcp-fb:98 ccm fir
+a=rtcp-fb:98 nack
+a=rtcp-fb:98 nack pli
+a=fmtp:98 profile-id=0
+a=rtpmap:99 rtx/90000
+a=fmtp:99 apt=98
+a=rtpmap:100 VP9/90000
+a=rtcp-fb:100 transport-cc
+a=rtcp-fb:100 ccm fir
+a=rtcp-fb:100 nack
+a=rtcp-fb:100 nack pli
+a=fmtp:100 profile-id=2
+a=rtpmap:101 rtx/90000
+a=fmtp:101 apt=100
+a=rtpmap:119 H264/90000
+a=rtcp-fb:119 transport-cc
+a=rtcp-fb:119 ccm fir
+a=rtcp-fb:119 nack
+a=rtcp-fb:119 nack pli
+a=fmtp:119 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f
+a=rtpmap:120 rtx/90000
+a=fmtp:120 apt=119
+a=rtpmap:49 H265/90000
+a=rtcp-fb:49 transport-cc
+a=rtcp-fb:49 ccm fir
+a=rtcp-fb:49 nack
+a=rtcp-fb:49 nack pli
+a=fmtp:49 level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST
+a=rtpmap:50 rtx/90000
+a=fmtp:50 apt=49
+a=rtpmap:51 H265/90000
+a=rtcp-fb:51 transport-cc
+a=rtcp-fb:51 ccm fir
+a=rtcp-fb:51 nack
+a=rtcp-fb:51 nack pli
+a=fmtp:51 level-id=93;profile-id=2;tier-flag=0;tx-mode=SRST
+a=rtpmap:52 rtx/90000
+a=fmtp:52 apt=51
+a=rtpmap:45 AV1/90000
+a=rtcp-fb:45 transport-cc
+a=rtcp-fb:45 ccm fir
+a=rtcp-fb:45 nack
+a=rtcp-fb:45 nack pli
+a=fmtp:45 level-idx=5;profile=0;tier=0
+a=rtpmap:46 rtx/90000
+a=fmtp:46 apt=45
+a=rtpmap:123 red/90000
+a=rtpmap:124 rtx/90000
+a=fmtp:124 apt=123
+a=rtpmap:125 ulpfec/90000
+a=ssrc-group:FID 2001 2002
+a=ssrc:2001 cname:chromecname
+a=ssrc:2001 msid:s0 v0
+a=ssrc:2002 cname:chromecname
+a=ssrc:2002 msid:s0 v0";
 
         /// <summary>
         /// Chrome's answer to our audio and video offer (PCMU and VP8): our protocol, and the feedback
