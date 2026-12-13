@@ -37,6 +37,12 @@ namespace SIPSorcery.Net.UnitTests
         private const int FRAME_INTERVAL_MILLISECONDS = 20;
         private const int MAX_DELAY_MILLISECONDS = 100;
 
+        /// <summary>
+        /// The most a stalled TURN TCP socket's system should hold unsent: a little over the 8 KB send
+        /// buffer used where there's no TCP_NOTSENT_LOWAT, well under a default send buffer.
+        /// </summary>
+        private const int MAX_HELD_BY_SENDER = 32 * 1024;
+
         private readonly Microsoft.Extensions.Logging.ILogger logger;
 
         public TurnTcpSendQueueUnitTest(Xunit.Abstractions.ITestOutputHelper output)
@@ -364,11 +370,16 @@ namespace SIPSorcery.Net.UnitTests
                     await Task.Delay(10);
                 }
 
+                // What the far end's receive buffer took isn't the sender's to limit: SO_RCVBUF on the
+                // listener isn't kept by every system's accepted sockets, and macOS's took hundreds of
+                // kilobytes. What the sender's system still holds is the rest.
+                int heldByFarEnd = server.Available;
                 long writtenDuringStall = target.BytesWritten;
+                long heldBySender = writtenDuringStall - heldByFarEnd;
                 double sentRate = enqueued / (double)stall.ElapsedMilliseconds;
 
-                logger.LogDebug("Stall: {Enqueued} bytes queued, {Written} written to the socket, {Dropped} RTP packets dropped, at most {MaxQueued} bytes of RTP waiting, slowest enqueue {Slowest} ms.",
-                    enqueued, writtenDuringStall, queue.MediaPacketsDropped, maxQueuedMedia, slowestEnqueue);
+                logger.LogDebug("Stall: {Enqueued} bytes queued, {Written} written to the socket ({HeldBySender} held by the sender's system, {HeldByFarEnd} by the far end's), {Dropped} RTP packets dropped, at most {MaxQueued} bytes of RTP waiting, slowest enqueue {Slowest} ms.",
+                    enqueued, writtenDuringStall, heldBySender, heldByFarEnd, queue.MediaPacketsDropped, maxQueuedMedia, slowestEnqueue);
 
                 Assert.True(slowestEnqueue < 50, $"Queueing a frame took {slowestEnqueue} ms: the sender was blocked.");
                 Assert.True(queue.MediaPacketsDropped > 0, "Nothing was dropped, so the socket never stalled and the test proves nothing.");
@@ -377,8 +388,10 @@ namespace SIPSorcery.Net.UnitTests
                 double delayBound = sentRate * MAX_DELAY_MILLISECONDS * 3 + FRAME_LENGTH * 10;
                 Assert.True(maxQueuedMedia <= delayBound, $"Up to {maxQueuedMedia} bytes of RTP waited, more than the {delayBound:0} bytes the delay allows.");
 
-                // What the socket's buffers took is a small part of what was sent.
-                Assert.True(writtenDuringStall < enqueued / 4, $"{writtenDuringStall} of {enqueued} bytes went into the socket while the far end read nothing.");
+                // The sender's system holds a little: TCP_NOTSENT_LOWAT's worth, or a small send buffer's.
+                // Without either it holds a default send buffer, 128 KB or more, which can't be dropped from.
+                Assert.True(heldBySender < MAX_HELD_BY_SENDER,
+                    $"The sender's system held {heldBySender} bytes ({writtenDuringStall} written, {heldByFarEnd} waiting at the far end) while the far end read nothing.");
 
                 // The far end reads again: the control frame arrives whole, and what arrives is in order.
                 var received = await ReadFramesAsync(server, isStun, TimeSpan.FromSeconds(10));
