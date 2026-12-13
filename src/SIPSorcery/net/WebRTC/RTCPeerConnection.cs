@@ -997,6 +997,11 @@ namespace SIPSorcery.Net
                 onsignalingstatechange?.Invoke();
             }
 
+            if (signalingState == RTCSignalingState.stable)
+            {
+                UpdateDataChannelsForCompletedExchange();
+            }
+
             return SetDescriptionResultEnum.OK;
         }
 
@@ -1064,6 +1069,10 @@ namespace SIPSorcery.Net
                 if (raiseEvent)
                 {
                     onsignalingstatechange?.Invoke();
+
+                    // Back to the last exchange's descriptions, and data channels the withdrawn offer had
+                    // need another (W3C WebRTC section 4.7.3). Not for a remote offer, which follows at once.
+                    UpdateDataChannelsForCompletedExchange();
                 }
                 return SetDescriptionResultEnum.OK;
             }
@@ -1470,6 +1479,12 @@ namespace SIPSorcery.Net
                 foreach (var nonHostCand in _rtpIceChannel.Candidates.Where(x => x.type != RTCIceCandidateType.host))
                 {
                     _onIceCandidate?.Invoke(nonHostCand);
+                }
+
+                // Last, so that an exception starting the SCTP association for waiting data channels skips nothing.
+                if (signalingState == RTCSignalingState.stable)
+                {
+                    UpdateDataChannelsForCompletedExchange();
                 }
             }
 
@@ -2438,7 +2453,9 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    if (_requireRenegotiation)
+                    // Only in the stable state (W3C WebRTC section 4.7.3): an offer made in the meantime has
+                    // what was added, and the flag is looked at again once the exchange completes.
+                    if (_requireRenegotiation && signalingState == RTCSignalingState.stable)
                     {
                         //We Already Subscribe CancelRenegotiationEventTask in Constructor so we dont need to handle with this function again here
                         onnegotiationneeded?.Invoke();
@@ -2468,10 +2485,12 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Initialises the SCTP transport. This will result in the DTLS SCTP transport listening 
+        /// Initialises the SCTP transport. This will result in the DTLS SCTP transport listening
         /// for incoming INIT packets if the remote peer attempts to create the association. The local
-        /// peer will NOT attempt to establish the association at this point. It's up to the
-        /// application to specify it wants a data channel to initiate the SCTP association attempt.
+        /// peer attempts to establish the association only if the application has created a data
+        /// channel and the remote description has a data channel m-line that's taken: without one
+        /// the remote peer has no SCTP to answer, and the data channels wait for an exchange that
+        /// adds one.
         /// </summary>
         private async Task InitialiseSctpTransport()
         {
@@ -2492,7 +2511,10 @@ namespace SIPSorcery.Net
                 sctp.OnStateChanged += OnSctpTransportStateChanged;
                 sctp.Start(_dtlsHandle.Transport, _dtlsHandle.IsClient);
 
-                if (DataChannels.Count > 0)
+                // With no remote description at all (ICE set up without SDP) there's nothing to go by, and
+                // the association is attempted as it always was.
+                if (DataChannels.Count > 0 &&
+                    (RemoteDescription == null || WebRtcSdpProfile.GetDataChannel(RemoteDescription) != null))
                 {
                     await InitialiseSctpAssociation().ConfigureAwait(false);
                 }
@@ -2642,6 +2664,12 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// WebRTC API definition:
         /// https://www.w3.org/TR/webrtc/#methods-11
+        ///
+        /// With the SCTP association up, the channel is opened, and returned once the remote peer has
+        /// acknowledged it. Otherwise it's returned connecting, and opens once the association is up. Until an
+        /// offer/answer exchange has had a data channel m-line, the channel raises <see cref="onnegotiationneeded"/>
+        /// (W3C WebRTC section 6.1): the next offer adds an m=application line, and once its answer takes it the
+        /// SCTP association starts over the DTLS transport the call already has (RFC 8841).
         /// </remarks>
         /// <param name="label">The label used to identify the data channel.</param>
         /// <returns>The data channel created.</returns>
@@ -2660,50 +2688,120 @@ namespace SIPSorcery.Net
                 label = label,
             };
 
-            if (connectionState == RTCPeerConnectionState.connected)
+            if (connectionState == RTCPeerConnectionState.connected && sctp.state == RTCSctpTransportState.Connected)
             {
-                // If the peer connection is not in a connected state there's no point doing anything
-                // with the SCTP transport. If the peer connection does connect then a check will
-                // be made for any pending data channels and the SCTP operations will be done then.
+                _dataChannels.AddActiveChannel(channel);
+                OpenDataChannel(channel);
 
-                if (sctp == null || sctp.state != RTCSctpTransportState.Connected)
+                // Wait for the DCEP ACK from the remote peer.
+                TaskCompletionSource<string> isopen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                channel.onopen += () => isopen.TrySetResult(string.Empty);
+                channel.onerror += (err) => isopen.TrySetResult(err);
+                var error = await isopen.Task.ConfigureAwait(false);
+
+                if (error != string.Empty)
                 {
-                    throw new ApplicationException("No SCTP transport is available.");
+                    throw new ApplicationException($"Data channel creation failed with: {error}");
                 }
-                else
-                {
-                    if (sctp.RTCSctpAssociation == null ||
-                        sctp.RTCSctpAssociation.State != SctpAssociationState.Established)
-                    {
-                        await InitialiseSctpAssociation().ConfigureAwait(false);
-                    }
 
-                    _dataChannels.AddActiveChannel(channel);
-                    OpenDataChannel(channel);
+                return channel;
+            }
 
-                    // Wait for the DCEP ACK from the remote peer.
-                    TaskCompletionSource<string> isopen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    channel.onopen += () => isopen.TrySetResult(string.Empty);
-                    channel.onerror += (err) => isopen.TrySetResult(err);
-                    var error = await isopen.Task.ConfigureAwait(false);
+            if (connectionState == RTCPeerConnectionState.connected && sctp.IsClosed)
+            {
+                // Closed by a remote SCTP port of zero (RFC 8841 Section 10.4), or after failing to start. The
+                // transport's state is closed before it has started as well, so that's no test.
+                throw new ApplicationException("The SCTP association has been closed, and a new one isn't supported.");
+            }
 
-                    if (error != string.Empty)
-                    {
-                        throw new ApplicationException($"Data channel creation failed with: {error}");
-                    }
-                    else
-                    {
-                        return channel;
-                    }
-                }
+            // The channel waits for the SCTP association, and opens once it's up.
+            _dataChannels.AddPendingChannel(channel);
+
+            if (!IsDataChannelNegotiated())
+            {
+                // The first data channel needs an offer with an m=application line (W3C WebRTC sections 4.7.3
+                // and 6.1). Raised a moment later, in the stable state, like a track's.
+                RequireRenegotiation = true;
+            }
+
+            // Should the association have come up as the channel was added, it's opened now.
+            StartSctpAssociationForPendingChannels();
+
+            return channel;
+        }
+
+        /// <summary>
+        /// Whether the last completed offer/answer exchange had a data channel m-line, which is what W3C WebRTC
+        /// section 4.7.3 looks at for whether data channels need negotiation. One the answer rejected counts as
+        /// well: a peer that won't take data channels isn't offered them again with every exchange.
+        /// </summary>
+        private bool IsDataChannelNegotiated()
+            => _currentLocalDescription?.sdp?.Media.Any(x => x.Media == SDPMediaTypesEnum.application) == true;
+
+        /// <summary>
+        /// For the data channels once an offer/answer exchange completes, and the signalling state is stable
+        /// again. With a data channel m-line, the SCTP association starts for those waiting on one. Without, they
+        /// need another exchange (W3C WebRTC section 4.7.3: the negotiation-needed flag is updated on the return
+        /// to stable), as when the remote peer offered first and couldn't know of them.
+        /// </summary>
+        private void UpdateDataChannelsForCompletedExchange()
+        {
+            if (DataChannels.Count == 0)
+            {
+                return;
+            }
+
+            if (!IsDataChannelNegotiated())
+            {
+                RequireRenegotiation = true;
             }
             else
             {
-                // Data channels can be created prior to the SCTP transport being available.
-                // They will act as placeholders and then be opened once the SCTP transport 
-                // becomes available.
-                _dataChannels.AddPendingChannel(channel);
-                return channel;
+                StartSctpAssociationForPendingChannels();
+            }
+        }
+
+        /// <summary>
+        /// Starts the SCTP association for the data channels waiting on one, on a connected call whose SCTP
+        /// transport is listening and whose remote description has a data channel m-line that's taken (RFC 8841):
+        /// a data channel added to a call that had none. With the association up already, it opens them. Before
+        /// DTLS connects there's nothing to do: <see cref="InitialiseSctpTransport"/> starts it then. An exception
+        /// starting it, as from a DTLS transport that has failed, goes to the application: it's thrown from
+        /// createDataChannel, or from the call that completed the offer/answer exchange.
+        /// </summary>
+        private void StartSctpAssociationForPendingChannels()
+        {
+            if (connectionState != RTCPeerConnectionState.connected || !sctp.IsStarted || sctp.IsClosed ||
+                !_dataChannels.HasPendingChannels)
+            {
+                return;
+            }
+
+            if (sctp.state == RTCSctpTransportState.Connected)
+            {
+                foreach (var dataChannel in _dataChannels.ActivatePendingChannels())
+                {
+                    OpenDataChannel(dataChannel);
+                }
+                return;
+            }
+
+            lock (_sctpStartLock)
+            {
+                if (_isRemoteSctpPortZero || _isRemoteDataChannelRejected)
+                {
+                    return;
+                }
+            }
+
+            if (WebRtcSdpProfile.GetDataChannel(RemoteDescription) != null &&
+                sctp.RTCSctpAssociation.State == SctpAssociationState.Closed)
+            {
+                // The remote peer is likely to start the association too, once it has the answer: the two INITs
+                // make one association (RFC 9260 Section 5.2.1). The channels open once it's up
+                // (OnSctpTransportStateChanged).
+                logger.LogDebug("The offer/answer exchange has a data channel m-line, starting the SCTP association for the data channels waiting on one.");
+                sctp.Associate();
             }
         }
 

@@ -45,7 +45,6 @@ namespace SIPSorcery.BrowserTests
 
         // The pairings SIPSorcery still fails are skipped, with the bug as the reason, so a failure in CI
         // is something new. README.md lists them under "Known failures"; a fix removes its Skips.
-        private const string BUG_DATA_CHANNEL_NO_SCTP = "SIPSorcery bug: createDataChannel on a call without a data channel throws \"No SCTP transport is available\" (README.md, Known failures).";
         private const string BUG_INACTIVE_OFFERED_SENDRECV = "SIPSorcery bug: a track set inactive with SetMediaStreamStatus is offered as sendrecv (README.md, Known failures).";
         private const string BUG_REMOVE_TRACK_INACTIVE = "SIPSorcery bug: after removeTrack the m-line is offered inactive, not recvonly (README.md, Known failures).";
 
@@ -115,20 +114,26 @@ namespace SIPSorcery.BrowserTests
         /// <summary>A data channel opened on a call that started with audio only adds an m=application line.</summary>
         [Theory]
         [InlineData(Side.Browser, Side.Browser)]
-        [InlineData(Side.Browser, Side.Sipsorcery, Skip = BUG_DATA_CHANNEL_NO_SCTP)]
-        [InlineData(Side.Sipsorcery, Side.Sipsorcery, Skip = BUG_DATA_CHANNEL_NO_SCTP)]
+        [InlineData(Side.Browser, Side.Sipsorcery)]
+        [InlineData(Side.Sipsorcery, Side.Sipsorcery)]
         [InlineData(Side.Sipsorcery, Side.Browser)]
         public async Task AddDataChannel(Side initial, Side reofferer)
         {
             var (sip, signalling, first) = await AudioCallAsync(initial);
 
+            int sipNegotiationNeeded = sip.NegotiationNeeded;
             if (reofferer == Side.Browser)
             {
                 Browser.CreateDataChannel("late");
             }
             else
             {
-                await sip.CreateDataChannelAsync("late");
+                // Returned connecting: it opens once an exchange has added the data channel m-line.
+                var channel = await sip.CreateDataChannelAsync("late");
+                Assert.Equal(RTCDataChannelState.connecting, channel.readyState);
+                // The first data channel needs negotiation (W3C WebRTC section 6.1).
+                await signalling.UntilAsync(() => sip.NegotiationNeeded > sipNegotiationNeeded,
+                    () => "SIPSorcery didn't fire negotiationneeded for a data channel added to an audio call.", 3000);
             }
 
             var second = await signalling.NegotiateAsync(reofferer);
@@ -145,6 +150,41 @@ namespace SIPSorcery.BrowserTests
             await signalling.UntilAsync(() => sip.Messages("late").Contains("ping") && Browser.Messages("late").Contains("pong"),
                 () => $"SIPSorcery received [{string.Join(", ", sip.Messages("late"))}], the browser [{string.Join(", ", Browser.Messages("late"))}].");
             await ExpectMediaAsync(sip, "audio");
+        }
+
+        /// <summary>
+        /// Both sides open a data channel on an audio call, and the browser's re-offer, with its new
+        /// m=application line, comes before SIPSorcery's: SIPSorcery's channel, waiting for an exchange
+        /// with one, opens once it has answered, as the browser's does.
+        /// </summary>
+        [Theory]
+        [InlineData(Side.Browser)]
+        [InlineData(Side.Sipsorcery)]
+        public async Task AddDataChannelOnBothSides(Side initial)
+        {
+            var (sip, signalling, first) = await AudioCallAsync(initial);
+
+            await sip.CreateDataChannelAsync("sip");
+            Browser.CreateDataChannel("browser");
+
+            var second = await signalling.NegotiateAsync(Side.Browser);
+
+            AssertMLinesKept(first, second);
+            Assert.Equal(new[] { "audio", "application" }, second.AnswerView.Sections.Select(s => s.Kind));
+            Assert.False(second.AnswerView.Sections[1].Rejected, $"The answer rejected the data channel:\n{second.AnswerView}");
+
+            foreach (var label in new[] { "sip", "browser" })
+            {
+                Browser.WaitForChannel(label);
+                await signalling.UntilAsync(() => sip.Channel(label)?.readyState == RTCDataChannelState.open,
+                    () => $"SIPSorcery's data channel {label} is {sip.Channel(label)?.readyState.ToString() ?? "not announced"}.");
+                Browser.Send(label, $"ping {label}");
+                sip.Channel(label)!.send($"pong {label}");
+                await signalling.UntilAsync(() => sip.Messages(label).Contains($"ping {label}") && Browser.Messages(label).Contains($"pong {label}"),
+                    () => $"On {label} SIPSorcery received [{string.Join(", ", sip.Messages(label))}], the browser [{string.Join(", ", Browser.Messages(label))}].");
+            }
+            await ExpectMediaAsync(sip, "audio");
+            Assert.Equal(RTCSignalingState.stable, sip.Pc.signalingState);
         }
 
         /// <summary>
