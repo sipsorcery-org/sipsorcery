@@ -168,6 +168,24 @@ public sealed class Phone : IDisposable
         internal string? CallerUri, CallerName;
         /// <summary>Its WebRTC session asks STUN or TURN servers for candidates (see <see cref="CandidatesAsync"/>).</summary>
         internal bool IceServers;
+
+        // ---- Connection tests (PathTest.cs, docs/bandwidth-test.md) ----
+        /// <summary>
+        /// A connection test call: placed with Test the connection, or rung as one (its offer's video
+        /// line has only the probe's format). Cleared if their answer turns the probe down: it's an
+        /// ordinary call then.
+        /// </summary>
+        public bool Test { get; internal set; }
+        /// <summary>The test call was placed with Always relay on for it alone (Test through the relay).</summary>
+        public bool TestRelayOnly { get; internal set; }
+        /// <summary>The test running on the call, or the last one to; null before the first.</summary>
+        internal PathTestRunner? PathRun;
+        /// <summary>How many tests have started on the call: Test again starts the next.</summary>
+        public int TestCount { get; internal set; }
+        /// <summary>A test is running on the call now.</summary>
+        public bool Testing => PathRun is { Finished: false };
+        /// <summary>The latest test's result, once it's done.</summary>
+        public PathSummary? PathResult { get; internal set; }
     }
 
     /// <summary>Plugins that answer calls (PluginHost.cs), or null for none.</summary>
@@ -1048,7 +1066,10 @@ public sealed class Phone : IDisposable
     /// <paramref name="media"/> (a contact's, <see cref="ContactMedia"/>) skips all that: the
     /// first INVITE offers it, and a refusal ends the call.
     /// </summary>
-    public Call? Dial(string typed, bool video, string? accountId, string? media = null)
+    /// <remarks><paramref name="test"/> makes it a connection test call (docs/bandwidth-test.md): no
+    /// camera video, and a video line offering only the probe's format instead. <paramref name="relayOnly"/>
+    /// puts Always relay on for this call alone (Test through the relay).</remarks>
+    public Call? Dial(string typed, bool video, string? accountId, string? media = null, bool test = false, bool relayOnly = false)
     {
         Call c;
         lock (_lock)
@@ -1059,6 +1080,9 @@ public sealed class Phone : IDisposable
             c.Account = AccountById(accountId) is { Enabled: true } acct ? acct : null;
             c.Remote = ResolveAddress(typed, c.Account);
             c.Outgoing = true;
+            c.Test = test;
+            c.TestRelayOnly = test && relayOnly;
+            if (test) Log?.Invoke($"connection test call to {c.Remote}{(c.TestRelayOnly ? ", through the relay only" : "")}");
             // WebRTC media for an address that says transport=ws (a browser phone), or for every
             // call with --webrtc. Otherwise plain RTP, and a browser behind a server says so with
             // a 488 (see WantsOtherMedia).
@@ -1170,16 +1194,26 @@ public sealed class Phone : IDisposable
         };
         ua.ClientCallAnswered += (_, resp) => c.TheirPhone = resp?.Header.Server ?? resp?.Header.UserAgent;
         var a = c.Account;
+        // A test call says it takes the test's results by INFO (RFC 6086's Recv-Info).
+        var headers = c.Test ? new List<string> { $"Recv-Info: {PathProbe.InfoPackage}" } : null;
         try
         {
             await CandidatesAsync(c, rtp, "offer");
-            if (a == null) return (await ua.Call(c.Remote, null, null, rtp), failure, response);
+            if (a == null && headers == null) return (await ua.Call(c.Remote, null, null, rtp), failure, response);
+            if (a == null)
+            {
+                // As the user agent's own Call(dst, …) makes it, with the header.
+                var to = SIPURI.ParseSIPURIRelaxed(c.Remote);
+                var plain = new SIPCallDescriptor(SIPConstants.SIP_DEFAULT_USERNAME, null, to.ToString(), SIPConstants.SIP_DEFAULT_FROMURI,
+                    to.CanonicalAddress, null, headers, null, SIPCallDirection.Out, SDP.SDP_MIME_CONTENTTYPE, null, null);
+                return (await ua.Call(plain, rtp), failure, response);
+            }
             // From the account's address and display name, with its credentials if challenged.
             var dst = SIPURI.ParseSIPURIRelaxed(c.Remote);
             OnAccountTransport(dst, a);
             var from = new SIPFromHeader(a.DisplayName, SIPURI.ParseSIPURIRelaxed($"sip:{a.Username}@{a.Host}"), null).ToString();
             var descriptor = new SIPCallDescriptor(a.AuthUser, a.Password, dst.ToString(), from, dst.CanonicalAddress,
-                null, null, null, SIPCallDirection.Out, SDP.SDP_MIME_CONTENTTYPE, null, null);
+                null, headers, null, SIPCallDirection.Out, SDP.SDP_MIME_CONTENTTYPE, null, null);
             return (await ua.Call(descriptor, rtp), failure, response);
         }
         catch (Exception ex)
@@ -1251,7 +1285,8 @@ public sealed class Phone : IDisposable
             c.Rtp = rtp;
         }
         await CandidatesAsync(c, rtp, "answer");
-        if (ua != null && uas != null && await ua.Answer(uas, rtp)) await ConnectedAsync(c, rtp);
+        var headers = c.Test ? new[] { $"Recv-Info: {PathProbe.InfoPackage}" } : null;
+        if (ua != null && uas != null && await ua.Answer(uas, rtp, headers)) await ConnectedAsync(c, rtp);
         else End(c, "Couldn't answer");
     }
 
@@ -2094,7 +2129,8 @@ public sealed class Phone : IDisposable
         if (c == null) return;
         lock (_lock)
         {
-            if (c.State != CallState.Connected || c.Ua == null || c.Rtp == null || !_settings.OfferVideo) { VideoRefused?.Invoke(c); return; }
+            // A test call's video line is the probe's.
+            if (c.State != CallState.Connected || c.Ua == null || c.Rtp == null || !_settings.OfferVideo || c.Test) { VideoRefused?.Invoke(c); return; }
             if (MediaRelay.HasNegotiatedVideo(c.Rtp)) return;
             _media.AddVideoTrack(c.Rtp);
             c.AddVideoTimer?.Dispose();
@@ -2115,14 +2151,19 @@ public sealed class Phone : IDisposable
         // answer, so take it even with --no-srtp.
         bool srtp = _settings.OfferSrtp || (theirOffer != null && OffersSavp(theirOffer));
         // A WebRTC call's STUN and TURN servers: plain RTP has no ICE, so no use for them.
-        var ice = c.WebRtc ? Network?.ForCall() : null;
+        var ice = c.WebRtc ? Network?.ForCall(c.TestRelayOnly) : null;
         c.IceServers = ice != null;
         if (ice != null) Log?.Invoke($"call {c.Id}: ICE: {ice.Describe}");
-        var rtp = _media.CreateSession(video, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp, ice?.Configuration);
+        // A connection test's video line carries the probe, not the camera.
+        var rtp = _media.CreateSession(video && !c.Test, c.WebRtc, srtp, requireSrtp: theirOffer == null && c.RequireSrtp, ice?.Configuration);
+        if (c.Test) PathProbe.AddTrack(rtp);
         // Who's sending, per kind: a transfer needs the old far end's sources (ForgetOldSources).
         rtp.OnRtpPacketReceived += (from, kind, pkt) =>
         {
             if (c.Rtp != rtp) return;
+            // Their next test starting (they pressed Test again): this end's side of it starts too.
+            if (kind == SDPMediaTypesEnum.video && pkt.Header.PayloadType == PathProbe.PayloadType && c.Test && !c.Testing)
+                TheirTestStarting(c, rtp, pkt.Payload);
             c.Sources[kind] = pkt.Header.SyncSource;
             c.LastFrom[kind] = from;
             // The debug log's RTP line: when each kind first arrives on this session, and from where.
@@ -2551,6 +2592,7 @@ public sealed class Phone : IDisposable
     private async Task OnInfo(SIPRequest req)
     {
         var c = Calls.FirstOrDefault(x => x.Live && x.Ua?.Dialogue?.CallId == req.Header.CallId);
+        if (OtherHeader(req.Header, "Info-Package") is { Length: > 0 } package) { await OnInfoPackage(req, c, package); return; }
         string? digit = null;
         var type = req.Header.ContentType ?? "";
         if (type.StartsWith("application/dtmf-relay", StringComparison.OrdinalIgnoreCase))
@@ -2656,9 +2698,161 @@ public sealed class Phone : IDisposable
     {
         rtp.OnRemoteDescriptionChanged += _ => OnRemoteDescriptionChanged(c, rtp);
         c.ConnectedAt ??= DateTime.Now;
+        // A test call their phone answered with the probe turned down (m=video 0): it can't do
+        // tests, so it's an ordinary audio call now.
+        if (c.Test && !PathProbe.Negotiated(rtp))
+        {
+            c.Test = false;
+            var why = $"{ShortName(c.Remote)}'s phone can't do connection tests: this is an ordinary call now";
+            Log?.Invoke($"call {c.Id}: {why}");
+            PathTestNote?.Invoke(c, why);
+        }
         SetState(c, CallState.Connected);
         await StartTextIfAgreed(c, rtp);
         await StartMediaAsync(c, rtp);
+        if (c.Test) StartPathTest(c, rtp, 1);
+    }
+
+    // ---- Connection tests (PathTest.cs, PathTestRunner.cs, docs/bandwidth-test.md) ----
+
+    /// <summary>A connection test as it goes, four times a second: the phase, the rates, and the windows since the last.</summary>
+    public event Action<Call, PathProgress>? PathTestProgress;
+    /// <summary>A connection test's result: both ends' reports put together (or what there is).</summary>
+    public event Action<Call, PathSummary>? PathTestDone;
+    /// <summary>Something to tell the user about a test call: their phone can't do tests, say.</summary>
+    public event Action<Call, string>? PathTestNote;
+
+    /// <summary>
+    /// Whether this device is on a metered network (mobile data, a hotspot), where a test is light:
+    /// a lower ceiling and byte budget (see <see cref="PathCaps"/>). Null for never (the desktop).
+    /// </summary>
+    public Func<bool>? MeteredNetwork { get; set; }
+
+    /// <summary>
+    /// Starts test <paramref name="n"/> on a test call (1 as it connects, the next for Test again),
+    /// unless it has already started (their hello can start it first) or one is still running.
+    /// </summary>
+    private void StartPathTest(Call c, RTPSession rtp, int n)
+    {
+        PathTestRunner run;
+        lock (_lock)
+        {
+            if (c.Rtp != rtp || c.State != CallState.Connected || !c.Test || n != c.TestCount + 1 || c.Testing) return;
+            c.PathRun?.Dispose();
+            c.TestCount = n;
+            var callId = c.Ua?.Dialogue?.CallId ?? c.SipCallId ?? c.Id;
+            bool metered = false;
+            try { metered = MeteredNetwork?.Invoke() == true; } catch { }
+            run = new PathTestRunner(rtp, c.Outgoing, n, PathTest.IdFor(callId, n), metered, ShortName(c.Remote),
+                s => Log?.Invoke($"call {c.Id}: {s}"), report => SendPathReportAsync(c, report));
+            run.Progress += p => { if (c.PathRun == run) PathTestProgress?.Invoke(c, p); };
+            run.Done += s =>
+            {
+                if (c.PathRun != run) return;
+                c.PathResult = s;
+                PathTestDone?.Invoke(c, s);
+                Changed?.Invoke();
+            };
+            c.PathRun = run;
+            c.PathResult = null;
+        }
+        run.Start();
+        Changed?.Invoke();
+    }
+
+    /// <summary>A probe packet while no test is running: their hello for the next test starts ours.</summary>
+    private void TheirTestStarting(Call c, RTPSession rtp, byte[] payload)
+    {
+        if (!PathProbe.Header.TryRead(payload, out var h) || h.Type != PathProbe.Kind.Hello) return;
+        int next = c.TestCount + 1;
+        var callId = c.Ua?.Dialogue?.CallId ?? c.SipCallId ?? c.Id;
+        if (h.TestId != PathTest.IdFor(callId, next)) return;
+        _ = Task.Run(() => StartPathTest(c, rtp, next));
+    }
+
+    /// <summary>Test again: the next test on a test call, once the last one's done. The far end's side starts on our hello.</summary>
+    public void TestAgain(string id)
+    {
+        var c = Find(id);
+        if (c?.Rtp is not { } rtp || c.State != CallState.Connected || !c.Test || c.Testing) return;
+        Log?.Invoke($"call {c.Id}: testing again");
+        StartPathTest(c, rtp, c.TestCount + 1);
+    }
+
+    /// <summary>Stops the test running on a call: the far end's told, and both get what there is.</summary>
+    public void StopTest(string id)
+    {
+        if (Find(id) is { Testing: true } c) c.PathRun?.Stop(1);
+    }
+
+    /// <summary>
+    /// Test through the relay: this test call ends, and another to them starts with Always relay on
+    /// for it alone. WebRTC only (plain RTP has no relay): it's a WebRTC call whatever the first was.
+    /// </summary>
+    public Call? TestThroughRelay(string id)
+    {
+        var c = Find(id);
+        if (c == null) return null;
+        var to = c.Outgoing ? c.Remote : c.CallerUri ?? c.Remote;
+        var account = c.Account?.Id;
+        Hangup(id, "Testing through the relay");
+        return Dial(to, false, account, ContactMedia.WebRtc, test: true, relayOnly: true);
+    }
+
+    /// <summary>Sends our test results to the far end: an INFO in the call's dialog (RFC 6086 Info Package). True once they've taken it.</summary>
+    private async Task<bool> SendPathReportAsync(Call c, PathReport report)
+    {
+        if (c.Ua?.Dialogue is not { } dialogue) return false;
+        var info = dialogue.GetInDialogRequest(SIPMethodsEnum.INFO);
+        info.Body = report.ToWireJson();
+        info.Header.ContentType = PathProbe.InfoContentType;
+        info.Header.ContentLength = System.Text.Encoding.UTF8.GetByteCount(info.Body);
+        info.Header.UnknownHeaders.Add($"Info-Package: {PathProbe.InfoPackage}");
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tx = new SIPNonInviteTransaction(_transport, info, null);
+        tx.NonInviteTransactionFinalResponseReceived += (_, _, _, resp) =>
+        {
+            Log?.Invoke($"call {c.Id}: path test: our results by INFO: {resp.ShortDescription}");
+            done.TrySetResult(resp.StatusCode is >= 200 and < 300);
+            return Task.FromResult(System.Net.Sockets.SocketError.Success);
+        };
+        tx.NonInviteTransactionFailed += (_, reason) =>
+        {
+            Log?.Invoke($"call {c.Id}: path test: our results by INFO failed: {reason}");
+            done.TrySetResult(false);
+        };
+        tx.SendRequest();
+        // (A non-INVITE transaction gives up after 32 s, so this is only in case it says nothing.)
+        return await Task.WhenAny(done.Task, Task.Delay(40_000)) == done.Task && done.Task.Result;
+    }
+
+    /// <summary>A header's value from a request's unrecognised headers, or null.</summary>
+    private static string? OtherHeader(SIPHeader h, string name) =>
+        h.UnknownHeaders.Select(l => l.Split(':', 2)).FirstOrDefault(p => p.Length == 2 && p[0].Trim().Equals(name, StringComparison.OrdinalIgnoreCase))?[1].Trim();
+
+    /// <summary>
+    /// An INFO with an Info-Package (RFC 6086): the far end's test results, on a test call (which
+    /// said Recv-Info: sipsorcery-pathtest). Any other package, or ours on a call that isn't a
+    /// test, is answered 469 Bad Info Package, as section 4.2.2 has it.
+    /// </summary>
+    private async Task OnInfoPackage(SIPRequest req, Call? c, string package)
+    {
+        if (c == null)
+        {
+            await _transport.SendResponseAsync(SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null));
+            return;
+        }
+        if (!string.Equals(package, PathProbe.InfoPackage, StringComparison.OrdinalIgnoreCase) || !c.Test)
+        {
+            await _transport.SendResponseAsync(SIPResponse.GetResponse(req, (SIPResponseStatusCodesEnum)469, "Bad Info Package"));
+            return;
+        }
+        var report = PathReport.FromJson(req.Body ?? "");
+        await _transport.SendResponseAsync(SIPResponse.GetResponse(req,
+            report != null ? SIPResponseStatusCodesEnum.Ok : SIPResponseStatusCodesEnum.BadRequest, report != null ? null : "Unreadable test results"));
+        if (report == null) { Log?.Invoke($"call {c.Id}: path test: their results by INFO couldn't be read"); return; }
+        Log?.Invoke($"call {c.Id}: path test: their results by INFO ({req.Body?.Length ?? 0} bytes)");
+        c.PathRun?.TheirReport(report);
     }
 
     private async Task StartMediaAsync(Call c, RTPSession rtp)
@@ -2760,7 +2954,10 @@ public sealed class Phone : IDisposable
         // missed call: you chose not to be disturbed, so no badge), so you can see who called.
         // Unless a plugin answers calls while you're busy: then it goes to the plugin, without
         // ringing here, and gets busy only if no plugin takes it.
-        bool toPlugin = DoNotDisturb && Plugins?.Takes(PluginProtocol.OfferReasons.Busy) == true;
+        // A connection test (its offer's video line has only the probe) rings as one, and never
+        // goes to a plugin: a test needs this softphone at the far end.
+        bool test = PathProbe.Offers(req.Body);
+        bool toPlugin = !test && DoNotDisturb && Plugins?.Takes(PluginProtocol.OfferReasons.Busy) == true;
         if (DoNotDisturb && !toPlugin)
         {
             await _transport.SendResponseAsync(SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.BusyHere, null));
@@ -2811,7 +3008,9 @@ public sealed class Phone : IDisposable
             c.CallerUri = c.Remote;
             c.CallerName = string.IsNullOrWhiteSpace(name) ? null : name;
             if (!string.IsNullOrWhiteSpace(name)) c.Remote = $"{name} <{c.Remote}>";
-            c.IncomingVideo = _settings.OfferVideo && OffersVideo(req.Body);
+            c.Test = test;
+            c.IncomingVideo = !test && _settings.OfferVideo && OffersVideo(req.Body);
+            if (test) Log?.Invoke($"connection test call from {c.Remote}");
             if (toPlugin)
             {
                 // Shown as the plugin's from the start, so it never rings here.
@@ -2826,7 +3025,7 @@ public sealed class Phone : IDisposable
         }
         c.Incoming!.Progress(SIPResponseStatusCodesEnum.Ringing, null, null, null, null);
         if (toPlugin) _ = SendToPluginAsync(c.Id, PluginProtocol.OfferReasons.Busy);
-        else if (Plugins is { } plugins && plugins.Takes(PluginProtocol.OfferReasons.Unanswered))
+        else if (!test && Plugins is { } plugins && plugins.Takes(PluginProtocol.OfferReasons.Unanswered))
         {
             // Not answered in time: offered to a plugin (if one's there by then).
             var id = c.Id;
@@ -3086,6 +3285,8 @@ public sealed class Phone : IDisposable
             Interlocked.Exchange(ref c.AddTextTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.HoldTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.PluginTimer, null)?.Dispose();
+            // A test still running stops, with what this end has (it says the call ended).
+            c.PathRun?.Dispose();
             // A plugin on the call: its audio stops, and it's told the call's over, and why.
             c.PluginMedia?.Dispose();
             c.PluginMedia = null;

@@ -302,6 +302,63 @@ body:not(.diag) .diag-only { display: none; }
 .viz-note.me { top: 78%; }
 .viz-note > span { display: inline-block; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 85%, transparent); font-size: 13px; font-weight: 500; color: var(--muted); }
 .viz-note.bad > span { color: var(--danger); }
+
+/* A connection test call (pathtest.js): the test's panel where the call's video would be, under
+   the call header. The phases as steps, a chart per direction (sent and arrived above, the standing
+   queue below: two measures, two charts), and at the end the summary card. The series colours are
+   the reference categorical slots 1-3 (blue, orange, violet), stepped for each theme and checked
+   with the dataviz validator against --surface; orange is under 3:1 on white, so the legend and
+   the tooltip name every series. */
+.pt {
+  --pt-sent: #257de0; --pt-arrived: #f47230; --pt-queue: #6a4ce2;
+  position: absolute; left: 0; right: 0; bottom: 0; top: var(--head-h); overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px 16px; color: var(--text);
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pt { --pt-sent: #338ced; --pt-arrived: #e76624; --pt-queue: #9887ef; } }
+:root[data-theme="dark"] .pt { --pt-sent: #338ced; --pt-arrived: #e76624; --pt-queue: #9887ef; }
+.pt[hidden] { display: none; }
+.pt-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.pt-titles { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.pt-title { margin: 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.pt-sub { color: var(--muted); font-size: 13px; }
+.pt-steps { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
+.pt-steps li { padding: 2px 10px; border-radius: 999px; color: var(--tile-ink); border: 1px solid transparent; }
+.pt-steps li.past { color: var(--text); }
+.pt-steps li.past::before { content: "✓ "; color: var(--ok); }
+.pt-steps li.now { background: var(--surface); border-color: var(--border-strong); color: var(--text); font-weight: 600; }
+.pt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pt-actions:empty { display: none; }
+.pt-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.pt-actions .btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pt-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12.5px; color: var(--muted); }
+.pt-rtt { margin-left: auto; }
+.pt-key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.pt-key.sent { background: var(--pt-sent); }
+.pt-key.arrived { background: var(--pt-arrived); }
+.pt-key.queue { background: var(--pt-queue); }
+.pt-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; flex: 1 1 auto; min-height: 260px; }
+.pt-dir { margin: 0; display: grid; grid-template-rows: auto 2fr 1fr; gap: 4px; min-height: 0; padding: 10px 10px 6px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
+.pt-dir figcaption { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.pt-dir-name { font-weight: 600; }
+.pt-now { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pt-dir canvas { width: 100%; height: 100%; min-height: 60px; display: block; touch-action: none; }
+.pt-tip {
+  position: absolute; z-index: 5; pointer-events: none; padding: 6px 9px; border-radius: var(--radius-sm); font-size: 12px; line-height: 1.5;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); box-shadow: 0 4px 14px rgba(0, 0, 0, .18); font-variant-numeric: tabular-nums;
+}
+.pt-tip[hidden] { display: none; }
+.pt-summary { padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
+.pt-summary[hidden] { display: none; }
+.pt-sum-head { color: var(--muted); font-size: 13px; }
+.pt-sum-path { font-size: 13px; margin-top: 2px; }
+.pt-light { color: var(--warn-ink); }
+.pt-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.pt-table th, .pt-table td { text-align: left; padding: 4px 10px 4px 0; vertical-align: top; }
+.pt-table thead th { font-weight: 600; border-bottom: 1px solid var(--border); }
+.pt-table tbody th { font-weight: 400; color: var(--muted); white-space: nowrap; }
+.pt-table tbody tr + tr > * { border-top: 1px solid var(--surface-3); }
+.pt-verdict { margin: 10px 0 0; }
+.pt-aborted { margin: 6px 0 0; color: var(--warn-ink); }
 /* The call header: the selected call's info across the top of the stage on a connected call,
    where people look for who it's with (a phone's call screen, an email's From line). On one
    line: who, how long, and a red mic while you're muted. The stage's layers start below it
@@ -1782,6 +1839,8 @@ body:has(#incoming.mid:not([hidden])) #heldNote.busy { top: auto; bottom: 16px; 
 .hv-detail dd { margin: 2px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
 .hv-mono { display: block; font: 12px "Cascadia Mono", Consolas, monospace; color: var(--muted); margin-top: 2px; }
 .hv-mono-dd { font: 12.5px "Cascadia Mono", Consolas, monospace; }
+/* A connection test's summary, as Copy summary gives it (pathtest.js has the card). */
+.hv-pathtest { margin: 0; font: 12px/1.45 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .hv-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hv-empty { padding: 30px; text-align: center; color: var(--muted); border: 1px dashed var(--border-strong); border-radius: var(--radius); }
 .hv-foot { margin: auto 0 0; font-size: 12px; color: var(--muted); }

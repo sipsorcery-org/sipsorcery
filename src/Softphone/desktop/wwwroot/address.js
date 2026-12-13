@@ -465,6 +465,8 @@ export function initAddress2() {
     // Call, from the tab: the way Call does, with the contact's address in the field, which closes
     // the view (placeCall) so the stage shows how the call's going. Not while a call can't be
     // placed (callBlocked): then nothing happens, and the address bar keeps what's in it.
+    // Test the connection, from the tab: a connection test call, from the contact's account.
+    test(uri) { placeCall(uri, contactFor(uri)?.account ?? null, contactFor(uri)?.name ?? null, false, true); },
     call(uri, video = false) {
       const blocked = callBlocked();
       if (blocked) { log(`not calling ${uri}: ${blocked}`); return; }

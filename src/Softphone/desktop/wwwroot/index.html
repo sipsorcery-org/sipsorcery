@@ -168,6 +168,32 @@
         </div>
       </div>
 
+      <!-- A connection test call (pathtest.js, docs/bandwidth-test.md): the test's phases, a chart
+           per direction (sent and arrived above, the standing queue below), and at the end the
+           summary card with Copy summary, Test again and Test through the relay. -->
+      <section class="pt" id="pathTest" aria-labelledby="ptTitle" hidden>
+        <div class="pt-head">
+          <div class="pt-titles"><h2 class="pt-title" id="ptTitle"></h2><span class="pt-sub" id="ptSub" hidden></span></div>
+          <ol class="pt-steps" id="ptSteps" aria-label="Phases"></ol>
+        </div>
+        <div class="pt-actions" id="ptActions"></div>
+        <div class="pt-summary" id="ptSummary" hidden></div>
+        <div class="pt-legend" aria-hidden="true"><span><span class="pt-key sent"></span>Sent</span><span><span class="pt-key arrived"></span>Arrived</span><span><span class="pt-key queue"></span>Queue (ms)</span><span class="pt-rtt" id="ptRtt"></span></div>
+        <div class="pt-charts">
+          <figure class="pt-dir" data-dir="up">
+            <figcaption><span class="pt-dir-name" id="ptUpName"></span><span class="pt-now" id="ptUpNow"></span></figcaption>
+            <canvas class="pt-rate" id="ptUpRate" role="img" aria-label="What you sent and what arrived at their end, in kbit/s, against time"></canvas>
+            <canvas class="pt-queue" id="ptUpQueue" role="img" aria-label="The standing queue on the way to them, in ms, against time"></canvas>
+          </figure>
+          <figure class="pt-dir" data-dir="down">
+            <figcaption><span class="pt-dir-name" id="ptDownName"></span><span class="pt-now" id="ptDownNow"></span></figcaption>
+            <canvas class="pt-rate" id="ptDownRate" role="img" aria-label="What they sent and what arrived here, in kbit/s, against time"></canvas>
+            <canvas class="pt-queue" id="ptDownQueue" role="img" aria-label="The standing queue on the way here, in ms, against time"></canvas>
+          </figure>
+        </div>
+        <div class="pt-tip" id="ptTip" role="tooltip" hidden></div>
+      </section>
+
       <!-- Your self view, and why the camera isn't showing. Drag it to move it, drag the corner
            handle to resize it (up to 3x), double-click it to put it back (selfview.js). -->
       <div class="self-box" id="selfBox" tabindex="0" role="group" aria-label="Your self view. Arrow keys move it, Shift with arrow keys resizes it, Home puts it back."

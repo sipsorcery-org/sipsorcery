@@ -6,7 +6,8 @@
       "src\\SIPSorcery\\SIPSorcery.csproj",
       "src\\Softphone\\desktop\\SIPSorcery.Softphone.csproj",
       "src\\Softphone\\shared\\SIPSorcery.Softphone.Shared.csproj",
-      "src\\Softphone\\plugins\\SIPSorcery.Softphone.Plugins\\SIPSorcery.Softphone.Plugins.csproj"
+      "src\\Softphone\\plugins\\SIPSorcery.Softphone.Plugins\\SIPSorcery.Softphone.Plugins.csproj",
+      "test\\SIPSorcery.Softphone.UnitTest\\SIPSorcery.Softphone.UnitTest.csproj"
     ]
   }
 }
