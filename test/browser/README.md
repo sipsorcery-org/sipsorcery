@@ -66,8 +66,8 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 
 ## Known failures
 
-The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs,
-still open, so these tests fail. The CI jobs fail the same ones on all four browsers:
+The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs.
+Four are still open, so these tests fail, on all four browsers in CI:
 
 | Tests | Bug |
 |---|---|
@@ -75,7 +75,15 @@ still open, so these tests fail. The CI jobs fail the same ones on all four brow
 | `AddDataChannel`, SIPSorcery re-offering | `createDataChannel` on a connected call without a data channel throws "No SCTP transport is available" instead of adding one in the next offer. |
 | `HoldAndResume`, SIPSorcery re-offering | A track set inactive with `SetMediaStreamStatus` is offered as sendrecv. |
 | `RemoveVideo`, SIPSorcery re-offering | After `removeTrack` the m-line is offered inactive; W3C makes it recvonly. |
-| `IceRestart`, SIPSorcery restarting, now and then | Each test's log shows the browser answering SIPSorcery's checks with errors after a restart, for two reasons. Chrome makes a restart's offerer controlling while SIPSorcery keeps its role, so both sides can hold the same role, and Chrome answers with 487 Role Conflict; SIPSorcery takes that as a failed pair instead of switching role and checking again (RFC 8445 section 7.2.5.1), and never looks for a conflict in the checks it receives (section 7.3.1.1). And SIPSorcery checks the browser's address from before the restart (peer reflexive, kept so that media from it is still let in) with the new credentials, which the browser's old port answers with 401; a restart's checklist should hold only the new candidates (section 9). SIPSorcery declares ICE failed as soon as every pair has failed, without waiting for the browser's end-of-candidates (trickle ICE, RFC 8838), so with few pairs one round of errors ends it while the browser stays connected. About one run in eight locally (Chrome, 487); on CI, Chrome and Safari (a 401 on Safari). When the browser restarts it gets 487s too, but SIPSorcery takes the browser's nominations whatever its role, so those tests pass. |
+
+The fifth, ICE restarts started by SIPSorcery failing now and then, is fixed (#2023, #2024). Chrome
+makes a restart's offerer controlling while SIPSorcery keeps its role, so the two could claim the
+same role, and SIPSorcery failed a pair on a 487 instead of switching role (RFC 8445 section
+7.2.5.1); it also checked the browser's address from before the restart, which answered 401, and
+declared ICE failed without waiting for the browser's end-of-candidates (RFC 8838). SIPSorcery now
+settles a role conflict by tiebreaker, leaves the old candidates out of the restart's checks and
+waits. Each test's output logs the code of any error the browser answers a check with, and
+SIPSorcery's own ICE log shows the conflicts it settles.
 
 ## Firefox
 
