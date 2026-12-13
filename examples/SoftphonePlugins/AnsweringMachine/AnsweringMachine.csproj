@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\src\SIPSorcery.Softphone\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
+    <ProjectReference Include="..\..\..\softphone\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
   </ItemGroup>
 
 </Project>
