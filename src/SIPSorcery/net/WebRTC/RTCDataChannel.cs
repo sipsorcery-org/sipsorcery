@@ -112,6 +112,8 @@ namespace SIPSorcery.Net
         /// </summary>
         private volatile bool _hasReceivedFromPeer;
 
+        private readonly object _closeLock = new object();
+
         public event Action onopen;
         //public event Action onbufferedamountlow;
         public event Action<string> onerror;
@@ -155,10 +157,56 @@ namespace SIPSorcery.Net
 
         public void close()
         {
-            IsOpened = false;
-            readyState = RTCDataChannelState.closed;
+            if (!SetClosed())
+            {
+                // W3C WebRTC section 6.2, close(): nothing to do once closed.
+                return;
+            }
+
             logger.LogDebug("Data channel with id {id} has been closed", id);
             onclose?.Invoke();
+        }
+
+        /// <summary>
+        /// Announces the data channel as closed after its SCTP transport has closed (W3C WebRTC section 6.2.5): a
+        /// channel that isn't already closed becomes closed, gets an error event if the transport closed with an
+        /// error, and then a close event.
+        /// </summary>
+        /// <param name="error">The error the transport closed with, or null if it closed without one.</param>
+        internal void AnnounceClosed(string error)
+        {
+            if (!SetClosed())
+            {
+                return;
+            }
+
+            logger.LogDebug("Data channel with id {id} closed with its SCTP transport{Error}.", id, error != null ? $", {error}" : string.Empty);
+
+            if (error != null)
+            {
+                SetError(error);
+            }
+
+            onclose?.Invoke();
+        }
+
+        /// <summary>
+        /// Moves the channel to the closed state.
+        /// </summary>
+        /// <returns>True if this call closed it, false if it was already closed.</returns>
+        private bool SetClosed()
+        {
+            lock (_closeLock)
+            {
+                if (readyState == RTCDataChannelState.closed)
+                {
+                    return false;
+                }
+
+                IsOpened = false;
+                readyState = RTCDataChannelState.closed;
+                return true;
+            }
         }
 
         /// <summary>

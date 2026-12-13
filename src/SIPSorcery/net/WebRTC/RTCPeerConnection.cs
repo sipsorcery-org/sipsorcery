@@ -2539,6 +2539,27 @@ namespace SIPSorcery.Net
                     OpenDataChannel(dataChannel);
                 }
             }
+            else if (state == RTCSctpTransportState.Closed)
+            {
+                // W3C WebRTC sections 6.1.2 and 6.2.5: the SCTP transport closes when the association ends, as on
+                // a SHUTDOWN or ABORT from the remote party, or when the DTLS transport closes, and each data channel
+                // on it is announced as closed. A remote ABORT closes it with an error. Channels already closed, as
+                // when the peer connection closes, stay as they are.
+                string error = null;
+
+                if (sctp.IsAbortedByRemote)
+                {
+                    error = "sctp-failure: the remote party aborted the SCTP association" +
+                        (string.IsNullOrEmpty(sctp.RemoteAbortReason) ? "." : $", reason: {sctp.RemoteAbortReason}");
+                }
+
+                logger.LogDebug("SCTP transport closed{Error}, closing its data channels.", error != null ? $", {error}" : string.Empty);
+
+                foreach (var dataChannel in DataChannels)
+                {
+                    dataChannel?.AnnounceClosed(error);
+                }
+            }
         }
 
         /// <summary>
@@ -2628,6 +2649,11 @@ namespace SIPSorcery.Net
                     if (state == RTCSctpTransportState.Connected)
                     {
                         onSctpConnectedTcs.TrySetResult(true);
+                    }
+                    else if (state == RTCSctpTransportState.Closed)
+                    {
+                        // The association ended before it was set up, as on an ABORT: no point waiting.
+                        onSctpConnectedTcs.TrySetResult(false);
                     }
                 };
 
