@@ -22,7 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\..\SIPSorcery\SIPSorcery.csproj" />
     <!-- The host the iPhone app shares: SIP calls, accounts, history, the page's messages. -->
     <ProjectReference Include="..\shared\SIPSorcery.Softphone.Shared.csproj" />
     <ProjectReference Include="..\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />

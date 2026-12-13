@@ -1,13 +1,13 @@
 # Answering machine: a SIPSorcery Softphone plugin
 
-A plugin for the [SIPSorcery Softphone](../../../softphone/desktop/README.md):
+A plugin for the [SIPSorcery Softphone](../../../src/Softphone/desktop/README.md):
 calls you don't answer hear a greeting, spoken by one of Windows' voices, then a tone, and can
 leave a message. Messages are saved as WAV files in `Documents\Softphone messages`. The caller
 presses # or hangs up when they're done (2 minutes at most).
 
 It's also the smallest whole plugin, to start your own from: connect, take calls, play audio,
 record audio, and tell the softphone what's happening. How plugins work, and the pipe's
-messages: [PLUGINS.md](../../../softphone/desktop/PLUGINS.md).
+messages: [PLUGINS.md](../../../src/Softphone/desktop/PLUGINS.md).
 
 ## Running it
 

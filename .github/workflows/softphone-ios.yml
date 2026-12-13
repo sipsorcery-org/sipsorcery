@@ -1,12 +1,12 @@
 name: softphone-ios
 
-# Builds the iOS softphone (softphone/ios) on GitHub's Xcode 27 macOS runner.
+# Builds the iOS softphone (src/Softphone/ios) on GitHub's Xcode 27 macOS runner.
 #
 # With the signing secrets set it signs the app for the App Store and, with the App Store Connect
 # secrets too, uploads it to TestFlight, where it reaches internal testers without review. Without
 # them (before they're set up, or in a fork) it builds for the simulator instead, which still
 # checks that the app and SIPSorcery compile and link for iOS. Setting the secrets up is in
-# softphone/ios/README.md.
+# src/Softphone/ios/README.md.
 #
 # Every push to a branch other than master that changes the app uploads a build: at this stage
 # each change is something to try on the phone, and TestFlight offers the newest build. Not master,
@@ -19,9 +19,9 @@ on:
   push:
     branches: ['**', '!master']
     paths:
-      - 'softphone/ios/**'
-      - 'softphone/shared/**'
-      - 'softphone/desktop/wwwroot/**'
+      - 'src/Softphone/ios/**'
+      - 'src/Softphone/shared/**'
+      - 'src/Softphone/desktop/wwwroot/**'
       - '.github/workflows/softphone-ios.yml'
   workflow_dispatch:
     inputs:
@@ -43,7 +43,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 60
     env:
-      PROJECT: softphone/ios/SIPSorcery.Softphone.iOS.csproj
+      PROJECT: src/Softphone/ios/SIPSorcery.Softphone.iOS.csproj
       TFM: net11.0-ios
       # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run),
       # and .1 for NativeAOT.
