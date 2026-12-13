@@ -50,9 +50,9 @@ both show what that path can carry right now, each way.
 **Over TCP, loss shows up as delay.** A relay reached over TCP never loses a packet on the wire:
 TCP retransmits, and everything behind the lost segment waits (head-of-line blocking). So over TCP
 the delay rules do all the work, and the loss the call would have had shows up as the sender's own
-drops: with PR 2025 (not merged yet) the library drops RTP that has waited over 100 ms in the TURN
-TCP send queue, and counts it (`RtpIceChannel.TurnTcpMediaPacketsDropped` and `…BytesDropped`). The
-test reads those counters at the sending end and counts the drops as loss.
+drops: since PR 2025 (merged 13 December) the library drops RTP that has waited over 100 ms in
+the TURN TCP send queue, and counts it (`RtpIceChannel.TurnTcpMediaPacketsDropped` and
+`…BytesDropped`). The test reads those counters at the sending end and counts the drops as loss.
 
 On Windows, PR 2025 bounds the TURN TCP socket's send buffer to 8 KB (Windows has no
 `TCP_NOTSENT_LOWAT`), which caps what the desktop can send through a TCP relay at about 8 KB a
@@ -475,7 +475,7 @@ each window as it comes, then the result), as it draws Call quality. The sending
   `LibraryLog` passes on one every 10 s, but formats and rate-limits each (a regular expression per
   line) on the receive thread. It should hand such packets straight to `OnRtpPacketReceived`, as
   `AudioStream` does.
-- Nothing else for the test. The TURN TCP drop counters are public in PR 2025.
+- Nothing else for the test. The TURN TCP drop counters are public since PR 2025.
 - Later, for real calls: generate TWCC (or RFC 8888) feedback, so `VideoRate` can become delay-based.
 
 ### Where the code goes
