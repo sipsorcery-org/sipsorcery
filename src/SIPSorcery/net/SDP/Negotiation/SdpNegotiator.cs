@@ -12,7 +12,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Net;
 using SIPSorcery.SIP.App;
@@ -316,14 +315,15 @@ namespace SIPSorcery.Net
                 // (not H.264 in packetization mode 0, see SDPAudioVideoMediaFormat.CheckCompatible), so a later
                 // offer of ours doesn't say another mode for its payload type. Without FEC of its own, a video
                 // track keeps none of the remote RED and ULPFEC formats, nor an rtx format for a format it left
-                // out, and an audio track gets the default telephone-event unless a format has its payload ID
-                // (as the stream's LocalTrack setter adds it). The remote track keeps the remote party's own.
+                // out (RFC 4588 section 8.1), and an audio track gets the default telephone-event unless a format
+                // has its payload ID (as the stream's LocalTrack setter adds it). The remote track keeps the
+                // remote party's own.
                 agreed = remoteFormats.Where(format => format.CheckCompatible()).ToList();
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     agreed = agreed.Where(format => !format.IsRed && !format.IsUlpfec).ToList();
-                    agreed = WithoutRtxForLeftOutFormats(agreed);
                 }
+                agreed = SDPAudioVideoMediaFormat.WithoutOrphanRtx(agreed);
 
                 var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
                 if (agreedResult != SetDescriptionResultEnum.OK)
@@ -368,6 +368,10 @@ namespace SIPSorcery.Net
                         agreed.RemoveAll(format => format.IsRed || format.IsUlpfec);
                     }
                 }
+
+                // A track that lists rtx matches every rtx the remote party has, whatever it retransmits;
+                // one for a format that isn't agreed goes (RFC 4588 section 8.1).
+                agreed = SDPAudioVideoMediaFormat.WithoutOrphanRtx(agreed);
 
                 // The offerer sets the codec priority: the remote party for a remote offer, us for a remote answer.
                 SDPAudioVideoMediaFormat.SortMediaCapability(agreed, sdpType == SdpType.offer ? remoteFormats : local.Capabilities);
@@ -897,41 +901,6 @@ namespace SIPSorcery.Net
                 string.Equals(name, "VP8", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, "AV1", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>
-        /// The formats without an rtx format whose apt names a payload type that isn't among them: rtx
-        /// retransmits the format apt names (RFC 4588 section 8.1), so it means nothing without it.
-        /// </summary>
-        private static List<SDPAudioVideoMediaFormat> WithoutRtxForLeftOutFormats(List<SDPAudioVideoMediaFormat> formats)
-        {
-            var ids = new HashSet<int>(formats.Select(format => format.ID));
-
-            return formats.Where(format => !TryGetRtxApt(format, out var apt) || ids.Contains(apt)).ToList();
-        }
-
-        /// <summary>
-        /// The payload type an rtx format's apt names.
-        /// </summary>
-        /// <returns>False for a format that isn't rtx, or has no apt to read.</returns>
-        private static bool TryGetRtxApt(SDPAudioVideoMediaFormat format, out int apt)
-        {
-            apt = 0;
-
-            if (!string.Equals(format.Name(), "rtx", StringComparison.OrdinalIgnoreCase) || format.Fmtp == null)
-            {
-                return false;
-            }
-
-            foreach (var pair in format.Fmtp.Split(';').Select(parameter => parameter.Split('=')))
-            {
-                if (pair.Length == 2 && string.Equals(pair[0].Trim(), "apt", StringComparison.OrdinalIgnoreCase))
-                {
-                    return int.TryParse(pair[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out apt);
-                }
-            }
-
-            return false;
         }
 
         /// <summary>

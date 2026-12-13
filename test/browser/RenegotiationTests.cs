@@ -43,9 +43,9 @@ namespace SIPSorcery.BrowserTests
             { Side.Sipsorcery, Side.Browser }
         };
 
-        // The pairings SIPSorcery still fails are skipped, with the bug as the reason, so a failure in CI
-        // is something new. README.md lists them under "Known failures"; a fix removes its Skips.
-        private const string BUG_ANSWER_TRACK_SECOND_STREAM = "SIPSorcery bug: a track added between setRemoteDescription and createAnswer goes on a second stream, so the answer's new m-line is inactive (README.md, Known failures).";
+        // A pairing SIPSorcery fails on a known bug is skipped, with the bug as the reason, so a failure in CI
+        // is something new. README.md lists them under "Known failures"; a fix removes its Skips. None are
+        // open now.
 
         private async Task<(SipPeer Sip, Signalling Signalling, Exchange First)> AudioCallAsync(Side initial, bool video = false)
         {
@@ -68,10 +68,7 @@ namespace SIPSorcery.BrowserTests
         /// arrives, as an application answering a new m-line does, so video flows both ways.
         /// </summary>
         [Theory]
-        [InlineData(Side.Browser, Side.Browser, Skip = BUG_ANSWER_TRACK_SECOND_STREAM)]
-        [InlineData(Side.Browser, Side.Sipsorcery)]
-        [InlineData(Side.Sipsorcery, Side.Sipsorcery)]
-        [InlineData(Side.Sipsorcery, Side.Browser, Skip = BUG_ANSWER_TRACK_SECOND_STREAM)]
+        [MemberData(nameof(Pairings))]
         public async Task AddVideo(Side initial, Side reofferer)
         {
             var (sip, signalling, first) = await AudioCallAsync(initial);

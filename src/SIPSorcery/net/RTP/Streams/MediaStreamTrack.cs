@@ -190,6 +190,14 @@ namespace SIPSorcery.Net
         internal MediaStreamStatusEnum? StreamStatusBeforeAnswer { get; set; }
 
         /// <summary>
+        /// The inactive local track setting a remote offer gives a stream for an m-line no track of the
+        /// application's was there for. A track the application adds of the same kind takes its place, as W3C
+        /// WebRTC's addTrack takes a transceiver that has no track and has never sent, as long as this one
+        /// hasn't been set to send.
+        /// </summary>
+        internal bool IsPlaceholder { get; set; }
+
+        /// <summary>
         /// The direction the application last set with SetMediaStreamStatus (W3C WebRTC's transceiver
         /// direction), or null if it hasn't set one. It tells a track the application made inactive, to hold
         /// a call (RFC 3264 section 8.4), from one an earlier exchange left inactive, in offers and answers.

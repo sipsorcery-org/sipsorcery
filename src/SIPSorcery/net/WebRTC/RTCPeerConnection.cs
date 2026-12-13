@@ -1094,6 +1094,13 @@ namespace SIPSorcery.Net
         private protected override bool NegotiatesAsWebRtc => true;
 
         /// <summary>
+        /// A remote offer waits for our answer in have-remote-offer, and after a provisional answer of ours to
+        /// it (W3C WebRTC section 4.3.1).
+        /// </summary>
+        private protected override bool IsRemoteOfferPending =>
+            signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer;
+
+        /// <summary>
         /// This set remote description overload is a convenience method for SIP/VoIP callers
         /// instead of WebRTC callers. The method signature better matches what the SIP
         /// user agent is expecting. The SDP is used as it is, not written out and parsed again.

@@ -55,7 +55,7 @@ turned on once, with `safaridriver --enable` (sudo on a CI runner), and a deskto
 
 | File | Scenarios |
 |---|---|
-| [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0; the browser closing, whose SCTP ABORT closes SIPSorcery's data channel with an `sctp-failure` error. |
+| [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0; the browser's audio and video offer answered by SIPSorcery with only audio; the browser closing, whose SCTP ABORT closes SIPSorcery's data channel with an `sctp-failure` error. |
 | [RenegotiationTests](RenegotiationTests.cs) | Video added to an audio call; a data channel added to an audio call, and one from each side with the browser re-offering first; video removed (`removeTrack`); hold and resume by direction (sendonly, inactive, sendrecv); a re-offer that changes nothing; the browser stopping its video transceiver, and a new video track taking the stopped m-line's place. Each for every pairing of who made the first offer and who makes the re-offer. Payload type numbers in SIPSorcery's descriptions checked against RFC 3264 section 8.3.2 throughout. |
 | [GlareTests](GlareTests.cs) | Both sides offering at once, with each as the polite side (W3C "perfect negotiation": the polite side's offer is rolled back by the other's); SIPSorcery rolling back its own offer. |
 | [IceTests](IceTests.cs) | Candidates only in the descriptions (no trickle); candidates only trickled, with end-of-candidates; ICE restart from either side; media relayed through SIPSorcery's own TURN server, with the browser, SIPSorcery or both relay-only, the browser over UDP or TCP. |
@@ -67,17 +67,25 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 ## Known failures
 
 The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs.
-One is still open. Its tests fail on all four browsers, so they are skipped, with the bug as
-the reason (`Skip` on the `InlineData` rows in `RenegotiationTests.cs`), and a failure in CI is
-something new. To see one fail, take its `Skip` off; a fix for the bug takes them off.
+All five are fixed, so no test is skipped. A test that fails on a known SIPSorcery bug is skipped,
+with the bug as the reason (`Skip` on its `InlineData` row) and listed here, so that a failure in CI
+is something new; the bug's fix takes the `Skip` off.
 
-| Skipped tests | Bug |
-|---|---|
-| `AddVideo`, browser re-offering | Answering a re-offer that adds a stream ignores the track the application adds between `setRemoteDescription` and `createAnswer`, which goes on a second stream: the answer's m-line is inactive, with every format of the offer echoed back (Chrome and Edge refuse it; Firefox takes it and no video flows). |
+Answering a browser's re-offer that adds video, with the track added between `setRemoteDescription`
+and `createAnswer`, is fixed: the track went on a second stream, so the answer's new m-line was
+inactive and echoed the offer's formats, rtx for the RED it dropped among them, which Chrome, Edge and
+Safari refuse. It now takes the stream the offer's m-line made, as W3C `addTrack` takes a transceiver
+that has no track and has never sent, and the answer sends on it with the offer's formats the track has.
 
-Two more are fixed, both the direction SIPSorcery's re-offer gave an m-line: a track set inactive with
-`SetMediaStreamStatus`, to hold the call (RFC 3264 section 8.4), was offered sendrecv, and is now offered
-inactive; after `removeTrack` the m-line was offered inactive, and is now recvonly, as W3C has it.
+A SIPSorcery peer with only audio couldn't answer a browser's audio and video offer either: the
+answer's video m-line, which it has no track for, kept the rtx for the RED it dropped, and Chrome
+refused the answer. An rtx whose `apt` isn't on the m-line is now left out (RFC 4588 section 8.1)
+(`OfferAnswerTests.AudioVideoOfferToAudioOnlyPeer`).
+
+Two were the direction SIPSorcery's re-offer gave an m-line: a track set inactive with
+`SetMediaStreamStatus`, to hold the call (RFC 3264 section 8.4), was offered sendrecv, and is now
+offered inactive; after `removeTrack` the m-line was offered inactive, and is now recvonly, as W3C
+has it.
 
 `createDataChannel` on a connected call without a data channel, which threw "No SCTP transport is
 available", is fixed: the channel waits, connecting, and raises `negotiationneeded`; the next offer
