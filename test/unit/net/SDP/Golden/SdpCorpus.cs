@@ -315,6 +315,49 @@ a=sendrecv
 m=video 0 RTP/AVP 96
 a=rtpmap:96 VP8/90000";
 
+        /// <summary>
+        /// The Opus fmtp of the sessions with Opus of their own: wideband at most, as the iPhone softphone
+        /// asks for (src/SIPSorcery.Softphone/ios), so a weak mobile link carries 16 kHz audio.
+        /// </summary>
+        public const string WidebandOpusFmtp = "minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000";
+
+        /// <summary>
+        /// The SIPSorcery desktop softphone: Opus 111 with minptime and in-band FEC, G722, PCMU, PCMA and
+        /// telephone-event 101.
+        /// </summary>
+        public const string SoftphoneOpusOffer =
+@"v=0
+o=- 7300 7300 IN IP4 192.0.2.90
+s=sipsorcery
+c=IN IP4 192.0.2.90
+t=0 0
+m=audio 40000 RTP/AVP 111 9 0 8 101
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1
+a=rtpmap:9 G722/8000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv";
+
+        /// <summary>
+        /// The desktop softphone answering an Opus offer, with its own Opus fmtp and telephone-event 101 for
+        /// the DTMF tones only.
+        /// </summary>
+        public const string SoftphoneOpusAnswer =
+@"v=0
+o=- 7400 7400 IN IP4 192.0.2.90
+s=sipsorcery
+c=IN IP4 192.0.2.90
+t=0 0
+m=audio 40000 RTP/AVP 111 101
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv";
+
         // ---------------------------------------------------------------
         // WebRTC peers.
         // ---------------------------------------------------------------

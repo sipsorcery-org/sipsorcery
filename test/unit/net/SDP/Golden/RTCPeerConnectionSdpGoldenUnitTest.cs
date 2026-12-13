@@ -51,18 +51,26 @@ namespace SIPSorcery.Net.UnitTests.Golden
             AudioText,
             /// <summary>Audio, video and a data channel.</summary>
             AudioVideoData,
+            /// <summary>Audio only: Opus 111 with a wideband fmtp of its own (<see cref="SdpCorpus.WidebandOpusFmtp"/>), and PCMU.</summary>
+            AudioOpus,
         }
 
         internal static RTCPeerConnection CreatePeerConnection(WebRtcSession kind)
         {
             var pc = new RTCPeerConnection();
 
-            pc.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false, new List<SDPAudioVideoMediaFormat>
-            {
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMA),
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.G722),
-            }));
+            pc.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false, kind == WebRtcSession.AudioOpus
+                ? new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "opus/48000/2", SdpCorpus.WidebandOpusFmtp),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+                }
+                : new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMA),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.G722),
+                }));
 
             if (kind == WebRtcSession.AudioVideo || kind == WebRtcSession.AudioVideoData)
             {
@@ -115,6 +123,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
             yield return new object[] { "LargeWebRtcOffer", SdpFixtures.LargeWebRtcOffer, WebRtcSession.AudioVideo };
             yield return new object[] { "ChromeAudioVideoWebRtcOfferBadFingerprint", SdpFixtures.ChromeAudioVideoWebRtcOffer, WebRtcSession.AudioVideo };
             yield return new object[] { "NotSdp", "this is not an SDP", WebRtcSession.AudioVideo };
+            yield return new object[] { "ChromeOfferToOpusSession", SdpCorpus.ChromeOffer, WebRtcSession.AudioOpus };
+            yield return new object[] { "FirefoxAudioOnlyOfferToOpusSession", SdpFixtures.FirefoxAudioOnlyWebRtcOffer, WebRtcSession.AudioOpus };
         }
 
         /// <summary>

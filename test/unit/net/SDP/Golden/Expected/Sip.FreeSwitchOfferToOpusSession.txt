@@ -1,0 +1,41 @@
+# FreeSwitchOfferToOpusSession (RTPSession)
+
+## start
+remote description: none, renegotiation needed: yes
+audio[0] mid none, local SendRecv, remote none
+  agreed: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000; 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
+  security: plain, fec: off, rtcp: open
+  destination: none, control: none
+
+## their offer
+result: OK
+remote description event: raised
+remote description: version 1733800001, renegotiation needed: no
+audio[0] mid none, local SendRecv, remote SendRecv
+  agreed: 109 opus/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000; 0 PCMU/8000; 102 telephone-event/48000 fmtp 0-16
+  their fmtp: 109 useinbandfec=1; maxplaybackrate=48000; sprop-maxcapturerate=48000; maxaveragebitrate=30000
+  telephone-event: negotiated 102, offered 0
+  send: 109 opus/48000/2 fmtp useinbandfec=1; maxplaybackrate=48000; sprop-maxcapturerate=48000; maxaveragebitrate=30000
+  security: plain, fec: off, rtcp: open
+  destination: 192.0.2.30:25360, control: 192.0.2.30:25361
+standards: no conflict found
+
+## our answer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+c=IN IP4 <IP>
+t=0 0
+m=audio <PORT> RTP/AVP 109 0 102
+a=rtpmap:109 opus/48000/2
+a=fmtp:109 minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:102 telephone-event/48000
+a=fmtp:102 0-16
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: no conflict found

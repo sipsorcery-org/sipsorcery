@@ -75,7 +75,8 @@ remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_pranswer, local description: pending offer, remote description: pending pranswer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 0 PCMU/8000; 101 telephone-event/8000
+  agreed: 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  their fmtp: 101 none
   telephone-event: negotiated 101, offered 0
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
@@ -93,7 +94,8 @@ remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: stable, local description: current offer, remote description: current answer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 0 PCMU/8000; 101 telephone-event/8000
+  agreed: 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  their fmtp: 101 none
   telephone-event: negotiated 101, offered 0
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
@@ -124,6 +126,7 @@ a=ice-options:ice2 trickle
 a=mid:0
 a=rtpmap:0 PCMU/8000
 a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
 a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>

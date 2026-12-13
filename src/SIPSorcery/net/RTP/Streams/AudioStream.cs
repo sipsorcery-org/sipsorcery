@@ -356,16 +356,19 @@ namespace SIPSorcery.Net
             return SendDtmfEvent(dtmfEvent, ct);
         }
 
+        /// <summary>
+        /// Raises <see cref="OnAudioFormatsNegotiatedByIndex"/> with the agreed codecs, each with the fmtp the
+        /// remote party gave it (what it asked us to send), if there are any.
+        /// </summary>
         public void CheckAudioFormatsNegotiation()
         {
-            if (LocalTrack != null &&
-                        LocalTrack.Capabilities.Where(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase)).Count() > 0)
+            var codecs = LocalTrack == null ? null : GetAgreedFormatsWithTheirFmtp()?
+                .Where(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (codecs?.Count > 0)
             {
-                OnAudioFormatsNegotiatedByIndex?.Invoke(
-                            Index,
-                            LocalTrack.Capabilities
-                            .Where(x => !string.Equals(x.Name(), SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase))
-                            .Select(x => x.ToAudioFormat()).ToList());
+                OnAudioFormatsNegotiatedByIndex?.Invoke(Index, codecs.Select(x => x.ToAudioFormat()).ToList());
             }
         }
 
