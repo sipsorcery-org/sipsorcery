@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+﻿//-----------------------------------------------------------------------------
 // Filename: WebRtcSdpProfile.cs
 //
 // Description: The WebRTC side of SdpBuilder: ICE, DTLS, rtcp-mux, header
@@ -285,9 +285,13 @@ namespace SIPSorcery.Net
         /// </summary>
         private void AddDataChannel(SDP sdp, SDP remoteDescription, int streamCount)
         {
-            (int mindex, string midTag) = remoteDescription == null ?
-                (streamCount, streamCount.ToString()) :
-                remoteDescription.GetIndexForMediaType(SDPMediaTypesEnum.application, 0);
+            if (remoteDescription == null)
+            {
+                sdp.Media.Add(CreateDataChannel(streamCount, streamCount.ToString(), RTCPeerConnection.RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE));
+                return;
+            }
+
+            (int mindex, string midTag) = remoteDescription.GetIndexForMediaType(SDPMediaTypesEnum.application, 0);
 
             if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
             {

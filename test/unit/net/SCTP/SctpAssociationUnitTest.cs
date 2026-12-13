@@ -19,6 +19,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -379,6 +380,57 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(SctpAssociationState.CookieWait, aAssoc.State);
             Assert.DoesNotContain(aTransport.SentPackets, x => x.Chunks.Any(c => c.KnownType == SctpChunkType.COOKIE_ACK));
+        }
+
+        /// <summary>
+        /// The remote party's COOKIE ECHO and this end's own INIT race each other on different threads, as they do
+        /// when the DTLS handshake's thread starts the association just as the receive thread gets the remote
+        /// party's. Whichever comes first, the association ends established. A COOKIE ECHO that set it up between
+        /// Init finding it closed and setting COOKIE-WAIT used to be undone: it stayed in COOKIE-WAIT and dropped
+        /// the data channel's first message (the browser tests' ReofferWithNoChanges on Firefox, on CI).
+        /// </summary>
+        [Fact]
+        public async Task InitRacingTheRemotePartysCookieEchoEndsEstablished()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            for (int i = 0; i < 300; i++)
+            {
+                var (aAssoc, bAssoc, aTransport, bTransport) = GetHeldAssociations(aAnswersWithItsOwnTag: true);
+
+                // B's INIT reaches A before A has started, and B echoes the cookie from A's INIT ACK.
+                bAssoc.Init();
+                aTransport.Receive(FirstSent(bTransport, SctpChunkType.INIT));
+                bTransport.Receive(FirstSent(aTransport, SctpChunkType.INIT_ACK));
+                var cookieEcho = FirstSent(bTransport, SctpChunkType.COOKIE_ECHO);
+
+                // The INIT starts a little later each time, so between them the attempts cover the time the COOKIE
+                // ECHO takes to set the association up.
+                int initDelay = (i % 60) * 100;
+
+                using (var start = new Barrier(2))
+                {
+                    var receive = Task.Factory.StartNew(() =>
+                    {
+                        start.SignalAndWait();
+                        aTransport.Receive(cookieEcho);
+                    }, TaskCreationOptions.LongRunning);
+                    var init = Task.Factory.StartNew(() =>
+                    {
+                        start.SignalAndWait();
+                        Thread.SpinWait(initDelay);
+                        aAssoc.Init();
+                    }, TaskCreationOptions.LongRunning);
+
+                    await Task.WhenAll(receive, init);
+                }
+
+                Assert.Equal(SctpAssociationState.Established, aAssoc.State);
+
+                aAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+                bAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+            }
         }
 
         /// <summary>

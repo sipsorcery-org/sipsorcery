@@ -1466,17 +1466,18 @@ namespace SIPSorcery.Net
                     onsignalingstatechange?.Invoke();
                 }
 
-                if (signalingState == RTCSignalingState.stable)
-                {
-                    UpdateDataChannelsForCompletedExchange();
-                }
-
                 // Trigger the ICE candidate events for any non-host candidates, host candidates are always included in the
                 // SDP offer/answer. The reason for the trigger is that ICE candidates cannot be sent to the remote peer
                 // until it is ready to receive them which is indicated by the remote offer being received.
                 foreach (var nonHostCand in _rtpIceChannel.Candidates.Where(x => x.type != RTCIceCandidateType.host))
                 {
                     _onIceCandidate?.Invoke(nonHostCand);
+                }
+
+                // Last, so that an exception starting the SCTP association for waiting data channels skips nothing.
+                if (signalingState == RTCSignalingState.stable)
+                {
+                    UpdateDataChannelsForCompletedExchange();
                 }
             }
 
@@ -2757,7 +2758,9 @@ namespace SIPSorcery.Net
         /// Starts the SCTP association for the data channels waiting on one, on a connected call whose SCTP
         /// transport is listening and whose remote description has a data channel m-line that's taken (RFC 8841):
         /// a data channel added to a call that had none. With the association up already, it opens them. Before
-        /// DTLS connects there's nothing to do: <see cref="InitialiseSctpTransport"/> starts it then.
+        /// DTLS connects there's nothing to do: <see cref="InitialiseSctpTransport"/> starts it then. An exception
+        /// starting it, as from a DTLS transport that has failed, goes to the application: it's thrown from
+        /// createDataChannel, or from the call that completed the offer/answer exchange.
         /// </summary>
         private void StartSctpAssociationForPendingChannels()
         {
@@ -2791,15 +2794,7 @@ namespace SIPSorcery.Net
                 // make one association (RFC 9260 Section 5.2.1). The channels open once it's up
                 // (OnSctpTransportStateChanged).
                 logger.LogDebug("The offer/answer exchange has a data channel m-line, starting the SCTP association for the data channels waiting on one.");
-
-                try
-                {
-                    sctp.Associate();
-                }
-                catch (Exception excp)
-                {
-                    logger.LogWarning(excp, "SCTP association for the waiting data channels couldn't be started. {ErrorMessage}", excp.Message);
-                }
+                sctp.Associate();
             }
         }
 
