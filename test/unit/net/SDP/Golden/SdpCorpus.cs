@@ -358,6 +358,61 @@ a=rtpmap:101 telephone-event/8000
 a=fmtp:101 0-15
 a=sendrecv";
 
+        /// <summary>
+        /// A SIP phone's H.264 offer: Baseline 3.1 written as SIP phones often write it, with spaces, its
+        /// parameter sets (sprop-parameter-sets) and its receive limits (max-mbps, max-fs).
+        /// </summary>
+        public const string SipPhoneH264Offer =
+@"v=0
+o=- 7500 7500 IN IP4 192.0.2.95
+s=-
+c=IN IP4 192.0.2.95
+t=0 0
+m=audio 40010 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+m=video 40012 RTP/AVP 99
+a=rtpmap:99 H264/90000
+a=fmtp:99 profile-level-id=42801F; packetization-mode=1; sprop-parameter-sets=Z0KAH9oCgPZA,aM4G4g==; max-mbps=108000; max-fs=3600
+a=sendrecv";
+
+        /// <summary>
+        /// A SIP phone's answer to our H.264 offer: our configuration at a lower level, level 2.1, with its
+        /// parameter sets.
+        /// </summary>
+        public const string SipPhoneH264Answer =
+@"v=0
+o=- 7600 7600 IN IP4 192.0.2.96
+s=-
+c=IN IP4 192.0.2.96
+t=0 0
+m=audio 40014 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+m=video 40016 RTP/AVP 100
+a=rtpmap:100 H264/90000
+a=fmtp:100 packetization-mode=1;profile-level-id=42e015;sprop-parameter-sets=Z0LgFdoCgPZA,aM4G4g==
+a=sendrecv";
+
+        /// <summary>
+        /// VP9 of the sessions with video limits of their own: up to 1080p at 30 frames a second.
+        /// </summary>
+        public const string OurVp9Fmtp = "max-fs=8160;max-fr=30";
+
+        /// <summary>
+        /// H.264 of the sessions with levels of their own: Constrained Baseline at level 4, with level asymmetry.
+        /// </summary>
+        public const string OurH264BaselineFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028";
+
+        /// <summary>
+        /// H.264 of the sessions with levels of their own: Constrained High at level 2.1, without level asymmetry.
+        /// </summary>
+        public const string OurH264HighFmtp = "packetization-mode=1;profile-level-id=640c15";
+
         // ---------------------------------------------------------------
         // WebRTC peers.
         // ---------------------------------------------------------------

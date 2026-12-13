@@ -242,7 +242,7 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S14 | A session without SDES answers an `RTP/SAVP` offer with `a=crypto` as `RTP/AVP` with no crypto, rather than rejecting the stream (found in step 1). | RFC 4568 §7.1.2: the answerer "MUST either accept one (and only one) of the crypto lines for that media stream, or it MUST reject the media stream"; §5.1.2 the same. | 5 (done) |
 | S15 | A DTLS fingerprint that isn't hex bytes is accepted; only the hash name is checked (`RTCDtlsFingerprint.TryParse`; found in step 1). | RFC 8122 §5: `fingerprint = 2UHEX *(":" 2UHEX)`. RFC 9429 §5.8: SDP that isn't well formed is rejected. | 6 (done) |
 | S16 | When an offer lists `telephone-event/48000` before `telephone-event/8000` (Chrome, Safari, FreeSWITCH), the answer agrees on the 48 kHz one beside 8 kHz codecs (found in step 1). | RFC 4733 §2.1: events "MUST use the same sequence number and timestamp base as the regular audio channel". The RFC has no rule on the rate itself; a 48 kHz event clock can't share an 8 kHz audio stream's timestamps. | 5 (done) |
-| S17 | An answer's agreed formats carry the offer's fmtp, copied back, and so do our offers after an exchange. Where a codec's fmtp is each side's own, we told the far end its own parameters: an iPhone's Opus `maxplaybackrate=16000` never reached the desktop, and Firefox's VP8 `max-fs` went back as ours (found adding Opus to the iOS softphone). | RFC 7587 §7.1: Opus parameters of an offer and an answer "are completely orthogonal"; unknown ones "MUST be removed from the answer". RFC 7741 §6.1: VP8's "signal the capabilities of a receiver". AV1 RTP §7.2.3: the answerer "MAY declare its own media configuration". RFC 4733 §7.1.1: events "supported by the implementation". | after the refactor (done) |
+| S17 | An answer's agreed formats carry the offer's fmtp, copied back, and so do our offers after an exchange. Where a codec's fmtp is each side's own, we told the far end its own parameters: an iPhone's Opus `maxplaybackrate=16000` never reached the desktop, and Firefox's VP8 `max-fs` went back as ours (found adding Opus to the iOS softphone). | RFC 7587 §7.1: Opus parameters of an offer and an answer "are completely orthogonal"; unknown ones "MUST be removed from the answer". RFC 7741 §6.1: VP8's "signal the capabilities of a receiver". AV1 RTP §7.2.3: the answerer "MAY declare its own media configuration". RFC 4733 §7.1.1: events "supported by the implementation". RFC 6184 §8.2.2, RFC 7798 §7.2.2, RFC 9628 §6.1.2: H.264, H.265 and VP9's configuration is used symmetrically, but the level within each codec's rules, the receive limits and the parameter sets are each side's own ("Parameter sets included in an answer are independent of those parameter sets included in the offer"). | after the refactor (done) |
 
 Two places where the standards differ, and which one wins:
 
@@ -389,10 +389,12 @@ receiving, the formats-negotiated events): the formats agreed.
   payload types, and our own fmtp where a codec's fmtp is each side's own declaration (Opus, VP8,
   AV1, telephone-event; `SdpNegotiator.IsFmtpEachSidesOwn`). The remote track's have the remote
   party's fmtp, what it asked us to send, and so do `GetSendingFormat` and the formats-negotiated
-  events. H.264, H.265 and VP9 keep the offer's: their configuration parameters are used
-  symmetrically (RFC 6184 §8.2.2, RFC 7798 §7.2.2, RFC 9628 §6.1.2), so a correct answer mixes the
-  offer's configuration with our own level and capabilities, which needs each codec's parameters
-  understood. RED and rtx keep the offer's: their fmtp names the m-line's payload types.
+  events. H.264, H.265 and VP9 mix the two (`SdpFmtpConfiguration`): their configuration is used
+  symmetrically (RFC 6184 §8.2.2, RFC 7798 §7.2.2, RFC 9628 §6.1.2), so an answer has the offer's
+  configuration (H.264's profile and packetization-mode, H.265's profile, tier and tx-mode, VP9's
+  profile-id) with our own level within each codec's rules and the rest of our own parameters; the
+  local track after their answer to our offer has ours. RED and rtx keep the offer's: their fmtp
+  names the m-line's payload types.
 - **Our offers** are built from `Capabilities`, as now. Whether a re-offer should offer every
   supported format again is a choice the standards leave open; see
   [open questions](#6-open-questions). Either way, a payload type number keeps one codec for
@@ -857,9 +859,11 @@ and after each remote description, never straight after an offer.
 - The immutable per-stream agreed state of 2.1, which would close the window the receive thread
   can see a stream half applied in (section 5, "Threads").
 - Re-offers offering every supported format again (open question 1).
-- H.264, H.265 and VP9 answers copy the offer's fmtp back whole (S17): the configuration has to
-  stay, but the level, the capability parameters (max-fs, max-mbps and the like) and the parameter
-  sets should be ours.
+- An offered H.264, H.265 or VP9 configuration is agreed if the codec matches, whatever its profile
+  or (for H.264) whether packetization-mode is there: the answer keeps the configuration as it must
+  (S17), but agreeing only the configurations we declared needs a rule for which profiles a declared
+  one covers (Constrained Baseline and Baseline, say). An offer without packetization-mode is mode 0,
+  which a packetiser that fragments can't send.
 - None of steps 5 to 7 has been tried against a browser or a SIP phone.
 
 Done since: `RTCPeerConnection`'s `createOffer` and `createAnswer` change nothing (RFC 9429 sections
@@ -873,7 +877,8 @@ refused (`WrongSignalingState`), so code written for create-and-apply fails visi
 
 Also since (S17): our answers and offers carry our own fmtp where a codec's fmtp is each side's
 own declaration (Opus, VP8, AV1, telephone-event), with the offer's payload types; what we send,
-and the formats-negotiated events, follow the remote party's.
+and the formats-negotiated events, follow the remote party's. H.264, H.265 and VP9 answers have the
+offer's configuration with our own level and parameters, and our offers after their answer have ours.
 
 ## 4. Testing
 

@@ -28,8 +28,8 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
 video[0] mid 1, local SendRecv, remote SendRecv
-  agreed: 120 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 126 H264/90000 fmtp profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1 fb [nack, nack pli, ccm fir, transport-cc]; 97 H264/90000 fmtp profile-level-id=42e01f;level-asymmetry-allowed=1 fb [nack, nack pli, ccm fir, transport-cc]
-  their fmtp: 120 max-fs=12288;max-fr=60
+  agreed: 120 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 126 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]; 97 H264/90000 fmtp profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
+  their fmtp: 120 max-fs=12288;max-fr=60; 126 profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1; 97 profile-level-id=42e01f;level-asymmetry-allowed=1
   send: 120 VP8/90000 fmtp max-fs=12288;max-fr=60 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
@@ -80,13 +80,13 @@ a=rtcp-fb:126 nack
 a=rtcp-fb:126 nack pli
 a=rtcp-fb:126 ccm fir
 a=rtcp-fb:126 transport-cc
-a=fmtp:126 profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1
+a=fmtp:126 packetization-mode=1;profile-level-id=42e01f
 a=rtpmap:97 H264/90000
 a=rtcp-fb:97 nack
 a=rtcp-fb:97 nack pli
 a=rtcp-fb:97 ccm fir
 a=rtcp-fb:97 transport-cc
-a=fmtp:97 profile-level-id=42e01f;level-asymmetry-allowed=1
+a=fmtp:97 profile-level-id=42e01f
 a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>

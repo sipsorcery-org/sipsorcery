@@ -53,6 +53,10 @@ namespace SIPSorcery.Net.UnitTests.Golden
             AudioVideoData,
             /// <summary>Audio only: Opus 111 with a wideband fmtp of its own (<see cref="SdpCorpus.WidebandOpusFmtp"/>), and PCMU.</summary>
             AudioOpus,
+            /// <summary>Audio, and video with H.264 levels and VP9 limits of its own: VP9 98, H264 100 and 101
+            /// (<see cref="SdpCorpus.OurVp9Fmtp"/>, <see cref="SdpCorpus.OurH264BaselineFmtp"/>,
+            /// <see cref="SdpCorpus.OurH264HighFmtp"/>).</summary>
+            VideoLevels,
         }
 
         internal static RTCPeerConnection CreatePeerConnection(WebRtcSession kind)
@@ -78,6 +82,16 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 {
                     new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
                     new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264/90000", "packetization-mode=1;profile-level-id=42e01f"),
+                }));
+            }
+
+            if (kind == WebRtcSession.VideoLevels)
+            {
+                pc.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 98, "VP9/90000", SdpCorpus.OurVp9Fmtp),
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264/90000", SdpCorpus.OurH264BaselineFmtp),
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 101, "H264/90000", SdpCorpus.OurH264HighFmtp),
                 }));
             }
 
@@ -125,6 +139,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
             yield return new object[] { "NotSdp", "this is not an SDP", WebRtcSession.AudioVideo };
             yield return new object[] { "ChromeOfferToOpusSession", SdpCorpus.ChromeOffer, WebRtcSession.AudioOpus };
             yield return new object[] { "FirefoxAudioOnlyOfferToOpusSession", SdpFixtures.FirefoxAudioOnlyWebRtcOffer, WebRtcSession.AudioOpus };
+            yield return new object[] { "ChromeOfferToVideoLevelsSession", SdpCorpus.ChromeOffer, WebRtcSession.VideoLevels };
+            yield return new object[] { "FirefoxOfferToVideoLevelsSession", SdpCorpus.FirefoxOffer, WebRtcSession.VideoLevels };
+            yield return new object[] { "SafariOfferToVideoLevelsSession", SdpCorpus.SafariOffer, WebRtcSession.VideoLevels };
         }
 
         /// <summary>

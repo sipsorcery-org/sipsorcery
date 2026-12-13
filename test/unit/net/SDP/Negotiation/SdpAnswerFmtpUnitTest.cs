@@ -5,8 +5,9 @@
 // side's own declaration (Opus, VP8, AV1, telephone-event), our answer and our
 // offers have ours, with the offer's payload type, and what the far end asked
 // for stays readable: the remote track's formats, the sending format and the
-// formats-negotiated events have theirs. Where it isn't (H.264's configuration,
-// RED's payload types), the answer keeps the offer's. S17 in section 1.6 of
+// formats-negotiated events have theirs. Where it isn't (RED's payload types),
+// the answer keeps the offer's. H.264, H.265 and VP9 are in
+// SdpFmtpConfigurationUnitTest. S17 in section 1.6 of
 // docs/sdp-negotiation-refactor.md.
 //
 // License:
@@ -200,38 +201,6 @@ a=sendrecv";
                 Assert.Equal("telephone-event/48000", audio.MediaFormats[110].Rtpmap);
                 Assert.Equal("0-16", audio.MediaFormats[110].Fmtp);
                 Assert.Equal(110, session.AudioStream.NegotiatedRtpEventPayloadID);
-            }
-        }
-
-        /// <summary>
-        /// H.264's profile-level-id and packetization-mode are used symmetrically, and an answer can't reuse an
-        /// offer's payload type with another configuration (RFC 6184 section 8.2.2): the answer keeps the offer's.
-        /// </summary>
-        [Fact]
-        public void H264AnswerKeepsTheOffersFmtp()
-        {
-            const string theirs = "profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1";
-            const string offer =
-@"v=0
-o=- 7303 7303 IN IP4 192.0.2.93
-s=-
-c=IN IP4 192.0.2.93
-t=0 0
-m=video 40006 RTP/AVP 102
-a=rtpmap:102 H264/90000
-a=fmtp:102 " + theirs + @"
-a=sendrecv";
-
-            var session = new RtpSessionBuilder().WithTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
-            {
-                new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264/90000", "packetization-mode=1;profile-level-id=42e01f"),
-            })).Build();
-
-            using (session)
-            {
-                var video = Answer(session, offer).Media.Single();
-
-                Assert.Equal(theirs, video.MediaFormats[102].Fmtp);
             }
         }
 

@@ -138,6 +138,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             yield return new object[] { "SoftphoneOpusOffer", SdpCorpus.SoftphoneOpusOffer, SipSession.AudioOpus };
             yield return new object[] { "FreeSwitchOfferToOpusSession", SdpCorpus.FreeSwitchOffer, SipSession.AudioOpus };
             yield return new object[] { "LinphoneTextOfferToOpusSession", SdpCorpus.LinphoneTextOffer, SipSession.AudioOpus };
+            yield return new object[] { "SipPhoneH264Offer", SdpCorpus.SipPhoneH264Offer, SipSession.AudioVideo };
         }
 
         /// <summary>
@@ -553,6 +554,26 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 golden.Offer("our re-offer");
 
                 golden.Verify("Sip.Sequence.OpusOurOfferThenTheirAnswer");
+            }
+        }
+
+        /// <summary>
+        /// Our offer with H.264 at level 3.1, a SIP phone's answer at level 2.1 with its parameter sets, then our
+        /// re-offer: ours again, since the answerer had to keep our configuration and its level and parameter sets
+        /// are its own (RFC 6184 section 8.2.2). What we send follows the answer.
+        /// </summary>
+        [Fact]
+        public void H264OurOfferThenTheirAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our H.264 offer, a SIP phone's answer at a lower level, our re-offer", CreateSession(SipSession.AudioVideo)))
+            {
+                golden.Offer();
+                golden.Remote("their answer: H.264 level 2.1 with sprop-parameter-sets", SdpType.answer, SdpCorpus.SipPhoneH264Answer);
+                golden.Offer("our re-offer");
+
+                golden.Verify("Sip.Sequence.H264OurOfferThenTheirAnswer");
             }
         }
     }
