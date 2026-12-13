@@ -2344,6 +2344,7 @@ namespace SIPSorcery.Net
         /// <param name="setUseCandidate">Set to true to add a "UseCandidate" attribute to the STUN request.</param>
         private void SendSTUNBindingRequest(ChecklistEntry candidatePair, bool setUseCandidate)
         {
+            candidatePair.MarkBindingCheckSent();
             STUNMessage stunRequest = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
             stunRequest.Header.TransactionId = Encoding.ASCII.GetBytes(candidatePair.RequestTransactionID);
             stunRequest.AddUsernameAttribute($"{RemoteIceUser}:{LocalIceUser}");

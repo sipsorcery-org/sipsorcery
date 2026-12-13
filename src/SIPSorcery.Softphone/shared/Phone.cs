@@ -2218,6 +2218,9 @@ public sealed class Phone : IDisposable
         // The checklist, copied: each candidate pair, its state, and the checks each way on it.
         // Copied again as checks go and come; once the channel's closed the copy is empty, so the
         // last one stands. icePeers is the same by their address (what saved diagnostics had before).
+        // sent is our checks alone, not the relay permission requests before them, so a pair the
+        // library gave up on without checking it reads as not checked (permit says why, on a relay
+        // pair: refused, with the relay's reason, or unanswered).
         void Pairs()
         {
             var pairs = ice.GetChecklistSnapshot();
@@ -2229,13 +2232,15 @@ public sealed class Phone : IDisposable
                 state = p.State.ToString(),
                 selected = p.Selected,
                 nominated = p.Nominated || p.RemoteNominated,
-                sent = p.ChecksSent,
+                sent = p.BindingChecksSent,
+                permit = p.LocalCandidate?.type != RTCIceCandidateType.relay || p.PermissionRequestsSent == 0 ? null
+                    : p.PermissionGranted ? "granted" : p.PermissionError ?? "unanswered",
                 answers = p.ResponsesReceived,
                 received = p.RequestsReceived,
                 rtt = p.RoundTripTime is { } t ? Math.Round(t.TotalMilliseconds, 1) : (double?)null,
             }).ToList());
             log.Set("icePeers", pairs.GroupBy(p => Addr(p.RemoteCandidate)).OrderBy(g => g.Key)
-                .Select(g => new { ep = g.Key, sent = g.Sum(p => p.ChecksSent), answers = g.Sum(p => p.ResponsesReceived), theirs = g.Sum(p => p.RequestsReceived) }).ToList());
+                .Select(g => new { ep = g.Key, sent = g.Sum(p => p.BindingChecksSent), answers = g.Sum(p => p.ResponsesReceived), theirs = g.Sum(p => p.RequestsReceived) }).ToList());
             if (pairs.FirstOrDefault(p => p.Selected)?.RoundTripTime is { } rtt) log.Set("iceRtt", Math.Round(rtt.TotalMilliseconds, 1));
         }
         void Stun()

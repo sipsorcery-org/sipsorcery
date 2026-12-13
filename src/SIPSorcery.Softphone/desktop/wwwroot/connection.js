@@ -259,10 +259,25 @@ const checkTable = (f, peers, theirs) => (f.icePairs ? pairTable(f.icePairs, the
 
 const PAIR_STATE = { Frozen: "frozen", Waiting: "waiting", InProgress: "checking", Succeeded: "succeeded", Failed: "failed" };
 
+// A pair's state in words. One we never sent a check on says so, whatever the library's state:
+// it fails a relay pair whose permission the relay refused or never answered without a check,
+// and leaves pairs waiting once another has connected (while it's still checking, waiting is
+// waiting). Diagnostics saved before permit was recorded counted permission requests as checks,
+// so they can't tell.
+function pairState(p, connected) {
+  const plain = esc(PAIR_STATE[p.state] ?? p.state);
+  if (p.state === "Succeeded" || p.state === "InProgress" || p.sent > 0 || !("permit" in p)) return plain;
+  const why = p.permit === "unanswered" ? "the relay didn't answer for this address"
+    : p.permit && p.permit !== "granted" ? `the relay refused this address (${p.permit})`
+    : p.state === "Failed" ? "" : connected ? "another pair connected first" : null;
+  return why === null ? plain : `not checked${why ? `<small>${esc(why)}</small>` : ""}`;
+}
+
 function pairTable(pairs, theirs) {
   const addr = (c) => `${c.address.includes(":") ? `[${c.address}]` : c.address}:${c.port}`;
+  const connected = pairs.some((p) => p.selected || p.state === "Succeeded");
   const rows = pairs.map((p) => `<tr class="${p.selected ? "sel" : ""}"><td class="mono">${esc(p.ours)}</td><td class="mono">${esc(p.theirs)}</td>`
-    + `<td class="${p.state === "Failed" ? "bad-ink" : ""}">${esc(PAIR_STATE[p.state] ?? p.state)}${p.selected ? " · in use" : p.nominated ? " · nominated" : ""}</td>`
+    + `<td class="${p.state === "Failed" && (p.sent > 0 || !("permit" in p)) ? "bad-ink" : p.state === "Failed" ? "m" : ""}">${pairState(p, connected)}${p.selected ? " · in use" : p.nominated ? " · nominated" : ""}</td>`
     + `<td>${p.sent}</td><td class="${p.sent && !p.answers ? "bad-ink" : ""}">${p.answers}</td><td>${p.received}</td><td>${p.rtt != null ? `${p.rtt} ms` : ""}</td></tr>`).join("");
   const unchecked = theirs.filter((c) => !pairs.some((p) => p.theirs.endsWith(` ${addr(c)}`)))
     .map((c) => `<tr><td></td><td class="mono">${esc(c.type)} ${esc(c.protocol)} ${esc(addr(c))}</td><td colspan="5" class="m">not paired</td></tr>`).join("");

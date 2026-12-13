@@ -1557,7 +1557,12 @@ is marked, and it says why, as far as the call can tell:
   with a table of the candidate pairs: ours and theirs, the pair's state (frozen, waiting,
   checking, succeeded, failed; the one in use marked), our checks, their answers, their checks, and
   the round trip time of the latest answered check, with any candidate of theirs that was never
-  paired; *Connected* with the pair, our candidates, whether we're controlling, how long it took
+  paired. A pair we never sent a check on says *not checked*, not *failed*, and why: the relay
+  refused a permission for that address (Cloudflare's 403 for a private address, with its reason),
+  the relay didn't answer for it, or another pair connected first. The library fails such relay
+  pairs, and its count of checks included the permission requests, so the table showed checks that
+  were never sent (`IceCandidatePairStats.BindingChecksSent`, `PermissionGranted` and
+  `PermissionError` since 13 December 2026); *Connected* with the pair, our candidates, whether we're controlling, how long it took
   and the pair's RTT, the table folded under it (unfolded, it stays so as the row redraws);
   *Disconnected* (their phone stopped
   answering the checks that keep the path up); *Lost* (connected, then gone for good); *Failed*

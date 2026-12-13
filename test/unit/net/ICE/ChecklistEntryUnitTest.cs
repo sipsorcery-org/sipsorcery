@@ -377,6 +377,9 @@ namespace SIPSorcery.Net.UnitTests
             entry.GotStunResponse(response, new IPEndPoint(IPAddress.Parse("141.101.90.1"), 443));
 
             Assert.Equal(ChecklistEntryState.Failed, entry.State);
+            // The refusal is kept for diagnostics, and no check went out on the pair.
+            Assert.StartsWith(withErrorCode ? "403 Forbidden" : "with no ERROR-CODE", entry.TurnPermissionError);
+            Assert.Equal(0, entry.BindingChecksSent);
         }
 
         /// <summary>
