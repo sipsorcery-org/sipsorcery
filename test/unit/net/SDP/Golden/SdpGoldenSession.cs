@@ -210,6 +210,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             var parsed = SDP.ParseSDPDescription(answer);
             _transcript.Line(Origin(parsed));
             var marks = offer == null ? new List<string>() : SdpGolden.CheckAnswer(offer, answer, IsWebRtc);
+            marks.AddRange(SdpGolden.CheckH264PacketizationMode(parsed, "our answer"));
             marks.AddRange(_payloadTypes.Add(parsed));
             _transcript.Marks(marks);
 
@@ -242,6 +243,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             _transcript.Line(Origin(_lastLocalOffer));
 
             var marks = previous == null ? new List<string>() : SdpGolden.CheckReoffer(previous, _lastLocalOffer);
+            marks.AddRange(SdpGolden.CheckH264PacketizationMode(_lastLocalOffer, "our offer"));
             marks.AddRange(_payloadTypes.Add(_lastLocalOffer));
             _transcript.Marks(marks);
 

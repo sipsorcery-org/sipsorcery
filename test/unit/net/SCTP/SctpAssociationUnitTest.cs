@@ -19,6 +19,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -254,6 +255,112 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// An abort reaches the other end: the ABORT is sent with the other end's verification tag and the T bit
+        /// clear (RFC 9260 section 8.5.1, rule B), and the other end reports it. It used to be dropped unsent.
+        /// </summary>
+        [Fact]
+        public async Task AbortIsSentWithTheirTagAndReachesThem()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bAssoc.OnAbortReceived += (reason) => received.TrySetResult(reason);
+
+            aAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            var abort = aTransport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == SctpChunkType.ABORT));
+            Assert.Equal(bAssoc.VerificationTag, abort.Header.VerificationTag);
+            Assert.Equal(0, abort.Chunks.Single().ChunkFlags);
+
+            var timeout = Task.Delay(TimeSpan.FromSeconds(5));
+            Assert.Same(received.Task, await Task.WhenAny(received.Task, timeout));
+            Assert.Equal("Test over.", await received.Task);
+        }
+
+        /// <summary>
+        /// An abort before the other end's tag is known, while waiting for the INIT ACK, sends this end's own tag
+        /// with the T bit set (RFC 9260 section 8.5.1, rule B).
+        /// </summary>
+        [Fact]
+        public void AbortBeforeTheirTagIsKnownSendsOursWithTheTBit()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>())
+            {
+                DropOutgoing = _ => true
+            };
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+
+            assoc.Init();
+            Assert.Equal(SctpAssociationState.CookieWait, assoc.State);
+            assoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            var abort = transport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == SctpChunkType.ABORT));
+            Assert.Equal(assoc.VerificationTag, abort.Header.VerificationTag);
+            Assert.Equal(1, abort.Chunks.Single().ChunkFlags);
+        }
+
+        /// <summary>
+        /// Aborting an association that was never set up, nor started, sends nothing: there's no association for the
+        /// ABORT to end. The abort is still reported.
+        /// </summary>
+        [Fact]
+        public void AbortWithNoAssociationSendsNothing()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>())
+            {
+                DropOutgoing = _ => true
+            };
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+            string aborted = null;
+            assoc.OnAborted += (cause) => aborted = cause;
+
+            assoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            Assert.Empty(transport.SentPackets);
+            Assert.Equal(nameof(SctpErrorCauseCode.UserInitiatedAbort), aborted);
+        }
+
+        /// <summary>
+        /// An ABORT with the T bit set and the sender's own verification tag, the form an end sends before it knows
+        /// ours, is accepted (RFC 9260 section 8.5.1, rule B). The same tag without the T bit is still dropped.
+        /// </summary>
+        [Fact]
+        public void AbortWithTheirTagIsAcceptedOnlyWithTheTBit()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            string reason = null;
+            bAssoc.OnAbortReceived += (r) => reason = r;
+
+            SctpPacket AbortWithTheirTag(bool tBit)
+            {
+                var pkt = new SctpPacket(5000, 5000, aAssoc.VerificationTag);
+                var chunk = new SctpAbortChunk(tBit);
+                chunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = tBit ? "reflected" : "wrong" });
+                pkt.AddChunk(chunk);
+                return pkt;
+            }
+
+            bAssoc.OnPacketReceived(AbortWithTheirTag(false));
+            Assert.Null(reason);
+
+            bAssoc.OnPacketReceived(AbortWithTheirTag(true));
+            Assert.Equal("reflected", reason);
+        }
+
+        /// <summary>
         /// A SHUTDOWN COMPLETE with the T bit set and the sender's own verification tag, the form an end
         /// without the association sends and SIPSorcery sent before, is accepted (RFC 4960 section 8.5.1,
         /// rule C) rather than dropped for having the wrong tag.
@@ -299,6 +406,168 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(SctpAssociationState.ShutdownAckSent, bAssoc.State);
         }
+
+        /// <summary>
+        /// Both ends send an INIT at once and this end's is lost, as when the other end's SCTP isn't there yet,
+        /// so the other end's COOKIE ECHO reaches this end while it still waits for an INIT ACK (COOKIE-WAIT).
+        /// The cookie carries this end's own tag, so the association is established there and then (RFC 9260
+        /// 5.2.4, action B), and data passes both ways. It used to be refused ("cannot initialise with a cookie
+        /// in state CookieWait"), and the association only came up when this end sent its INIT again a second
+        /// later.
+        /// </summary>
+        [Fact]
+        public async Task CookieEchoWhileWaitingForInitAckEstablishes()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, bTransport) = GetHeldAssociations(aAnswersWithItsOwnTag: true);
+
+            aAssoc.Init();
+            bAssoc.Init();
+            Assert.Equal(SctpAssociationState.CookieWait, aAssoc.State);
+            Assert.Equal(SctpAssociationState.CookieWait, bAssoc.State);
+
+            // A's INIT never arrives. B's does, and A answers it while it waits for an answer to its own.
+            aTransport.Receive(FirstSent(bTransport, SctpChunkType.INIT));
+            bTransport.Receive(FirstSent(aTransport, SctpChunkType.INIT_ACK));
+            Assert.Equal(SctpAssociationState.CookieEchoed, bAssoc.State);
+
+            aTransport.Receive(FirstSent(bTransport, SctpChunkType.COOKIE_ECHO));
+            Assert.Equal(SctpAssociationState.Established, aAssoc.State);
+
+            bTransport.Receive(FirstSent(aTransport, SctpChunkType.COOKIE_ACK));
+            Assert.Equal(SctpAssociationState.Established, bAssoc.State);
+
+            // The tags and TSNs each end took from the handshake work for data both ways.
+            aTransport.DropOutgoing = _ => false;
+            bTransport.DropOutgoing = _ => false;
+            _ = Task.Run(aTransport.Listen);
+            _ = Task.Run(bTransport.Listen);
+
+            var atA = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var atB = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            aAssoc.OnData += (frame) => atA.TrySetResult(Encoding.UTF8.GetString(frame.UserData));
+            bAssoc.OnData += (frame) => atB.TrySetResult(Encoding.UTF8.GetString(frame.UserData));
+            aAssoc.SendData(0, 0, Encoding.UTF8.GetBytes("ping"));
+            bAssoc.SendData(0, 0, Encoding.UTF8.GetBytes("pong"));
+
+            var both = Task.WhenAll(atA.Task, atB.Task);
+            var timeout = Task.Delay(TimeSpan.FromSeconds(5));
+            if (await Task.WhenAny(both, timeout) == timeout)
+            {
+                Assert.Fail("Data did not pass both ways within 5 seconds.");
+            }
+
+            Assert.Equal("ping", await atB.Task);
+            Assert.Equal("pong", await atA.Task);
+
+            aTransport.Close();
+            bTransport.Close();
+        }
+
+        /// <summary>
+        /// A COOKIE ECHO that reaches an association waiting for an INIT ACK, but with a tag other than the one
+        /// in its INIT, is for some other association, and is discarded (RFC 9260 5.2.4).
+        /// </summary>
+        [Fact]
+        public void CookieEchoForAnotherTagWhileWaitingForInitAckIsDiscarded()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, bTransport) = GetHeldAssociations(aAnswersWithItsOwnTag: false);
+
+            aAssoc.Init();
+            bAssoc.Init();
+            aTransport.Receive(FirstSent(bTransport, SctpChunkType.INIT));
+            bTransport.Receive(FirstSent(aTransport, SctpChunkType.INIT_ACK));
+            aTransport.Receive(FirstSent(bTransport, SctpChunkType.COOKIE_ECHO));
+
+            Assert.Equal(SctpAssociationState.CookieWait, aAssoc.State);
+            Assert.DoesNotContain(aTransport.SentPackets, x => x.Chunks.Any(c => c.KnownType == SctpChunkType.COOKIE_ACK));
+        }
+
+        /// <summary>
+        /// The remote party's COOKIE ECHO and this end's own INIT race each other on different threads, as they do
+        /// when the DTLS handshake's thread starts the association just as the receive thread gets the remote
+        /// party's. Whichever comes first, the association ends established. A COOKIE ECHO that set it up between
+        /// Init finding it closed and setting COOKIE-WAIT used to be undone: it stayed in COOKIE-WAIT and dropped
+        /// the data channel's first message (the browser tests' ReofferWithNoChanges on Firefox, on CI).
+        /// </summary>
+        [Fact]
+        public async Task InitRacingTheRemotePartysCookieEchoEndsEstablished()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            for (int i = 0; i < 300; i++)
+            {
+                var (aAssoc, bAssoc, aTransport, bTransport) = GetHeldAssociations(aAnswersWithItsOwnTag: true);
+
+                // B's INIT reaches A before A has started, and B echoes the cookie from A's INIT ACK.
+                bAssoc.Init();
+                aTransport.Receive(FirstSent(bTransport, SctpChunkType.INIT));
+                bTransport.Receive(FirstSent(aTransport, SctpChunkType.INIT_ACK));
+                var cookieEcho = FirstSent(bTransport, SctpChunkType.COOKIE_ECHO);
+
+                // The INIT starts a little later each time, so between them the attempts cover the time the COOKIE
+                // ECHO takes to set the association up.
+                int initDelay = (i % 60) * 100;
+
+                using (var start = new Barrier(2))
+                {
+                    var receive = Task.Factory.StartNew(() =>
+                    {
+                        start.SignalAndWait();
+                        aTransport.Receive(cookieEcho);
+                    }, TaskCreationOptions.LongRunning);
+                    var init = Task.Factory.StartNew(() =>
+                    {
+                        start.SignalAndWait();
+                        Thread.SpinWait(initDelay);
+                        aAssoc.Init();
+                    }, TaskCreationOptions.LongRunning);
+
+                    await Task.WhenAll(receive, init);
+                }
+
+                Assert.Equal(SctpAssociationState.Established, aAssoc.State);
+
+                aAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+                bAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+            }
+        }
+
+        /// <summary>
+        /// Two associations on transports that hold every packet, for a test to hand over one at a time.
+        /// B's transport answers an INIT with B's own tag and TSN, as <see cref="RTCSctpTransport"/> does, and
+        /// A's does too if asked to, or with new random ones otherwise.
+        /// </summary>
+        private static (SctpAssociation a, SctpAssociation b, MockB2BSctpTransport aTransport, MockB2BSctpTransport bTransport)
+            GetHeldAssociations(bool aAnswersWithItsOwnTag)
+        {
+            var aOut = new BlockingCollection<byte[]>();
+            var bOut = new BlockingCollection<byte[]>();
+
+            var aTransport = new MockB2BSctpTransport(aOut, bOut) { DropOutgoing = _ => true };
+            var bTransport = new MockB2BSctpTransport(bOut, aOut) { DropOutgoing = _ => true };
+            var aAssoc = new SctpAssociation(aTransport, null, 5000, 5000, 1400, 0);
+            var bAssoc = new SctpAssociation(bTransport, null, 5000, 5000, 1400, 0);
+
+            aTransport.SingleAssociation = aAnswersWithItsOwnTag ? aAssoc : null;
+            bTransport.SingleAssociation = bAssoc;
+
+            aTransport.OnSctpPacket += aAssoc.OnPacketReceived;
+            aTransport.OnCookieEcho += aAssoc.GotCookie;
+            bTransport.OnSctpPacket += bAssoc.OnPacketReceived;
+            bTransport.OnCookieEcho += bAssoc.GotCookie;
+
+            return (aAssoc, bAssoc, aTransport, bTransport);
+        }
+
+        private static SctpPacket FirstSent(MockB2BSctpTransport transport, SctpChunkType type) =>
+            transport.SentPackets.First(x => x.Chunks.Any(c => c.KnownType == type));
 
         private static async Task WaitForState(SctpAssociation association, SctpAssociationState state)
         {
@@ -419,40 +688,70 @@ namespace SIPSorcery.Net.UnitTests
             _input = input;
         }
 
+        /// <summary>
+        /// If set, an INIT is answered with this association's own tag and TSN, as
+        /// <see cref="RTCSctpTransport"/> does, rather than with new random ones.
+        /// </summary>
+        public SctpAssociation SingleAssociation { get; set; }
+
         public void Listen()
         {
             while (!_exit)
             {
                 if (_input.TryTake(out var buffer, 1000))
                 {
-                    SctpPacket pkt = SctpPacket.Parse(buffer, 0, buffer.Length);
-
-                    // Process packet.
-                    if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
-                    {
-                        var initAckPacket = base.GetInitAck(pkt, null);
-                        var initAckBuffer = initAckPacket.GetBytes();
-                        Send(null, initAckBuffer, 0, initAckBuffer.Length);
-                    }
-                    else if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.COOKIE_ECHO))
-                    {
-                        var cookieEcho = pkt.Chunks.Single(x => x.KnownType == SctpChunkType.COOKIE_ECHO);
-                        var cookie = base.GetCookie(pkt);
-                        if (cookie.IsEmpty())
-                        {
-                            throw new ApplicationException($"MockB2BSctpTransport gave itself an invalid INIT cookie.");
-                        }
-                        else
-                        {
-                            OnCookieEcho?.Invoke(cookie);
-                        }
-                    }
-                    else
-                    {
-                        OnSctpPacket?.Invoke(pkt);
-                    }
+                    Receive(SctpPacket.Parse(buffer, 0, buffer.Length));
                 }
             }
+        }
+
+        /// <summary>
+        /// Handles one packet from the other end, as <see cref="Listen"/> does for each it takes.
+        /// </summary>
+        public void Receive(SctpPacket pkt)
+        {
+            if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
+            {
+                var initAckPacket = base.GetInitAck(pkt, null);
+                var initAckBuffer = initAckPacket.GetBytes();
+                Send(null, initAckBuffer, 0, initAckBuffer.Length);
+            }
+            else if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.COOKIE_ECHO))
+            {
+                var cookie = base.GetCookie(pkt);
+                if (cookie.IsEmpty())
+                {
+                    throw new ApplicationException($"MockB2BSctpTransport gave itself an invalid INIT cookie.");
+                }
+                else
+                {
+                    OnCookieEcho?.Invoke(cookie);
+                }
+            }
+            else
+            {
+                OnSctpPacket?.Invoke(pkt);
+            }
+        }
+
+        protected override SctpTransportCookie GetInitAckCookie(
+            ushort sourcePort,
+            ushort destinationPort,
+            uint remoteTag,
+            uint remoteTSN,
+            uint remoteARwnd,
+            string remoteEndPoint,
+            int lifeTimeExtension = 0)
+        {
+            var cookie = base.GetInitAckCookie(sourcePort, destinationPort, remoteTag, remoteTSN, remoteARwnd, remoteEndPoint, lifeTimeExtension);
+
+            if (SingleAssociation != null)
+            {
+                cookie.Tag = SingleAssociation.VerificationTag;
+                cookie.TSN = SingleAssociation.TSN;
+            }
+
+            return cookie;
         }
 
         public override void Send(string associationID, byte[] buffer, int offset, int length)

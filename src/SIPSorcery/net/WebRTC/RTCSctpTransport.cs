@@ -10,7 +10,6 @@
 //
 // History:
 // 22 Mar 2021	Aaron Clauson	Created.
-// 13 Dec 2026	Claude Code - Opus 5.5	The association's state moves the transport's on; Associate no longer sets it.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -222,11 +221,13 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Attempts to create and initialise a new SCTP association with the remote party. The
-        /// association's state moves the transport's on (connecting once its INIT is sent): when both ends
-        /// start at once, the remote party's COOKIE ECHO may have established it already, and the transport
-        /// stays connected.
+        /// Attempts to create and initialise a new SCTP association with the remote party.
         /// </summary>
+        /// <remarks>
+        /// The transport becomes connecting when the association sends its INIT. The remote party may have set
+        /// the association up already with an INIT of its own, on the receive thread, and then the transport
+        /// stays connected.
+        /// </remarks>
         public void Associate()
         {
             RTCSctpAssociation.Init();
@@ -263,13 +264,13 @@ namespace SIPSorcery.Net
         /// <param name="associationState">The state of the SCTP association.</param>
         private void OnAssociationStateChanged(SctpAssociationState associationState)
         {
-            if (associationState == SctpAssociationState.Established)
-            {
-                SetState(RTCSctpTransportState.Connected);
-            }
-            else if (associationState == SctpAssociationState.CookieWait)
+            if (associationState == SctpAssociationState.CookieWait)
             {
                 SetState(RTCSctpTransportState.Connecting);
+            }
+            else if (associationState == SctpAssociationState.Established)
+            {
+                SetState(RTCSctpTransportState.Connected);
             }
             else if (associationState == SctpAssociationState.Closed)
             {

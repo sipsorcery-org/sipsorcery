@@ -72,10 +72,11 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// The peer connection's <see cref="RTCSctpTransport.Associate"/> and the browser's COOKIE ECHO, on the
-        /// receive thread, at the same moment, many times over. Whichever is first, the other can't undo it: an
-        /// association the cookie established stays established, with no INIT after its COOKIE ACK, and the
-        /// transport stays connected. The INIT used to go out after the cookie, putting the association back to
-        /// COOKIE-WAIT, and a data channel opened in between was refused and never opened (seen on CI with Edge).
+        /// receive thread, at the same moment, many times over. Whichever is first, the association ends
+        /// established and the transport connected, with no INIT after the COOKIE ACK: an INIT that went first
+        /// is answered by the crossed COOKIE ECHO (RFC 9260 section 5.2.4, action B), and one that comes after
+        /// isn't sent. The INIT used to go out after the cookie, putting the association back to COOKIE-WAIT,
+        /// and a data channel opened in between was refused and never opened (seen on CI with Edge).
         /// </summary>
         [Fact]
         public async Task AssociateAndCookieEchoAtOnce_NeitherUndoesTheOther()
@@ -92,7 +93,6 @@ namespace SIPSorcery.Net.UnitTests
                 {
                     var association = sctp.RTCSctpAssociation;
                     var cookie = CookieFor(association);
-                    bool cookieTaken = false;
 
                     using (var barrier = new Barrier(2))
                     {
@@ -105,16 +105,7 @@ namespace SIPSorcery.Net.UnitTests
                         var cookieEcho = Task.Run(() =>
                         {
                             barrier.SignalAndWait();
-                            try
-                            {
-                                association.GotCookie(cookie);
-                                cookieTaken = true;
-                            }
-                            catch (ApplicationException)
-                            {
-                                // The INIT went first and this association doesn't take a cookie in COOKIE-WAIT:
-                                // the INIT ACK path carries on, as before.
-                            }
+                            association.GotCookie(cookie);
                         });
 
                         await Task.WhenAll(associate, cookieEcho);
@@ -122,20 +113,11 @@ namespace SIPSorcery.Net.UnitTests
 
                     var chunks = dtls.SentChunkTypes();
 
-                    if (cookieTaken)
-                    {
-                        Assert.True(association.State == SctpAssociationState.Established, $"Run {i}: the association is {association.State} after the cookie established it; sent {string.Join(", ", chunks)}.");
-                        Assert.True(sctp.state == RTCSctpTransportState.Connected, $"Run {i}: the transport is {sctp.state} with the association established.");
-                        int cookieAck = chunks.IndexOf(SctpChunkType.COOKIE_ACK);
-                        Assert.True(cookieAck >= 0, $"Run {i}: no COOKIE ACK was sent.");
-                        Assert.DoesNotContain(SctpChunkType.INIT, chunks.Skip(cookieAck + 1));
-                    }
-                    else
-                    {
-                        Assert.Equal(SctpAssociationState.CookieWait, association.State);
-                        Assert.Equal(RTCSctpTransportState.Connecting, sctp.state);
-                        Assert.Contains(SctpChunkType.INIT, chunks);
-                    }
+                    Assert.True(association.State == SctpAssociationState.Established, $"Run {i}: the association is {association.State} after the cookie; sent {string.Join(", ", chunks)}.");
+                    Assert.True(sctp.state == RTCSctpTransportState.Connected, $"Run {i}: the transport is {sctp.state} with the association established.");
+                    int cookieAck = chunks.IndexOf(SctpChunkType.COOKIE_ACK);
+                    Assert.True(cookieAck >= 0, $"Run {i}: no COOKIE ACK was sent.");
+                    Assert.DoesNotContain(SctpChunkType.INIT, chunks.Skip(cookieAck + 1));
                 }
                 finally
                 {
