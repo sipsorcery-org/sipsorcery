@@ -1278,24 +1278,18 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// Updates the stream status of the RTP session and sends the re-INVITE request.
         /// </summary>
+        /// <remarks>
+        /// Every stream with a local track gets the direction, including one both ends left inactive (each
+        /// holding the call, or a hold the far end answered inactive): taking the hold off has to offer it
+        /// again. The media session doesn't send on it before the far end's answer allows.
+        /// </remarks>
         private void ApplyHoldAndReinvite()
         {
             var streamStatus = GetStreamStatusForOnHoldState();
 
-            if (MediaSession.HasAudio)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, streamStatus);
-            }
-
-            if (MediaSession.HasVideo)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, streamStatus);
-            }
-
-            if (MediaSession.HasText)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, streamStatus);
-            }
+            MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, streamStatus);
+            MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, streamStatus);
+            MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, streamStatus);
 
             var sdp = MediaSession.CreateOffer(null);
             SendReInviteRequest(sdp);
@@ -1459,27 +1453,25 @@ namespace SIPSorcery.SIP.App
                         {
                             CheckRemotePartyHoldCondition(MediaSession.RemoteDescription);
 
-                            // The hold state says what we'd send and receive, but the answer can't
-                            // allow more than the offer does (RFC 3264 section 6.1): a recvonly
-                            // offer is answered sendonly at most, an inactive one inactive.
+                            // The hold state says what we'd send and receive. The answer allows no more
+                            // than the offer does (RFC 3264 section 6.1): the media session narrows it, a
+                            // recvonly offer answered sendonly at most, an inactive one inactive, and keeps
+                            // what we want for our next offer (RFC 6337 section 5.3).
                             var holdStatus = GetStreamStatusForOnHoldState();
 
                             if (MediaSession.HasAudio)
                             {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio,
-                                    MediaStreamStatusType.GetAnswerMediaStreamStatus(offer.GetMediaStreamStatus(SDPMediaTypesEnum.audio, 0), holdStatus));
+                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, holdStatus);
                             }
 
                             if (MediaSession.HasVideo)
                             {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video,
-                                    MediaStreamStatusType.GetAnswerMediaStreamStatus(offer.GetMediaStreamStatus(SDPMediaTypesEnum.video, 0), holdStatus));
+                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, holdStatus);
                             }
 
                             if (MediaSession.HasText)
                             {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text,
-                                    MediaStreamStatusType.GetAnswerMediaStreamStatus(offer.GetMediaStreamStatus(SDPMediaTypesEnum.text, 0), holdStatus));
+                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, holdStatus);
                             }
 
                             var answerSdp = MediaSession.CreateAnswer(null);
@@ -2747,11 +2739,6 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Gets the required state of the local media tracks for the on hold state.
-        /// </summary>
-        /// <returns>The required state of the local media tracks to match the current on
-        /// hold conditions.</returns>
-        /// <summary>
         /// Records the hold state and the send/receive direction it implies.
         /// </summary>
         /// <remarks>
@@ -2767,28 +2754,23 @@ namespace SIPSorcery.SIP.App
                 context, IsOnLocalHold, IsOnRemoteHold, GetStreamStatusForOnHoldState());
         }
 
+        /// <summary>
+        /// The direction this end wants for its media, given the hold state: what its offers have, and what
+        /// its answers start from before the far end's offer narrows them (RFC 3264 section 6.1). Sendonly
+        /// while this end holds the call, inactive if the far end holds it too (a recvonly stream is held by
+        /// marking it inactive, RFC 3264 section 8.4), otherwise sendrecv: the far end holding the call
+        /// doesn't change what this end wants, and a UA that didn't start a hold offers sendrecv (RFC 6337
+        /// section 5.3). The far end's hold still stops this end sending: its sendonly offer or answer
+        /// narrows the media session's tracks.
+        /// </summary>
         private MediaStreamStatusEnum GetStreamStatusForOnHoldState()
         {
-            var streamStatus = MediaStreamStatusEnum.SendRecv;
-
-            if (IsOnLocalHold && IsOnRemoteHold)
+            if (IsOnLocalHold)
             {
-                streamStatus = MediaStreamStatusEnum.Inactive;
-            }
-            else if (!IsOnLocalHold && !IsOnRemoteHold)
-            {
-                streamStatus = MediaStreamStatusEnum.SendRecv;
-            }
-            else if (IsOnLocalHold)
-            {
-                streamStatus = MediaStreamStatusEnum.SendOnly;
-            }
-            else if (IsOnRemoteHold)
-            {
-                streamStatus = MediaStreamStatusEnum.RecvOnly;
+                return IsOnRemoteHold ? MediaStreamStatusEnum.Inactive : MediaStreamStatusEnum.SendOnly;
             }
 
-            return streamStatus;
+            return MediaStreamStatusEnum.SendRecv;
         }
 
         /// <summary>

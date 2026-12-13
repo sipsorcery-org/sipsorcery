@@ -180,13 +180,38 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// The stream status the track had before answering an offer narrowed it (RFC 3264
-        /// section 6.1), for example sendrecv for a track that answered a sendonly offer recvonly.
-        /// The next offer is answered from this rather than from the narrowed status, so a call the
-        /// far end takes off hold goes back to sending. Null when no answer has narrowed the track
-        /// since the application last set its status.
+        /// The stream status the track had before an answer narrowed it: ours to an offer (RFC 3264
+        /// section 6.1), for example sendrecv for a track that answered a sendonly offer recvonly, or the
+        /// far end's to our offer, which says whether we send (section 7). The next offer, ours or the
+        /// far end's, starts from this rather than from the narrowed status, so a call the far end takes
+        /// off hold goes back to sending. Null when no answer has narrowed the track since the
+        /// application last set its status.
         /// </summary>
         internal MediaStreamStatusEnum? StreamStatusBeforeAnswer { get; set; }
+
+        /// <summary>
+        /// The direction the application last set with SetMediaStreamStatus (W3C WebRTC's transceiver
+        /// direction), or null if it hasn't set one. It tells a track the application made inactive, to hold
+        /// a call (RFC 3264 section 8.4), from one an earlier exchange left inactive, in offers and answers.
+        /// </summary>
+        internal MediaStreamStatusEnum? ApplicationStreamStatus { get; set; }
+
+        /// <summary>
+        /// The direction an offer gives the track, the application's (RFC 9429 section 4.2.3, "even for
+        /// re-offers"): the track's own, or the one it had before an answer narrowed it, so a call the far end
+        /// holds isn't offered the recvonly that answering its hold left (RFC 6337 section 5.3: a UA that didn't
+        /// start the hold offers sendrecv). If that's inactive because an earlier exchange left
+        /// it so (an inactive or port 0 answer, a rejected or left out m-line), it's the direction the
+        /// application last set, or the track's default if it set none.
+        /// </summary>
+        internal MediaStreamStatusEnum OfferStreamStatus
+        {
+            get
+            {
+                var status = StreamStatusBeforeAnswer ?? StreamStatus;
+                return status == MediaStreamStatusEnum.Inactive ? ApplicationStreamStatus ?? DefaultStreamStatus : status;
+            }
+        }
 
         /// <summary>
         /// Narrows the stream status for an answer to an offer, keeping what it was before in

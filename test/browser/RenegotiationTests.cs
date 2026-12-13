@@ -46,8 +46,6 @@ namespace SIPSorcery.BrowserTests
         // The pairings SIPSorcery still fails are skipped, with the bug as the reason, so a failure in CI
         // is something new. README.md lists them under "Known failures"; a fix removes its Skips.
         private const string BUG_ANSWER_TRACK_SECOND_STREAM = "SIPSorcery bug: a track added between setRemoteDescription and createAnswer goes on a second stream, so the answer's new m-line is inactive (README.md, Known failures).";
-        private const string BUG_INACTIVE_OFFERED_SENDRECV = "SIPSorcery bug: a track set inactive with SetMediaStreamStatus is offered as sendrecv (README.md, Known failures).";
-        private const string BUG_REMOVE_TRACK_INACTIVE = "SIPSorcery bug: after removeTrack the m-line is offered inactive, not recvonly (README.md, Known failures).";
 
         private async Task<(SipPeer Sip, Signalling Signalling, Exchange First)> AudioCallAsync(Side initial, bool video = false)
         {
@@ -197,8 +195,8 @@ namespace SIPSorcery.BrowserTests
         /// </summary>
         [Theory]
         [InlineData(Side.Browser, Side.Browser)]
-        [InlineData(Side.Browser, Side.Sipsorcery, Skip = BUG_REMOVE_TRACK_INACTIVE)]
-        [InlineData(Side.Sipsorcery, Side.Sipsorcery, Skip = BUG_REMOVE_TRACK_INACTIVE)]
+        [InlineData(Side.Browser, Side.Sipsorcery)]
+        [InlineData(Side.Sipsorcery, Side.Sipsorcery)]
         [InlineData(Side.Sipsorcery, Side.Browser)]
         public async Task RemoveVideo(Side initial, Side reofferer)
         {
@@ -241,8 +239,8 @@ namespace SIPSorcery.BrowserTests
         /// </summary>
         [Theory]
         [InlineData(Side.Browser, Side.Browser)]
-        [InlineData(Side.Browser, Side.Sipsorcery, Skip = BUG_INACTIVE_OFFERED_SENDRECV)]
-        [InlineData(Side.Sipsorcery, Side.Sipsorcery, Skip = BUG_INACTIVE_OFFERED_SENDRECV)]
+        [InlineData(Side.Browser, Side.Sipsorcery)]
+        [InlineData(Side.Sipsorcery, Side.Sipsorcery)]
         [InlineData(Side.Sipsorcery, Side.Browser)]
         public async Task HoldAndResume(Side initial, Side reofferer)
         {

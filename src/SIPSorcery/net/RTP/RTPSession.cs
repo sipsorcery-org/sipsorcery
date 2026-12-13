@@ -1035,7 +1035,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// A local track's direction in a created offer or answer, and the one it had before an answer narrowed
-        /// it, with the ones the track had when the SDP was created: the change is made only if it still has them.
+        /// it, with the ones the track had when the SDP was created: the change is made only if it still has them,
+        /// and the application hasn't set a direction since.
         /// </summary>
         private protected sealed class TrackDirection
         {
@@ -1043,6 +1044,7 @@ namespace SIPSorcery.Net
             public MediaStreamTrack Track;
             public MediaStreamStatusEnum FromStatus;
             public MediaStreamStatusEnum? FromStatusBeforeAnswer;
+            public MediaStreamStatusEnum? FromApplicationStatus;
             public MediaStreamStatusEnum Status;
             public MediaStreamStatusEnum? StatusBeforeAnswer;
         }
@@ -1050,8 +1052,9 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Works out an offer from the session's streams without changing any of them: the streams as the offer
         /// has them, and what the offer changes once it's set. A stream with only a remote track gets a new
-        /// inactive track, a local track an earlier exchange left inactive is offered in its default direction,
-        /// and video tracks get their FEC payload types.
+        /// local track (<see cref="GetMediaStreamsForSdp"/>), a local track an earlier exchange left inactive is
+        /// offered in the direction the application last set, or its default direction, and video tracks get
+        /// their FEC payload types.
         /// </summary>
         /// <param name="rtpPort">The port a stream's m-line has when it's accepted (SIP), or null for none.</param>
         /// <param name="buildStreams">The streams as the offer has them.</param>
@@ -1076,11 +1079,21 @@ namespace SIPSorcery.Net
                 var buildStream = SdpBuildStream.Take(stream, track, rtpPort?.Invoke(stream) ?? 0);
                 buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
 
-                // A local track an earlier exchange left inactive is offered in its default direction.
-                if (track.StreamStatus == MediaStreamStatusEnum.Inactive)
+                // The offer has the application's direction: a local track an answer narrowed is offered the
+                // direction it had before, and one an earlier exchange left inactive the direction the
+                // application last set, or its default; one the application made inactive stays inactive. An
+                // inactive track nothing narrowed (a declined stream, say) takes it when the offer is set. A
+                // narrowed one keeps what it sends until the answer says (RFC 3264 section 7), so a call held
+                // at the far end isn't sent to before then, nor at all if the offer fails.
+                var status = track.OfferStreamStatus;
+                if (status != track.StreamStatus)
                 {
-                    buildStream.StreamStatus = track.DefaultStreamStatus;
-                    AddDirection(created, stream, track, track.DefaultStreamStatus, track.StreamStatusBeforeAnswer);
+                    buildStream.StreamStatus = status;
+
+                    if (track.StreamStatus == MediaStreamStatusEnum.Inactive && track.StreamStatusBeforeAnswer == null)
+                    {
+                        AddDirection(created, stream, track, status, null);
+                    }
                 }
 
                 buildStreams.Add(buildStream);
@@ -1103,6 +1116,7 @@ namespace SIPSorcery.Net
                     Track = track,
                     FromStatus = track.StreamStatus,
                     FromStatusBeforeAnswer = track.StreamStatusBeforeAnswer,
+                    FromApplicationStatus = track.ApplicationStreamStatus,
                     Status = status,
                     StatusBeforeAnswer = statusBeforeAnswer,
                 });
@@ -1134,7 +1148,8 @@ namespace SIPSorcery.Net
                 var track = direction.Track;
                 if (ReferenceEquals(direction.Stream.LocalTrack, track) &&
                     track.StreamStatus == direction.FromStatus &&
-                    track.StreamStatusBeforeAnswer == direction.FromStatusBeforeAnswer)
+                    track.StreamStatusBeforeAnswer == direction.FromStatusBeforeAnswer &&
+                    track.ApplicationStreamStatus == direction.FromApplicationStatus)
                 {
                     track.StreamStatus = direction.Status;
                     track.StreamStatusBeforeAnswer = direction.StatusBeforeAnswer;
@@ -1205,8 +1220,11 @@ namespace SIPSorcery.Net
         /// reflexive address set on the media streams takes precedence over it.</param>
         /// <returns>The SDP offer, or null if the session has no local track to offer.</returns>
         /// <remarks>What the offer changes once it's set is kept with it: a local track an earlier exchange
-        /// left inactive goes back to its default direction, a stream with only a remote track gets an inactive
-        /// local track, video tracks get their FEC payload types, and with SDES the offer's keys are set up.
+        /// left inactive goes back to the direction the application last set with
+        /// <see cref="SetMediaStreamStatus"/>, or its default direction (one the application set inactive
+        /// stays inactive), a stream with only a remote track gets a local track (inactive, or recvonly on a
+        /// peer connection whose application removed the stream's track), video tracks get their FEC payload
+        /// types, and with SDES the offer's keys are set up.
         /// Only the version in the SDP's origin (o=) line changes now: it goes up by one whenever the SDP
         /// differs from the last one this session generated, offer or answer, and stays the same when it
         /// doesn't (RFC 3264 section 8).</remarks>
@@ -1913,26 +1931,33 @@ namespace SIPSorcery.Net
         /// Sets the stream status on the primary local audio or primary video media track.
         /// </summary>
         /// <param name="kind">The type of the media track. Must be audio or video.</param>
-        /// <param name="status">The stream status for the media track.</param>
+        /// <param name="status">The stream status for the media track. The next offer has it, inactive
+        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it. The
+        /// track sends at once only as far as the remote party's last description allows (RFC 3264 section
+        /// 7): a call it holds isn't sent to until an exchange says so.</param>
         /// <remarks>The next offer or answer gets a new SDP version if this changes it.</remarks>
         public void SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status)
         {
-            // The application's choice replaces whatever an earlier answer narrowed the track from,
-            // so it's what the next offer is answered from.
-            if (kind == SDPMediaTypesEnum.audio && AudioStream?.LocalTrack != null)
+            MediaStream stream = kind == SDPMediaTypesEnum.audio ? AudioStream :
+                kind == SDPMediaTypesEnum.video ? VideoStream :
+                kind == SDPMediaTypesEnum.text ? TextStream :
+                null;
+            var track = stream?.LocalTrack;
+
+            if (track != null)
             {
-                AudioStream.LocalTrack.StreamStatus = status;
-                AudioStream.LocalTrack.StreamStatusBeforeAnswer = null;
-            }
-            else if (kind == SDPMediaTypesEnum.video && VideoStream?.LocalTrack != null)
-            {
-                VideoStream.LocalTrack.StreamStatus = status;
-                VideoStream.LocalTrack.StreamStatusBeforeAnswer = null;
-            }
-            else if (kind == SDPMediaTypesEnum.text && TextStream?.LocalTrack != null)
-            {
-                TextStream.LocalTrack.StreamStatus = status;
-                TextStream.LocalTrack.StreamStatusBeforeAnswer = null;
+                // The application's choice replaces whatever an earlier answer narrowed the track from,
+                // so it's what the next offer has, inactive included (an inactive offer holds the call, RFC
+                // 3264 section 8.4), and what the next offer is answered from. What the track does now is
+                // narrowed by the remote party's last description, as an answer narrows it: a remote party
+                // that only sends, holding the call, isn't sent to.
+                var allowed = stream.RemoteTrack != null
+                    ? MediaStreamStatusType.GetAnswerMediaStreamStatus(stream.RemoteTrack.StreamStatus, status)
+                    : status;
+
+                track.StreamStatus = allowed;
+                track.StreamStatusBeforeAnswer = allowed != status ? status : (MediaStreamStatusEnum?)null;
+                track.ApplicationStreamStatus = status;
             }
         }
 
@@ -2010,9 +2035,11 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Removes a media track from this session. A media track represents an audio or video
         /// stream and can be a local (which means we're sending) or remote (which means
-        /// we're receiving).
+        /// we're receiving). A local track's m-line stays in the next offer, in place: for SIP
+        /// declined with port 0 (RFC 3264 section 8.2), for a peer connection with the direction
+        /// it had without sending, so a sendrecv one is recvonly (W3C WebRTC removeTrack).
         /// </summary>
-        /// <param name="track">The media track to add to the session.</param>
+        /// <param name="track">The media track to remove from the session.</param>
         public virtual bool removeTrack(MediaStreamTrack track)
         {
             if (track == null)
@@ -2049,6 +2076,7 @@ namespace SIPSorcery.Net
                     if (audioStream.LocalTrack == track)
                     {
                         RequireRenegotiation = true;
+                        audioStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
                         audioStream.LocalTrack = null;
                         return true;
                     }
@@ -2061,6 +2089,7 @@ namespace SIPSorcery.Net
                     if (textStream.LocalTrack == track)
                     {
                         RequireRenegotiation = true;
+                        textStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
                         textStream.LocalTrack = null;
                         return true;
                     }
@@ -2073,12 +2102,33 @@ namespace SIPSorcery.Net
                     if (videoStream.LocalTrack == track)
                     {
                         RequireRenegotiation = true;
+                        videoStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
                         videoStream.LocalTrack = null;
                         return true;
                     }
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// The direction a stream's m-line keeps once the application removes its local track. For WebRTC it's
+        /// the direction the track had without sending (RFC 9429 section 4.1.3, W3C WebRTC removeTrack): sendrecv
+        /// becomes recvonly, so the remote party's media still arrives, and sendonly inactive. The m-line stays
+        /// in place, with its mid (RFC 3264 section 8). For SIP it's inactive, which an offer declines with port
+        /// 0 (RFC 3264 section 8.2): removing the track removes the stream.
+        /// </summary>
+        private MediaStreamStatusEnum GetStatusWithoutLocalTrack(MediaStreamTrack removed)
+        {
+            if (!NegotiatesAsWebRtc)
+            {
+                return MediaStreamStatusEnum.Inactive;
+            }
+
+            var direction = removed.OfferStreamStatus;
+            return direction == MediaStreamStatusEnum.SendRecv || direction == MediaStreamStatusEnum.RecvOnly
+                ? MediaStreamStatusEnum.RecvOnly
+                : MediaStreamStatusEnum.Inactive;
         }
 
         /// <summary>
@@ -2706,8 +2756,9 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The streams an offer or answer has, each with the local track it has in the SDP, without changing
         /// any stream. A stream with only a remote track, whose RTCP is still running, goes in with a new
-        /// inactive track that isn't the stream's: setting the description makes it the stream's, as
-        /// <see cref="GetMediaStreams"/> does at once.
+        /// track that isn't the stream's: setting the description makes it the stream's, as
+        /// <see cref="GetMediaStreams"/> does at once. It's inactive, or for a stream whose local track the
+        /// application removed, in the direction the stream kept (<see cref="GetStatusWithoutLocalTrack"/>).
         /// </summary>
         private protected List<(MediaStream Stream, MediaStreamTrack Track)> GetMediaStreamsForSdp()
         {
@@ -2725,12 +2776,12 @@ namespace SIPSorcery.Net
                 {
                     // Its own copy of the remote formats, with what the stream adds to a local track it's given,
                     // so the SDP has the formats the track will have.
-                    var inactiveTrack = new MediaStreamTrack(stream.MediaType, false, stream.RemoteTrack.Capabilities?.ToList(), MediaStreamStatusEnum.Inactive);
+                    var standInTrack = new MediaStreamTrack(stream.MediaType, false, stream.RemoteTrack.Capabilities?.ToList(), stream.StatusWithoutLocalTrack);
                     if (stream.MediaType == SDPMediaTypesEnum.audio)
                     {
-                        MediaStream.AddDefaultRTPEventFormat(inactiveTrack);
+                        MediaStream.AddDefaultRTPEventFormat(standInTrack);
                     }
-                    mediaStreams.Add((stream, inactiveTrack));
+                    mediaStreams.Add((stream, standInTrack));
                 }
             }
 

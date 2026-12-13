@@ -171,6 +171,9 @@ namespace SIPSorcery.Net
         /// <summary>The direction the track had before an answer narrowed it, if one did.</summary>
         public MediaStreamStatusEnum? StreamStatusBeforeAnswer { get; set; }
 
+        /// <summary>The direction the application last set, if it set one.</summary>
+        public MediaStreamStatusEnum? ApplicationStreamStatus { get; set; }
+
         public bool NoDtmfSupport { get; set; }
 
         public RtpRedundancyOptions Redundancy { get; set; }
@@ -186,6 +189,7 @@ namespace SIPSorcery.Net
                 StreamStatus = track.StreamStatus,
                 DefaultStreamStatus = track.DefaultStreamStatus,
                 StreamStatusBeforeAnswer = track.StreamStatusBeforeAnswer,
+                ApplicationStreamStatus = track.ApplicationStreamStatus,
                 NoDtmfSupport = track.NoDtmfSupport,
                 Redundancy = track.Redundancy,
                 FecConfig = track.FecConfig,
