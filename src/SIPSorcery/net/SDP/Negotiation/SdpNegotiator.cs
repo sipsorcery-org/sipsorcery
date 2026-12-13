@@ -923,9 +923,8 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            foreach (var parameter in format.Fmtp.Split(';'))
+            foreach (var pair in format.Fmtp.Split(';').Select(parameter => parameter.Split('=')))
             {
-                var pair = parameter.Split('=');
                 if (pair.Length == 2 && string.Equals(pair[0].Trim(), "apt", StringComparison.OrdinalIgnoreCase))
                 {
                     return int.TryParse(pair[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out apt);
