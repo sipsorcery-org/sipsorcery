@@ -210,8 +210,11 @@ timestamp is the send time in 90 kHz units and its marker bit ends a burst. The 
 | fill to the packet's size                                     |
 ```
 
-The test id is 32 bits of a hash of the Call-ID and the test's number within the call, so a stray
-packet from an earlier test (*Test again*) is ignored. Types:
+The test id is 32 random bits, picked by the end that starts the test; the other end takes it from
+that end's hello. A call's first test both ends start as it connects, so the callee takes the
+caller's from its first hello. Not from the Call-ID: a B2BUA (sipsorcery.com is one) gives each leg
+its own. Each end keeps the ids its call's tests have had, so a stray packet from an earlier test
+(*Test again*) never starts or joins another. Types:
 
 - **Hello** (phase 0): the sender's caps (ceiling in kbit/s, budget in KB), whether it's on a metered
   network, and its half of the path (candidate type, protocol, relay protocol, IP version).
@@ -551,7 +554,7 @@ Where it differs from the design above:
   bytes rather than 30 KB, so it goes over UDP within RFC 3261's 1,300 bytes with its headers. The
   windows stay in this end's report.
 - **Test again** works from either end: that end's next test starts, and the other end's starts on
-  its hello (the test id is the Call-ID's and the test's number).
+  its hello, and takes its test id from it.
 - **Test through the relay** ends the test call and places another, as a WebRTC call with Always
   relay on for it alone (`NetworkSettings.ForCall(forceRelay)`), so the other end accepts again.
 - **A ramp stopped early** (Stop test, the call ending) reports what it reached, *at least …*, as one

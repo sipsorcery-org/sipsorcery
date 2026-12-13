@@ -56,7 +56,22 @@ public sealed class PathTest
     private readonly byte[] _fill = new byte[PathProbe.LoadSize];
 
     public bool IsCaller { get; }
-    public uint TestId { get; }
+    /// <summary>
+    /// The test's id, in every packet and both reports. The end that starts a test picks it at random
+    /// (<see cref="NewId"/>); the other end takes it from that end's hello. On a call's first test both
+    /// ends start as it connects, so the callee takes the caller's (<see cref="ClaimId"/>).
+    /// </summary>
+    public uint TestId => _testId;
+    private volatile uint _testId;
+    private bool _tookId;
+    /// <summary>
+    /// A hello with another test's id: records the id with the call's, and says whether its tests
+    /// hadn't had it. The callee takes the caller's id from its first hello if so (never an earlier
+    /// test's, whose late packets must not join this one). The caller only records them, so the
+    /// callee's hellos from before it took the id can't start a test of the caller's once this one's
+    /// done. Null: the callee takes any.
+    /// </summary>
+    public Func<uint, bool>? ClaimId { get; set; }
     private readonly PathCaps _ours;
     private PathHalf _ourPath;
     private PathCaps? _theirCaps;
@@ -67,19 +82,45 @@ public sealed class PathTest
     public PathTest(bool caller, uint testId, PathCaps caps, PathHalf path)
     {
         IsCaller = caller;
-        TestId = testId;
+        _testId = testId;
         _ours = caps;
         _ourPath = path;
         _random.NextBytes(_fill);
     }
 
-    /// <summary>A test id from the call's Call-ID and the test's number within the call, so a stray
-    /// packet from an earlier test on it (Test again) is ignored.</summary>
-    public static uint IdFor(string callId, int n)
+    /// <summary>
+    /// A new test id: random, never 0, and not one <paramref name="used"/> says an earlier test on the
+    /// call had. Not from the Call-ID: a B2BUA (sipsorcery.com is one) gives each leg its own.
+    /// </summary>
+    public static uint NewId(Func<uint, bool>? used = null)
     {
-        uint h = 2166136261;
-        foreach (var ch in $"{callId}#{n}") { h ^= ch; h *= 16777619; }
-        return h;
+        Span<byte> b = stackalloc byte[4];
+        while (true)
+        {
+            System.Security.Cryptography.RandomNumberGenerator.Fill(b);
+            uint id = BinaryPrimitives.ReadUInt32BigEndian(b);
+            if (id != 0 && used?.Invoke(id) != true) return id;
+        }
+    }
+
+    /// <summary>A hello with another id: the callee takes the caller's from its first (see <see cref="TestId"/>).</summary>
+    private bool TookCallersId(in PathProbe.Header h)
+    {
+        if (h.Type != PathProbe.Kind.Hello || h.TestId == 0) return false;
+        if (IsCaller)
+        {
+            ClaimId?.Invoke(h.TestId);
+            return false;
+        }
+        lock (_lock)
+        {
+            if (_tookId || _phase != Phase.Hello || _firstTheirsAt >= 0) return false;
+            if (ClaimId?.Invoke(h.TestId) == false) return false;
+            _testId = h.TestId;
+            _tookId = true;
+        }
+        Say($"taking the caller's test id ({h.TestId:x8})");
+        return true;
     }
 
     /// <summary>This end's half of the path: known once the call's media is up (ICE's pair), after the test is made.</summary>
@@ -776,7 +817,8 @@ public sealed class PathTest
     /// <summary>A probe packet from them (the RTP payload), as it arrived, and its size on the wire (estimated, with the headers).</summary>
     public void OnProbe(ReadOnlySpan<byte> payload, long nowUs, int wireBytes)
     {
-        if (!PathProbe.Header.TryRead(payload, out var h) || h.TestId != TestId) return;
+        if (!PathProbe.Header.TryRead(payload, out var h)) return;
+        if (h.TestId != TestId && !TookCallersId(h)) return;
         lock (_lock)
         {
             _now = nowUs;
