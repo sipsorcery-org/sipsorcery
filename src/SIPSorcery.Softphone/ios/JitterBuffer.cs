@@ -24,6 +24,12 @@ namespace SIPSorcery.Softphone.iOS;
 /// speaker going on, or the engine starting again), what piled up meanwhile goes at once, down to
 /// the target plus a packet (<see cref="CatchUp"/>). The sound broke off anyway, and skipping 40 ms at a time
 /// took 10 s to lose the 250 ms a speaker switch left behind.</item>
+/// <item>A backlog, more than <see cref="BacklogMs"/> over the target plus a packet, goes too, down to
+/// that: as it starts playing again after running dry, or after a second that never came near the
+/// target (at a quiet moment, waiting at most 300 ms for one). A stall on a relay reached over TCP
+/// loses nothing, it delivers the lot late and at once: on an iPhone on 5G (13 December 2026) a
+/// 2 s stall left it holding 1.7 s, which skipping 40 ms at a time took a minute and a half to get
+/// back from, the call that far behind meanwhile. Over UDP those packets would have been lost.</item>
 /// <item>After 30 s with nothing late, it lowers the target by 5 ms, down to 20 ms.</item>
 /// </list>
 /// <para>Not yet: time stretching (an insert repeats 10 ms, which can be heard in speech), or a
@@ -35,6 +41,7 @@ public sealed class JitterBuffer
     private const int RingSeconds = 2;
     private const int CrossfadeMs = 3;
     private const float QuietLevel = 1e-4f;    // Mean square: -40 dBFS.
+    private const int BacklogMs = 200;
 
     private readonly object _lock = new();
     private readonly float[] _ring;
@@ -57,6 +64,7 @@ public sealed class JitterBuffer
 
     // An adjustment waiting for a quiet moment: + inserts, - skips; and when it was asked for.
     private int _pending;
+    private bool _pendingBacklog;              // The skip waiting is a backlog's (DropBacklog).
     private long _pendingSince;
     private int _insert;                       // Samples still to insert (played without moving on).
 
@@ -81,6 +89,8 @@ public sealed class JitterBuffer
     public long Resyncs { get; private set; }
     public long CatchUps { get; private set; }
     public long CatchUpSamples { get; private set; }
+    public long Backlogs { get; private set; }
+    public long BacklogSamples { get; private set; }
 
     public JitterBuffer(int sampleRate, int rtpClockRate, int startTargetMs = 40, int minTargetMs = 20, int maxTargetMs = 300)
     {
@@ -114,6 +124,7 @@ public sealed class JitterBuffer
                 $"{LatePackets} late, concealed {ms(ConcealedSamples)} ms, ran dry {Underruns}× ({ms(UnderrunSamples)} ms), " +
                 $"skipped {ms(SkippedSamples)} ms" +
                 (CatchUps > 0 ? $" ({ms(CatchUpSamples)} ms of it catching up after the speaker stopped {CatchUps}×)" : "") +
+                (Backlogs > 0 ? $" ({ms(BacklogSamples)} ms of it a backlog after a stall {Backlogs}×)" : "") +
                 $", inserted {ms(InsertedSamples)} ms, {Resyncs} restarts";
         }
     }
@@ -137,12 +148,34 @@ public sealed class JitterBuffer
             SkippedSamples += excess;
             CatchUpSamples += excess;
             CatchUps++;
-            // Anything waiting to be skipped or inserted was measured before; start measuring again.
-            _pending = 0;
-            _insert = 0;
-            _windowMin = _lastWindowMin = long.MaxValue;
-            _windowRead = 0;
+            StartMeasuring();
         }
+    }
+
+    // What a stall held back, delivered all at once: playing it would keep the call that far
+    // behind, so it goes, down to the target plus a packet.
+    private void DropBacklog()
+    {
+        long excess = _maxPos - _readPos - (_target + 20 * _ms);
+        if (excess > 0)
+        {
+            Clear(_readPos, _readPos + excess);
+            _readPos += excess;
+            SkippedSamples += excess;
+            BacklogSamples += excess;
+            Backlogs++;
+        }
+        StartMeasuring();
+    }
+
+    // Anything waiting to be skipped or inserted was measured before; start measuring again.
+    private void StartMeasuring()
+    {
+        _pending = 0;
+        _pendingBacklog = false;
+        _insert = 0;
+        _windowMin = _lastWindowMin = long.MaxValue;
+        _windowRead = 0;
     }
 
     /// <summary>A packet's decoded audio, at its RTP timestamp. A new SSRC starts the buffer again.</summary>
@@ -236,6 +269,9 @@ public sealed class JitterBuffer
                     _playing = _everPlayed = true;
                     _insert = 0;
                     _pending = 0;
+                    _pendingBacklog = false;
+                    // A stall's packets, all arriving at once: not to be played a second late.
+                    if (_maxPos - _readPos > _target + (20 + BacklogMs) * _ms) DropBacklog();
                 }
                 else
                 {
@@ -329,6 +365,15 @@ public sealed class JitterBuffer
             _target = Math.Max(_minTarget, _target - 5 * _ms);
             _lastLowerAt = _samplesRead;
         }
+        if (_insert == 0 && _pending <= 0 && !_pendingBacklog && min > _target + (20 + BacklogMs) * _ms)
+        {
+            // A backlog (a stall's packets arriving after it started playing again): it goes at
+            // the next quiet moment, taking the place of a smaller skip waiting for one.
+            if (_pending == 0) _pendingSince = _samplesRead;
+            _pending = -1;
+            _pendingBacklog = true;
+            return;
+        }
         if (_pending != 0 || _insert > 0) return;
         if (twoWindows && both > _target + 20 * _ms) Ask(-(int)Math.Min(both - _target - 10 * _ms, 40 * _ms));
         else if (min < _target - 10 * _ms) Ask(10 * _ms);
@@ -340,14 +385,20 @@ public sealed class JitterBuffer
         _pendingSince = _samplesRead;
     }
 
-    // Makes a waiting adjustment in a quiet moment (what was last played was quiet), or after 2 s anyway.
+    // Makes a waiting adjustment in a quiet moment (what was last played was quiet), or after 2 s
+    // anyway; a backlog after 300 ms, since every moment it waits the call is that far behind.
     private void ApplyPending()
     {
         if (_pending == 0) return;
-        if (!Quiet() && _samplesRead - _pendingSince < 2L * SampleRate) return;
+        if (!Quiet() && _samplesRead - _pendingSince < (_pendingBacklog ? SampleRate * 3 / 10 : 2L * SampleRate)) return;
         if (_pending > 0)
         {
             _insert += _pending;
+        }
+        else if (_pendingBacklog)
+        {
+            DropBacklog();   // As much as is over the target plus a packet now.
+            return;
         }
         else
         {
@@ -387,10 +438,7 @@ public sealed class JitterBuffer
         _readPos = pos;
         _maxPos = pos;
         _playing = false;
-        _windowMin = _lastWindowMin = long.MaxValue;
-        _windowRead = 0;
-        _pending = 0;
-        _insert = 0;
+        StartMeasuring();
     }
 
     private void Clear(long from, long to)

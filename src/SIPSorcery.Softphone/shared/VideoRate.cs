@@ -15,8 +15,11 @@ namespace SIPSorcery.Softphone;
 /// lost), so one report is enough however far over it was. Lost to their report on our sound (the
 /// same uplink, small packets): down by half the share lost.</item>
 /// <item>Packets queueing: the round trip well over the best of the last minute, or up on the last
-/// one by more than <see cref="RisingBy"/> (the best can be no good, measured with a queue already
-/// there). Down 15%, or by half with a second's queue.</item>
+/// one by more than <see cref="RisingBy"/>: down 15% (with a second's queue, to the bottom, below).
+/// The best can be no good, measured with a queue already there: so it's taken as no more than
+/// <see cref="BestAtMost"/>, which no path's own round trip comes near (a satellite link's is about
+/// 600 ms). An iPhone on 5G, relaying over TCP, measured 15.9 s from its very first report
+/// (13 December 2026); as the best, that hid the queue, and the rate went up.</item>
 /// <item>Under 2% lost and the round trip near its best, with the encoder using most of what it's
 /// given: up 25%, or 10% within half a minute of coming down, at most every 4 s. Only once there's
 /// a round trip to go by (or after 15 s, from a far end whose reports never give one). In between
@@ -24,7 +27,7 @@ namespace SIPSorcery.Softphone;
 /// <item>The picture's size and frame rate follow the rate (<see cref="Steps"/>), as other WebRTC
 /// senders do: at 200 kbit/s a smaller picture at 15 frames a second looks better than a blocky
 /// 720p one.</item>
-/// <item>The sound losing a third of its packets, or packets 2 s late: video goes to the bottom
+/// <item>The sound losing a third of its packets, or a second's queue: video goes to the bottom
 /// at once, whatever it was at; the call is its sound.</item>
 /// <item>At the bottom and still losing, two reports running (or one, that bad): video pauses, so
 /// the sound has the uplink, for 10 s, then tries again at the bottom. Losing again within a
@@ -40,10 +43,10 @@ public sealed class VideoRate
     private const double LossyAbove = 0.10, CleanBelow = 0.02, SoundLostBadly = 0.30;
     private static readonly TimeSpan DecreaseGap = TimeSpan.FromSeconds(2.5);
     private static readonly TimeSpan IncreaseGap = TimeSpan.FromSeconds(4);
-    private static readonly TimeSpan RttWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan RttWindow = TimeSpan.FromSeconds(60), BestAtMost = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan QueueFloor = TimeSpan.FromMilliseconds(150), ClearBelow = TimeSpan.FromMilliseconds(60);
     private static readonly TimeSpan RisingBy = TimeSpan.FromMilliseconds(150), NearLastDecrease = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan NoRttWait = TimeSpan.FromSeconds(15), BadlyLate = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan NoRttWait = TimeSpan.FromSeconds(15), BadlyLate = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan JustBack = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan FirstPause = TimeSpan.FromSeconds(10), LongestPause = TimeSpan.FromSeconds(60);
 
@@ -102,17 +105,17 @@ public sealed class VideoRate
                 _lastRtt = (now, r);
                 _rtts.Enqueue((now, r));
                 while (_rtts.Peek().At < now - RttWindow) _rtts.Dequeue();
-                queue = r - Best();
+                queue = r - Base();
             }
             // Paused, their reports on our video cover nothing; we try again on the clock (Poll).
             if (_paused) return null;
 
-            var best = Best();
+            var best = Base();
             bool lossy = lost > LossyAbove;
             bool queued = queue > Max(QueueFloor, best / 2) || rising;
             bool clear = _lastRtt == null ? now - _firstReport >= NoRttWait : queue < Max(ClearBelow, best / 4) && !rising;
             string why = $"their report on our {(video ? "video" : "sound")}: {lost * 100:0}% lost" +
-                (rtt is { } rt ? $", round trip {rt.TotalMilliseconds:0} ms (best {best.TotalMilliseconds:0}{(rising ? ", rising" : "")})" : "");
+                (rtt is { } rt ? $", round trip {rt.TotalMilliseconds:0} ms ({queue!.Value.TotalMilliseconds:0} of it queued{(rising ? ", rising" : "")})" : "");
 
             if (lossy || queued)
             {
@@ -132,7 +135,7 @@ public sealed class VideoRate
                 if (badly) return Set(MinKbps, now, decrease: true, why);
                 double to = _kbps;
                 if (lossy) to = video && sentKbps > 0 ? Math.Min(_kbps * (1 - lost / 2), 0.9 * sentKbps * (1 - lost)) : _kbps * (1 - lost / 2);
-                if (queued) to = Math.Min(to, _kbps * (queue > TimeSpan.FromSeconds(1) ? 0.5 : 0.85));
+                if (queued) to = Math.Min(to, _kbps * 0.85);
                 return Set((int)to, now, decrease: true, why);
             }
 
@@ -174,11 +177,12 @@ public sealed class VideoRate
         return $"{why}: {from} → {kbps} kbit/s";
     }
 
-    private TimeSpan Best()
+    // The round trip without a queue: the best of the last minute, but no more than BestAtMost.
+    private TimeSpan Base()
     {
         var best = TimeSpan.MaxValue;
         foreach (var (_, rtt) in _rtts) if (rtt < best) best = rtt;
-        return best == TimeSpan.MaxValue ? TimeSpan.Zero : best;
+        return best == TimeSpan.MaxValue ? TimeSpan.Zero : best < BestAtMost ? best : BestAtMost;
     }
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;

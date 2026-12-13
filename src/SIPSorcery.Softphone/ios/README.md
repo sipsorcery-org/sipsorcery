@@ -126,6 +126,11 @@ on a weak signal goes down to a smaller picture at 15 frames a second, or pauses
 gets through ([PLAN.md](PLAN.md#video-native)). The log's `native video:` lines say what it's
 aiming at and why it changed.
 
+Through a relay reached over TCP nothing is lost, it's late: a stall on the mobile network holds
+everything back and then delivers it at once. The jitter buffer drops such a backlog rather than
+playing the call that far behind (*a backlog after a stall* in its `jitter buffer:` log lines),
+much as UDP would have lost those packets.
+
 As with any phone call under CallKit, the side button hangs up rather than locking the phone,
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
 carries on, and the lock screen's call screen has mute, the speaker and End.

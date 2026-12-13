@@ -306,8 +306,17 @@ includes whatever else the phone is doing (68–151% of a core idle on screen), 
   uplink. Against a simulated 300 kbit/s uplink with a 5 s queue the sound came 0.2 s late and
   lost 0.1%, against 4.9 s and 63% at the fixed rate. The log's `native video:` lines give each
   change and why, and what it's aiming at every few seconds.
+  The first calls over 5G with it (13 December 2026), relaying over TCP, measured a 15.9 s round
+  trip from the very first report: taken as the best of the minute, it hid the queue, and the rate
+  went up (300 → 375 kbit/s). Over TCP nothing is ever lost, so the round trip is all there is to
+  go by. Now the best counts for no more than 500 ms (no path's own round trip is longer; a
+  satellite's is about 600 ms), and a second's queue sends video to the bottom at once (it was
+  2 s). Against simulated TCP-like uplinks that lose nothing (ten runs each) the sound's delay
+  came down from 1.4 s to 0.7 s at 200 kbit/s, and from 0.9 s to 0.3 s at 400 kbit/s starting with
+  3 s queued; the other links' results are unchanged. A link that falls below what the sound
+  alone needs (60 kbit/s in a 60–400 swing) still queues seconds: only a lighter codec helps there.
   Still to try on the phone: whether VideoToolbox makes the smaller sizes (the log says if it made
-  another), and a cellular call. The desktop's page has the same problem the other way: it caps its
+  another). The desktop's page has the same problem the other way: it caps its
   camera at 1.5 Mbit/s and hears nothing of the far end's reports (its
   [DESIGN.md](../desktop/DESIGN.md)).
 - **H.264 only, from the phone.** VP8 peers would need vp8.net's software decoder (and encoder),
