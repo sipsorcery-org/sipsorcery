@@ -10,6 +10,7 @@
 //
 // History:
 // 22 Mar 2021	Aaron Clauson	Created.
+// 13 Dec 2026	Claude Code - Opus 5.5	The association's state moves the transport's on; Associate no longer sets it.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -221,11 +222,13 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Attempts to create and initialise a new SCTP association with the remote party.
+        /// Attempts to create and initialise a new SCTP association with the remote party. The
+        /// association's state moves the transport's on (connecting once its INIT is sent): when both ends
+        /// start at once, the remote party's COOKIE ECHO may have established it already, and the transport
+        /// stays connected.
         /// </summary>
         public void Associate()
         {
-            SetState(RTCSctpTransportState.Connecting);
             RTCSctpAssociation.Init();
         }
 
@@ -263,6 +266,10 @@ namespace SIPSorcery.Net
             if (associationState == SctpAssociationState.Established)
             {
                 SetState(RTCSctpTransportState.Connected);
+            }
+            else if (associationState == SctpAssociationState.CookieWait)
+            {
+                SetState(RTCSctpTransportState.Connecting);
             }
             else if (associationState == SctpAssociationState.Closed)
             {

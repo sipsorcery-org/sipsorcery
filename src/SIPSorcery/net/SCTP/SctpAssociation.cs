@@ -12,6 +12,7 @@
 // 20 Mar 2021	Aaron Clauson	Created, Dublin, Ireland.
 // 29 Mar 2022  Cam Newnham     Added support for PR-SCTP
 // 30 Nov 2026  George Hazboun  PR-SCTP negotiation and FORWARD TSN receipt.
+// 13 Dec 2026  Claude Code - Opus 5.5  The INIT can't put back an association the remote party's COOKIE ECHO established.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -95,6 +96,15 @@ namespace SIPSorcery.Net
         private bool _initialisationFailed;
         private int _initRetransmits;
         private int _cookieEchoRetransmits;
+
+        /// <summary>
+        /// Makes each move of the association's state during set up one step, with what goes with it, for the
+        /// threads that make them: the caller of <see cref="Init"/>, the transport's receive thread with the
+        /// remote party's COOKIE ECHO (<see cref="GotCookie"/>) and the T1 timers. When both ends started at
+        /// once, the INIT used to go out after the remote party's COOKIE ECHO had established the association,
+        /// and put it back to COOKIE-WAIT: a data channel opened in between was refused and lost.
+        /// </summary>
+        private readonly object _stateLock = new object();
 
         /// <summary>
         /// Handles logic for DATA chunk receives (fragmentation, in order delivery etc).
@@ -290,7 +300,9 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Attempts to initialise the association by sending an INIT chunk to the remote peer.
+        /// Attempts to initialise the association by sending an INIT chunk to the remote peer. An INIT is
+        /// only sent from the CLOSED state (RFC 9260 section 5.1): when both ends start at once, the remote
+        /// party's COOKIE ECHO may have established the association already, and then nothing is sent.
         /// </summary>
         public void Init()
         {
@@ -298,13 +310,17 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("SCTP association cannot be initialised after an abort or shutdown.");
             }
-            else if (State == SctpAssociationState.Closed)
+            else if (!SendInit())
             {
-                SendInit();
-            }
-            else
-            {
-                logger.LogWarning("SCTP association cannot be initialised in state {State}.", State);
+                var state = State;
+                if (state == SctpAssociationState.Established)
+                {
+                    logger.LogDebug("SCTP association {ID} is already established, no INIT sent.", ID);
+                }
+                else
+                {
+                    logger.LogWarning("SCTP association cannot be initialised in state {State}.", state);
+                }
             }
         }
 
@@ -315,6 +331,17 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="cookie">The echoed cookie that was returned from the remote party.</param>
         public void GotCookie(SctpTransportCookie cookie)
+        {
+            lock (_stateLock)
+            {
+                InitialiseFromCookie(cookie);
+            }
+        }
+
+        /// <summary>
+        /// Initialises the association from the echoed cookie, holding the state lock.
+        /// </summary>
+        private void InitialiseFromCookie(SctpTransportCookie cookie)
         {
             // The CookieEchoed state is allowed, even though a cookie should be creating a brand
             // new association rather than one that has already sent an INIT, in order to deal with
@@ -787,10 +814,16 @@ namespace SIPSorcery.Net
         /// Attempts to create an association with a remote party by sending an initialisation
         /// control chunk.
         /// </summary>
-        private void SendInit()
+        /// <returns>False, with nothing sent, if the association isn't closed.</returns>
+        private bool SendInit()
         {
-            if (!_wasAborted)
+            lock (_stateLock)
             {
+                if (_wasAborted || State != SctpAssociationState.Closed)
+                {
+                    return false;
+                }
+
                 // A packet containing an INIT chunk MUST have a zero Verification Tag (RFC4960 Pg 15).
                 SctpPacket init = new SctpPacket(_sctpSourcePort, _sctpDestinationPort, 0);
 
@@ -813,6 +846,8 @@ namespace SIPSorcery.Net
 
                 _t1Init = new Timer(T1InitTimerExpired, init, Timeout.Infinite, Timeout.Infinite);
                 _t1Init.Change(T1_INIT_TIMER_MILLISECONDS, T1_INIT_TIMER_MILLISECONDS);
+
+                return true;
             }
         }
 
@@ -867,41 +902,59 @@ namespace SIPSorcery.Net
 
         private void T1InitTimerExpired(object state)
         {
-            if (_initRetransmits >= MAX_INIT_RETRANSMITS)
+            lock (_stateLock)
             {
-                _t1Init.Dispose();
-                _t1Init = null;
-                _initialisationFailed = true;
+                if (_t1Init == null || State != SctpAssociationState.CookieWait)
+                {
+                    // The INIT ACK, or the remote party's own COOKIE ECHO, has moved the association on.
+                    _t1Init?.Dispose();
+                    _t1Init = null;
+                }
+                else if (_initRetransmits >= MAX_INIT_RETRANSMITS)
+                {
+                    _t1Init.Dispose();
+                    _t1Init = null;
+                    _initialisationFailed = true;
 
-                logger.LogWarning("SCTP timed out waiting for INIT ACK chunk from remote peer.");
+                    logger.LogWarning("SCTP timed out waiting for INIT ACK chunk from remote peer.");
 
-                SetState(SctpAssociationState.Closed);
-            }
-            else
-            {
-                var init = state as SctpPacket;
-                SendPacket(init);
-                _initRetransmits++;
+                    SetState(SctpAssociationState.Closed);
+                }
+                else
+                {
+                    var init = state as SctpPacket;
+                    SendPacket(init);
+                    _initRetransmits++;
+                }
             }
         }
 
         private void T1CookieTimerExpired(object state)
         {
-            if (_cookieEchoRetransmits >= MAX_COOKIE_ECHO_RETRANSMITS)
+            lock (_stateLock)
             {
-                _t1Cookie.Dispose();
-                _t1Cookie = null;
-                _initialisationFailed = true;
+                if (_t1Cookie == null || State != SctpAssociationState.CookieEchoed)
+                {
+                    // The COOKIE ACK, or the remote party's own COOKIE ECHO, has moved the association on.
+                    _t1Cookie?.Dispose();
+                    _t1Cookie = null;
+                }
+                else if (_cookieEchoRetransmits >= MAX_COOKIE_ECHO_RETRANSMITS)
+                {
+                    _t1Cookie.Dispose();
+                    _t1Cookie = null;
+                    _initialisationFailed = true;
 
-                logger.LogWarning("SCTP timed out waiting for COOKIE ACK chunk from remote peer.");
+                    logger.LogWarning("SCTP timed out waiting for COOKIE ACK chunk from remote peer.");
 
-                SetState(SctpAssociationState.Closed);
-            }
-            else
-            {
-                var cookieEchoPkt = state as SctpPacket;
-                SendPacket(cookieEchoPkt);
-                _cookieEchoRetransmits++;
+                    SetState(SctpAssociationState.Closed);
+                }
+                else
+                {
+                    var cookieEchoPkt = state as SctpPacket;
+                    SendPacket(cookieEchoPkt);
+                    _cookieEchoRetransmits++;
+                }
             }
         }
     }
