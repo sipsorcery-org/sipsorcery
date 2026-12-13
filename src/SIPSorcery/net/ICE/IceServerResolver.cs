@@ -47,7 +47,20 @@ public class IceServerResolver
     /// <remarks>See https://tools.ietf.org/html/rfc8445#section-5.1.1.2</remarks>
     public void InitialiseIceServers(
         List<RTCIceServer> iceServers,
-        RTCIceTransportPolicy policy)
+        RTCIceTransportPolicy policy) =>
+        InitialiseIceServers(iceServers, policy, null);
+
+    /// <summary>
+    /// Initialises the ICE servers, keeping one that is already in use.
+    /// </summary>
+    /// <param name="iceServers">The ICE servers configured.</param>
+    /// <param name="policy">The transport policy.</param>
+    /// <param name="keep">An ICE server from an earlier initialisation to keep in place of a new one
+    /// for its URL, as for a TURN allocation an ICE restart keeps. Null to make them all afresh.</param>
+    internal void InitialiseIceServers(
+        List<RTCIceServer> iceServers,
+        RTCIceTransportPolicy policy,
+        IceServer keep)
     {
         if(iceServers == null || iceServers.Count == 0)
         {
@@ -81,21 +94,31 @@ public class IceServerResolver
                     continue;
                 }
 
-                var server = new IceServer(stunUri, iceServerID++, cfg.username, cfg.credential);
-
-                // immediate bind if it’s already an IP
-                if (IPAddress.TryParse(stunUri.Host, out var ip))
+                if (keep != null && keep.Uri.Equals(stunUri))
                 {
-                    server.ServerEndPoint = new IPEndPoint(ip, stunUri.Port);
-                    logger.LogDebug("{caller} bound {Uri} -> {EndPoint}", nameof(IceServerResolver), stunUri, server.ServerEndPoint);
+                    // The same configuration gives it the same ID as before, which its transaction IDs carry,
+                    // and its address is already resolved.
+                    iceServerID++;
+                    _iceServers[stunUri] = keep;
                 }
-
-                _iceServers[stunUri] = server;
-
-                if (server.ServerEndPoint == null)
+                else
                 {
-                    // Kick off DNS in background, passing the key so we can update the map.
-                    ScheduleDnsLookup(stunUri, server);
+                    var server = new IceServer(stunUri, iceServerID++, cfg.username, cfg.credential);
+
+                    // immediate bind if it’s already an IP
+                    if (IPAddress.TryParse(stunUri.Host, out var ip))
+                    {
+                        server.ServerEndPoint = new IPEndPoint(ip, stunUri.Port);
+                        logger.LogDebug("{caller} bound {Uri} -> {EndPoint}", nameof(IceServerResolver), stunUri, server.ServerEndPoint);
+                    }
+
+                    _iceServers[stunUri] = server;
+
+                    if (server.ServerEndPoint == null)
+                    {
+                        // Kick off DNS in background, passing the key so we can update the map.
+                        ScheduleDnsLookup(stunUri, server);
+                    }
                 }
 
                 if (iceServerID > IceServer.MAXIMUM_ICE_SERVER_ID)
@@ -152,7 +175,8 @@ public class IceServerResolver
                 logger.LogWarning(ex, "{caller} DNS resolution failed for {Uri}", nameof(IceServerResolver), key);
             }
 
-            _iceServers[key] = server;
+            // The server was updated in place. It isn't put back in the map, which an ICE restart may have
+            // initialised again since, with a new server for the URL.
         });
     }
 

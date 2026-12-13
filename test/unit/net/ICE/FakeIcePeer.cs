@@ -4,13 +4,16 @@
 // Description: One of a remote ICE agent's sockets for RtpIceChannel unit tests:
 // a loopback UDP socket with the agent's ICE credentials that answers the
 // channel's connectivity checks as the test tells it to, records them, and can
-// send the channel binding requests claiming either role.
+// send the channel binding requests claiming either role. It also records the
+// other datagrams it gets, as media, and can send them.
 //
 // Author(s):
 // Claude Opus 5.5 (Anthropic AI assistant, model: claude-opus-5-5), commissioned by Aaron Clauson
 //
 // History:
 // 12 Dec 2026  Claude          Created.
+// 13 Dec 2026  Claude          Media datagrams, where checks and answers came from, requests
+//                              sent through a relay.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -54,6 +57,15 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>The checks received with this socket's credentials, in order.</summary>
         public ConcurrentQueue<STUNMessage> Checks { get; } = new ConcurrentQueue<STUNMessage>();
 
+        /// <summary>Where each of <see cref="Checks"/> came from, in the same order.</summary>
+        public ConcurrentQueue<IPEndPoint> CheckSources { get; } = new ConcurrentQueue<IPEndPoint>();
+
+        /// <summary>Where the answers to <see cref="SendRequest"/> came from, in order.</summary>
+        public ConcurrentQueue<IPEndPoint> ResponseSources { get; } = new ConcurrentQueue<IPEndPoint>();
+
+        /// <summary>The datagrams received that aren't STUN, as media, with where they came from.</summary>
+        public ConcurrentQueue<(IPEndPoint From, byte[] Data)> Datagrams { get; } = new ConcurrentQueue<(IPEndPoint From, byte[] Data)>();
+
         public int InvalidChecksReceived => _invalidChecks;
 
         public int NominationsReceived => Checks.Count(x => x.Attributes.Any(a => a.AttributeType == STUNAttributeTypesEnum.UseCandidate));
@@ -80,7 +92,8 @@ namespace SIPSorcery.Net.UnitTests
         /// Sends the channel a binding request with its current credentials, claiming a role with a
         /// tiebreaker, and waits for the answer.
         /// </summary>
-        public async Task<STUNMessage> SendRequest(bool claimControlling, ulong tiebreaker, bool useCandidate = false)
+        /// <param name="to">Where to send it, the channel's socket if null, or one of its relay addresses.</param>
+        public async Task<STUNMessage> SendRequest(bool claimControlling, ulong tiebreaker, bool useCandidate = false, IPEndPoint to = null)
         {
             var request = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
             request.Header.TransactionId = Encoding.ASCII.GetBytes(Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH));
@@ -98,12 +111,15 @@ namespace SIPSorcery.Net.UnitTests
             _transactions[Encoding.ASCII.GetString(request.Header.TransactionId)] = answer;
 
             var bytes = request.ToByteBufferStringKey(_channel.LocalIcePassword, true);
-            _udp.Send(bytes, bytes.Length, _channel.RTPLocalEndPoint);
+            _udp.Send(bytes, bytes.Length, to ?? _channel.RTPLocalEndPoint);
 
             var done = await Task.WhenAny(answer.Task, Task.Delay(5000));
             Assert.True(done == answer.Task, "No answer to the binding request within 5 s.");
             return await answer.Task;
         }
+
+        /// <summary>Sends a datagram, as media.</summary>
+        public void Send(byte[] data, IPEndPoint to) => _udp.Send(data, data.Length, to);
 
         /// <summary>The role a check claimed: true controlling, false controlled, null neither.</summary>
         public static bool? ClaimedRole(STUNMessage check) =>
@@ -139,6 +155,13 @@ namespace SIPSorcery.Net.UnitTests
                     continue;
                 }
 
+                if (received.Buffer.Length > 0 && received.Buffer[0] > 0x03)
+                {
+                    // STUN messages begin with two zero bits (RFC 8489 Section 5), which tells them from media.
+                    Datagrams.Enqueue((received.RemoteEndPoint, received.Buffer));
+                    continue;
+                }
+
                 var message = STUNMessage.ParseSTUNMessage(received.Buffer, received.Buffer.Length);
                 if (message == null)
                 {
@@ -149,6 +172,7 @@ namespace SIPSorcery.Net.UnitTests
                 {
                     if (_transactions.TryRemove(Encoding.ASCII.GetString(message.Header.TransactionId), out var answer))
                     {
+                        ResponseSources.Enqueue(received.RemoteEndPoint);
                         answer.TrySetResult(message);
                     }
                     continue;
@@ -165,6 +189,7 @@ namespace SIPSorcery.Net.UnitTests
                     continue;
                 }
 
+                CheckSources.Enqueue(received.RemoteEndPoint);
                 Checks.Enqueue(message);
 
                 int errorCode = Answer(message);
