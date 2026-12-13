@@ -317,7 +317,7 @@ a=rtpmap:96 VP8/90000";
 
         /// <summary>
         /// The Opus fmtp of the sessions with Opus of their own: wideband at most, as the iPhone softphone
-        /// asks for (softphone/ios), so a weak mobile link carries 16 kHz audio.
+        /// asks for (src/Softphone/ios), so a weak mobile link carries 16 kHz audio.
         /// </summary>
         public const string WidebandOpusFmtp = "minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000";
 

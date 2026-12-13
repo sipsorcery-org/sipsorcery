@@ -4,9 +4,9 @@
     "projects": [
       "src\\SIPSorceryMedia.Abstractions\\SIPSorceryMedia.Abstractions.csproj",
       "src\\SIPSorcery\\SIPSorcery.csproj",
-      "softphone\\desktop\\SIPSorcery.Softphone.csproj",
-      "softphone\\shared\\SIPSorcery.Softphone.Shared.csproj",
-      "softphone\\plugins\\SIPSorcery.Softphone.Plugins\\SIPSorcery.Softphone.Plugins.csproj"
+      "src\\Softphone\\desktop\\SIPSorcery.Softphone.csproj",
+      "src\\Softphone\\shared\\SIPSorcery.Softphone.Shared.csproj",
+      "src\\Softphone\\plugins\\SIPSorcery.Softphone.Plugins\\SIPSorcery.Softphone.Plugins.csproj"
     ]
   }
 }

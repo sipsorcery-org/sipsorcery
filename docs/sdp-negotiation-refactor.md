@@ -205,7 +205,7 @@ Found while writing this plan, by reading (not yet reproduced):
 - **`WebRTCWebSocketClient`** closes the peer connection when `setRemoteDescription` fails and
   then still creates an answer for the offer (WebRTCWebSocketClient.cs:148–160). Once a failure
   changes nothing, that would answer the previous offer.
-- **`TextPeerConnection`** (softphone, softphone/shared/TextPeerConnection.cs:72–73)
+- **`TextPeerConnection`** (softphone, src/Softphone/shared/TextPeerConnection.cs:72–73)
   derives from `RTCPeerConnection`, overrides `CreateOffer` and `CreateAnswer` and adds `a=dcmap`
   to the data-channel line after the base has built it. It's the SIP leg `SIPUserAgent` drives,
   so the `IMediaSession` overloads on `RTCPeerConnection` are used for real, not only in tests.
