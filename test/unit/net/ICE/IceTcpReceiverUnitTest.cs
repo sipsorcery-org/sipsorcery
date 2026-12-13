@@ -187,13 +187,12 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Characterizes the current header-length boundary: the framing loop uses
-        /// "Count &gt; STUN_HEADER_LENGTH", so a bare header-only (20 byte, zero-attribute) STUN message is
-        /// NOT extracted - it is held as a fragment. This pins current behaviour; changing the comparison to
-        /// "&gt;=" would extract it and this test would flag the change.
+        /// A STUN message that is only a header (20 bytes, no attributes) is extracted as soon as it has all
+        /// arrived. The framing loop used to wait for more than a header's worth of bytes, so one held back
+        /// until something else followed it: a TURN server's ChannelBind success response can be just that.
         /// </summary>
         [Fact]
-        public void HeaderOnlyMessage_IsNotExtracted_CurrentBehaviour()
+        public void HeaderOnlyMessage_IsExtracted()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -205,8 +204,83 @@ namespace SIPSorcery.Net.UnitTests
 
                 int extracted = receiver.Feed(msg);
 
-                Assert.Equal(0, extracted);
+                Assert.Equal(1, extracted);
+                Assert.Equal(msg, Assert.Single(packets));
+                Assert.Equal(0, receiver.CachedOffset);
+            }
+            finally { socket.Close(); }
+        }
+
+        /// <summary>
+        /// TURN ChannelData over TCP is padded to a multiple of four bytes (RFC 8656 Section 12.5). It is
+        /// framed by its own 4 byte header, the padding is consumed but not passed on, and STUN messages
+        /// either side of it are framed as before, including ChannelData shorter than a STUN header.
+        /// </summary>
+        [Fact]
+        public void ChannelDataBetweenStunMessages_FramedWithoutPadding()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var receiver = CreateReceiver(out var packets, out var socket);
+            try
+            {
+                var stunBefore = StunMessage("before");
+                var rtp = Enumerable.Range(0, 173).Select(x => (byte)(0x80 + x)).ToArray();
+                var channelData = TurnChannelData.Build(0x4000, rtp, true);
+                var small = TurnChannelData.Build(0x4001, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }, true);
+                var stunAfter = StunMessage("after");
+
+                Assert.True(channelData.Length > 4 + rtp.Length);   // padded.
+                Assert.True(small.Length < STUNHeader.STUN_HEADER_LENGTH);
+
+                int extracted = receiver.Feed(stunBefore.Concat(channelData).Concat(small).Concat(stunAfter).ToArray());
+
+                Assert.Equal(4, extracted);
+                Assert.Equal(stunBefore, packets[0]);
+                Assert.Equal(channelData.Take(4 + rtp.Length), packets[1]);
+                Assert.Equal(small.Take(4 + 9), packets[2]);
+                Assert.Equal(stunAfter, packets[3]);
+                Assert.Equal(0, receiver.CachedOffset);
+
+                Assert.True(TurnChannelData.TryParse(packets[1], out var channelNumber, out var data));
+                Assert.Equal(0x4000, channelNumber);
+                Assert.Equal(rtp, data);
+            }
+            finally { socket.Close(); }
+        }
+
+        /// <summary>
+        /// ChannelData split across reads, in its header, its data and its padding, is put back together,
+        /// and the message after it is still framed correctly.
+        /// </summary>
+        [Theory]
+        [InlineData(2)]
+        [InlineData(4)]
+        [InlineData(50)]
+        [InlineData(4 + 173)]
+        [InlineData(4 + 173 + 2)]
+        public void FragmentedChannelData_ReassembledAcrossReads(int split)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var receiver = CreateReceiver(out var packets, out var socket);
+            try
+            {
+                var rtp = Enumerable.Range(0, 173).Select(x => (byte)x).ToArray();
+                var channelData = TurnChannelData.Build(0x4000, rtp, true);
+                var stun = StunMessage("next");
+                var stream = channelData.Concat(stun).ToArray();
+
+                int first = receiver.Feed(Slice(stream, 0, split));
+                Assert.Equal(0, first);
                 Assert.Empty(packets);
+                Assert.Equal(split, receiver.CachedOffset);
+
+                int second = receiver.Feed(Slice(stream, split, stream.Length - split));
+                Assert.Equal(2, second);
+                Assert.Equal(channelData.Take(4 + rtp.Length), packets[0]);
+                Assert.Equal(stun, packets[1]);
+                Assert.Equal(0, receiver.CachedOffset);
             }
             finally { socket.Close(); }
         }

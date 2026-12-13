@@ -473,28 +473,41 @@ public class RTPChannel : IDisposable
                 }
             }
 
-            LastRtpDestination = remoteEndPoint;
+            DispatchReceivedPacket(localPort, remoteEndPoint, packet, wasRelayed);
+        }
+    }
 
-            if (packet[0] == 0x00 || packet[0] == 0x01)
+    /// <summary>
+    /// Passes on a packet received on the RTP socket, or relayed from a peer by a TURN server: a STUN
+    /// message to the STUN handler, anything else to the RTP data handler.
+    /// </summary>
+    /// <param name="localPort">The local port it was received on.</param>
+    /// <param name="remoteEndPoint">Where it came from: the peer, for a relayed packet.</param>
+    /// <param name="packet">The packet, at least <see cref="RTPHeader.MIN_HEADER_LEN"/> bytes.</param>
+    /// <param name="wasRelayed">True if a TURN server relayed it.</param>
+    internal void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] packet, bool wasRelayed)
+    {
+        LastRtpDestination = remoteEndPoint;
+
+        if (packet[0] == 0x00 || packet[0] == 0x01)
+        {
+            // STUN packet.
+            var stunMessage = STUNMessage.ParseSTUNMessage(packet, packet.Length);
+
+            // A packet between RTPHeader.MIN_HEADER_LEN and the 20 bytes a STUN header needs parses to
+            // null. Handlers read the header, so dispatching one would move the null reference rather
+            // than remove it.
+            if (stunMessage == null)
             {
-                // STUN packet.
-                var stunMessage = STUNMessage.ParseSTUNMessage(packet, packet.Length);
-
-                // A packet between RTPHeader.MIN_HEADER_LEN and the 20 bytes a STUN header needs parses to
-                // null. Handlers read the header, so dispatching one would move the null reference rather
-                // than remove it.
-                if (stunMessage == null)
-                {
-                    logger.LogWarning("RTPChannel dropped a packet from {RemoteEndPoint} that was too short to parse as a STUN message.", remoteEndPoint);
-                    return;
-                }
-
-                OnStunMessageReceived?.Invoke(stunMessage, remoteEndPoint, wasRelayed);
+                logger.LogWarning("RTPChannel dropped a packet from {RemoteEndPoint} that was too short to parse as a STUN message.", remoteEndPoint);
+                return;
             }
-            else
-            {
-                OnRTPDataReceived?.Invoke(localPort, remoteEndPoint, packet);
-            }
+
+            OnStunMessageReceived?.Invoke(stunMessage, remoteEndPoint, wasRelayed);
+        }
+        else
+        {
+            OnRTPDataReceived?.Invoke(localPort, remoteEndPoint, packet);
         }
     }
 

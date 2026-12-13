@@ -167,6 +167,61 @@ namespace SIPSorcery.Net
         /// </summary>
         public static uint ALLOCATION_TIME_TO_EXPIRY_VALUE = 600;
 
+        /// <summary>
+        /// The longest, in milliseconds, RTP relayed through a TURN server reached over TCP or TLS can wait
+        /// to be sent. TCP turns a stall on the path into delay: media that can't be sent waits, then
+        /// arrives in a burst, too late to be played. RTP that waits longer than this is dropped instead,
+        /// as it would be over UDP, and counted in <see cref="TurnTcpMediaPacketsDropped"/>. STUN, TURN
+        /// requests, DTLS and RTCP are never dropped. Applies to connections made after it's set.
+        /// </summary>
+        public static int TURN_TCP_MAX_MEDIA_DELAY = 100;
+
+        /// <summary>
+        /// The most unsent data, in bytes, the operating system holds for a TURN server reached over TCP
+        /// or TLS, where it can be told (TCP_NOTSENT_LOWAT, on Linux, Android and Apple's platforms). Data
+        /// the system holds can't be dropped, so it's kept small and the rest waits where it can be, for
+        /// at most <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>. Applies to channels created after it's set.
+        /// </summary>
+        public static int TURN_TCP_NOTSENT_LOWAT = 1024;
+
+        /// <summary>
+        /// The send buffer size, in bytes, for a TURN server reached over TCP or TLS where the operating
+        /// system can't limit only the unsent data (Windows, and .NET Framework and .NET Standard builds).
+        /// The buffer holds data sent but not yet acknowledged too, so it also caps the connection's
+        /// rate, at about this much per round trip. Applies to channels created after it's set.
+        /// </summary>
+        public static int TURN_TCP_SEND_BUFFER_SIZE = 8192;
+
+        /// <summary>
+        /// The most RTP, in bytes, waiting to go to a TURN server over TCP or TLS, however recent.
+        /// <see cref="TURN_TCP_MAX_MEDIA_DELAY"/> is the limit that normally applies; this one stops a
+        /// burst from taking unbounded memory.
+        /// </summary>
+        private const int TURN_TCP_MAX_MEDIA_BYTES = 256 * 1024;
+
+        /// <summary>
+        /// How long after a TURN channel binding is made or refreshed it's refreshed again. A binding
+        /// lasts 10 minutes (RFC 8656 Section 12).
+        /// </summary>
+        private const int TURN_CHANNEL_REFRESH_SECONDS = 300;
+
+        /// <summary>
+        /// How long a TURN channel binding is used for after it was last made or refreshed: its 10
+        /// minutes, less a margin for a refresh's response to arrive.
+        /// </summary>
+        private const int TURN_CHANNEL_USE_SECONDS = 570;
+
+        /// <summary>
+        /// How long to wait for a response to a ChannelBind request before sending it again.
+        /// </summary>
+        private const int TURN_CHANNEL_RETRY_SECONDS = 2;
+
+        /// <summary>
+        /// How many ChannelBind requests are sent without a response before the channel is given up on
+        /// and relayed data goes on in Send indications.
+        /// </summary>
+        private const int TURN_CHANNEL_MAX_REQUESTS = 5;
+
         private IPAddress _bindAddress;
         private List<RTCIceServer> _iceServers;
         private RTCIceTransportPolicy _policy;
@@ -184,6 +239,25 @@ namespace SIPSorcery.Net
         // connectivity checks + TURN permission refreshes + framed SCTP data)
         // race. We also use this to make the lazy handshake atomic.
         private ConcurrentDictionary<STUNUri, SemaphoreSlim> _tlsWriteLocks = new ConcurrentDictionary<STUNUri, SemaphoreSlim>();
+
+        /// <summary>
+        /// The send side of each TCP or TLS connection to a TURN or STUN server, made on the first send.
+        /// Guarded by itself.
+        /// </summary>
+        private readonly Dictionary<STUNUri, TurnTcpSendQueue> _tcpSendQueues = new Dictionary<STUNUri, TurnTcpSendQueue>();
+
+        /// <summary>
+        /// The TURN channels bound, or being bound, to peers, by channel number (RFC 8656 Section 12).
+        /// </summary>
+        private readonly ConcurrentDictionary<ushort, TurnChannelBinding> _channelBindings = new ConcurrentDictionary<ushort, TurnChannelBinding>();
+
+        /// <summary>
+        /// The channel binding for the peer the nominated relay pair sends to, once there is one.
+        /// Checked on every relayed send, so kept to hand.
+        /// </summary>
+        private volatile TurnChannelBinding _mediaChannelBinding;
+
+        private int _nextChannelNumber = TurnChannelData.MIN_CHANNEL_NUMBER;
 
         private IceServer _activeIceServer;
 
@@ -316,6 +390,40 @@ namespace SIPSorcery.Net
             lock (_checklistLock)
             {
                 return _checklist.Select(x => new IceCandidatePairStats(x, x == NominatedEntry)).ToList();
+            }
+        }
+
+        /// <summary>
+        /// The RTP packets relayed through a TURN server reached over TCP or TLS that were dropped because
+        /// the connection couldn't send them within <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>. A count that
+        /// keeps rising means the path to the TURN server can't carry the media at the rate it's sent.
+        /// </summary>
+        public long TurnTcpMediaPacketsDropped => SumTcpSendQueues(x => x.MediaPacketsDropped);
+
+        /// <summary>
+        /// The bytes of the RTP packets counted in <see cref="TurnTcpMediaPacketsDropped"/>, as framed for
+        /// the TURN server.
+        /// </summary>
+        public long TurnTcpMediaBytesDropped => SumTcpSendQueues(x => x.MediaBytesDropped);
+
+        /// <summary>
+        /// The TURN channel relayed data to the nominated peer goes in, or null while it goes in Send
+        /// indications: before the channel is bound, or if it couldn't be.
+        /// </summary>
+        internal ushort? MediaChannelNumber
+        {
+            get
+            {
+                var binding = _mediaChannelBinding;
+                return binding != null && binding.IsUsable(DateTime.UtcNow) ? binding.ChannelNumber : null;
+            }
+        }
+
+        private long SumTcpSendQueues(Func<TurnTcpSendQueue, long> count)
+        {
+            lock (_tcpSendQueues)
+            {
+                return _tcpSendQueues.Values.Sum(count);
             }
         }
 
@@ -532,6 +640,7 @@ namespace SIPSorcery.Net
                                 throw new ApplicationException("The RTP channel was not able to create an RTP socket.");
                             }
 
+                            ConfigureTurnTcpSocket(rtpTcpSocket, uri);
 
                             RtpTcpSocketByUri.Add(uri, rtpTcpSocket);
                         }
@@ -552,6 +661,89 @@ namespace SIPSorcery.Net
             {
                 _dnsLookupClient = new DnsClient.LookupClient();
             }
+        }
+
+        /// <summary>
+        /// Sets up a socket for a TCP or TLS connection to a TURN or STUN server, which carries the
+        /// relayed media as well as the TURN requests. Nagle's algorithm is turned off, as it holds a small
+        /// packet back while an earlier one is unacknowledged. The operating system is kept from holding
+        /// more than a little unsent data, so what can't be sent at once waits in the channel's own queue,
+        /// where stale RTP can be dropped: see <see cref="TurnTcpSendQueue"/>.
+        /// </summary>
+        /// <param name="socket">The socket, not yet connected.</param>
+        /// <param name="uri">The server's URI, for the log.</param>
+        internal static void ConfigureTurnTcpSocket(Socket socket, STUNUri uri)
+        {
+            try
+            {
+                socket.NoDelay = true;
+            }
+            catch (SocketException sockExcp)
+            {
+                logger.LogDebug("RTP ICE channel couldn't turn Nagle's algorithm off for {Uri}. {ErrorMessage}", uri, sockExcp.Message);
+            }
+
+            if (TrySetNotSentLowWaterMark(socket, TURN_TCP_NOTSENT_LOWAT))
+            {
+                logger.LogDebug("RTP ICE channel TCP socket for {Uri} holds at most {LowWaterMark} bytes unsent.", uri, TURN_TCP_NOTSENT_LOWAT);
+            }
+            else
+            {
+                // Without TCP_NOTSENT_LOWAT the send buffer is the only limit there is. It's otherwise
+                // the size set for an RTP socket, which is a megabyte: over a minute of a voice call.
+                try
+                {
+                    socket.SendBufferSize = TURN_TCP_SEND_BUFFER_SIZE;
+                    logger.LogDebug("RTP ICE channel TCP socket for {Uri} has a {SendBufferSize} byte send buffer.", uri, TURN_TCP_SEND_BUFFER_SIZE);
+                }
+                catch (SocketException sockExcp)
+                {
+                    logger.LogWarning("RTP ICE channel couldn't set the send buffer size for {Uri}. {ErrorMessage}", uri, sockExcp.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets TCP_NOTSENT_LOWAT: the system then reports a socket writable only while it holds less
+        /// than this much unsent data, however much more its send buffer could take, which it needs for
+        /// data in flight. Linux and Android have it, as do Apple's platforms, with different option
+        /// numbers; Windows has nothing like it. Setting a raw option needs .NET 5 or later.
+        /// </summary>
+        /// <returns>True if it was set.</returns>
+        private static bool TrySetNotSentLowWaterMark(Socket socket, int bytes)
+        {
+#if NET5_0_OR_GREATER
+            const int IPPROTO_TCP = 6;
+            const int LINUX_TCP_NOTSENT_LOWAT = 25;
+            const int APPLE_TCP_NOTSENT_LOWAT = 0x201;
+
+            int optionName;
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
+            {
+                optionName = LINUX_TCP_NOTSENT_LOWAT;
+            }
+            else if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst() || OperatingSystem.IsTvOS())
+            {
+                optionName = APPLE_TCP_NOTSENT_LOWAT;
+            }
+            else
+            {
+                return false;
+            }
+
+            try
+            {
+                socket.SetRawSocketOption(IPPROTO_TCP, optionName, BitConverter.GetBytes(bytes));
+                return true;
+            }
+            catch (Exception excp) when (excp is SocketException || excp is PlatformNotSupportedException)
+            {
+                logger.LogDebug("RTP ICE channel couldn't set TCP_NOTSENT_LOWAT. {ErrorMessage}", excp.Message);
+                return false;
+            }
+#else
+            return false;
+#endif
         }
 
         /// <summary>
@@ -661,6 +853,22 @@ namespace SIPSorcery.Net
                     pair.Value.Close();
                 }
             }
+
+            CloseTcpSendQueues();
+        }
+
+        /// <summary>
+        /// Stops the TCP and TLS send queues, dropping anything they still hold. Their drop counts are kept.
+        /// </summary>
+        private void CloseTcpSendQueues()
+        {
+            lock (_tcpSendQueues)
+            {
+                foreach (var queue in _tcpSendQueues.Values)
+                {
+                    queue.Dispose();
+                }
+            }
         }
 
         protected void CloseTcp(IceTcpReceiver target, string reason)
@@ -748,6 +956,10 @@ namespace SIPSorcery.Net
                 _connectivityChecksTimer?.Dispose();
                 _processIceServersTimer?.Dispose();
                 _refreshTurnTimer?.Dispose();
+
+                // The TCP and TLS send queues are left running: a peer connection closes this before its
+                // DTLS close_notify and RTCP BYE are sent, and over a TURN server reached by TCP those go
+                // through a queue. They stop when the channel's sockets close, see CloseTcp.
             }
         }
 
@@ -1273,6 +1485,8 @@ namespace SIPSorcery.Net
                         NominatedEntry.TurnPermissionsRequestSent, NominatedEntry.LocalCandidate.IceServer._uri, NominatedEntry.RemoteCandidate.DestinationEndPoint, NominatedEntry.RequestTransactionID);
                     SendTurnCreatePermissionsRequest(NominatedEntry.RequestTransactionID, NominatedEntry.LocalCandidate.IceServer, NominatedEntry.RemoteCandidate.DestinationEndPoint);
                 }
+
+                MaintainChannelBinding(NominatedEntry);
             }
             catch (Exception excp)
             {
@@ -2196,6 +2410,11 @@ namespace SIPSorcery.Net
 
             remoteEndPoint = (!remoteEndPoint.Address.IsIPv4MappedToIPv6) ? remoteEndPoint : new IPEndPoint(remoteEndPoint.Address.MapToIPv4(), remoteEndPoint.Port);
 
+            if (GotChannelBindResponse(stunMessage, wasRelayed))
+            {
+                return;
+            }
+
             // Check if the  STUN message is for an ICE server check.
             var iceServer = GetIceServerForTransactionID(stunMessage.Header.TransactionId);
             if (iceServer != null)
@@ -3028,7 +3247,367 @@ namespace SIPSorcery.Net
             return sendResult;
         }
 
+        /// <summary>
+        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
+        /// if need be. The message is queued, and sent as soon as the connection can take it: see
+        /// <see cref="TurnTcpSendQueue"/>. It's never dropped for want of time.
+        /// </summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The message, framed for the server.</param>
+        /// <returns>The result of connecting and queueing the message. Like a datagram's, it says nothing
+        /// about whether the message arrives.</returns>
         protected virtual SocketError SendOverTCP(IceServer iceServer, byte[] buffer)
+        {
+            return SendOverTCP(iceServer, buffer, false);
+        }
+
+        /// <summary>
+        /// A TURN channel bound, or being bound, to a peer (RFC 8656 Section 12). Once bound, data to and
+        /// from the peer goes in ChannelData, with a 4 byte header, instead of Send and Data indications,
+        /// with 36 bytes. Changed under its own lock, by the TURN refresh timer and by responses.
+        /// </summary>
+        internal sealed class TurnChannelBinding
+        {
+            public TurnChannelBinding(IceServer iceServer, IPEndPoint peer, ushort channelNumber)
+            {
+                IceServer = iceServer;
+                Peer = peer;
+                ChannelNumber = channelNumber;
+            }
+
+            /// <summary>The TURN server the channel is on.</summary>
+            public IceServer IceServer { get; }
+
+            /// <summary>The peer the channel is bound to.</summary>
+            public IPEndPoint Peer { get; }
+
+            /// <summary>The channel number, 0x4000 to 0x4FFF.</summary>
+            public ushort ChannelNumber { get; }
+
+            /// <summary>The transaction ID of the ChannelBind request awaiting a response, if any.</summary>
+            public string TransactionID { get; set; }
+
+            /// <summary>The ChannelBind requests sent since the last response.</summary>
+            public int RequestsSent { get; set; }
+
+            /// <summary>When the last ChannelBind request was sent, UTC.</summary>
+            public DateTime RequestSentAt { get; set; } = DateTime.MinValue;
+
+            /// <summary>When the channel was last bound or refreshed, UTC, or MinValue if it never was.</summary>
+            public DateTime BoundAt { get; set; } = DateTime.MinValue;
+
+            /// <summary>Set if the server refused the channel or never answered: data to the peer goes on in
+            /// Send indications.</summary>
+            public bool Failed { get; set; }
+
+            /// <summary>
+            /// Whether data to the peer can go in ChannelData now: the channel was bound and hasn't
+            /// expired.
+            /// </summary>
+            public bool IsUsable(DateTime utcNow) =>
+                !Failed && BoundAt != DateTime.MinValue && (utcNow - BoundAt).TotalSeconds < TURN_CHANNEL_USE_SECONDS;
+        }
+
+        /// <summary>
+        /// The channel to send data to a peer in, if one is bound to it on that TURN server.
+        /// </summary>
+        private TurnChannelBinding GetUsableChannelBinding(IceServer iceServer, IPEndPoint peer)
+        {
+            var binding = _mediaChannelBinding;
+            return binding != null && binding.IceServer == iceServer && binding.Peer.Equals(peer) && binding.IsUsable(DateTime.UtcNow) ?
+                binding : null;
+        }
+
+        /// <summary>
+        /// Binds a TURN channel to the peer the nominated relay pair sends to, and refreshes it before it
+        /// expires, so that relayed data goes in ChannelData (RFC 8656 Section 12). Until it's bound, or if
+        /// the server refuses it, data goes in Send indications. Called by the TURN refresh timer.
+        /// </summary>
+        /// <param name="entry">The nominated checklist entry.</param>
+        private void MaintainChannelBinding(ChecklistEntry entry)
+        {
+            var iceServer = entry?.LocalCandidate?.IceServer;
+            var peer = entry?.RemoteCandidate?.DestinationEndPoint;
+
+            // The binding also installs a permission for the peer, but the permission is made first, as
+            // it is for the connectivity checks, so a server that refuses the peer is known about.
+            if (entry == null || entry.LocalCandidate.type != RTCIceCandidateType.relay || iceServer == null || peer == null ||
+                entry.TurnPermissionsResponseAt == DateTime.MinValue || entry.State == ChecklistEntryState.Failed)
+            {
+                return;
+            }
+
+            var binding = _mediaChannelBinding;
+            if (binding == null || binding.IceServer != iceServer || !binding.Peer.Equals(peer))
+            {
+                // The timer's callbacks can overlap, if a send is slow to connect.
+                lock (_channelBindings)
+                {
+                    binding = _channelBindings.Values.FirstOrDefault(x => x.IceServer == iceServer && x.Peer.Equals(peer));
+
+                    if (binding == null)
+                    {
+                        if (_nextChannelNumber > TurnChannelData.MAX_CHANNEL_NUMBER)
+                        {
+                            // A channel can't be bound to another peer, or rebound, within its lifetime (RFC
+                            // 8656 Section 12), so a channel number is never reused. 4096 of them won't run out.
+                            return;
+                        }
+
+                        binding = new TurnChannelBinding(iceServer, peer, (ushort)_nextChannelNumber++);
+                        _channelBindings.TryAdd(binding.ChannelNumber, binding);
+                    }
+
+                    _mediaChannelBinding = binding;
+                }
+            }
+
+            lock (binding)
+            {
+                if (binding.Failed)
+                {
+                    return;
+                }
+
+                var now = DateTime.UtcNow;
+
+                if (binding.RequestsSent > 0)
+                {
+                    if ((now - binding.RequestSentAt).TotalSeconds < TURN_CHANNEL_RETRY_SECONDS)
+                    {
+                        return;
+                    }
+                    else if (binding.RequestsSent >= TURN_CHANNEL_MAX_REQUESTS)
+                    {
+                        binding.Failed = true;
+                        logger.LogWarning("ICE RTP channel TURN server {Uri} didn't answer {Requests} ChannelBind requests for channel 0x{ChannelNumber:X4} to peer {Peer}: relayed data goes on in Send indications.",
+                            iceServer._uri, binding.RequestsSent, (int)binding.ChannelNumber, peer);
+                        return;
+                    }
+
+                    // A retransmission, with the same transaction ID (RFC 8489 Section 6.2.1).
+                    SendTurnChannelBindRequest(binding, false);
+                }
+                else if (binding.BoundAt == DateTime.MinValue || (now - binding.BoundAt).TotalSeconds >= TURN_CHANNEL_REFRESH_SECONDS)
+                {
+                    SendTurnChannelBindRequest(binding, true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sends a ChannelBind request, to bind a channel to a peer or to refresh it. Must be called with
+        /// the binding's lock held.
+        /// </summary>
+        /// <param name="binding">The channel.</param>
+        /// <param name="newTransaction">True for a new request, false to send the last one again.</param>
+        private SocketError SendTurnChannelBindRequest(TurnChannelBinding binding, bool newTransaction)
+        {
+            var iceServer = binding.IceServer;
+
+            if (newTransaction || binding.TransactionID == null)
+            {
+                binding.TransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
+            }
+
+            binding.RequestsSent++;
+            binding.RequestSentAt = DateTime.UtcNow;
+
+            var request = new STUNMessage(STUNMessageTypesEnum.ChannelBind);
+            request.Header.TransactionId = Encoding.ASCII.GetBytes(binding.TransactionID);
+            // The channel number, then two bytes reserved for future use (RFC 8656 Section 18.1).
+            request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.ChannelNumber, (uint)binding.ChannelNumber << 16));
+            request.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, binding.Peer.Port, binding.Peer.Address, request.Header.TransactionId));
+
+            byte[] requestBytes = iceServer.Nonce != null && iceServer.Realm != null && iceServer._username != null && iceServer._password != null ?
+                GetAuthenticatedStunRequest(request, iceServer._username, iceServer.Realm, iceServer._password, iceServer.Nonce) :
+                request.ToByteBuffer(null, false);
+
+            logger.LogDebug("ICE RTP channel sending TURN ChannelBind request {Requests} for channel 0x{ChannelNumber:X4} to peer {Peer} to server {Uri}.",
+                binding.RequestsSent, (int)binding.ChannelNumber, binding.Peer, iceServer._uri);
+
+            var sendResult = iceServer.Protocol == ProtocolType.Tcp ?
+                SendOverTCP(iceServer, requestBytes, false) :
+                base.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, requestBytes);
+
+            if (sendResult != SocketError.Success)
+            {
+                logger.LogWarning("Error sending TURN ChannelBind request to {Uri} at {ServerEndPoint}. {SendResult}.", iceServer._uri, iceServer.ServerEndPoint, sendResult);
+            }
+            else
+            {
+                OnStunMessageSent?.Invoke(request, iceServer.ServerEndPoint, false);
+            }
+
+            return sendResult;
+        }
+
+        /// <summary>
+        /// Acts on a response to a ChannelBind request: the channel is bound, or refreshed, or the
+        /// request is made again with the server's new nonce, or, if the server refuses it, relayed data
+        /// goes on in Send indications.
+        /// </summary>
+        /// <param name="response">The STUN message received.</param>
+        /// <param name="wasRelayed">True if it came through the relay from a peer, which no
+        /// response to a request of ours does.</param>
+        /// <returns>True if the message was a ChannelBind response, whether or not it matched a request.</returns>
+        private bool GotChannelBindResponse(STUNMessage response, bool wasRelayed)
+        {
+            var messageType = response.Header.MessageType;
+            if (messageType != STUNMessageTypesEnum.ChannelBindSuccessResponse && messageType != STUNMessageTypesEnum.ChannelBindErrorResponse)
+            {
+                return false;
+            }
+
+            string txID = Encoding.ASCII.GetString(response.Header.TransactionId);
+            var binding = wasRelayed ? null : _channelBindings.Values.FirstOrDefault(x => x.TransactionID == txID);
+
+            if (binding == null)
+            {
+                logger.LogDebug("ICE RTP channel received a TURN {MessageType} that didn't match a request.", messageType);
+                return true;
+            }
+
+            lock (binding)
+            {
+                if (binding.TransactionID != txID)
+                {
+                    return true;
+                }
+
+                binding.TransactionID = null;
+
+                if (messageType == STUNMessageTypesEnum.ChannelBindSuccessResponse)
+                {
+                    bool isNew = binding.BoundAt == DateTime.MinValue;
+                    binding.BoundAt = DateTime.UtcNow;
+                    binding.RequestsSent = 0;
+
+                    if (isNew)
+                    {
+                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} bound to peer {Peer} on {Uri}: relayed data now goes in ChannelData.",
+                            (int)binding.ChannelNumber, binding.Peer, binding.IceServer._uri);
+                    }
+                    else
+                    {
+                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} to peer {Peer} refreshed.", (int)binding.ChannelNumber, binding.Peer);
+                    }
+                }
+                else
+                {
+                    var error = response.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
+
+                    if (error != null && (error.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE || error.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE) &&
+                        binding.RequestsSent < TURN_CHANNEL_MAX_REQUESTS)
+                    {
+                        // A challenge, or a nonce that has gone stale: the request is made again with the new one.
+                        binding.IceServer.SetAuthenticationFields(response);
+                        SendTurnChannelBindRequest(binding, true);
+                    }
+                    else
+                    {
+                        binding.Failed = true;
+                        logger.LogWarning("ICE RTP channel TURN server {Uri} refused channel 0x{ChannelNumber:X4} for peer {Peer} ({ErrorCode} {Reason}): relayed data goes on in Send indications.",
+                            binding.IceServer._uri, (int)binding.ChannelNumber, binding.Peer, error?.ErrorCode, error?.ReasonPhrase);
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Takes TURN ChannelData off the RTP socket, or a TCP or TLS connection to a TURN server, before
+        /// the RTP channel sees it: the data in it goes on as if it had come from the peer the channel is
+        /// bound to, the way data in a Data indication does.
+        /// </summary>
+        protected override void OnRTPPacketReceived(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            if (packet != null && packet.Length >= TurnChannelData.HEADER_LENGTH && TurnChannelData.IsChannelData(packet[0]))
+            {
+                GotChannelData(receiver, localPort, remoteEndPoint, packet);
+            }
+            else
+            {
+                base.OnRTPPacketReceived(receiver, localPort, remoteEndPoint, packet);
+            }
+        }
+
+        /// <summary>
+        /// Unwraps TURN ChannelData (RFC 8656 Section 12.6). Only a channel this end bound is accepted,
+        /// and only from the TURN server it's on: ChannelData says which peer data came from by its
+        /// channel number alone, so a peer sending it straight to the RTP socket could otherwise pass its
+        /// data off as another's.
+        /// </summary>
+        private void GotChannelData(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            if (!TurnChannelData.TryParse(packet, out var channelNumber, out var data))
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData from {RemoteEndPoint} shorter than its length.", remoteEndPoint);
+                return;
+            }
+
+            if (!_channelBindings.TryGetValue(channelNumber, out var binding))
+            {
+                // A channel that was never bound: silently discarded (RFC 8656 Section 12.6).
+                return;
+            }
+
+            bool fromServer;
+            if (receiver is IceTcpReceiver)
+            {
+                // A TCP connection's receive doesn't give the far end's address, but it is the server's
+                // connection.
+                fromServer = m_rtpTcpReceiverByUri.TryGetValue(binding.IceServer._uri, out var serverReceiver) && serverReceiver == receiver;
+            }
+            else
+            {
+                // A datagram on the RTP socket, or a message on a TLS connection, whose read loop gives the
+                // server's address.
+                fromServer = IsSameEndPoint(remoteEndPoint, binding.IceServer.ServerEndPoint);
+            }
+
+            if (!fromServer)
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData for channel 0x{ChannelNumber:X4} from {RemoteEndPoint}, which isn't its TURN server.", (int)channelNumber, remoteEndPoint);
+                return;
+            }
+
+            // The same limit as for the data in a Data indication: nothing shorter can be any of the
+            // packets multiplexed on the channel.
+            if (data.Length < RTPHeader.MIN_HEADER_LEN)
+            {
+                logger.LogDebug("ICE RTP channel dropped TURN ChannelData for channel 0x{ChannelNumber:X4} with {Length} bytes of data.", (int)channelNumber, data.Length);
+                return;
+            }
+
+            DispatchReceivedPacket(localPort, binding.Peer, data, true);
+        }
+
+        private static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b)
+        {
+            if (a == null || b == null || a.Port != b.Port)
+            {
+                return false;
+            }
+
+            var addressA = a.Address.IsIPv4MappedToIPv6 ? a.Address.MapToIPv4() : a.Address;
+            var addressB = b.Address.IsIPv4MappedToIPv6 ? b.Address.MapToIPv4() : b.Address;
+            return addressA.Equals(addressB);
+        }
+
+        /// <summary>
+        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
+        /// if need be.
+        /// </summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The message, framed for the server.</param>
+        /// <param name="isMedia">True for a message carrying RTP for the peer, which is dropped if the
+        /// connection can't send it within <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>, as it would be lost
+        /// over UDP. Anything else is sent however long it waits.</param>
+        /// <returns>The result of connecting and queueing the message. RTP the queue had no room for
+        /// still reports success, as a datagram the network drops would.</returns>
+        private SocketError SendOverTCP(IceServer iceServer, byte[] buffer, bool isMedia)
         {
             IPEndPoint dstEndPoint = iceServer?.ServerEndPoint;
             if (IsClosed)
@@ -3111,15 +3690,21 @@ namespace SIPSorcery.Net
                                     return SocketError.SocketError;
                                 }
                             }
-
-                            // Write to the SSL stream (serialised by writeLock).
-                            sslStream.Write(buffer);
-                            return SocketError.Success;
                         }
                         finally
                         {
                             writeLock.Release();
                         }
+
+                        // The queue's writer writes to the SSL stream, serialised by the same lock. Writing
+                        // here instead would block the caller, an audio or video sender, for as long as the
+                        // connection is stalled.
+                        var tlsQueue = GetTcpSendQueue(iceServer._uri, () => new TlsStreamTarget(this, iceServer._uri, sendSocket));
+                        if (!tlsQueue.Enqueue(buffer, isMedia) && tlsQueue.IsDisposed)
+                        {
+                            return SocketError.Disconnecting;
+                        }
+                        return SocketError.Success;
                     }
                     else
                     {
@@ -3163,7 +3748,14 @@ namespace SIPSorcery.Net
                             rtpTcpReceiver.BeginReceiveFrom();
                         }
 
-                        sendSocket.BeginSendTo(buffer, 0, buffer.Length, SocketFlags.None, dstEndPoint, EndSendToTCP, sendSocket);
+                        // Not a BeginSendTo per message: nothing bounded those, so when the path stalled
+                        // seconds of RTP built up in pending sends and the kernel's buffer, and arrived in a
+                        // burst once it cleared.
+                        var queue = GetTcpSendQueue(iceServer._uri, () => new TurnTcpSocketTarget(sendSocket));
+                        if (!queue.Enqueue(buffer, isMedia) && queue.IsDisposed)
+                        {
+                            return SocketError.Disconnecting;
+                        }
                         return SocketError.Success;
                     }
                 }
@@ -3179,6 +3771,66 @@ namespace SIPSorcery.Net
                 {
                     logger.LogError(excp, "Exception RTPIceChannel.SendOverTCP. {ErrorMessage}", excp.Message);
                     return SocketError.Fault;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the send queue for the connection to a TURN or STUN server, making it on the first send.
+        /// </summary>
+        /// <param name="uri">The server's URI.</param>
+        /// <param name="createTarget">Makes what the queue writes to, if the queue is new.</param>
+        private TurnTcpSendQueue GetTcpSendQueue(STUNUri uri, Func<TurnTcpSendQueue.ITarget> createTarget)
+        {
+            lock (_tcpSendQueues)
+            {
+                if (!_tcpSendQueues.TryGetValue(uri, out var queue))
+                {
+                    queue = new TurnTcpSendQueue(uri.ToString(), createTarget(), TURN_TCP_MAX_MEDIA_DELAY, TURN_TCP_MAX_MEDIA_BYTES);
+                    _tcpSendQueues.Add(uri, queue);
+                }
+
+                return queue;
+            }
+        }
+
+        /// <summary>
+        /// A TLS connection to a TURN or STUN server, written to through its SSL stream. The stream is
+        /// looked up on each write, as a new one is made if the connection is made again.
+        /// </summary>
+        private sealed class TlsStreamTarget : TurnTcpSendQueue.ITarget
+        {
+            private readonly RtpIceChannel _channel;
+            private readonly STUNUri _uri;
+            private readonly Socket _socket;
+
+            public TlsStreamTarget(RtpIceChannel channel, STUNUri uri, Socket socket)
+            {
+                _channel = channel;
+                _uri = uri;
+                _socket = socket;
+            }
+
+            public bool WaitWritable(int timeoutMilliseconds) => TurnTcpSocketTarget.WaitWritable(_socket, timeoutMilliseconds);
+
+            public void Write(byte[] frame)
+            {
+                if (!_channel._tlsStreams.TryGetValue(_uri, out var sslStream))
+                {
+                    throw new SocketException((int)SocketError.NotConnected);
+                }
+
+                // SslStream.Write isn't thread safe, and a new connection's handshake is made under the
+                // same lock.
+                var writeLock = _channel._tlsWriteLocks.GetOrAdd(_uri, _ => new SemaphoreSlim(1, 1));
+                writeLock.Wait();
+                try
+                {
+                    sslStream.Write(frame, 0, frame.Length);
+                }
+                finally
+                {
+                    writeLock.Release();
                 }
             }
         }
@@ -3221,16 +3873,20 @@ namespace SIPSorcery.Net
                     {
                         int bodyLength = (streamBuffer[2] << 8) | streamBuffer[3];
                         int totalPacketLength = 20 + bodyLength; // STUN/TURN header (20) + body
+                        int packetLength = totalPacketLength;
 
-                        // TURN Channel Data has a 4-byte header; channel range is 0x4000 -> 0x7FFF
-                        if (streamBuffer[0] >= 0x40 && streamBuffer[0] <= 0x7F)
+                        // TURN Channel Data has a 4-byte header; channel range is 0x4000 -> 0x7FFF.
+                        // Over TLS it's padded to a multiple of four bytes (RFC 8656 Section 12.5),
+                        // and the padding isn't part of the message.
+                        if (TurnChannelData.IsChannelData(streamBuffer[0]))
                         {
-                            totalPacketLength = 4 + bodyLength;
+                            packetLength = TurnChannelData.HEADER_LENGTH + bodyLength;
+                            totalPacketLength = packetLength + TurnChannelData.GetPadding(bodyLength);
                         }
 
                         if (streamBuffer.Count >= totalPacketLength)
                         {
-                            byte[] packetBytes = streamBuffer.GetRange(0, totalPacketLength).ToArray();
+                            byte[] packetBytes = streamBuffer.GetRange(0, packetLength).ToArray();
                             streamBuffer.RemoveRange(0, totalPacketLength);
 
                             // The framing above has already consumed exactly this packet's bytes, so one
@@ -3271,6 +3927,13 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Ends an asynchronous send on a TCP socket to a TURN or STUN server.
+        /// </summary>
+        /// <remarks>
+        /// The channel no longer sends that way, so doesn't call this: messages to a server over TCP or
+        /// TLS go through a <see cref="TurnTcpSendQueue"/>. It's kept for subclasses that do.
+        /// </remarks>
         protected virtual void EndSendToTCP(IAsyncResult ar)
         {
             try
@@ -3318,34 +3981,61 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sends a packet via a TURN relay server.
+        /// Sends a packet via a TURN relay server: in ChannelData once a channel is bound to the peer,
+        /// which adds 4 bytes, otherwise in a Send indication, which adds 36 (RFC 8656 Sections 11 and 12).
         /// </summary>
         /// <param name="dstEndPoint">The peer destination end point.</param>
         /// <param name="buffer">The data to send to the peer.</param>
         /// <param name="relayEndPoint">The TURN server end point to send the relayed request to.</param>
-        /// <returns></returns>
-        private SocketError SendRelay(ProtocolType protocol, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint, IceServer iceServer)
+        /// <param name="isMedia">True for RTP, which over TCP or TLS is dropped if it can't be sent in
+        /// time. See <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>.</param>
+        /// <returns>The result of the send.</returns>
+        private SocketError SendRelay(ProtocolType protocol, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint, IceServer iceServer, bool isMedia = false)
         {
-            STUNMessage sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
-            sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
-            sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
+            bool isTcp = protocol == ProtocolType.Tcp;
+            STUNMessage sendReq = null;
+            byte[] request;
 
-            var request = sendReq.ToByteBuffer(null, false);
-            var sendResult = protocol == ProtocolType.Tcp ?
-                SendOverTCP(iceServer, request) :
+            var channel = GetUsableChannelBinding(iceServer, dstEndPoint);
+            if (channel != null)
+            {
+                // Padded over TCP and TLS, which needs it to frame the next message; UDP doesn't
+                // (RFC 8656 Section 12.5).
+                request = TurnChannelData.Build(channel.ChannelNumber, buffer, isTcp);
+            }
+            else
+            {
+                sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
+                sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
+                sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
+                request = sendReq.ToByteBuffer(null, false);
+            }
+
+            var sendResult = isTcp ?
+                SendOverTCP(iceServer, request, isMedia) :
                 base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, request);
 
             if (sendResult != SocketError.Success)
             {
                 logger.LogWarning("Error sending TURN relay request to TURN server at {RelayEndPoint}. {SendResult}.", relayEndPoint, sendResult);
             }
-            else
+            else if (sendReq != null)
             {
                 OnStunMessageSent?.Invoke(sendReq, relayEndPoint, true);
             }
 
             return sendResult;
         }
+
+        /// <summary>
+        /// Whether a packet is RTP, which can be dropped when it can't be sent in time, rather than RTCP,
+        /// DTLS or STUN, which can't. RTP and RTCP have a first byte of 128 to 191 (RFC 7983); RTCP's
+        /// second byte, its packet type, is 192 to 223 (RFC 5761 Section 4).
+        /// </summary>
+        internal static bool IsRtp(byte[] packet) =>
+            packet != null && packet.Length >= RTPHeader.MIN_HEADER_LEN &&
+            packet[0] >= 128 && packet[0] <= 191 &&
+            !(packet[1] >= 192 && packet[1] <= 223);
 
         private async Task<IPAddress[]> ResolveMdnsName(RTCIceCandidate candidate)
         {
@@ -3411,7 +4101,7 @@ namespace SIPSorcery.Net
                 // A TURN relay channel is being used to communicate with the remote peer.
                 var protocol = NominatedEntry.LocalCandidate.IceServer.Protocol;
                 var serverEndPoint = NominatedEntry.LocalCandidate.IceServer.ServerEndPoint;
-                return SendRelay(protocol, dstEndPoint, buffer, serverEndPoint, NominatedEntry.LocalCandidate.IceServer);
+                return SendRelay(protocol, dstEndPoint, buffer, serverEndPoint, NominatedEntry.LocalCandidate.IceServer, IsRtp(buffer));
             }
             else
             {
