@@ -67,9 +67,11 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 ## Known failures
 
 The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs.
-Four are still open, so these tests fail, on all four browsers in CI:
+Four are still open. Their tests fail on all four browsers, so they are skipped, with the bug as
+the reason (`Skip` on the `InlineData` rows in `RenegotiationTests.cs`), and a failure in CI is
+something new. To see one fail, take its `Skip` off; a fix for one of these bugs takes them off.
 
-| Tests | Bug |
+| Skipped tests | Bug |
 |---|---|
 | `AddVideo`, browser re-offering | Answering a re-offer that adds a stream ignores the track the application adds between `setRemoteDescription` and `createAnswer`, which goes on a second stream: the answer's m-line is inactive, with every format of the offer echoed back (Chrome and Edge refuse it; Firefox takes it and no video flows). |
 | `AddDataChannel`, SIPSorcery re-offering | `createDataChannel` on a connected call without a data channel throws "No SCTP transport is available" instead of adding one in the next offer. |

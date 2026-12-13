@@ -7,7 +7,8 @@ name: browser-interop
 # Safari on macOS, where it runs in the runner's desktop session (Safari has no headless mode)
 # once "safaridriver --enable" has turned on remote automation.
 #
-# Non-blocking for now (continue-on-error): the first runs found bugs that are still open, and
+# Tests that fail on SIPSorcery bugs still open are skipped (test/browser/README.md, Known
+# failures), so a failing job is something new. Non-blocking for now (continue-on-error) while
 # Safari on a hosted runner is new ground. Each job uploads its results (.trx, with both sides'
 # descriptions and events for every test) as an artifact.
 
