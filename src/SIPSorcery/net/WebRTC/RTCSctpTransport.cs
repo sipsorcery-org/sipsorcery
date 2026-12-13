@@ -223,9 +223,13 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Attempts to create and initialise a new SCTP association with the remote party.
         /// </summary>
+        /// <remarks>
+        /// The transport becomes connecting when the association sends its INIT. The remote party may have set
+        /// the association up already with an INIT of its own, on the receive thread, and then the transport
+        /// stays connected.
+        /// </remarks>
         public void Associate()
         {
-            SetState(RTCSctpTransportState.Connecting);
             RTCSctpAssociation.Init();
         }
 
@@ -260,7 +264,11 @@ namespace SIPSorcery.Net
         /// <param name="associationState">The state of the SCTP association.</param>
         private void OnAssociationStateChanged(SctpAssociationState associationState)
         {
-            if (associationState == SctpAssociationState.Established)
+            if (associationState == SctpAssociationState.CookieWait)
+            {
+                SetState(RTCSctpTransportState.Connecting);
+            }
+            else if (associationState == SctpAssociationState.Established)
             {
                 SetState(RTCSctpTransportState.Connected);
             }

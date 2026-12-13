@@ -256,15 +256,22 @@ namespace SIPSorcery.Net
         internal static SDPAudioVideoMediaFormat CreateUlpfecFormat(int id, int clockRate = 90000)
             => new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, id, "ulpfec", clockRate);
 
+        /// <summary>
+        /// Whether SIPSorcery can send and receive a remote party's format as its fmtp describes it. An H.264 format
+        /// has to be packetization mode 1, the only one <see cref="H264Packetiser"/> sends: it fragments with FU-A,
+        /// which mode 0 doesn't allow (RFC 6184 section 6.2), and an H.264 format without packetization-mode is
+        /// mode 0 (section 8.1). JPEG and H.265 have no packetization-mode, and are refused with one other than 1.
+        /// </summary>
         public bool CheckCompatible()
         {
             if (IsH264 || IsMJPEG || isH265)
             {
-                if (TryGetWebRtcParameter(Fmtp, "packetization-mode", out var packetizationMode) &&
-                    !packetizationMode.SequenceEqual("1".AsSpan()))
+                if (TryGetWebRtcParameter(Fmtp, "packetization-mode", out var packetizationMode))
                 {
-                    return false;
+                    return packetizationMode.SequenceEqual("1".AsSpan());
                 }
+
+                return !IsH264;
             }
             return true;
         }
@@ -665,12 +672,16 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Attempts to get the compatible formats between two lists. Formats for
-        /// "RTP Events" are not included.
+        /// Attempts to get the compatible formats between two lists: the formats of the first, the remote party's,
+        /// that SIPSorcery can use (<see cref="CheckCompatible"/>) and a format of the second, ours, matches
+        /// (<see cref="AreMatch"/>). For H.264, H.265 and VP9 that format has to cover the remote one's media format
+        /// configuration too, which an answer has to keep (RFC 6184 section 8.2.2, RFC 7798 section 7.2.2, RFC 9628
+        /// section 6.1.2): an H.264 profile we didn't declare isn't compatible, though Baseline and Constrained
+        /// Baseline cover each other. A video format keeps only the RTCP feedback both have.
         /// </summary>
-        /// <param name="a">The first list to match the media formats for.</param>
-        /// <param name="b">The second list to match the media formats for.</param>
-        /// <returns>A list of media formats that are compatible for BOTH lists.</returns>
+        /// <param name="a">The remote party's formats.</param>
+        /// <param name="b">Our formats.</param>
+        /// <returns>A list of media formats that are compatible for BOTH lists, the first list's entries in its order.</returns>
         public static List<SDPAudioVideoMediaFormat> GetCompatibleFormats(List<SDPAudioVideoMediaFormat> a, List<SDPAudioVideoMediaFormat> b)
         {
             List<SDPAudioVideoMediaFormat> compatible = new List<SDPAudioVideoMediaFormat>();
@@ -689,17 +700,19 @@ namespace SIPSorcery.Net
             {
                 foreach (var format in a)
                 {
+                    if (!format.CheckCompatible())
+                    {
+                        continue;
+                    }
+
                     foreach (var match in b)
                     {
-                        if (AreMatch(format, match))
+                        if (AreMatch(format, match) && SdpFmtpConfiguration.Covers(match, format))
                         {
-                            if (format.CheckCompatible())
-                            {
-                                // Only keep the RTCP feedback types both parties support (RFC 4585 section 4.2).
-                                compatible.Add(format.Kind == SDPMediaTypesEnum.video
-                                    ? format.WithUpdatedRtcpFeedbackMessages(format.GetCommonRtcpFeedbackMessages(match))
-                                    : format);
-                            }
+                            // Only keep the RTCP feedback types both parties support (RFC 4585 section 4.2).
+                            compatible.Add(format.Kind == SDPMediaTypesEnum.video
+                                ? format.WithUpdatedRtcpFeedbackMessages(format.GetCommonRtcpFeedbackMessages(match))
+                                : format);
                             break;
                         }
                     }

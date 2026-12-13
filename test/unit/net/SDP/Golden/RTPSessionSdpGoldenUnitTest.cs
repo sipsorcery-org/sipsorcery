@@ -58,6 +58,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
             AudioSdesBestEffort,
             /// <summary>Audio only: Opus 111 with a wideband fmtp of its own (<see cref="SdpCorpus.WidebandOpusFmtp"/>), and PCMU.</summary>
             AudioOpus,
+            /// <summary>Audio, and video with H264 100 and no fmtp at all, as <c>new VideoFormat(VideoCodecsEnum.H264, 100)</c> makes.</summary>
+            AudioBareH264,
         }
 
         internal static RTPSession CreateSession(SipSession kind)
@@ -93,6 +95,11 @@ namespace SIPSorcery.Net.UnitTests.Golden
                     new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
                     new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264/90000", "packetization-mode=1;profile-level-id=42e01f"),
                 }));
+            }
+
+            if (kind == SipSession.AudioBareH264)
+            {
+                builder.WithTrack(new MediaStreamTrack(new List<VideoFormat> { new VideoFormat(VideoCodecsEnum.H264, 100) }));
             }
 
             if (kind == SipSession.AudioVideoText)
@@ -139,6 +146,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
             yield return new object[] { "FreeSwitchOfferToOpusSession", SdpCorpus.FreeSwitchOffer, SipSession.AudioOpus };
             yield return new object[] { "LinphoneTextOfferToOpusSession", SdpCorpus.LinphoneTextOffer, SipSession.AudioOpus };
             yield return new object[] { "SipPhoneH264Offer", SdpCorpus.SipPhoneH264Offer, SipSession.AudioVideo };
+            yield return new object[] { "SipPhoneH264SingleNalOffer", SdpCorpus.SipPhoneH264SingleNalOffer, SipSession.AudioVideo };
+            yield return new object[] { "SipPhoneH264SingleNalOfferToAudioSession", SdpCorpus.SipPhoneH264SingleNalOffer, SipSession.AudioOnly };
+            yield return new object[] { "SipPhoneH264OfferToBareH264Session", SdpCorpus.SipPhoneH264Offer, SipSession.AudioBareH264 };
         }
 
         /// <summary>
@@ -576,6 +586,26 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 golden.Offer("our re-offer");
 
                 golden.Verify("Sip.Sequence.H264OurOfferThenTheirAnswer");
+            }
+        }
+
+        /// <summary>
+        /// Our offer from a session whose H.264 format has no fmtp: the offer says packetization-mode=1, the mode
+        /// SIPSorcery sends, where leaving it out would say mode 0 (RFC 6184 section 8.1). A SIP phone's answer keeps
+        /// it, in Constrained Baseline, which our format's Baseline covers.
+        /// </summary>
+        [Fact]
+        public void BareH264OurOfferThenTheirAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our offer of H.264 without fmtp, a SIP phone's answer, our re-offer", CreateSession(SipSession.AudioBareH264)))
+            {
+                golden.Offer();
+                golden.Remote("their answer: H.264 Constrained Baseline in mode 1", SdpType.answer, SdpCorpus.SipPhoneH264Answer);
+                golden.Offer("our re-offer");
+
+                golden.Verify("Sip.Sequence.BareH264OurOfferThenTheirAnswer");
             }
         }
     }

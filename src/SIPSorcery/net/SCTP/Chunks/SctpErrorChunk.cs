@@ -89,12 +89,15 @@ namespace SIPSorcery.Net
         /// <returns>The padded length of the chunk.</returns>
         public override ushort GetChunkLength(bool padded)
         {
+            // The chunk length counts the padding of every error cause but the last, and never its own
+            // (RFC 9260 section 3.2).
             ushort len = SCTP_CHUNK_HEADER_LENGTH;
-            if(ErrorCauses != null && ErrorCauses.Count > 0)
+            if (ErrorCauses != null && ErrorCauses.Count > 0)
             {
-                foreach(var cause in ErrorCauses)
+                for (int i = 0; i < ErrorCauses.Count; i++)
                 {
-                    len += cause.GetErrorCauseLength(padded);
+                    bool isLast = i == ErrorCauses.Count - 1;
+                    len += ErrorCauses[i].GetErrorCauseLength(padded || !isLast);
                 }
             }
             return (padded) ? SctpPadding.PadTo4ByteBoundary(len) : len;

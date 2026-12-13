@@ -12,6 +12,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using SIPSorcery.SIP.App;
@@ -311,14 +312,17 @@ namespace SIPSorcery.Net
 
             if (local == null)
             {
-                // No local track: an inactive one takes the remote party's formats. Without FEC of its own,
-                // a video track keeps none of the remote RED and ULPFEC formats, and an audio track gets the
-                // default telephone-event unless a format has its payload ID (as the stream's LocalTrack
-                // setter adds it). The remote track keeps the remote party's own.
-                agreed = remoteFormats;
+                // No local track: an inactive one takes the remote party's formats that SIPSorcery could send
+                // (not H.264 in packetization mode 0, see SDPAudioVideoMediaFormat.CheckCompatible), so a later
+                // offer of ours doesn't say another mode for its payload type. Without FEC of its own, a video
+                // track keeps none of the remote RED and ULPFEC formats, nor an rtx format for a format it left
+                // out, and an audio track gets the default telephone-event unless a format has its payload ID
+                // (as the stream's LocalTrack setter adds it). The remote track keeps the remote party's own.
+                agreed = remoteFormats.Where(format => format.CheckCompatible()).ToList();
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     agreed = agreed.Where(format => !format.IsRed && !format.IsUlpfec).ToList();
+                    agreed = WithoutRtxForLeftOutFormats(agreed);
                 }
 
                 var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
@@ -896,9 +900,45 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Our format a remote one was matched to: one with the same codec (<see cref="SDPAudioVideoMediaFormat.AreMatch"/>),
-        /// best with the same media format configuration (<see cref="SdpFmtpConfiguration.IsSameConfiguration"/>), then
-        /// with the same payload type, then the first. For telephone-event, whose events list doesn't depend on the
+        /// The formats without an rtx format whose apt names a payload type that isn't among them: rtx
+        /// retransmits the format apt names (RFC 4588 section 8.1), so it means nothing without it.
+        /// </summary>
+        private static List<SDPAudioVideoMediaFormat> WithoutRtxForLeftOutFormats(List<SDPAudioVideoMediaFormat> formats)
+        {
+            var ids = new HashSet<int>(formats.Select(format => format.ID));
+
+            return formats.Where(format => !TryGetRtxApt(format, out var apt) || ids.Contains(apt)).ToList();
+        }
+
+        /// <summary>
+        /// The payload type an rtx format's apt names.
+        /// </summary>
+        /// <returns>False for a format that isn't rtx, or has no apt to read.</returns>
+        private static bool TryGetRtxApt(SDPAudioVideoMediaFormat format, out int apt)
+        {
+            apt = 0;
+
+            if (!string.Equals(format.Name(), "rtx", StringComparison.OrdinalIgnoreCase) || format.Fmtp == null)
+            {
+                return false;
+            }
+
+            foreach (var pair in format.Fmtp.Split(';').Select(parameter => parameter.Split('=')))
+            {
+                if (pair.Length == 2 && string.Equals(pair[0].Trim(), "apt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return int.TryParse(pair[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out apt);
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Our format a remote one was matched to: one with the same codec (<see cref="SDPAudioVideoMediaFormat.AreMatch"/>)
+        /// that covers its media format configuration (<see cref="SdpFmtpConfiguration.Covers"/>), best with the same
+        /// configuration (<see cref="SdpFmtpConfiguration.IsSameConfiguration"/>), then with the same payload type, then
+        /// the first. For telephone-event, whose events list doesn't depend on the
         /// clock rate, our first telephone-event of any rate, or the default one an audio stream gets
         /// (<see cref="MediaStream.DefaultRTPEventFormat"/>).
         /// </summary>
@@ -911,7 +951,7 @@ namespace SIPSorcery.Net
             {
                 foreach (var candidate in ourFormats)
                 {
-                    if (SDPAudioVideoMediaFormat.AreMatch(format, candidate))
+                    if (SDPAudioVideoMediaFormat.AreMatch(format, candidate) && SdpFmtpConfiguration.Covers(candidate, format))
                     {
                         var score = (SdpFmtpConfiguration.IsSameConfiguration(format, candidate) ? 2 : 0) + (candidate.ID == format.ID ? 1 : 0);
                         if (score > best)
@@ -1079,7 +1119,7 @@ namespace SIPSorcery.Net
                 }
 
                 var agreed = local == null
-                    ? remoteFormats
+                    ? remoteFormats.Where(format => format.CheckCompatible()).ToList()
                     : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, sdpType == SdpType.offer ? local.SupportedCapabilities : local.Capabilities);
 
                 var result = CheckAgreedFormats(announcement.Media, agreed);
