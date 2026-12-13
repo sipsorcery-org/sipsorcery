@@ -65,6 +65,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -239,6 +240,21 @@ namespace SIPSorcery.Net
         private ConcurrentQueue<RTCIceCandidate> _pendingRemoteCandidates = new ConcurrentQueue<RTCIceCandidate>();
 
         /// <summary>
+        /// The remote candidates of the ICE generations before a restart: every one known when the
+        /// restart's checklist starts. That checklist doesn't pair them (RFC 8445 Section 9), while
+        /// <see cref="_remoteCandidates"/> keeps them for the source address filter, as media goes on over
+        /// the pair in use until the restart nominates another. Compared by reference, RTCIceCandidate
+        /// having no equality of its own. Guarded by <see cref="_checklistLock"/>.
+        /// </summary>
+        private readonly HashSet<RTCIceCandidate> _previousGenerationRemoteCandidates = new HashSet<RTCIceCandidate>();
+
+        /// <summary>
+        /// The remote candidates being paired by <see cref="UpdateChecklist"/>, which can wait on an mDNS
+        /// or DNS lookup. The checklist isn't failed while any are (RFC 8838 Section 8).
+        /// </summary>
+        private int _remoteCandidatesBeingPaired;
+
+        /// <summary>
         /// The state of the checklist as the ICE checks are carried out.
         /// </summary>
         internal ChecklistState _checklistState = ChecklistState.Running;
@@ -365,7 +381,11 @@ namespace SIPSorcery.Net
         private Timer _refreshTurnTimer;
         private DateTime _checklistStartedAt = DateTime.MinValue;
         private bool _includeAllInterfaceAddresses = false;
-        private ulong _iceTiebreaker;
+        /// <summary>
+        /// The tiebreaker sent in the ICE-CONTROLLING or ICE-CONTROLLED attribute of our checks (RFC 8445
+        /// Section 16.1), held as a long for Interlocked: see <see cref="IceTiebreaker"/>.
+        /// </summary>
+        private long _iceTiebreaker;
 
         public event Action<RTCIceCandidate> OnIceCandidate;
         public event Action<RTCIceConnectionState> OnIceConnectionStateChange;
@@ -447,7 +467,7 @@ namespace SIPSorcery.Net
             _iceServers = iceServers != null ? new List<RTCIceServer>(iceServers) : null;
             _policy = policy;
             _includeAllInterfaceAddresses = includeAllInterfaceAddresses;
-            _iceTiebreaker = Crypto.GetRandomULong();
+            _iceTiebreaker = (long)Crypto.GetRandomULong();
 
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
             LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
@@ -793,7 +813,28 @@ namespace SIPSorcery.Net
                 logger.LogDebug("RTP ICE Channel received remote candidate: {candidate}", candidate);
 
                 _remoteCandidates.Add(candidate);
-                _pendingRemoteCandidates.Enqueue(candidate);
+
+                if (IsBeforeRestartRemoteIceUser(candidate.usernameFragment))
+                {
+                    // A candidate of the remote peer's ICE generation from before a restart. It's kept
+                    // for the source address filter, but not paired (RFC 8445 Section 9).
+                    logger.LogDebug("RTP ICE Channel not pairing remote candidate {Candidate}, it's from before the ICE restart.", candidate.ToShortString());
+
+                    lock (_checklistLock)
+                    {
+                        _previousGenerationRemoteCandidates.Add(candidate);
+                    }
+                }
+                else
+                {
+                    lock (_checklistLock)
+                    {
+                        _previousGenerationRemoteCandidates.Remove(candidate);
+                    }
+
+                    _pendingRemoteCandidates.Enqueue(candidate);
+                }
+
                 RefreshRemoteCandidatesSnapshot();
             }
         }
@@ -936,7 +977,12 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// The nominated entry is kept until the restart nominates a new one, so media can go on
         /// using it meanwhile. So are the remote candidates, as the source address filter
-        /// (<see cref="IsKnownRemoteEndPoint"/>) has to go on letting that media through.
+        /// (<see cref="IsKnownRemoteEndPoint"/>) has to go on letting that media through, but the new
+        /// checklist only pairs the candidates of the restart's ICE generation.
+        /// The ICE role is kept: RFC 8445 Sections 6.1.1 and 9 say it isn't determined again in a
+        /// restart. A peer that does determine it again, as libwebrtc does unless its
+        /// redetermine_role_on_ice_restart setting is off, can claim the same role as this end, and the
+        /// role conflict that follows is repaired by the tiebreakers (RFC 8445 Section 7.3.1.1).
         /// </remarks>
         public void Restart()
         {
@@ -986,13 +1032,16 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Discards the checklist, any remote candidates still waiting to be added to it, and the
-        /// remote peer's end-of-candidates indication, for an ICE restart.
+        /// remote peer's end-of-candidates indication, for an ICE restart. The remote candidates known
+        /// so far are from before the restart, so the new checklist won't pair them, but they stay
+        /// known to the source address filter.
         /// </summary>
         private void ResetChecklist()
         {
             lock (_checklistLock)
             {
                 _checklist?.Clear();
+                _previousGenerationRemoteCandidates.UnionWith(_remoteCandidates);
                 _checklistState = ChecklistState.Running;
             }
 
@@ -1012,11 +1061,14 @@ namespace SIPSorcery.Net
         /// Records the remote peer's end-of-candidates indication (RFC 8838 Section 14).
         /// </summary>
         /// <remarks>
-        /// The checklist isn't failed early on it. A checklist with entries already fails once they
-        /// have all failed and local gathering is complete. An empty one is given the failed timeout,
-        /// as a remote peer whose candidates can't be used, mDNS host names say, can still connect
-        /// with a peer reflexive candidate learnt from its checks, which arrive after its
-        /// end-of-candidates when it gathered quickly.
+        /// Until it, the remote peer may still trickle candidates, so a checklist whose entries have
+        /// all failed keeps running (RFC 8838 Section 8). With it, such a checklist fails once local
+        /// gathering is complete and no remote candidate is still waiting to be paired (an mDNS name
+        /// being resolved, say). A peer that never sends one gets the failed timeout,
+        /// <see cref="FAILED_TIMEOUT_PERIOD"/> from the start of the checks. An empty checklist is given
+        /// the failed timeout either way, as a remote peer whose candidates can't be used, mDNS host
+        /// names say, can still connect with a peer reflexive candidate learnt from its checks, which
+        /// arrive after its end-of-candidates when it gathered quickly.
         /// </remarks>
         /// <param name="usernameFragment">The username fragment the indication is for, null if it
         /// doesn't say. An indication for credentials other than the current remote ones is
@@ -1045,6 +1097,27 @@ namespace SIPSorcery.Net
         internal bool IsPreviousRemoteIceUser(string usernameFragment) =>
             usernameFragment != null && usernameFragment != RemoteIceUser &&
             _previousRemoteIceUsers.ContainsKey(usernameFragment);
+
+        /// <summary>
+        /// Whether a remote username fragment is from the remote peer's ICE generation before a restart:
+        /// one it used before a restart, or, while a restart of this end waits for the remote peer's new
+        /// credentials, the one still in use, which the restart is replacing.
+        /// </summary>
+        private bool IsBeforeRestartRemoteIceUser(string usernameFragment) =>
+            IsPreviousRemoteIceUser(usernameFragment) ||
+            (_restartAwaitingRemoteCredentials && usernameFragment != null && usernameFragment == RemoteIceUser);
+
+        /// <summary>
+        /// The remote candidates of the current ICE generation, the ones the checklist may pair: all
+        /// those known but the ones from before an ICE restart.
+        /// </summary>
+        private List<RTCIceCandidate> GetGenerationRemoteCandidates()
+        {
+            lock (_checklistLock)
+            {
+                return _remoteCandidates.Where(x => !_previousGenerationRemoteCandidates.Contains(x)).ToList();
+            }
+        }
 
         /// <summary>
         /// Whether the checklist has still to nominate an entry: before ICE first connects, and
@@ -1379,7 +1452,7 @@ namespace SIPSorcery.Net
                     OnIceCandidate?.Invoke(relayCandidate);
                 }
 
-                foreach (var remoteCandidate in _remoteCandidates)
+                foreach (var remoteCandidate in GetGenerationRemoteCandidates())
                 {
                     await UpdateChecklist(_relayChecklistCandidate, remoteCandidate).ConfigureAwait(false);
                 }
@@ -1411,6 +1484,10 @@ namespace SIPSorcery.Net
                 logger.LogError("{Method} the remote candidate supplied to UpdateChecklist was null.", nameof(UpdateChecklist));
                 return;
             }
+
+            // Counted from before the first await, so a candidate taken off the pending queue is always
+            // either still queued or counted here while the checklist decides whether it has failed.
+            Interlocked.Increment(ref _remoteCandidatesBeingPaired);
 
             // This method is called in a fire and forget fashion so any exceptions need to be handled here.
             try
@@ -1496,7 +1573,13 @@ namespace SIPSorcery.Net
 
                     lock (_checklistLock)
                     {
-                        if (remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetwork && supportsIPv4 ||
+                        if (_previousGenerationRemoteCandidates.Contains(remoteCandidate))
+                        {
+                            // An ICE restart came while the candidate's name was being resolved. It's from the
+                            // ICE generation before the restart, so it isn't paired (RFC 8445 Section 9).
+                            logger.LogDebug("RTP ICE Channel not pairing remote candidate {RemoteCandidate}, it's from before an ICE restart.", remoteCandidate.ToShortString());
+                        }
+                        else if (remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetwork && supportsIPv4 ||
                             remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetworkV6 && supportsIPv6)
                         {
                             ChecklistEntry entry = new ChecklistEntry(localCandidate, remoteCandidate, IsController);
@@ -1529,6 +1612,10 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception in {Method}.", nameof(UpdateChecklist));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _remoteCandidatesBeingPaired);
             }
         }
 
@@ -1730,36 +1817,66 @@ namespace SIPSorcery.Net
                                         }
                                     }
 
-                                    // If this point is reached and all entries are in a failed state then the overall result 
-                                    // of the ICE check is a failure.
+                                    // If this point is reached and all entries are in a failed state then the overall result
+                                    // of the ICE check is a failure, once no more candidates are to come (RFC 8838 Section 8).
                                     if (_checklist.All(x => x.State == ChecklistEntryState.Failed))
                                     {
-                                        _checklistState = ChecklistState.Failed;
-                                        IceConnectionState = RTCIceConnectionState.failed;
-
-                                        logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
-
-                                        OnIceConnectionStateChange?.Invoke(IceConnectionState);
+                                        if (AreRemoteCandidatesComplete)
+                                        {
+                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
+                                            FailChecklist();
+                                        }
+                                        else if (HasChecklistTimedOut)
+                                        {
+                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state, and the remote peer sent no end-of-candidates indication within {FailedTimeout}s.",
+                                                FAILED_TIMEOUT_PERIOD);
+                                            FailChecklist();
+                                        }
                                     }
                                 }
                             }
                         }
-                        else if (_checklistStartedAt != DateTime.MinValue &&
-                            DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD)
+                        else if (HasChecklistTimedOut)
                         {
                             // No checklist entries were made available before the failed timeout.
                             logger.LogWarning("ICE RTP channel failed to connect as no checklist entries became available within {ElapsedSeconds}s.", DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds);
 
-                            _checklistState = ChecklistState.Failed;
-                            //IceConnectionState = RTCIceConnectionState.disconnected;
                             // No point going to an ICE disconnected state as there was never a connection and therefore
                             // nothing to monitor for a re-connection.
-                            IceConnectionState = RTCIceConnectionState.failed;
-                            OnIceConnectionStateChange?.Invoke(IceConnectionState);
+                            FailChecklist();
                         }
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether the remote peer has no more candidates to give for the checklist: it has sent its
+        /// end-of-candidates indication, and the ones it gave have all been paired, none waiting on an
+        /// mDNS or DNS lookup. Until then a Trickle ICE agent keeps a checklist whose entries have all
+        /// failed running (RFC 8838 Section 8).
+        /// </summary>
+        private bool AreRemoteCandidatesComplete =>
+            _remoteEndOfCandidates &&
+            _pendingRemoteCandidates.IsEmpty &&
+            Volatile.Read(ref _remoteCandidatesBeingPaired) == 0;
+
+        /// <summary>
+        /// Whether the checks have run for <see cref="FAILED_TIMEOUT_PERIOD"/>, after which the checklist
+        /// fails without a connection, end-of-candidates indication or not.
+        /// </summary>
+        private bool HasChecklistTimedOut =>
+            _checklistStartedAt != DateTime.MinValue &&
+            DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD;
+
+        /// <summary>
+        /// Sets the checklist and the connection failed. The caller holds <see cref="_checklistLock"/>.
+        /// </summary>
+        private void FailChecklist()
+        {
+            _checklistState = ChecklistState.Failed;
+            IceConnectionState = RTCIceConnectionState.failed;
+            OnIceConnectionStateChange?.Invoke(IceConnectionState);
         }
 
         /// <summary>
@@ -1954,14 +2071,14 @@ namespace SIPSorcery.Net
             stunRequest.AddUsernameAttribute($"{RemoteIceUser}:{LocalIceUser}");
             stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Priority, BitConverter.GetBytes(candidatePair.LocalPriority)));
 
-            if (IsController)
-            {
-                stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.IceControlling, NetConvert.GetBytes(_iceTiebreaker)));
-            }
-            else
-            {
-                stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.IceControlled, NetConvert.GetBytes(_iceTiebreaker)));
-            }
+            bool isController = IsController;
+            ulong tiebreaker = IceTiebreaker;
+            stunRequest.Attributes.Add(new STUNAttribute(
+                isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled,
+                NetConvert.GetBytes(tiebreaker)));
+
+            // A 487 Role Conflict answer is acted on by the role the check claimed (RFC 8445 Section 7.2.5.1).
+            candidatePair.RecordCheckRole(candidatePair.RequestTransactionID, isController);
 
             if (setUseCandidate)
             {
@@ -2115,6 +2232,10 @@ namespace SIPSorcery.Net
                             logger.LogWarning("ICE RTP channel received a STUN {MessageType} with a transaction ID that did not match a checklist entry.", stunMessage.Header.MessageType);
                         }
                     }
+                    else if (ChecklistEntry.IsRoleConflictResponse(stunMessage))
+                    {
+                        GotRoleConflictResponse(matchingChecklistEntry, stunMessage, remoteEndPoint);
+                    }
                     else
                     {
                         matchingChecklistEntry.GotStunResponse(stunMessage, remoteEndPoint);
@@ -2149,6 +2270,185 @@ namespace SIPSorcery.Net
                 {
                     logger.LogWarning("ICE RTP channel received an unexpected STUN message {MessageType} from {RemoteEndPoint}.\nJson: {StunMessage}", stunMessage.Header.MessageType, remoteEndPoint, stunMessage);
                 }
+            }
+        }
+
+        /// <summary>
+        /// The tiebreaker this agent claims its role with (RFC 8445 Section 16.1). A role conflict answered
+        /// with a 487 changes it (RFC 8445 Section 7.2.5.1).
+        /// </summary>
+        internal ulong IceTiebreaker => (ulong)Interlocked.Read(ref _iceTiebreaker);
+
+        /// <summary>
+        /// Acts on a 487 Role Conflict answer to one of our checks (RFC 8445 Section 7.2.5.1): the remote
+        /// peer claims the role the check claimed and its tiebreaker won. This agent takes the other role,
+        /// changes its tiebreaker, and checks the pair again claiming the new role. The pair isn't failed.
+        /// </summary>
+        /// <param name="entry">The checklist entry the check was sent on.</param>
+        /// <param name="response">The 487 error response.</param>
+        /// <param name="remoteEndPoint">The end point the response came from.</param>
+        private void GotRoleConflictResponse(ChecklistEntry entry, STUNMessage response, IPEndPoint remoteEndPoint)
+        {
+            // The role the check claimed, or the one held now for a check too old to be remembered.
+            bool checkWasControlling = entry.GetCheckRole(Encoding.ASCII.GetString(response.Header.TransactionId)) ?? IsController;
+
+            logger.LogDebug("ICE RTP channel role conflict response from {RemoteEndPoint} to a check claiming the {Role} role, taking the {NewRole} role.",
+                remoteEndPoint, checkWasControlling ? "controlling" : "controlled", checkWasControlling ? "controlled" : "controlling");
+
+            Interlocked.Exchange(ref _iceTiebreaker, (long)Crypto.GetRandomULong());
+
+            bool isInUse;
+            lock (_checklistLock)
+            {
+                // The pair media is using, outside a restart, carries on: its next check claims the new role.
+                isInUse = entry == NominatedEntry && !IsNominationPending;
+
+                if (!isInUse)
+                {
+                    entry.GotStunResponse(response, remoteEndPoint);
+                }
+            }
+
+            SwitchRole(!checkWasControlling);
+        }
+
+        /// <summary>
+        /// Takes the controlling or the controlled role after a role conflict (RFC 8445 Sections 7.2.5.1 and
+        /// 7.3.1.1). The pair priorities depend on the role, so they're worked out again. Controlled, any
+        /// nomination of ours not yet in use is withdrawn; controlling, the pairs that have succeeded can
+        /// be nominated.
+        /// </summary>
+        /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
+        private void SwitchRole(bool controlling)
+        {
+            lock (_checklistLock)
+            {
+                if (IsController == controlling)
+                {
+                    return;
+                }
+
+                IsController = controlling;
+
+                foreach (var entry in _checklist)
+                {
+                    entry.IsLocalController = controlling;
+
+                    if (!controlling && entry.Nominated && entry != NominatedEntry)
+                    {
+                        // A controlled agent doesn't nominate, so a nomination of ours still in progress is void.
+                        entry.Nominated = false;
+                    }
+                }
+
+                _checklist.Sort();
+            }
+
+            logger.LogDebug("ICE RTP channel switched to the {Role} role after a role conflict.", controlling ? "controlling" : "controlled");
+
+            if (controlling && IsNominationPending && _checklistState == ChecklistState.Running)
+            {
+                // Pairs that succeeded while controlled had no nomination considered for them.
+                ProcessNominateLogicAsController(null);
+            }
+        }
+
+        /// <summary>
+        /// Detects and repairs a role conflict from a binding request (RFC 8445 Section 7.3.1.1): the remote
+        /// peer claims the role this agent has. The agent with the larger tiebreaker keeps the role. When
+        /// that's this agent, the request is answered with a 487 Role Conflict and goes no further.
+        /// Otherwise this agent takes the other role and the request is processed.
+        /// </summary>
+        /// <param name="bindingRequest">The authenticated binding request.</param>
+        /// <param name="remoteEndPoint">The end point the request came from.</param>
+        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
+        /// <returns>True if the request can be processed, false if it was answered with a 487.</returns>
+        private bool ResolveRoleConflict(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed)
+        {
+            bool isController = IsController;
+            var roleAttribute = bindingRequest.Attributes.FirstOrDefault(x =>
+                x.AttributeType == (isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled));
+
+            if (roleAttribute == null)
+            {
+                return true;
+            }
+
+            if (roleAttribute.Value == null || roleAttribute.Value.Length != 8)
+            {
+                // RFC 8445 Section 16.1: the attribute holds a 64 bit tiebreaker.
+                logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a {AttributeType} attribute of {Length} bytes, rejecting.",
+                    remoteEndPoint, roleAttribute.AttributeType, roleAttribute.Value?.Length ?? 0);
+                SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
+                return false;
+            }
+
+            ulong remoteTiebreaker = BinaryPrimitives.ReadUInt64BigEndian(roleAttribute.Value);
+
+            if (IceTiebreaker >= remoteTiebreaker)
+            {
+                if (isController)
+                {
+                    // Both controlling and ours is the larger tiebreaker: this agent stays controlling.
+                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too, answering 487.", remoteEndPoint);
+                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed);
+                    return false;
+                }
+
+                // Both controlled and ours is the larger tiebreaker: this agent becomes controlling.
+                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too.", remoteEndPoint);
+                SwitchRole(true);
+            }
+            else
+            {
+                if (!isController)
+                {
+                    // Both controlled and theirs is the larger tiebreaker: this agent stays controlled.
+                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too, answering 487.", remoteEndPoint);
+                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed);
+                    return false;
+                }
+
+                // Both controlling and theirs is the larger tiebreaker: this agent becomes controlled.
+                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too.", remoteEndPoint);
+                SwitchRole(false);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Answers a binding request with a 487 Role Conflict (RFC 8445 Section 7.3.1.1). The request has
+        /// been authenticated, so the response carries a MESSAGE-INTEGRITY with the local password (RFC 8489
+        /// Section 9.1.4), as well as the FINGERPRINT ICE requires (RFC 8445 Section 7.2.2).
+        /// </summary>
+        private void SendRoleConflictResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed)
+        {
+            var response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
+            response.Header.TransactionId = bindingRequest.Header.TransactionId;
+            response.Attributes.Add(new STUNErrorCodeAttribute(ChecklistEntry.ROLE_CONFLICT_ERROR_CODE, "Role Conflict"));
+            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, _relayChecklistCandidate?.IceServer);
+        }
+
+        /// <summary>
+        /// Sends a response to a binding request, through our TURN relay if the request came through it.
+        /// </summary>
+        /// <param name="response">The response, for the <see cref="OnStunMessageSent"/> event.</param>
+        /// <param name="responseBytes">The response's bytes.</param>
+        /// <param name="remoteEndPoint">The end point the request came from.</param>
+        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
+        /// <param name="relayServer">The TURN server the request was relayed by.</param>
+        private void SendBindingResponse(STUNMessage response, byte[] responseBytes, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
+        {
+            if (wasRelayed && relayServer != null)
+            {
+                SendRelay(relayServer.Protocol, remoteEndPoint, responseBytes, relayServer.ServerEndPoint, relayServer);
+                OnStunMessageSent?.Invoke(response, remoteEndPoint, true);
+            }
+            else
+            {
+                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseBytes);
+                OnStunMessageSent?.Invoke(response, remoteEndPoint, false);
             }
         }
 
@@ -2282,6 +2582,21 @@ namespace SIPSorcery.Net
                     logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} failed an integrity check, rejecting.", remoteEndPoint);
                     SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
                 }
+                else if (!ResolveRoleConflict(bindingRequest, remoteEndPoint, wasRelayed))
+                {
+                    // Answered with a 487 Role Conflict (RFC 8445 Section 7.3.1.1), the request goes no further.
+                }
+                else if (IsBeforeRestartRemoteIceUser(GetRemoteUsernameFragment(usernameAttribute.Value)))
+                {
+                    // A check of the remote peer's ICE generation from before a restart: its USERNAME has the
+                    // remote username fragment the restart replaced. libwebrtc sends these from the ports it
+                    // gathered before the restart, until it prunes them, and they don't answer checks with
+                    // the new credentials. It's answered, as media goes on over the pair in use until the
+                    // restart nominates another, but nothing from it joins the restart's checklist or
+                    // nominates a pair (RFC 8445 Section 9).
+                    logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from before an ICE restart, answering it without pairing it.", remoteEndPoint);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, _relayChecklistCandidate?.IceServer);
+                }
                 else
                 {
                     ChecklistEntry matchingChecklistEntry = null;
@@ -2305,10 +2620,13 @@ namespace SIPSorcery.Net
                             remoteEndPoint, canonicalEndPoint, wasRelayed);
                     }
 
+                    // Only the current ICE generation's candidates: one from before a restart at the same end
+                    // point is the remote peer reusing it, and gets a peer reflexive candidate of this generation.
+                    var generationRemoteCandidates = matchingChecklistEntry == null ? GetGenerationRemoteCandidates() : null;
+
                     if (matchingChecklistEntry == null &&
-                        (_remoteCandidates == null ||
-                         (!_remoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
-                          !_remoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)))))
+                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
+                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)))
                     {
                         // This STUN request has come from a socket not in the remote ICE candidates list.
                         // Add a new remote peer reflexive candidate.
@@ -2339,7 +2657,7 @@ namespace SIPSorcery.Net
                     {
                         // A resolved known candidate can be visible before UpdateChecklist inserts its pair.
                         // Reuse or create the pair for both untranslated and translated sources.
-                        var canonicalCandidate = _remoteCandidates.First(
+                        var canonicalCandidate = generationRemoteCandidates.First(
                             x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint) ||
                                  x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint));
 
@@ -2406,25 +2724,38 @@ namespace SIPSorcery.Net
                         matchingChecklistEntry.LastBindingRequestReceivedAt = DateTime.Now;
                         matchingChecklistEntry.BindingRequestsReceived++;
 
-                        STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
-                        stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-                        stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
-                        byte[] stunRespBytes = stunResponse.ToByteBufferStringKey(LocalIcePassword, true);
-
-                        if (wasRelayed)
-                        {
-                            var protocol = matchingChecklistEntry.LocalCandidate.IceServer.Protocol;
-                            SendRelay(protocol, remoteEndPoint, stunRespBytes, matchingChecklistEntry.LocalCandidate.IceServer.ServerEndPoint, matchingChecklistEntry.LocalCandidate.IceServer);
-                            OnStunMessageSent?.Invoke(stunResponse, remoteEndPoint, true);
-                        }
-                        else
-                        {
-                            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunRespBytes);
-                            OnStunMessageSent?.Invoke(stunResponse, remoteEndPoint, false);
-                        }
+                        SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, matchingChecklistEntry.LocalCandidate.IceServer);
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Answers an authenticated binding request with a success response carrying the address it came
+        /// from (RFC 8445 Section 7.3.1.2).
+        /// </summary>
+        private void SendBindingSuccessResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
+        {
+            STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
+            stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
+            stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
+            SendBindingResponse(stunResponse, stunResponse.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
+        }
+
+        /// <summary>
+        /// The remote username fragment in a binding request's USERNAME, the part after the colon (RFC 8445
+        /// Section 7.2.2), or null if it has none.
+        /// </summary>
+        private static string GetRemoteUsernameFragment(byte[] usernameValue)
+        {
+            if (usernameValue == null)
+            {
+                return null;
+            }
+
+            string username = Encoding.UTF8.GetString(usernameValue);
+            int colonIndex = username.IndexOf(':');
+            return colonIndex >= 0 ? username.Substring(colonIndex + 1) : null;
         }
 
         /// <summary>
