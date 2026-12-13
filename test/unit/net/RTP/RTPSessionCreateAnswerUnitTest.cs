@@ -11,12 +11,14 @@
 //
 // History:
 // 22 May 2026	Claude Code - Opus 4.7	Created.
+// 13 Dec 2026	Claude Code - Opus 5.5	A track added between the remote offer and the answer.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net.UnitTests.Helpers;
@@ -259,6 +261,44 @@ namespace SIPSorcery.Net.UnitTests
                 SdpAssert.HasMediaLines(answer, "audio", "video");
                 SdpAssert.HasDirection(SdpAssert.Audio(answer), MediaStreamStatusEnum.SendRecv);
                 SdpAssert.HasDirection(SdpAssert.Video(answer), MediaStreamStatusEnum.Inactive);
+            }
+        }
+
+        /// <summary>
+        /// A video track added after an audio and video offer is set, before it's answered, takes the stream
+        /// the offer's video line made rather than a second one, so the answer sends video on that line with
+        /// the formats the track has in common with the offer (RFC 3264 section 6.1), to the offer's address.
+        /// </summary>
+        [Fact]
+        public void AudioVideoOffer_VideoTrackAddedBeforeAnswer_AnswerSendsVideo()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                SDP offer = SDP.ParseSDPDescription(SdpFixtures.AudioVideoOfferAudioFirst.Replace("RTP/AVP 96", "RTP/AVP 96 98").Replace("a=rtpmap:96 VP8/90000", "a=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000"));
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, offer));
+
+                var video = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "VP8", 90000),
+                });
+                session.addTrack(video);
+
+                SDP answer = session.CreateAnswer(IPAddress.Loopback);
+                logger.LogDebug("Answer SDP:\n{Sdp}", answer.ToString());
+
+                SdpAssert.HasMediaLines(answer, "audio", "video");
+                var answeredVideo = SdpAssert.Video(answer);
+                SdpAssert.IsAccepted(answeredVideo);
+                SdpAssert.HasDirection(answeredVideo, MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(new[] { 96 }, answeredVideo.MediaFormats.Keys);
+                SdpAssert.HasCodec(answeredVideo, "VP8", 96);
+
+                Assert.Single(session.VideoStreamList);
+                Assert.Same(video, session.VideoStreamList[0].LocalTrack);
+                Assert.Equal(new IPEndPoint(IPAddress.Parse("192.0.2.10"), 20008), session.VideoStreamList[0].DestinationEndPoint);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetLocalDescription(SdpType.answer, answer));
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, video.StreamStatus);
             }
         }
 

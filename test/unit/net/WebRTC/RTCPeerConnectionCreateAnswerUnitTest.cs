@@ -18,15 +18,18 @@
 //
 // History:
 // 22 May 2026	Claude Code - Opus 4.7	Created.
+// 13 Dec 2026	Claude Code - Opus 5.5	A track added between the remote offer and the answer.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Net.UnitTests.Golden;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -390,5 +393,122 @@ namespace SIPSorcery.Net.UnitTests
                 SdpAssert.HasDirection(SdpAssert.Audio(SdpAssert.Parse(answerer.createAnswer().sdp)), MediaStreamStatusEnum.SendRecv);
             }
         }
+
+        /// <summary>
+        /// Chrome adds video to an audio call, and the application answers as W3C has it: setRemoteDescription,
+        /// addTrack with a video track, createAnswer. The track goes on the stream the offer's video m-line made
+        /// (W3C addTrack reuses a transceiver of its kind that has no track and has never sent), so the answer
+        /// sends video on that m-line, with only the offer's formats the track has, at the offer's payload types
+        /// (RFC 3264 section 6.1, RFC 9429 section 5.3.1). It used to go on a second video stream, which left
+        /// the answer's m-line inactive with every format of the offer but RED and ULPFEC, rtx 115 for RED 114
+        /// among them, an answer Chrome refuses.
+        /// </summary>
+        [Fact]
+        public async Task ReofferAddsVideo_TrackAddedBeforeAnswer_AnswersOnTheOfferedLine()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = ChromeAudioOnlyOffer() }));
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(pc.createAnswer()));
+
+                var reoffer = SdpText.WithVersion(SdpCorpus.ChromeOffer, 3);
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = reoffer }));
+
+                var video = Vp8AndH264Track();
+                pc.addTrack(video);
+
+                var answerInit = pc.createAnswer();
+                logger.LogDebug("Answer SDP:\n{Sdp}", answerInit.sdp);
+                SDP answer = SdpAssert.Parse(answerInit.sdp);
+
+                SdpAssert.HasMediaLines(answer, "audio", "video");
+                var answeredVideo = SdpAssert.Video(answer);
+                SdpAssert.IsAccepted(answeredVideo);
+                SdpAssert.HasMid(answeredVideo, "1");
+                SdpAssert.HasDirection(answeredVideo, MediaStreamStatusEnum.SendRecv);
+                SdpAssert.HasCodec(answeredVideo, "VP8", 96);
+                SdpAssert.HasCodec(answeredVideo, "H264", 102);
+                Assert.Equal(new[] { 96, 102 }, answeredVideo.MediaFormats.Keys.OrderBy(x => x));
+
+                Assert.Single(pc.VideoStreamList);
+                Assert.Same(video, pc.VideoStreamList[0].LocalTrack);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(answerInit));
+                Assert.Equal(RTCSignalingState.stable, pc.signalingState);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, video.StreamStatus);
+                Assert.Equal("VP8", pc.VideoStream.GetSendingFormat().Name());
+            }
+        }
+
+        /// <summary>
+        /// A video track added after the answer to an offer with video it had no track for takes that m-line
+        /// (W3C addTrack), so the next offer has the video m-line where it was, sending, not a second one.
+        /// </summary>
+        [Fact]
+        public async Task VideoAnsweredWithoutTrack_TrackAddedLater_OfferedOnTheSameLine()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = SdpCorpus.ChromeOffer }));
+                var answer = pc.createAnswer();
+                SdpAssert.HasDirection(SdpAssert.Video(SdpAssert.Parse(answer.sdp)), MediaStreamStatusEnum.Inactive);
+                Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(answer));
+
+                var video = Vp8AndH264Track();
+                pc.addTrack(video);
+
+                var offerInit = pc.createOffer();
+                logger.LogDebug("Offer SDP:\n{Sdp}", offerInit.sdp);
+                SDP offer = SdpAssert.Parse(offerInit.sdp);
+
+                SdpAssert.HasMediaLines(offer, "audio", "video");
+                SdpAssert.HasMid(SdpAssert.Video(offer), "1");
+                SdpAssert.HasDirection(SdpAssert.Video(offer), MediaStreamStatusEnum.SendRecv);
+                Assert.Single(pc.VideoStreamList);
+                Assert.Same(video, pc.VideoStreamList[0].LocalTrack);
+            }
+        }
+
+        /// <summary>
+        /// A video track added after an offer whose video m-line it has no format for: the answer rejects the
+        /// m-line (port 0, RFC 3264 section 6), as it would have had the track been added before the offer was
+        /// set, and audio goes on.
+        /// </summary>
+        [Fact]
+        public void TrackAddedBeforeAnswer_NoFormatInCommon_AnswerRejectsTheLine()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = SdpCorpus.ChromeOffer }));
+
+                var video = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "H265", 90000),
+                });
+                pc.addTrack(video);
+
+                SDP answer = SdpAssert.Parse(pc.createAnswer().sdp);
+
+                SdpAssert.HasMediaLines(answer, "audio", "video");
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                SdpAssert.IsRejected(SdpAssert.Video(answer));
+                Assert.Single(pc.VideoStreamList);
+                Assert.Same(video, pc.VideoStreamList[0].LocalTrack);
+            }
+        }
+
+        /// <summary>The corpus's Chrome offer without its video m-line.</summary>
+        private static string ChromeAudioOnlyOffer()
+        {
+            var sdp = SdpText.WithVersion(SdpCorpus.ChromeOffer, 2);
+            return sdp.Substring(0, sdp.IndexOf("m=video", StringComparison.Ordinal)).Replace("a=group:BUNDLE 0 1", "a=group:BUNDLE 0");
+        }
+
+        /// <summary>A video track with VP8 and H.264, at payload types of its own (Chrome's H.264 is 102).</summary>
+        private static MediaStreamTrack Vp8AndH264Track() => new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
+        {
+            new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
+            new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 100, "H264", 90000, 1, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"),
+        });
     }
 }

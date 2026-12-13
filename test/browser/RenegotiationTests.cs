@@ -45,7 +45,6 @@ namespace SIPSorcery.BrowserTests
 
         // The pairings SIPSorcery still fails are skipped, with the bug as the reason, so a failure in CI
         // is something new. README.md lists them under "Known failures"; a fix removes its Skips.
-        private const string BUG_ANSWER_TRACK_SECOND_STREAM = "SIPSorcery bug: a track added between setRemoteDescription and createAnswer goes on a second stream, so the answer's new m-line is inactive (README.md, Known failures).";
         private const string BUG_DATA_CHANNEL_NO_SCTP = "SIPSorcery bug: createDataChannel on a call without a data channel throws \"No SCTP transport is available\" (README.md, Known failures).";
         private const string BUG_INACTIVE_OFFERED_SENDRECV = "SIPSorcery bug: a track set inactive with SetMediaStreamStatus is offered as sendrecv (README.md, Known failures).";
         private const string BUG_REMOVE_TRACK_INACTIVE = "SIPSorcery bug: after removeTrack the m-line is offered inactive, not recvonly (README.md, Known failures).";
@@ -71,10 +70,7 @@ namespace SIPSorcery.BrowserTests
         /// arrives, as an application answering a new m-line does, so video flows both ways.
         /// </summary>
         [Theory]
-        [InlineData(Side.Browser, Side.Browser, Skip = BUG_ANSWER_TRACK_SECOND_STREAM)]
-        [InlineData(Side.Browser, Side.Sipsorcery)]
-        [InlineData(Side.Sipsorcery, Side.Sipsorcery)]
-        [InlineData(Side.Sipsorcery, Side.Browser, Skip = BUG_ANSWER_TRACK_SECOND_STREAM)]
+        [MemberData(nameof(Pairings))]
         public async Task AddVideo(Side initial, Side reofferer)
         {
             var (sip, signalling, first) = await AudioCallAsync(initial);

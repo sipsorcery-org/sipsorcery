@@ -189,6 +189,14 @@ namespace SIPSorcery.Net
         internal MediaStreamStatusEnum? StreamStatusBeforeAnswer { get; set; }
 
         /// <summary>
+        /// The inactive local track setting a remote offer gives a stream for an m-line no track of the
+        /// application's was there for. A track the application adds of the same kind takes its place, as W3C
+        /// WebRTC's addTrack takes a transceiver that has no track and has never sent, as long as this one
+        /// hasn't been set to send.
+        /// </summary>
+        internal bool IsPlaceholder { get; set; }
+
+        /// <summary>
         /// Narrows the stream status for an answer to an offer, keeping what it was before in
         /// <see cref="StreamStatusBeforeAnswer"/> (the first time, if it's narrowed more than once).
         /// </summary>
