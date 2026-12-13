@@ -312,14 +312,16 @@ namespace SIPSorcery.Net
             if (local == null)
             {
                 // No local track: an inactive one takes the remote party's formats. Without FEC of its own,
-                // a video track keeps none of the remote RED and ULPFEC formats, and an audio track gets the
-                // default telephone-event unless a format has its payload ID (as the stream's LocalTrack
-                // setter adds it). The remote track keeps the remote party's own.
+                // a video track keeps none of the remote RED and ULPFEC formats, nor an rtx that retransmits
+                // one of them (RFC 4588 section 8.1), and an audio track gets the default telephone-event
+                // unless a format has its payload ID (as the stream's LocalTrack setter adds it). The remote
+                // track keeps the remote party's own.
                 agreed = remoteFormats;
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     agreed = agreed.Where(format => !format.IsRed && !format.IsUlpfec).ToList();
                 }
+                agreed = SDPAudioVideoMediaFormat.WithoutOrphanRtx(agreed);
 
                 var agreedResult = CheckAgreedFormats(announcement.Media, agreed);
                 if (agreedResult != SetDescriptionResultEnum.OK)
@@ -364,6 +366,10 @@ namespace SIPSorcery.Net
                         agreed.RemoveAll(format => format.IsRed || format.IsUlpfec);
                     }
                 }
+
+                // A track that lists rtx matches every rtx the remote party has, whatever it retransmits;
+                // one for a format that isn't agreed goes (RFC 4588 section 8.1).
+                agreed = SDPAudioVideoMediaFormat.WithoutOrphanRtx(agreed);
 
                 // The offerer sets the codec priority: the remote party for a remote offer, us for a remote answer.
                 SDPAudioVideoMediaFormat.SortMediaCapability(agreed, sdpType == SdpType.offer ? remoteFormats : local.Capabilities);

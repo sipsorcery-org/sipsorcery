@@ -9,6 +9,7 @@
 //
 // History:
 // 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+// 13 Dec 2026	Claude Code - Opus 5.5	An audio and video offer to an audio-only peer.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -151,6 +152,48 @@ namespace SIPSorcery.BrowserTests
             Assert.True(answer.Sections[1].Rejected, $"The answer accepted video with no common codec:\n{answer}");
 
             await ExpectMediaAsync(sip, "audio");
+        }
+
+        /// <summary>
+        /// The browser offers audio and video to a SIPSorcery peer with only audio. SIPSorcery has no track
+        /// for the video m-line, so it answers it inactive (RFC 3264 section 6.1), and the browser takes that
+        /// answer: every rtx left in it retransmits a format of the m-line (RFC 4588 section 8.1). Chrome
+        /// used to refuse it, as it kept the rtx for the RED it dropped. Audio flows.
+        /// </summary>
+        [Fact]
+        public async Task AudioVideoOfferToAudioOnlyPeer()
+        {
+            var (sip, signalling) = Connect();
+            Browser.AddAudio();
+            Browser.AddVideo();
+            sip.AddAudio();
+
+            var exchange = await signalling.NegotiateAsync(Side.Browser);
+            await signalling.WaitConnectedAsync();
+
+            var answer = exchange.AnswerView;
+            Assert.Equal(new[] { "audio", "video" }, answer.Sections.Select(s => s.Kind));
+            Assert.False(answer.Sections[0].Rejected, $"The answer rejected audio:\n{answer}");
+            var video = answer.Sections[1];
+            Assert.True(video.Rejected || video.Direction == "inactive", $"The answer has video {video.Direction} with no track to send:\n{answer}");
+            foreach (var (rtx, apt) in RtxAssociations(video))
+            {
+                Assert.True(apt != null && video.Formats.Contains(apt), $"rtx {rtx} retransmits {apt ?? "nothing"}, which isn't on the m-line:\n{answer}");
+            }
+
+            await ExpectMediaAsync(sip, "audio");
+        }
+
+        /// <summary>Each rtx payload type of an m= section, with the payload type its apt names.</summary>
+        private static IEnumerable<(string Rtx, string? Apt)> RtxAssociations(SdpSection section)
+        {
+            foreach (var (pt, rtpmap) in section.Rtpmaps.Where(kv => kv.Value.StartsWith("rtx/", System.StringComparison.OrdinalIgnoreCase)))
+            {
+                var fmtp = section.Lines.FirstOrDefault(l => l.StartsWith($"a=fmtp:{pt} ", System.StringComparison.Ordinal));
+                var apt = fmtp?.Substring(fmtp.IndexOf(' ') + 1).Split(';').Select(p => p.Trim())
+                    .FirstOrDefault(p => p.StartsWith("apt=", System.StringComparison.OrdinalIgnoreCase))?.Substring(4);
+                yield return (pt, apt);
+            }
         }
 
         protected async Task ExpectMessagesAsync(SipPeer sip, Signalling signalling, string label)

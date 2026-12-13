@@ -242,13 +242,41 @@ namespace SIPSorcery.Net
 
         public bool IsFlexfec => MatchesCodecName("flexfec") || MatchesCodecName("flexfec-03");
 
+        internal bool IsRtx => MatchesCodecName("rtx");
+
         public bool IsVideoMediaCodec =>
             Kind == SDPMediaTypesEnum.video &&
             !IsRed &&
             !IsUlpfec &&
             !IsFlexfec &&
-            !MatchesCodecName("rtx") &&
+            !IsRtx &&
             !_isEmpty;
+
+        /// <summary>
+        /// The formats less any rtx format whose apt doesn't name another of them. RFC 4588 section 8.1: apt
+        /// "MUST be used to map the retransmission payload type to the associated original stream payload
+        /// type", so an rtx left behind when the format it retransmits is dropped, or one with no apt, makes
+        /// the m= line invalid. Browsers refuse a description that has one.
+        /// </summary>
+        internal static List<SDPAudioVideoMediaFormat> WithoutOrphanRtx(List<SDPAudioVideoMediaFormat> formats)
+        {
+            if (formats == null || !formats.Any(x => x.IsRtx))
+            {
+                return formats;
+            }
+
+            return formats.Where(format => !format.IsRtx ||
+                (format.TryGetAssociatedPayloadID(out var apt) && formats.Any(x => x.ID == apt && !x.IsRtx))).ToList();
+        }
+
+        /// <summary>
+        /// The payload type an rtx format retransmits, from its fmtp's apt parameter (RFC 4588 section 8.1).
+        /// </summary>
+        private bool TryGetAssociatedPayloadID(out int apt)
+        {
+            apt = 0;
+            return TryGetWebRtcParameter(Fmtp, "apt", out var value) && int.TryParse(value.ToString(), out apt);
+        }
 
         internal static SDPAudioVideoMediaFormat CreateRedFormat(int id, int clockRate = 90000)
             => new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, id, "red", clockRate);

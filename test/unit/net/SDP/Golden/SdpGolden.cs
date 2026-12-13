@@ -359,6 +359,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
                             marks.Add($"new RFC 3264 section 6.1 (SHOULD): m= line {i} answers {format.Rtpmap} as {format.ID}, the offer has it as {offeredFormat.ID}.");
                         }
                     }
+
+                    marks.AddRange(CheckRtx(answered, $"m= line {i} of the answer"));
                 }
 
                 if (string.IsNullOrEmpty(offered.MediaID) != string.IsNullOrEmpty(answered.MediaID) ||
@@ -417,6 +419,40 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 if (MediaType(offer.Media[i]) != MediaType(previous.Media[i]))
                 {
                     marks.Add($"S12 RFC 3264 section 8: m= line {i} is {MediaType(offer.Media[i])} in our offer, {MediaType(previous.Media[i])} in our last SDP.");
+                }
+            }
+
+            for (int i = 0; i < offer.Media.Count; i++)
+            {
+                if (offer.Media[i].Port != 0 && IsRtp(offer.Media[i]))
+                {
+                    marks.AddRange(CheckRtx(offer.Media[i], $"m= line {i} of our offer"));
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
+        /// Each rtx format of an m= line has an apt naming another format of the line (RFC 4588 section 8.1:
+        /// apt "MUST be used to map the retransmission payload type to the associated original stream payload
+        /// type"). Chrome refuses a description with an rtx whose apt isn't on the line.
+        /// </summary>
+        private static List<string> CheckRtx(SDPMediaAnnouncement announcement, string where)
+        {
+            var marks = new List<string>();
+
+            foreach (var rtx in announcement.MediaFormats.Values.Where(x => IsCodec(x, "rtx")))
+            {
+                var apt = (rtx.Fmtp ?? string.Empty).Split(';')
+                    .Select(x => x.Split('='))
+                    .Where(x => x.Length == 2 && x[0].Trim().Equals("apt", StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x[1].Trim())
+                    .FirstOrDefault();
+
+                if (!int.TryParse(apt, out var id) || !announcement.MediaFormats.TryGetValue(id, out var original) || IsCodec(original, "rtx"))
+                {
+                    marks.Add($"new RFC 4588 section 8.1 (MUST): {where} has rtx {rtx.ID} with apt={apt ?? "none"}, which isn't a format of the line.");
                 }
             }
 

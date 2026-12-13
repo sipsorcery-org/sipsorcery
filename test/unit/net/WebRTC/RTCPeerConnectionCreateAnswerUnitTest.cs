@@ -19,6 +19,7 @@
 // History:
 // 22 May 2026	Claude Code - Opus 4.7	Created.
 // 13 Dec 2026	Claude Code - Opus 5.5	A track added between the remote offer and the answer.
+// 13 Dec 2026	Claude Code - Opus 5.5	No rtx in an answer for a format it doesn't have.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -494,6 +495,71 @@ namespace SIPSorcery.Net.UnitTests
                 SdpAssert.IsRejected(SdpAssert.Video(answer));
                 Assert.Single(pc.VideoStreamList);
                 Assert.Same(video, pc.VideoStreamList[0].LocalTrack);
+            }
+        }
+
+        /// <summary>
+        /// An audio-only peer connection answering Chrome's audio and video offer: the video m-line, which it
+        /// has no track for, is answered inactive with the offer's formats less RED and ULPFEC, and less the rtx
+        /// that retransmits RED (115, apt=114). RFC 4588 section 8.1 maps every rtx to a format of the m-line,
+        /// and Chrome refuses an answer with an rtx whose apt isn't on it.
+        /// </summary>
+        [Fact]
+        public void ChromeAudioVideoOffer_AudioOnlyLocal_VideoAnswerHasNoRtxForADroppedFormat()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = SdpCorpus.ChromeOffer }));
+
+                var answerInit = pc.createAnswer();
+                logger.LogDebug("Answer SDP:\n{Sdp}", answerInit.sdp);
+                var video = SdpAssert.Video(SdpAssert.Parse(answerInit.sdp));
+
+                SdpAssert.IsAccepted(video);
+                SdpAssert.HasDirection(video, MediaStreamStatusEnum.Inactive);
+                Assert.Equal(new[] { 45, 46, 96, 97, 98, 99, 102, 103 }, video.MediaFormats.Keys.OrderBy(x => x));
+                AssertEveryRtxHasItsFormat(video);
+            }
+        }
+
+        /// <summary>
+        /// A track that lists rtx matches every rtx of the offer, whatever format it retransmits, so the answer
+        /// keeps only the rtx for a format it agreed: VP8's 97, not VP9's 99, H.264's 103, AV1's 46 or RED's 115
+        /// (RFC 4588 section 8.1).
+        /// </summary>
+        [Fact]
+        public void TrackWithRtx_AnswerKeepsOnlyTheRtxForAgreedFormats()
+        {
+            using (var pc = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                pc.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000),
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 97, "rtx", 90000, 1, "apt=96"),
+                }));
+
+                Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = SdpCorpus.ChromeOffer }));
+
+                var answerInit = pc.createAnswer();
+                logger.LogDebug("Answer SDP:\n{Sdp}", answerInit.sdp);
+                var video = SdpAssert.Video(SdpAssert.Parse(answerInit.sdp));
+
+                SdpAssert.IsAccepted(video);
+                SdpAssert.HasDirection(video, MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(new[] { 96, 97 }, video.MediaFormats.Keys.OrderBy(x => x));
+                AssertEveryRtxHasItsFormat(video);
+            }
+        }
+
+        /// <summary>Each rtx format of the m-line has an apt naming a format of the line that isn't rtx (RFC 4588 section 8.1).</summary>
+        private static void AssertEveryRtxHasItsFormat(SDPMediaAnnouncement announcement)
+        {
+            foreach (var rtx in announcement.MediaFormats.Values.Where(x => x.Rtpmap?.StartsWith("rtx/", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                var apt = rtx.Fmtp?.Split(';').Select(x => x.Trim()).FirstOrDefault(x => x.StartsWith("apt=", StringComparison.OrdinalIgnoreCase))?.Substring(4);
+                Assert.True(int.TryParse(apt, out var id), $"rtx {rtx.ID} has no apt.");
+                Assert.True(announcement.MediaFormats.TryGetValue(id, out var original), $"rtx {rtx.ID} retransmits {id}, which isn't on the m-line.");
+                Assert.False(original.Rtpmap?.StartsWith("rtx/", StringComparison.OrdinalIgnoreCase) == true, $"rtx {rtx.ID} retransmits rtx {id}.");
             }
         }
 
