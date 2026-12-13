@@ -405,7 +405,7 @@ namespace SIPSorcery.Net
                     return SdpNegotiationResult.Failed(SetDescriptionResultEnum.Error, $"The {announcement.Media} connection address {announcement.Connection?.ConnectionAddress} isn't an IP address.");
                 }
 
-                var (status, before) = GetLocalStatus(local, media.RemoteStatus, rtpEndPoint, sdpType);
+                var (status, before) = GetLocalStatus(local, media.RemoteStatus, rtpEndPoint);
                 media.LocalStatus = status;
                 media.LocalStatusBeforeAnswer = before;
 
@@ -941,34 +941,33 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// The local track's direction after a description (RFC 3264 section 6.1 for an offer). An answer
-        /// narrows the track's direction, remembering the one before so the next offer is answered from it.
-        /// A track an earlier exchange left inactive is answered from the direction the application last set,
-        /// or its default if it set none, as an offer has it: one the application set inactive, to hold the
-        /// call, is answered inactive (RFC 9429 section 5.3.1, the offered direction with the transceiver's).
+        /// The local track's direction after a description, narrowed from the application's: for an offer,
+        /// the direction we answer it with (RFC 3264 section 6.1); for the answer to ours, its direction
+        /// reversed, as far as we offered, which says whether we send (section 7; RFC 9429 section 4.2.5's
+        /// currentDirection). The direction before narrowing is remembered, so the next offer, ours or the far
+        /// end's, starts from it. A track an earlier exchange left inactive starts from the direction the
+        /// application last set, or its default if it set none, as an offer has it: one the application set
+        /// inactive, to hold the call, is answered inactive (RFC 9429 section 5.3.1, the offered direction with
+        /// the transceiver's).
         /// </summary>
         private static (MediaStreamStatusEnum status, MediaStreamStatusEnum? before) GetLocalStatus(
             SdpTrackSnapshot local,
             MediaStreamStatusEnum remoteStatus,
-            IPEndPoint remoteRtpEndPoint,
-            SdpType sdpType)
+            IPEndPoint remoteRtpEndPoint)
         {
             var current = local.StreamStatus;
             var before = local.StreamStatusBeforeAnswer;
 
-            if (sdpType == SdpType.offer)
-            {
-                Restore(ref current, ref before);
-            }
+            // What we offered, for an answer: a narrowed track keeps its direction until the answer comes, and
+            // offers the one before.
+            Restore(ref current, ref before);
 
             if (current == MediaStreamStatusEnum.Inactive)
             {
                 current = local.ApplicationStreamStatus ?? local.DefaultStreamStatus;
             }
 
-            var status = sdpType == SdpType.offer
-                ? MediaStreamStatusType.GetAnswerMediaStreamStatus(remoteStatus, current)
-                : current;
+            var status = MediaStreamStatusType.GetAnswerMediaStreamStatus(remoteStatus, current);
 
             if (remoteStatus == MediaStreamStatusEnum.Inactive)
             {
@@ -991,14 +990,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            if (sdpType == SdpType.offer)
-            {
-                Narrow(ref current, ref before, status);
-            }
-            else
-            {
-                current = status;
-            }
+            Narrow(ref current, ref before, status);
 
             return (current, before);
         }

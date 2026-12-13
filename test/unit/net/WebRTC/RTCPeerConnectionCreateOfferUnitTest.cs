@@ -14,6 +14,7 @@
 //
 // History:
 // 22 May 2026	Claude Code - Opus 4.7	Created.
+// 13 Dec 2026	Claude Code - Opus 5.5	Offers have the transceiver's direction: removeTrack, hold, held.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -453,6 +454,32 @@ namespace SIPSorcery.Net.UnitTests
                 var reoffer = offerer.createOffer(new RTCOfferOptions());
 
                 Assert.Equal(MediaStreamStatusEnum.SendOnly, Direction(reoffer));
+            }
+        }
+
+        /// <summary>
+        /// The other side holds the call: sendonly, answered recvonly. An offer from this side then has its
+        /// transceiver's direction, sendrecv (RFC 9429 section 4.2.3), not the recvonly its answer left. The
+        /// other side, still holding, answers sendonly, and this side receives only: the answer's direction
+        /// reversed (section 4.2.5's currentDirection).
+        /// </summary>
+        [Fact]
+        public async Task HeldByOtherSide_IsOfferedSendRecv()
+        {
+            using (var held = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var holder = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                await ExchangeAsync(held, holder);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var (_, holdAnswer) = await ExchangeAsync(holder, held);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, Direction(holdAnswer));
+
+                var (reoffer, reofferAnswer) = await ExchangeAsync(held, holder);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(reoffer));
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, Direction(reofferAnswer));
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, holder.AudioStream.LocalTrack.StreamStatus);
             }
         }
 

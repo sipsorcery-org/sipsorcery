@@ -13,6 +13,7 @@
 //
 // History:
 // 22 May 2026	Claude Code - Opus 4.7	Created.
+// 13 Dec 2026	Claude Code - Opus 5.5	Offers have the application's direction, after a hold too.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -274,7 +275,8 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>
         /// A sendonly hold the far end answers inactive (RFC 3264 section 6.1 allows it) leaves the
         /// track inactive, but the next offer has the application's direction, sendonly, not the
-        /// track's default: sendrecv would take the call off hold.
+        /// track's default: sendrecv would take the call off hold. The track doesn't send until the
+        /// far end answers that offer (RFC 3264 section 7).
         /// </summary>
         [Fact]
         public void SendOnlyHoldAnsweredInactive_IsOfferedSendOnlyAgain()
@@ -293,7 +295,84 @@ namespace SIPSorcery.Net.UnitTests
                 SDP reoffer = offerer.CreateAndSetOffer(IPAddress.Loopback);
 
                 SdpAssert.HasDirection(SdpAssert.Audio(reoffer), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, offerer.AudioStream.LocalTrack.StreamStatus);
+
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(reoffer.ToString())));
+                SDP answer = answerer.CreateAndSetAnswer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(answer.ToString())));
+
+                SdpAssert.HasDirection(SdpAssert.Audio(answer), MediaStreamStatusEnum.RecvOnly);
                 Assert.Equal(MediaStreamStatusEnum.SendOnly, offerer.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// Held by the far end (its sendonly offer answered recvonly), the application setting sendrecv
+        /// doesn't make the track send: the far end's description says it doesn't receive (RFC 3264
+        /// section 7). The offer it makes is sendrecv, and the track still doesn't send once that offer is
+        /// set, only once the far end's answer allows it.
+        /// </summary>
+        [Fact]
+        public void SetMediaStreamStatus_SendsOnlyAsFarAsTheFarEndAllows()
+        {
+            using (var held = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            using (var holder = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            {
+                Exchange(held, holder);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                Exchange(holder, held);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+
+                held.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+
+                SDP offer = held.CreateAndSetOffer(IPAddress.Loopback);
+                SdpAssert.HasDirection(SdpAssert.Audio(offer), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(SetDescriptionResultEnum.OK, holder.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer.ToString())));
+                SDP answer = holder.CreateAndSetAnswer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK, held.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(answer.ToString())));
+
+                SdpAssert.HasDirection(SdpAssert.Audio(answer), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, held.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// The far end holds the call: sendonly, answered recvonly. An offer from this end then has the
+        /// application's direction, sendrecv, not the recvonly its answer left the track at (RFC 9429
+        /// section 4.2.3; RFC 6337 section 5.3: a UA that didn't start the hold offers sendrecv). The far
+        /// end, still holding, answers sendonly, which leaves this end receiving only (RFC 3264 section 7),
+        /// and the offer after that is sendrecv again. When the far end resumes, this end sends again.
+        /// </summary>
+        [Fact]
+        public void HeldByFarEnd_IsOfferedApplicationsDirection()
+        {
+            using (var held = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            using (var holder = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            {
+                Exchange(held, holder);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var (_, holdAnswer) = Exchange(holder, held);
+                SdpAssert.HasDirection(SdpAssert.Audio(holdAnswer), MediaStreamStatusEnum.RecvOnly);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+
+                var (reoffer, reofferAnswer) = Exchange(held, holder);
+                SdpAssert.HasDirection(SdpAssert.Audio(reoffer), MediaStreamStatusEnum.SendRecv);
+                SdpAssert.HasDirection(SdpAssert.Audio(reofferAnswer), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, held.AudioStream.LocalTrack.StreamStatus);
+
+                var (again, _) = Exchange(held, holder);
+                SdpAssert.HasDirection(SdpAssert.Audio(again), MediaStreamStatusEnum.SendRecv);
+
+                holder.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                var (_, resumeAnswer) = Exchange(held, holder);
+                SdpAssert.HasDirection(SdpAssert.Audio(resumeAnswer), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, held.AudioStream.LocalTrack.StreamStatus);
             }
         }
 

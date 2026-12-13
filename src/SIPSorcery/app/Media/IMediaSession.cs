@@ -156,7 +156,9 @@ namespace SIPSorcery.SIP.App
         /// </summary>
         /// <param name="kind">The type of the media track. Must be audio or video.</param>
         /// <param name="status">The stream status for the media track. The next offer has it, inactive
-        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it.</param>
+        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it. The
+        /// track sends at once only as far as the remote party's last description allows (RFC 3264 section
+        /// 7): a call it holds isn't sent to until an exchange says so.</param>
         void SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status);
 
         /// <summary>

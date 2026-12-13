@@ -11,6 +11,7 @@
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
 // 29 Nov 2026	Vadim Genkin	An inactive offer is answered on the media port, not declined.
 // 13 Dec 2026	Claude Code - Opus 5.5	A track the application set inactive is answered inactive.
+// 13 Dec 2026	Claude Code - Opus 5.5	The answer to our offer says whether we send (RFC 3264 section 7).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -355,20 +356,27 @@ a={direction}";
         }
 
         /// <summary>
-        /// Our own offer's answer isn't narrowed by this: as the offerer we already said what we
-        /// want, and a recvonly answer to it leaves the local track as we offered it.
+        /// The answer to our own offer says whether we send: only if it's sendrecv or recvonly (RFC 3264
+        /// section 7). The local track takes the answer's direction reversed (RFC 9429 section 4.2.5's
+        /// currentDirection), so a sendonly answer stops it sending. The next offer still has what we
+        /// offered, the application's direction (RFC 9429 section 4.2.3).
         /// </summary>
-        [Fact]
-        public void RemoteAnswer_DoesNotChangeLocalDirection()
+        [Theory]
+        [InlineData("sendrecv", MediaStreamStatusEnum.SendRecv)]
+        [InlineData("recvonly", MediaStreamStatusEnum.SendOnly)]
+        [InlineData("sendonly", MediaStreamStatusEnum.RecvOnly)]
+        [InlineData("inactive", MediaStreamStatusEnum.Inactive)]
+        public void RemoteAnswer_LocalTrackTakesItsDirectionReversed(string answered, MediaStreamStatusEnum expected)
         {
             using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
             {
                 session.CreateAndSetOffer(IPAddress.Loopback);
 
                 Assert.Equal(SetDescriptionResultEnum.OK,
-                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp("recvonly"))));
+                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp(answered))));
 
-                Assert.Equal(MediaStreamStatusEnum.SendRecv, session.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(expected, session.AudioStream.LocalTrack.StreamStatus);
+                SdpAssert.HasDirection(SdpAssert.Audio(session.CreateOffer(IPAddress.Loopback)), MediaStreamStatusEnum.SendRecv);
             }
         }
 

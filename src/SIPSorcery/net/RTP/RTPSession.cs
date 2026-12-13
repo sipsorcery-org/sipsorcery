@@ -1079,13 +1079,21 @@ namespace SIPSorcery.Net
                 var buildStream = SdpBuildStream.Take(stream, track, rtpPort?.Invoke(stream) ?? 0);
                 buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
 
-                // A local track an earlier exchange left inactive is offered in the direction the application
-                // last set, or its default; one the application made inactive stays inactive.
+                // The offer has the application's direction: a local track an answer narrowed is offered the
+                // direction it had before, and one an earlier exchange left inactive the direction the
+                // application last set, or its default; one the application made inactive stays inactive. An
+                // inactive track nothing narrowed (a declined stream, say) takes it when the offer is set. A
+                // narrowed one keeps what it sends until the answer says (RFC 3264 section 7), so a call held
+                // at the far end isn't sent to before then, nor at all if the offer fails.
                 var status = track.OfferStreamStatus;
                 if (status != track.StreamStatus)
                 {
                     buildStream.StreamStatus = status;
-                    AddDirection(created, stream, track, status, track.StreamStatusBeforeAnswer);
+
+                    if (track.StreamStatus == MediaStreamStatusEnum.Inactive && track.StreamStatusBeforeAnswer == null)
+                    {
+                        AddDirection(created, stream, track, status, null);
+                    }
                 }
 
                 buildStreams.Add(buildStream);
@@ -1924,22 +1932,31 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="kind">The type of the media track. Must be audio or video.</param>
         /// <param name="status">The stream status for the media track. The next offer has it, inactive
-        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it.</param>
+        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it. The
+        /// track sends at once only as far as the remote party's last description allows (RFC 3264 section
+        /// 7): a call it holds isn't sent to until an exchange says so.</param>
         /// <remarks>The next offer or answer gets a new SDP version if this changes it.</remarks>
         public void SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status)
         {
-            var track = kind == SDPMediaTypesEnum.audio ? AudioStream?.LocalTrack :
-                kind == SDPMediaTypesEnum.video ? VideoStream?.LocalTrack :
-                kind == SDPMediaTypesEnum.text ? TextStream?.LocalTrack :
+            MediaStream stream = kind == SDPMediaTypesEnum.audio ? AudioStream :
+                kind == SDPMediaTypesEnum.video ? VideoStream :
+                kind == SDPMediaTypesEnum.text ? TextStream :
                 null;
+            var track = stream?.LocalTrack;
 
             if (track != null)
             {
                 // The application's choice replaces whatever an earlier answer narrowed the track from,
-                // so it's what the next offer is answered from, and it's what an offer has, inactive
-                // included: an inactive offer holds the call (RFC 3264 section 8.4).
-                track.StreamStatus = status;
-                track.StreamStatusBeforeAnswer = null;
+                // so it's what the next offer has, inactive included (an inactive offer holds the call, RFC
+                // 3264 section 8.4), and what the next offer is answered from. What the track does now is
+                // narrowed by the remote party's last description, as an answer narrows it: a remote party
+                // that only sends, holding the call, isn't sent to.
+                var allowed = stream.RemoteTrack != null
+                    ? MediaStreamStatusType.GetAnswerMediaStreamStatus(stream.RemoteTrack.StreamStatus, status)
+                    : status;
+
+                track.StreamStatus = allowed;
+                track.StreamStatusBeforeAnswer = allowed != status ? status : (MediaStreamStatusEnum?)null;
                 track.ApplicationStreamStatus = status;
             }
         }
@@ -2108,7 +2125,7 @@ namespace SIPSorcery.Net
                 return MediaStreamStatusEnum.Inactive;
             }
 
-            var direction = removed.StreamStatusBeforeAnswer ?? removed.OfferStreamStatus;
+            var direction = removed.OfferStreamStatus;
             return direction == MediaStreamStatusEnum.SendRecv || direction == MediaStreamStatusEnum.RecvOnly
                 ? MediaStreamStatusEnum.RecvOnly
                 : MediaStreamStatusEnum.Inactive;

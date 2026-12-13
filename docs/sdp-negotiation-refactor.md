@@ -890,9 +890,20 @@ and `createAnswer`: the offered direction with the application's (RFC 9429 secti
 end's re-offer no longer takes a call the application holds off hold. A peer connection's
 `removeTrack` leaves the m-line the direction it had without sending, recvonly for a sendrecv one
 (RFC 9429 section 4.1.3, W3C WebRTC), where it was offered inactive; for SIP, removing a track still
-declines its stream with port 0 (RFC 3264 section 8.2). Still open: a track an answer narrowed (recvonly,
-answering a sendonly hold) is offered narrowed, where section 4.2.3 gives the application's direction,
-and RFC 6337 section 5.3 sendrecv for a UA that didn't start the hold.
+declines its stream with port 0 (RFC 3264 section 8.2).
+
+Also since: a track an answer narrowed (recvonly, answering a sendonly hold) was offered narrowed. Offers
+now have the direction the track had before any answer narrowed it, so a UA held by the far end offers
+sendrecv (RFC 9429 section 4.2.3; RFC 6337 section 5.3: a UA that didn't start the hold offers sendrecv).
+The far end's answer to our offer now narrows the track too, reversed, which says whether we send (RFC
+3264 section 7; RFC 9429 section 4.2.5), where it used to leave the track as offered. A narrowed track
+doesn't widen when our offer is set, and `SetMediaStreamStatus` sends at once only as far as the far
+end's last description allows, so nothing is sent into a hold before an answer lifts it, or if the
+offer fails. `SIPUserAgent` offers sendrecv while only the far end holds (sendonly while it holds,
+inactive while both do, RFC 3264 section 8.4). It answers a re-INVITE from that direction and lets the
+media session narrow it, so its other re-INVITEs (`AddVideo`, say) offer it too, and `PutOnHold` and
+`TakeOffHold` set it on every stream with a local track, so taking a hold off after an inactive answer
+offers sendrecv again.
 
 ## 4. Testing
 
