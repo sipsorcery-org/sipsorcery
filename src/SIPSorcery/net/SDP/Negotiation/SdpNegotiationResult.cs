@@ -96,7 +96,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// The local track's formats: the ones agreed, with the remote party's payload types and our own
-        /// fmtp where that's each side's own declaration (<see cref="SdpNegotiator.IsFmtpEachSidesOwn"/>),
+        /// fmtp where that's each side's own declaration (<see cref="SdpNegotiator.IsFmtpEachSidesOwn"/>) or,
+        /// for H.264, H.265 and VP9, ours with the offer's configuration (<see cref="SdpFmtpConfiguration"/>),
         /// and an audio stream's telephone-event kept or dropped by the rules in
         /// <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>. For a stream with no local track,
         /// the formats of the inactive one made for it.

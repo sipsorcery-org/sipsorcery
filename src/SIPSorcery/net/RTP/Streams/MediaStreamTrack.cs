@@ -120,8 +120,9 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The media capabilities supported by this track. Once an offer/answer exchange has completed,
         /// the formats it agreed. A local track's formats have our own fmtp where a codec's fmtp is each
-        /// side's own declaration (Opus, VP8, AV1, telephone-event), so they're what our SDP says we receive;
-        /// the remote track's have the remote party's, what it asked us to send.
+        /// side's own declaration (Opus, VP8, AV1, telephone-event), and for H.264, H.265 and VP9 ours with the
+        /// offer's media format configuration, so they're what our SDP says we receive; the remote track's have
+        /// the remote party's, what it asked us to send.
         /// </summary>
         public List<SDPAudioVideoMediaFormat> Capabilities { get; internal set; }
 
