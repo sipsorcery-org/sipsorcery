@@ -254,6 +254,112 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// An abort reaches the other end: the ABORT is sent with the other end's verification tag and the T bit
+        /// clear (RFC 9260 section 8.5.1, rule B), and the other end reports it. It used to be dropped unsent.
+        /// </summary>
+        [Fact]
+        public async Task AbortIsSentWithTheirTagAndReachesThem()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, aTransport, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bAssoc.OnAbortReceived += (reason) => received.TrySetResult(reason);
+
+            aAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            var abort = aTransport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == SctpChunkType.ABORT));
+            Assert.Equal(bAssoc.VerificationTag, abort.Header.VerificationTag);
+            Assert.Equal(0, abort.Chunks.Single().ChunkFlags);
+
+            var timeout = Task.Delay(TimeSpan.FromSeconds(5));
+            Assert.Same(received.Task, await Task.WhenAny(received.Task, timeout));
+            Assert.Equal("Test over.", await received.Task);
+        }
+
+        /// <summary>
+        /// An abort before the other end's tag is known, while waiting for the INIT ACK, sends this end's own tag
+        /// with the T bit set (RFC 9260 section 8.5.1, rule B).
+        /// </summary>
+        [Fact]
+        public void AbortBeforeTheirTagIsKnownSendsOursWithTheTBit()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>())
+            {
+                DropOutgoing = _ => true
+            };
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+
+            assoc.Init();
+            Assert.Equal(SctpAssociationState.CookieWait, assoc.State);
+            assoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            var abort = transport.SentPackets.Single(x => x.Chunks.Any(c => c.KnownType == SctpChunkType.ABORT));
+            Assert.Equal(assoc.VerificationTag, abort.Header.VerificationTag);
+            Assert.Equal(1, abort.Chunks.Single().ChunkFlags);
+        }
+
+        /// <summary>
+        /// Aborting an association that was never set up, nor started, sends nothing: there's no association for the
+        /// ABORT to end. The abort is still reported.
+        /// </summary>
+        [Fact]
+        public void AbortWithNoAssociationSendsNothing()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>())
+            {
+                DropOutgoing = _ => true
+            };
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+            string aborted = null;
+            assoc.OnAborted += (cause) => aborted = cause;
+
+            assoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            Assert.Empty(transport.SentPackets);
+            Assert.Equal(nameof(SctpErrorCauseCode.UserInitiatedAbort), aborted);
+        }
+
+        /// <summary>
+        /// An ABORT with the T bit set and the sender's own verification tag, the form an end sends before it knows
+        /// ours, is accepted (RFC 9260 section 8.5.1, rule B). The same tag without the T bit is still dropped.
+        /// </summary>
+        [Fact]
+        public void AbortWithTheirTagIsAcceptedOnlyWithTheTBit()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            string reason = null;
+            bAssoc.OnAbortReceived += (r) => reason = r;
+
+            SctpPacket AbortWithTheirTag(bool tBit)
+            {
+                var pkt = new SctpPacket(5000, 5000, aAssoc.VerificationTag);
+                var chunk = new SctpAbortChunk(tBit);
+                chunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = tBit ? "reflected" : "wrong" });
+                pkt.AddChunk(chunk);
+                return pkt;
+            }
+
+            bAssoc.OnPacketReceived(AbortWithTheirTag(false));
+            Assert.Null(reason);
+
+            bAssoc.OnPacketReceived(AbortWithTheirTag(true));
+            Assert.Equal("reflected", reason);
+        }
+
+        /// <summary>
         /// A SHUTDOWN COMPLETE with the T bit set and the sender's own verification tag, the form an end
         /// without the association sends and SIPSorcery sent before, is accepted (RFC 4960 section 8.5.1,
         /// rule C) rather than dropped for having the wrong tag.

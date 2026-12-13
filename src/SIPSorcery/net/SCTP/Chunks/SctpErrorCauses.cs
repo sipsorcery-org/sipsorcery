@@ -147,7 +147,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (MissingParameters != null)
             {
                 int valPosn = posn + 4;
@@ -218,7 +219,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (UnresolvableAddress != null)
             {
                 Buffer.BlockCopy(UnresolvableAddress, 0, buffer, posn + 4, UnresolvableAddress.Length);
@@ -255,7 +257,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (UnrecognizedChunk != null)
             {
                 Buffer.BlockCopy(UnrecognizedChunk, 0, buffer, posn + 4, UnrecognizedChunk.Length);
@@ -296,7 +299,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (UnrecognizedParameters != null)
             {
                 Buffer.BlockCopy(UnrecognizedParameters, 0, buffer, posn + 4, UnrecognizedParameters.Length);
@@ -364,7 +368,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (NewAddressTLVs != null)
             {
                 Buffer.BlockCopy(NewAddressTLVs, 0, buffer, posn + 4, NewAddressTLVs.Length);
@@ -399,7 +404,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (!string.IsNullOrEmpty(AbortReason))
             {
                 var reasonBuffer = Encoding.UTF8.GetBytes(AbortReason);
@@ -436,7 +442,8 @@ namespace SIPSorcery.Net
         {
             var len = GetErrorCauseLength(true);
             NetConvert.ToBuffer((ushort)CauseCode, buffer, posn);
-            NetConvert.ToBuffer(len, buffer, posn + 2);
+            // The cause length leaves out the padding (RFC 9260 section 3.3.10), which is still written.
+            NetConvert.ToBuffer(GetErrorCauseLength(false), buffer, posn + 2);
             if (!string.IsNullOrEmpty(AdditionalInformation))
             {
                 var reasonBuffer = Encoding.UTF8.GetBytes(AdditionalInformation);
