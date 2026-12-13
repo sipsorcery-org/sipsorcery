@@ -174,6 +174,22 @@ namespace SIPSorcery.Net
         internal bool ConfirmingAllocation { get; private set; }
 
         /// <summary>
+        /// True once the server's candidates have been added (its server reflexive one and, for a TURN
+        /// server, its relay one), so that it's done with until an ICE restart. Every ICE server is used at
+        /// once, and gathering completes when each one has given its candidates or failed.
+        /// </summary>
+        internal bool Gathered { get; set; }
+
+        /// <summary>True for a TURN server, over UDP, TCP or TLS.</summary>
+        internal bool IsTurn => _uri.Scheme == STUNSchemesEnum.turn || _uri.Scheme == STUNSchemesEnum.turns;
+
+        /// <summary>
+        /// True if the server is reached over UDP. A server reflexive address learnt over TCP or TLS is the
+        /// NAT's mapping for that connection, of no use to UDP media.
+        /// </summary>
+        internal bool IsUdp => _uri.Scheme != STUNSchemesEnum.turns && _uri.Scheme != STUNSchemesEnum.stuns && Protocol == ProtocolType.Udp;
+
+        /// <summary>
         /// If requests to the server need to be authenticated this is the nonce to set. 
         /// Normally the nonce will come from the server in a 401 Unauthorized response.
         /// </summary>
@@ -345,9 +361,10 @@ namespace SIPSorcery.Net
                 // TODO: Currently implementation always use UDP candidates as we will only support TURN TCP Transport.
                 //var srflxProtocol = _uri.Protocol == ProtocolType.Tcp ? RTCIceProtocol.tcp : RTCIceProtocol.udp;
                 var srflxProtocol = RTCIceProtocol.udp;
+                // Set first: the foundation and priority depend on how the server is reached.
+                candidate.IceServer = this;
                 candidate.SetAddressProperties(srflxProtocol, ServerReflexiveEndPoint.Address, (ushort)ServerReflexiveEndPoint.Port,
                                 type, null, 0);
-                candidate.IceServer = this;
 
                 return candidate;
             }
@@ -357,9 +374,11 @@ namespace SIPSorcery.Net
                 //var relayProtocol = _uri.Protocol == ProtocolType.Tcp ? RTCIceProtocol.tcp : RTCIceProtocol.udp;
                 var relayProtocol = RTCIceProtocol.udp;
 
+                // Set first: the foundation and priority depend on how the server is reached, so that a
+                // relay reached over UDP outranks one reached over TCP or TLS.
+                candidate.IceServer = this;
                 candidate.SetAddressProperties(relayProtocol, RelayEndPoint.Address, (ushort)RelayEndPoint.Port,
                     type, null, 0);
-                candidate.IceServer = this;
 
                 return candidate;
             }

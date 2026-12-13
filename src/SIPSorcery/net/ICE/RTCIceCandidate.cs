@@ -329,7 +329,12 @@ namespace SIPSorcery.Net
                 // UDP == 2
                 // TCP == 1
                 // TLS == 0
-                uint relayPreference = protocol == RTCIceProtocol.udp ? 2u : 1u;
+                // For a relay candidate it's how the TURN server is reached, as libwebrtc has it: the candidate
+                // itself is always UDP, but a relay reached over TCP or TLS carries the media over a connection
+                // that holds it up behind any loss. Both are gathered, and checked, and the UDP one is preferred.
+                uint relayPreference = type == RTCIceCandidateType.relay && IceServer != null
+                    ? (IceServer._uri.Scheme == STUNSchemesEnum.turns ? 0u : IceServer.Protocol == System.Net.Sockets.ProtocolType.Udp ? 2u : 1u)
+                    : protocol == RTCIceProtocol.udp ? 2u : 1u;
 
                 // TODO: Original implementation consider network adapter preference as strength of wifi
                 // We will ignore it as its seems to not be a trivial implementation for use in net-standard 2.0
