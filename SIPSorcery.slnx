@@ -5,6 +5,7 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/Test/">
+    <Project Path="test/browser/SIPSorcery.BrowserTests.csproj" />
     <Project Path="test/FFmpegConsoleApp/FFmpegConsoleApp.csproj" />
     <Project Path="test/FFmpegEncodingTest/FFmpegEncodingTest.csproj" />
     <Project Path="test/FFmpegFileAndDevicesTest/FFmpegFileAndDevicesTest.csproj" />
