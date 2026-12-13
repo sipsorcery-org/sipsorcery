@@ -315,6 +315,104 @@ a=sendrecv
 m=video 0 RTP/AVP 96
 a=rtpmap:96 VP8/90000";
 
+        /// <summary>
+        /// The Opus fmtp of the sessions with Opus of their own: wideband at most, as the iPhone softphone
+        /// asks for (src/SIPSorcery.Softphone/ios), so a weak mobile link carries 16 kHz audio.
+        /// </summary>
+        public const string WidebandOpusFmtp = "minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000";
+
+        /// <summary>
+        /// The SIPSorcery desktop softphone: Opus 111 with minptime and in-band FEC, G722, PCMU, PCMA and
+        /// telephone-event 101.
+        /// </summary>
+        public const string SoftphoneOpusOffer =
+@"v=0
+o=- 7300 7300 IN IP4 192.0.2.90
+s=sipsorcery
+c=IN IP4 192.0.2.90
+t=0 0
+m=audio 40000 RTP/AVP 111 9 0 8 101
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1
+a=rtpmap:9 G722/8000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv";
+
+        /// <summary>
+        /// The desktop softphone answering an Opus offer, with its own Opus fmtp and telephone-event 101 for
+        /// the DTMF tones only.
+        /// </summary>
+        public const string SoftphoneOpusAnswer =
+@"v=0
+o=- 7400 7400 IN IP4 192.0.2.90
+s=sipsorcery
+c=IN IP4 192.0.2.90
+t=0 0
+m=audio 40000 RTP/AVP 111 101
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv";
+
+        /// <summary>
+        /// A SIP phone's H.264 offer: Baseline 3.1 written as SIP phones often write it, with spaces, its
+        /// parameter sets (sprop-parameter-sets) and its receive limits (max-mbps, max-fs).
+        /// </summary>
+        public const string SipPhoneH264Offer =
+@"v=0
+o=- 7500 7500 IN IP4 192.0.2.95
+s=-
+c=IN IP4 192.0.2.95
+t=0 0
+m=audio 40010 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+m=video 40012 RTP/AVP 99
+a=rtpmap:99 H264/90000
+a=fmtp:99 profile-level-id=42801F; packetization-mode=1; sprop-parameter-sets=Z0KAH9oCgPZA,aM4G4g==; max-mbps=108000; max-fs=3600
+a=sendrecv";
+
+        /// <summary>
+        /// A SIP phone's answer to our H.264 offer: our configuration at a lower level, level 2.1, with its
+        /// parameter sets.
+        /// </summary>
+        public const string SipPhoneH264Answer =
+@"v=0
+o=- 7600 7600 IN IP4 192.0.2.96
+s=-
+c=IN IP4 192.0.2.96
+t=0 0
+m=audio 40014 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+m=video 40016 RTP/AVP 100
+a=rtpmap:100 H264/90000
+a=fmtp:100 packetization-mode=1;profile-level-id=42e015;sprop-parameter-sets=Z0LgFdoCgPZA,aM4G4g==
+a=sendrecv";
+
+        /// <summary>
+        /// VP9 of the sessions with video limits of their own: up to 1080p at 30 frames a second.
+        /// </summary>
+        public const string OurVp9Fmtp = "max-fs=8160;max-fr=30";
+
+        /// <summary>
+        /// H.264 of the sessions with levels of their own: Constrained Baseline at level 4, with level asymmetry.
+        /// </summary>
+        public const string OurH264BaselineFmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028";
+
+        /// <summary>
+        /// H.264 of the sessions with levels of their own: Constrained High at level 2.1, without level asymmetry.
+        /// </summary>
+        public const string OurH264HighFmtp = "packetization-mode=1;profile-level-id=640c15";
+
         // ---------------------------------------------------------------
         // WebRTC peers.
         // ---------------------------------------------------------------

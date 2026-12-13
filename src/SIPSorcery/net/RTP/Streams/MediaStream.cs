@@ -2090,6 +2090,47 @@ namespace SIPSorcery.Net
         { }
 
         /// <summary>
+        /// The formats the last exchange agreed, for the formats-negotiated events: the local track's, in its order
+        /// and with its payload types, each with the fmtp the remote party gave it. That's what the far end asked
+        /// for, which an application sets its encoder from. Where a codec's fmtp is each side's own (Opus, say) the
+        /// local track's <see cref="MediaStreamTrack.Capabilities"/> have ours, and the remote track's theirs.
+        /// </summary>
+        internal List<SDPAudioVideoMediaFormat> GetAgreedFormatsWithTheirFmtp()
+        {
+            var ours = LocalTrack?.Capabilities;
+            var theirs = RemoteTrack?.Capabilities;
+
+            if (ours == null || theirs == null || theirs.Count == 0)
+            {
+                return ours;
+            }
+
+            var result = new List<SDPAudioVideoMediaFormat>(ours.Count);
+            foreach (var format in ours)
+            {
+                var withTheirs = format;
+
+                // A loop, not FirstOrDefault: the struct's default isn't Empty.
+                foreach (var their in theirs)
+                {
+                    if (their.ID == format.ID && SDPAudioVideoMediaFormat.AreMatch(their, format))
+                    {
+                        if (!string.Equals(their.Fmtp, format.Fmtp, StringComparison.Ordinal))
+                        {
+                            withTheirs = format.WithUpdatedFmtp(their.Fmtp);
+                        }
+
+                        break;
+                    }
+                }
+
+                result.Add(withTheirs);
+            }
+
+            return result;
+        }
+
+        /// <summary>
         /// Attempts to get the highest priority sending format for the remote call party.
         /// </summary>
         /// <returns>The first compatible media format found for the specified media type.</returns>

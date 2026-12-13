@@ -13,9 +13,9 @@ using SIPSorceryMedia.Abstractions;
 namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
-/// Times each piece of a G.722 call's audio work on its own, in milliseconds per second of audio
-/// (1 ms/s is 0.1% of a core), on the phone and, built into a console app, on a PC, so the two
-/// can be compared piece by piece. On iOS it runs three times: at the user-interactive quality of
+/// Times each piece of a call's audio work on its own (G.722, and Opus as <see cref="OpusAudio"/>
+/// sets it up), in milliseconds per second of audio (1 ms/s is 0.1% of a core), on the phone and,
+/// built into a console app, on a PC, so the two can be compared piece by piece. On iOS it runs three times: at the user-interactive quality of
 /// service (iOS's performance cores), at default (the call's own threads) and at background (its
 /// efficiency cores).
 /// </summary>
@@ -162,6 +162,45 @@ public static class Bench
         // As the send thread does it: a frame every 20 ms, with the caches cold and the core idle between.
         int next = 0;
         parts.Add($"G.722 encode paced {Paced(() => encoder.EncodeAudio(frames[next++ % frames.Length], g722), PacketsPerSecond, 20)}");
+
+        // Opus as a call has it (24 kbit/s, FEC for 5% loss, 20 ms), at the call's complexity and
+        // others; then decoding, FEC and Opus's concealment at 16 kHz, and the encode paced.
+        var opusPackets = new byte[PacketsPerSecond][];
+        var opusBuf = new byte[1500];
+        foreach (int complexity in new[] { 0, 2, OpusAudio.Complexity, 8 }.Distinct())
+        {
+            using var opus = new OpusAudio(OpusAudio.Format, complexity);
+            double opusEncode = PerSecond(() =>
+            {
+                for (int f = 0; f < frames.Length; f++)
+                {
+                    int len = opus.Encode(frames[f], opusBuf);
+                    if (complexity == OpusAudio.Complexity) opusPackets[f] = opusBuf.AsSpan(0, len).ToArray();
+                }
+            });
+            parts.Add($"Opus encode complexity {complexity} {opusEncode:0.00}");
+        }
+        parts.Add($"Opus {opusPackets.Sum(p => p.Length) * 8 / 1000.0:0.0} kbit/s");
+        var opusDecoder = Concentus.OpusCodecFactory.CreateDecoder(OpusAudio.Rate, 1);
+        var opusPcm = new float[FrameSamples * 6];
+        double opusDecode = PerSecond(() =>
+        {
+            foreach (var p in opusPackets) opusDecoder.Decode(p, opusPcm, opusPcm.Length, false);
+        });
+        double opusFec = PerSecond(() =>
+        {
+            foreach (var p in opusPackets) opusDecoder.Decode(p, opusPcm.AsSpan(0, FrameSamples), FrameSamples, true);
+        });
+        double opusPlc = PerSecond(() =>
+        {
+            for (int f = 0; f < opusPackets.Length; f++) opusDecoder.Decode(ReadOnlySpan<byte>.Empty, opusPcm.AsSpan(0, FrameSamples), FrameSamples, false);
+        });
+        parts.Add($"Opus decode {opusDecode:0.00}, from FEC {opusFec:0.00}, concealing {opusPlc:0.00}");
+        using (var opus = new OpusAudio(OpusAudio.Format))
+        {
+            next = 0;
+            parts.Add($"Opus encode paced {Paced(() => opus.Encode(frames[next++ % frames.Length], opusBuf), PacketsPerSecond, 20)}");
+        }
 
         // SRTP (AES-CM and HMAC-SHA1-80, SDES keys) on 172-byte RTP packets, one side to the other.
         // Fresh packets each time, as SRTP's sequence numbers must move on.

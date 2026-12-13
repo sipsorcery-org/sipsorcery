@@ -45,8 +45,32 @@ namespace SIPSorcery.Net
         /// <summary>The pair's priority, which orders the checklist.</summary>
         public ulong Priority { get; }
 
-        /// <summary>Every connectivity check we have sent on the pair.</summary>
+        /// <summary>
+        /// Every connectivity check we have sent on the pair; on a pair with a relay candidate, the
+        /// TURN Create Permission requests sent before its first check too (see <see cref="BindingChecksSent"/>).
+        /// </summary>
         public int ChecksSent { get; }
+
+        /// <summary>
+        /// Our connectivity checks (STUN binding requests) on the pair, without the TURN Create
+        /// Permission requests <see cref="ChecksSent"/> counts. None means the pair was never checked.
+        /// </summary>
+        public int BindingChecksSent { get; }
+
+        /// <summary>
+        /// On a pair with a relay candidate, the TURN Create Permission requests sent for the remote
+        /// peer before one was answered (1 once it has been); 0 on other pairs.
+        /// </summary>
+        public int PermissionRequestsSent { get; }
+
+        /// <summary>On a pair with a relay candidate, true once the TURN server has granted the remote peer a permission.</summary>
+        public bool PermissionGranted { get; }
+
+        /// <summary>
+        /// On a pair with a relay candidate, why the TURN server refused the remote peer a permission
+        /// (its error code and reason), or null if it hasn't. Such a pair fails without a check.
+        /// </summary>
+        public string PermissionError { get; }
 
         /// <summary>The success responses to our checks on the pair.</summary>
         public int ResponsesReceived { get; }
@@ -76,6 +100,10 @@ namespace SIPSorcery.Net
             RemoteNominated = entry.RemoteNominated;
             Priority = entry.Priority;
             ChecksSent = entry.TotalChecksSent;
+            BindingChecksSent = entry.BindingChecksSent;
+            PermissionRequestsSent = entry.TurnPermissionsRequestSent;
+            PermissionError = entry.TurnPermissionError;
+            PermissionGranted = entry.TurnPermissionsResponseAt != DateTime.MinValue && PermissionError == null;
             ResponsesReceived = entry.ResponsesReceived;
             RequestsReceived = entry.BindingRequestsReceived;
             RoundTripTime = entry.RoundTripTime;

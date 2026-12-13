@@ -101,7 +101,7 @@ namespace SIPSorcery.Net.UnitTests
             var after = Candidate(channel, RTCIceCandidateType.relay);
 
             Assert.NotSame(before, after);
-            Assert.Same(after, channel._relayChecklistCandidate);
+            Assert.Same(after, Assert.Single(channel._relayChecklistCandidates));
             Assert.Equal(channel.LocalIceUser, after.usernameFragment);
             Assert.Contains(gathered, x => x.type == RTCIceCandidateType.relay && x.usernameFragment == channel.LocalIceUser);
             Assert.Contains(channel.Candidates, x => x.type == RTCIceCandidateType.srflx && x.usernameFragment == channel.LocalIceUser);
@@ -275,7 +275,7 @@ namespace SIPSorcery.Net.UnitTests
             channel.SetRemoteCredentials(AFTER_USER, AFTER_PASSWORD);
             await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered again after the restart");
 
-            channel._relayChecklistCandidate = null;
+            channel._relayChecklistCandidates = new RTCIceCandidate[0];
 
             var answer = await second.SendRequest(claimControlling: false, tiebreaker: 1, to: relay);
 

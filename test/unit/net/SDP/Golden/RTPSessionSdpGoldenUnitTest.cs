@@ -56,6 +56,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
             AudioOnly,
             /// <summary>Audio only, with SDES crypto if the far end takes it up.</summary>
             AudioSdesBestEffort,
+            /// <summary>Audio only: Opus 111 with a wideband fmtp of its own (<see cref="SdpCorpus.WidebandOpusFmtp"/>), and PCMU.</summary>
+            AudioOpus,
         }
 
         internal static RTPSession CreateSession(SipSession kind)
@@ -71,12 +73,18 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 builder.WithSdpCryptoBestEffort();
             }
 
-            builder.WithTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false, new List<SDPAudioVideoMediaFormat>
-            {
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMA),
-                new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.G722),
-            }));
+            builder.WithTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false, kind == SipSession.AudioOpus
+                ? new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.audio, 111, "OPUS/48000/2", SdpCorpus.WidebandOpusFmtp),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+                }
+                : new List<SDPAudioVideoMediaFormat>
+                {
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMA),
+                    new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.G722),
+                }));
 
             if (kind == SipSession.AudioVideo || kind == SipSession.AudioVideoText)
             {
@@ -127,6 +135,10 @@ namespace SIPSorcery.Net.UnitTests.Golden
             yield return new object[] { "AudioOfferWithSdesCrypto", SdpFixtures.AudioOfferWithSdesCrypto, SipSession.AudioSdes };
             yield return new object[] { "ReInviteRejectsVideoPortZero", SdpFixtures.ReInviteRejectsVideoPortZero, SipSession.AudioVideo };
             yield return new object[] { "NotSdp", "this is not an SDP", SipSession.AudioVideo };
+            yield return new object[] { "SoftphoneOpusOffer", SdpCorpus.SoftphoneOpusOffer, SipSession.AudioOpus };
+            yield return new object[] { "FreeSwitchOfferToOpusSession", SdpCorpus.FreeSwitchOffer, SipSession.AudioOpus };
+            yield return new object[] { "LinphoneTextOfferToOpusSession", SdpCorpus.LinphoneTextOffer, SipSession.AudioOpus };
+            yield return new object[] { "SipPhoneH264Offer", SdpCorpus.SipPhoneH264Offer, SipSession.AudioVideo };
         }
 
         /// <summary>
@@ -503,6 +515,65 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 golden.Offer("our re-offer");
 
                 golden.Verify("Sip.Sequence.OurOfferThenTheirReoffer");
+            }
+        }
+
+        /// <summary>
+        /// The desktop softphone's Opus offer to a session with a wideband Opus fmtp of its own, then our
+        /// re-offer. Our answer and re-offer carry our own Opus and telephone-event fmtp, not the offer's
+        /// copied back (S17: RFC 7587 section 7.1, RFC 4733 section 7.1.1); what we send follows theirs.
+        /// </summary>
+        [Fact]
+        public void OpusTheirOfferThenOurReoffer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("The desktop softphone's Opus offer, then our re-offer", CreateSession(SipSession.AudioOpus)))
+            {
+                golden.Remote("their offer: Opus minptime=10;useinbandfec=1", SdpType.offer, SdpCorpus.SoftphoneOpusOffer);
+                golden.Answer();
+                golden.Offer("our re-offer");
+
+                golden.Verify("Sip.Sequence.OpusTheirOfferThenOurReoffer");
+            }
+        }
+
+        /// <summary>
+        /// Our Opus offer, the desktop softphone's answer with its own Opus fmtp, then our re-offer: the
+        /// re-offer keeps our fmtp rather than taking the answer's (S17), and what we send follows the answer's.
+        /// </summary>
+        [Fact]
+        public void OpusOurOfferThenTheirAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our Opus offer, the desktop softphone's answer, our re-offer", CreateSession(SipSession.AudioOpus)))
+            {
+                golden.Offer();
+                golden.Remote("their answer: Opus minptime=10;useinbandfec=1, events 0-15", SdpType.answer, SdpCorpus.SoftphoneOpusAnswer);
+                golden.Offer("our re-offer");
+
+                golden.Verify("Sip.Sequence.OpusOurOfferThenTheirAnswer");
+            }
+        }
+
+        /// <summary>
+        /// Our offer with H.264 at level 3.1, a SIP phone's answer at level 2.1 with its parameter sets, then our
+        /// re-offer: ours again, since the answerer had to keep our configuration and its level and parameter sets
+        /// are its own (RFC 6184 section 8.2.2). What we send follows the answer.
+        /// </summary>
+        [Fact]
+        public void H264OurOfferThenTheirAnswer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var golden = new SdpGoldenSession("Our H.264 offer, a SIP phone's answer at a lower level, our re-offer", CreateSession(SipSession.AudioVideo)))
+            {
+                golden.Offer();
+                golden.Remote("their answer: H.264 level 2.1 with sprop-parameter-sets", SdpType.answer, SdpCorpus.SipPhoneH264Answer);
+                golden.Offer("our re-offer");
+
+                golden.Verify("Sip.Sequence.H264OurOfferThenTheirAnswer");
             }
         }
     }

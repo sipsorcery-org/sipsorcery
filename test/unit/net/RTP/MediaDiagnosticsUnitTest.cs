@@ -236,6 +236,50 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// On a relay pair, ChecksSent counts the TURN Create Permission requests sent before the first check;
+        /// BindingChecksSent counts only the checks, and the permission's state is copied: so a pair whose
+        /// permission was refused reads as never checked, and why.
+        /// </summary>
+        [Fact]
+        public void CandidatePairStatsSeparatesChecksFromPermissionRequests()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var local = new RTCIceCandidate(new RTCIceCandidateInit()) { priority = 200 };
+            var remote = new RTCIceCandidate(new RTCIceCandidateInit()) { priority = 100 };
+            var refused = new ChecklistEntry(local, remote, isLocalController: true);
+            // Two permission requests (SendConnectivityCheck marks each as a check), then a 403.
+            for (int i = 0; i < 2; i++)
+            {
+                refused.MarkCheckSent();
+                refused.TurnPermissionsRequestSent++;
+            }
+            var response = new STUNMessage(STUNMessageTypesEnum.CreatePermissionErrorResponse);
+            response.Attributes.Add(new STUNErrorCodeAttribute(403, "Forbidden"));
+            refused.GotStunResponse(response, new System.Net.IPEndPoint(System.Net.IPAddress.Parse("141.101.90.1"), 3478));
+
+            var r = new IceCandidatePairStats(refused, false);
+            Assert.Equal(2, r.ChecksSent);
+            Assert.Equal(0, r.BindingChecksSent);
+            Assert.Equal(2, r.PermissionRequestsSent);
+            Assert.False(r.PermissionGranted);
+            Assert.Equal("403 Forbidden", r.PermissionError);
+
+            var granted = new ChecklistEntry(local, remote, isLocalController: true);
+            granted.MarkCheckSent();
+            granted.TurnPermissionsRequestSent++;
+            granted.GotStunResponse(new STUNMessage(STUNMessageTypesEnum.CreatePermissionSuccessResponse), new System.Net.IPEndPoint(System.Net.IPAddress.Parse("141.101.90.1"), 3478));
+            granted.MarkCheckSent();
+            granted.MarkBindingCheckSent();
+
+            var g = new IceCandidatePairStats(granted, false);
+            Assert.Equal(2, g.ChecksSent);
+            Assert.Equal(1, g.BindingChecksSent);
+            Assert.True(g.PermissionGranted);
+            Assert.Null(g.PermissionError);
+        }
+
+        /// <summary>
         /// A fresh channel's checklist is empty.
         /// </summary>
         [Fact]

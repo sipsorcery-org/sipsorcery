@@ -234,7 +234,42 @@ through the scheme handler) would drop WebRTC from the page, and with it the rea
   libopus). Opus is what the desktop and browsers send first. AudioToolbox has Opus too
   (`kAudioFormatOpus`, iOS 11+), but no documented way to tell its decoder a packet was lost, so it
   can't conceal loss, which RTP needs ([forum 699929](https://developer.apple.com/forums/thread/699929),
-  unanswered since 2022). So Concentus, measured under AOT on the phone; G.711 and G.722 first.
+  unanswered since 2022); nor can it decode FEC, or be told to put FEC in or what loss to expect.
+  So Concentus. G.711 and G.722 came first (phase 1); Opus is offered first since 13 December 2026
+  ([Opus](#opus)).
+
+#### Opus
+
+On 13 December 2026 the phone called the desktop over 5G through the desktop's Cloudflare relay
+over TCP, with an uplink down to about 48 kbit/s at times. G.722 needs 105–110 kbit/s through a
+relay over TCP, most of it per-packet overhead (about 120 bytes a packet). So the phone now offers
+Opus first (`OpusAudio.cs`; the README's *Opus* has what it does and logs): 16 kHz, 24 kbit/s,
+20 ms packets, in-band FEC. When the far end's reports show 3% loss or more, or a round trip
+over 500 ms or doubled, the packets get longer (40, then 60 ms) at 20 kbit/s, which brings the
+uplink through the relay to about 44 and 36 kbit/s. FEC does nothing over TCP, which loses nothing;
+it helps over UDP, direct or through the relay.
+
+Concentus against a speech-like signal on the PC (Release, tiered compilation off), ms per second
+of audio: encode at complexity 0 3.0–3.4, 2 3.5, 5 6.8–7.1, 8 12.3–12.6; decode 0.67, FEC decode
+0.66–0.69, concealment 0.67–0.69; paced, a frame every 20 ms at complexity 5, 18.3. G.722 on the same
+PC: encode 2.1, decode 1.75, paced 5.2–5.4. So Opus at complexity 5 costs about 3½ times G.722's
+encode; on the phone, where paced G.722 is 14.5 ms/s, perhaps 20–50 ms/s, 2–5% of a core. Not yet
+measured on the phone: the bench (*Time the audio work*) has Opus lines for the next build, and
+complexity 5 can come down if it shows. Everything at 16 kHz is SILK alone. On the lost frames, with a tenth
+lost, FEC gave 10–16 dB SNR (by the loss it's set for) against concealment's 5½–7. Below 20 kbit/s Concentus puts no
+FEC in at wideband, so 20 is the lowest it goes.
+
+Checked on a PC with the phone's own audio code (a harness around `CallAudio`, `OpusAudio` and
+the jitter buffer) against the desktop softphone, both ways: Opus at payload type 111 each way,
+the page hearing it with nothing concealed; with a tenth of each side's audio dropped, the
+desktop's reports moved the phone to 40 then 60 ms packets within 14 s of answering, the page heard it
+throughout, and the phone made up 186 of the desktop's 196 lost packets from FEC. A phone or
+desktop that doesn't offer Opus still gets G.722.
+
+Not done: DTX (silence still sends packets; it would save more on the uplink, but needs comfort
+noise and the jitter buffer to tell silence from loss); and SIPSorcery's answer carries the
+offer's fmtp back rather than its own, so when the desktop offers, the phone's `maxplaybackrate`
+never reaches it (the library's, not the phone's).
 - **What the browser gave for free.** The page's WebRTC stack has a jitter buffer, packet-loss
   concealment and clock drift correction (NetEQ). SIPSorcery has none: a native audio path needs
   an adaptive jitter buffer with concealment (Opus has its own; G.711 needs one) and resampling
@@ -290,9 +325,35 @@ includes whatever else the phone is doing (68–151% of a core idle on screen), 
   picture goes on an `AVSampleBufferDisplayLayer` (its `sampleBufferRenderer`) as soon as it's
   decoded, with no jitter buffer. Ours: the front camera at 720p from `AVCaptureSession` (portrait,
   not mirrored) into a `VTCompressionSession` (H.264 Constrained Baseline, low-latency rate control,
-  1.5 Mbit/s, no frame reordering), sent as Annex B with SPS and PPS before each keyframe, timed
-  from the camera's clock. Their PLI or FIR forces a keyframe. In phase 3 the views go under a
-  transparent web view, placed where the page says its stage, tiles and self view are.
+  no frame reordering), sent as Annex B with SPS and PPS before each keyframe, timed from the
+  camera's clock. Their PLI or FIR forces a keyframe (one a second at most). In phase 3 the views go
+  under a transparent web view, placed where the page says its stage, tiles and self view are.
+- **Our video's rate follows the far end's RTCP reports** (`shared/VideoRate.cs`, since 12
+  December 2026). It was a fixed 1.5 Mbit/s, and the first cellular calls (5G with a weak signal:
+  Cloudflare's speed test gave an upload of tens to a few hundred kbit/s, a second's latency at
+  rest and up to 20 s under load) lost 77–96% of it, with the sound queued behind it. Now it starts
+  at 300 kbit/s (as libwebrtc does) and goes from each report's loss and round trip (from our last
+  sender report): down to just under what got through when over 10% is lost, down when the round
+  trip says packets are queueing, up 25% (10% near a recent limit) when it's clear. Below
+  900 kbit/s the encoder is made smaller (540×960, then 360×640, then 180×320; VideoToolbox scales
+  the camera's frames to it) and below 300 runs at 15 fps; at the bottom (100 kbit/s), still
+  losing, video pauses for 10 s and tries again, backing off to a minute, so the sound keeps the
+  uplink. Against a simulated 300 kbit/s uplink with a 5 s queue the sound came 0.2 s late and
+  lost 0.1%, against 4.9 s and 63% at the fixed rate. The log's `native video:` lines give each
+  change and why, and what it's aiming at every few seconds.
+  The first calls over 5G with it (13 December 2026), relaying over TCP, measured a 15.9 s round
+  trip from the very first report: taken as the best of the minute, it hid the queue, and the rate
+  went up (300 → 375 kbit/s). Over TCP nothing is ever lost, so the round trip is all there is to
+  go by. Now the best counts for no more than 500 ms (no path's own round trip is longer; a
+  satellite's is about 600 ms), and a second's queue sends video to the bottom at once (it was
+  2 s). Against simulated TCP-like uplinks that lose nothing (ten runs each) the sound's delay
+  came down from 1.4 s to 0.7 s at 200 kbit/s, and from 0.9 s to 0.3 s at 400 kbit/s starting with
+  3 s queued; the other links' results are unchanged. A link that falls below what the sound
+  alone needs (60 kbit/s in a 60–400 swing) still queues seconds: only a lighter codec helps there.
+  Still to try on the phone: whether VideoToolbox makes the smaller sizes (the log says if it made
+  another). The desktop's page has the same problem the other way: it caps its
+  camera at 1.5 Mbit/s and hears nothing of the far end's reports (its
+  [DESIGN.md](../desktop/DESIGN.md)).
 - **H.264 only, from the phone.** VP8 peers would need vp8.net's software decoder (and encoder),
   which costs far more battery than hardware H.264: offer H.264 only from the phone at first. The
   repo's managed OpenH264 port must not ship; SIPSorcery.VP9 is too heavy to encode on a phone.
@@ -324,7 +385,8 @@ Things that cost more on a phone than on the desktop:
   AES-NI only; on ARM64 it's its table-based managed engine. Cheap for audio, worth measuring for
   video at 1–2 Mbit/s each way. If it shows, SRTP's AES-CM could use `System.Security.Cryptography`
   (Apple's CommonCrypto, hardware AES).
-- **Managed codecs** under AOT (Concentus, and vp8.net if VP8 is ever needed).
+- **Managed codecs** under AOT (Concentus, and vp8.net if VP8 is ever needed). Concentus's encode
+  is about 3½ times G.722's on a PC ([Opus](#opus)); on the phone, to be measured.
 - **What isn't precompiled.** On `net11.0-ios` a method ReadyToRun didn't compile runs in the
   interpreter, much more slowly. That's a slow path rather than a crash, so the profiles must show
   the hot paths (SRTP, codecs, the relay) compiled. CoreCLR uses the ARM64 SIMD and AES instructions
@@ -567,9 +629,11 @@ What that doesn't show, and what needs work:
   behind carrier NAT, so a call to another NATted phone has no media path unless something relays
   it: TURN for WebRTC legs, or an RTP relay on the server for plain SIP. Today sipsorcery.com relays
   no media. Since 12 December 2026 WebRTC calls have STUN in both apps (Settings › Network, on by
-  default) and a Cloudflare TURN relay on the desktop, with the key's API token entered there
-  ([README.md](README.md#calls-over-mobile-data)). For the phone the relay should come from the
-  server: sipsorcery.com handing registered accounts short-lived TURN passwords (it would fetch
+  default) and a Cloudflare TURN relay in both, with the key's API token entered in each
+  ([README.md](README.md#calls-over-mobile-data)). The phone got its own the same day: with only
+  the desktop relaying, calls to the phone on 5G mostly never connected, not one packet from the
+  phone reaching the relay (the desktop's [DESIGN.md](../desktop/DESIGN.md#stun-and-the-relay)).
+  In the end the phone's relay should come from the server: sipsorcery.com handing registered accounts short-lived TURN passwords (it would fetch
   them from Cloudflare, holding the key as it holds the APNs key), so the phone gets a relay with
   nothing to enter.
 - **BouncyCastle DTLS and SRTP**: managed, analyser-clean. Speed on ARM64 (above) and the DTLS
@@ -728,7 +792,7 @@ account is there.
 | 3 | **The real UI.** The shared page in WKWebView, a `chrome.webview` shim, the host split into a shared project (desktop and iOS both use it, `MainForm`'s message switch moved into it), the page's audio features answered by C# (mute, privacy mode, levels, music on hold, tones, the route picker), passwords in the Keychain, data in Application Support, the phone layout's iOS details (safe areas, no F12, things that don't apply on a phone hidden). Calls out, in the foreground, with the full UI; native video views placed under the page, where it says its stage, tiles and self view are (phase 2). **On the phone as 27.1, 11 December 2026**: a video call to the desktop worked (1280×720 at 30 fps both ways; DTMF, mute, the camera and privacy mode all reached the app). Fixed after it: the self view toggle now shows and hides the native corner preview, and Go live is gone from the More menu. 28.1: after a lock, iOS left Picture in Picture up over the app until the call ended (the call's own view black), so the app now closes it whenever it's back on screen. The green call pill opening CallKit's screen rather than the app is iOS's choice: apps have no say in where it goes. Built: the host split into `../shared` (the desktop checked, two copies calling with video, DTMF and text) with a media seam (`ICallMedia`: `MediaRelay` on the desktop, `NativeCallMedia` here); the page in WKWebView at `app://softphone/`; `CallCenter` taking each call to CallKit (incoming ones too, while the app is open); mute and privacy mode as CallKit mute; the level bars from the app; the page's own hold tune made natively (in place of the library's music file, so callers hear the same from both); the routes as an action sheet of the session's own (the earpiece, the speaker, each headset) rather than `AVRoutePickerView`, which can't be opened from code without tapping its private button; no local keypad tones, as the desktop has none; Your devices, Go live, network input and simulated loss hidden. The page's native paths were checked in a browser with a stand-in for the shim. | The page works as the iOS UI over native video; the desktop keeps working on the shared host. | 4–6 weeks |
 | 4 | **CallKit and audio routing.** Every call through CallKit (out and in, while the app is open); mute, hold and DTMF from CallKit's screen kept in step with the page; speaker, earpiece, Bluetooth, AirPods; a cellular call interrupting ours. **On the phone as 29.1, 11 December 2026**: the Picture in Picture fix worked (closed each time the app came back), and CallKit's hold and resume held and resumed the call. Fixed after it: on a video call, iPhone on the ▾ did nothing, because video chat mode's own route is the speaker, so choosing the earpiece now moves the session to voice chat mode first. Built: calls out and in reported to CallKit already (phase 3), now two at a time as on the phone (one active, one held; a third goes ahead without CallKit); hold both ways (the page's hold and switching calls reported with `CXSetHeldCallAction`, CallKit's screen and the system's hold for a cellular call applied as the page's hold, so the held call gets music, silence or SIP hold as its account says; CallKit takes the audio session away while every call's held and gives it back on a resume, with the app's own activation as the fallback); CallKit's keypad sent as the page's is; the ▾ by Mute shows the route (a handset, the speaker or headphones, with its name) and follows it as headsets come and go; the engine started again after an interruption (Siri, an alarm); the app's glyph on CallKit's button back to the app. Mute was done in phase 3, the route list too. | Calls behave like phone calls: lock the phone mid-call, take a cellular call, switch to AirPods. | 1–2 weeks |
 | 5 | **Incoming calls by push.** The phone: PushKit, report from the push, register on waking, answer before the INVITE arrives, the caller giving up first. sipsorcery-servers2: push parameters on bindings, the application server's wait, the APNs sender. **The phone's half written 11 December 2026**, on top of phase 4, not yet on the phone: PushKit's token on each registration's Contact as RFC 8599's `pn-provider`, `pn-param` (the team ID from the Keychain's access group) and `pn-prid` (kept between launches, so the first registrations carry it), asking for a week's registration; every push reported to CallKit before its handler returns, with the CallKit ID made from the push's Call-ID ([The push](#the-push)); SIP opened and every account registered again on a push, under a background task, and closed again when the wait's over; the INVITE taking over the push's CallKit call (by Call-ID, or else the next INVITE); answering before the INVITE (taken at once, the INVITE answered when it comes), declining before it (486 when it comes), and no INVITE (ended 10 s after registering, 30 s at most); a launch for a push (no scene, so the app knows it's in the background); before the first unlock, the call reported and ended; the Push Notifications entitlement only when the provisioning profile has it, so builds go on working until it does; the server's Feature-Caps logged; `push-test/send-voip-push.cs` to send a push with the team's APNs key, for trying it before the server's half exists. The server's half is written in sipsorcery-servers2 (registrar, application server, proxy and an APNs sender, tested against a stand-in APNs), not yet committed or deployed; the Apple steps (Push Notifications on the App ID, a new profile, an APNs key) are in [README.md](README.md#incoming-calls-by-push). | A locked iPhone rings for a call from the desktop through sipsorcery.com, and answers with audio. | 2–3 weeks (about half server) |
-| 6 | **Networks and hardening.** IPv6-only (the Mac's NAT64 network, or an IPv6-only carrier or Linux NAT64 box), the DNS seam, Wi-Fi to cellular mid-call, coming back from suspension (SIP's sockets already close before the app's suspended and open again on the way back, since 27.1: iOS took them back after 12 minutes locked and SIPSorcery's TCP accept loop spun on the dead listener, millions of exceptions a second, until the UDP receive ran out of memory), STUN and TURN or a media relay for cellular, the log shared from the app, crash reports. TestFlight to internal testers. | It works away from home Wi-Fi; App Review's network test passes. | 2–3 weeks |
+| 6 | **Networks and hardening.** IPv6-only (the Mac's NAT64 network, or an IPv6-only carrier or Linux NAT64 box), the DNS seam, Wi-Fi to cellular mid-call, coming back from suspension (SIP's sockets already close before the app's suspended and open again on the way back, since 27.1: iOS took them back after 12 minutes locked and SIPSorcery's TCP accept loop spun on the dead listener, millions of exceptions a second, until the UDP receive ran out of memory), STUN and TURN or a media relay for cellular (and Opus offered first, its packets longer on a poor link, for a weak uplink through the relay: 13 December 2026, section 2, [Opus](#opus)), the log shared from the app, crash reports. TestFlight to internal testers. | It works away from home Wi-Fi; App Review's network test passes. | 2–3 weeks |
 | 7 | **The App Store.** Listing, screenshots, privacy answers, the reviewers' notes and demo account; then iPad. | Approved. | ~1 week plus review |
 
 About 15–20 weeks of work to a TestFlight build that rings when locked, with native video's couple
@@ -789,7 +853,7 @@ against the APNs sandbox.
 **Open questions** for the spikes: does the page's video keep going while CallKit holds the audio
 session; does the loopback link form on cellular alone and without local network permission; is
 720p30 smooth and cool on an older iPhone, relayed or native; how much do managed SRTP, Opus and the
-DTLS handshake cost. (What the interpreter ends up running, asked here before phase 1: none of
+DTLS handshake cost (Opus measured on a PC, section 2, [Opus](#opus); the phone's bench has it). (What the interpreter ends up running, asked here before phase 1: none of
 the audio path, section 2.)
 
 **Decisions that are yours:**

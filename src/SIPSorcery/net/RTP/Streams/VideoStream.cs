@@ -828,13 +828,17 @@ namespace SIPSorcery.Net
             return RtpVideoFramer.GotRtpPacket(packet, framingSequence);
         }
 
+        /// <summary>
+        /// Raises <see cref="OnVideoFormatsNegotiatedByIndex"/> with the agreed codecs, each with the fmtp the
+        /// remote party gave it (what it asked us to send), if the local track has formats.
+        /// </summary>
         public void CheckVideoFormatsNegotiation()
         {
             if (LocalTrack != null && LocalTrack.Capabilities?.Count() > 0)
             {
                 OnVideoFormatsNegotiatedByIndex?.Invoke(
                             Index,
-                            LocalTrack.Capabilities
+                            GetAgreedFormatsWithTheirFmtp()
                             .Where(x => x.IsVideoMediaCodec)
                             .Select(x => x.ToVideoFormat()).ToList());
             }

@@ -25,7 +25,9 @@ public sealed class IosHost : PageHost
 
     public CallCenter Calls { get; }
 
-    public IosHost(Settings settings) : base(settings, plugins: null, media: new NativeMediaFactory())
+    // canRelay: Settings › Network's Cloudflare relay, as on the desktop. On mobile data UDP from
+    // the phone to the far end's relay can fail to get through, where TCP to the phone's own relay doesn't.
+    public IosHost(Settings settings) : base(settings, plugins: null, media: new NativeMediaFactory(), canRelay: true)
     {
         Calls = new CallCenter(Phone);
         Calls.MuteChanged += (id, muted) => Post(new { type = "native-muted", id, muted });
@@ -48,7 +50,13 @@ public sealed class IosHost : PageHost
         };
         _levelsTimer = new Timer(_ => SendLevels(), null, Timeout.Infinite, Timeout.Infinite);
         // The bars only while they can be seen.
-        UIApplication.Notifications.ObserveDidBecomeActive((_, _) => { _foreground = true; OnFocusChanged(); });
+        UIApplication.Notifications.ObserveDidBecomeActive((_, _) =>
+        {
+            _foreground = true;
+            OnFocusChanged();
+            // The relay's passwords are renewed on a timer, which doesn't run while the app's suspended.
+            Network.Refresh("the app came forward");
+        });
         UIApplication.Notifications.ObserveWillResignActive((_, _) => { _foreground = false; OnFocusChanged(); });
         // A call that ends in the background (hung up from the lock screen) lets SIP close.
         Phone.Changed += () => DispatchQueue.MainQueue.DispatchAsync(SuspendWhenIdle);

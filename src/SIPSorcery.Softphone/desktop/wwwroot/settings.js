@@ -16,9 +16,9 @@
 //    from the ▾ on Camera or Mute, or Your devices, like a device.
 //  - Network: WebRTC calls (the desktop and iPhone apps, whose SIP is their own): STUN, on by
 //    default with Cloudflare's server, so a WebRTC call behind a router or a mobile network offers
-//    the address the internet sees; and on the desktop a TURN relay at Cloudflare, from the TURN
-//    key's ID and API token (the token's kept by the host, encrypted, and never sent back here),
-//    with Always relay to test it. Plain RTP calls use neither (NetworkSettings.cs).
+//    the address the internet sees; and a TURN relay at Cloudflare, from the TURN key's ID and API
+//    token (the token's kept by the host, encrypted, and never sent back here), with Always relay
+//    to test it. Plain RTP calls use neither (NetworkSettings.cs).
 //  - Diagnostics: opens the panel F12 opens, handy where a browser keeps F12 for itself.
 // Every change applies straight away. They're kept in the page's storage: on the desktop that's
 // the WebView2 profile's (--profile), so each profile has its own; on the web, this browser's.
@@ -146,11 +146,13 @@ export function initSettings(app) {
             <p class="net-status" id="setTurnStatus" role="status"></p>
             <label class="settings-field"><span>TURN key ID</span><input type="text" data-ice="key-id" spellcheck="false" autocomplete="off"></label>
             <label class="settings-field"><span>API token</span><input type="password" data-ice="token" spellcheck="false" autocomplete="new-password"></label>
-            <p class="settings-note">From Cloudflare's dashboard: Realtime › TURN Server, the key's ID and API token. The token stays on this PC, encrypted for you, and only gets the relay's passwords, which last a day. Relayed calls count towards your Cloudflare TURN usage. One end relaying is usually enough: with the relay here, a phone on a mobile network needs only STUN.</p>
+            <p class="settings-note">From Cloudflare's dashboard: Realtime › TURN Server, the key's ID and API token. The token stays on this ${ios ? "phone, encrypted with a key kept in its Keychain" : "PC, encrypted for you"}, and only gets the relay's passwords, which last a day. Relayed calls count towards your Cloudflare TURN usage. ${ios
+              ? "On mobile data, calls can need it even when the other end relays: the relay is reached over TCP if UDP gets no answer, and some mobile networks get little UDP through."
+              : "One end relaying is often enough, but a phone on mobile data may need its own too: the iPhone app has the same setting."}</p>
             <label class="check-row"><input type="checkbox" data-ice="relay-only">Always relay, to test the relay</label>
           </div>
         </div>
-        <p class="settings-note">Only WebRTC calls use ${ios ? "STUN" : "STUN and the relay"}: calls to a contact whose Media is WebRTC, and browser phones. Plain RTP calls, Automatic's first try, go to the addresses in their SDP as before.</p>
+        <p class="settings-note">Only WebRTC calls use STUN and the relay: calls to a contact whose Media is WebRTC, and browser phones. Plain RTP calls, Automatic's first try, go to the addresses in their SDP as before.</p>
       </section>
       <section class="settings-section" aria-labelledby="setThemeHead">
         <h3 id="setThemeHead">Appearance</h3>
@@ -268,8 +270,8 @@ export function initSettings(app) {
     q("#setPlugPipe").textContent = `Plugins connect to \\\\.\\pipe\\${p.pipe}. Writing one: see PLUGINS.md in the softphone's source.`;
   }
 
-  // Network: shown where the host makes the calls' media sessions (the desktop and the iPhone);
-  // the relay part only where the host has it (the desktop's). A box being typed in is left be.
+  // Network: shown where the host makes the calls' media sessions (the desktop and the iPhone),
+  // the relay part with it. A box being typed in is left be.
   function fillNetwork() {
     const n = app.network?.();
     q("#setIce").hidden = !n;

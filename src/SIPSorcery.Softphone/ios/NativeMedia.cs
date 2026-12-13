@@ -6,17 +6,22 @@ namespace SIPSorcery.Softphone.iOS;
 
 /// <summary>
 /// The iPhone's calls' media: native, not the page's (PLAN.md section 2). The session offers the
-/// codecs the phone does itself: G.722 and G.711 for audio (<see cref="CallAudio"/>), and H.264
-/// from VideoToolbox for video (<see cref="NativeVideo"/>). The managed OpenH264 port never ships.
+/// codecs the phone does itself: Opus, G.722 and G.711 for audio (<see cref="CallAudio"/>), and
+/// H.264 from VideoToolbox for video (<see cref="NativeVideo"/>). The managed OpenH264 port never ships.
 /// </summary>
 public sealed class NativeMediaFactory : ICallMediaFactory
 {
     /// <summary>The H.264 the phone offers: Constrained Baseline, level 3.1 (720p30), as the desktop offers it.</summary>
     public static VideoFormat H264 => new(VideoCodecsEnum.H264, 102, 90000, "packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1");
 
-    /// <summary>G.722 first (wideband, and cheap: PLAN.md section 2), then G.711. Opus waits for Concentus.</summary>
+    /// <summary>
+    /// Opus first (<see cref="OpusAudio"/>: 24 kbit/s with FEC, where the rest take 64, for a weak
+    /// mobile uplink), then G.722 (wideband, and the cheapest to encode: PLAN.md section 2) for
+    /// phones without Opus, then G.711.
+    /// </summary>
     public static List<AudioFormat> AudioFormats =>
     [
+        OpusAudio.Format,
         new(SDPWellKnownMediaFormatsEnum.G722),
         new(SDPWellKnownMediaFormatsEnum.PCMU),
         new(SDPWellKnownMediaFormatsEnum.PCMA),
@@ -66,8 +71,14 @@ public sealed class NativeCallMedia : ICallMedia
     /// <summary>The call's media session, for its video (<see cref="NativeVideo"/>).</summary>
     public RTPSession Session => _rtp;
 
-    /// <summary>Not done natively yet: the diagnostics' loss sliders only change the desktop's sending.</summary>
-    public int AudioLossPercent { get; set; }
+    /// <summary>Drops this share of the audio we send (<see cref="CallAudio.SimulatedLossPercent"/>); the page hides the slider on the phone.</summary>
+    public int AudioLossPercent
+    {
+        get => CallAudio?.SimulatedLossPercent ?? 0;
+        set { if (CallAudio != null) CallAudio.SimulatedLossPercent = value; }
+    }
+
+    /// <summary>Not done natively: the diagnostics' video loss slider only changes the desktop's sending.</summary>
     public int VideoLossPercent { get; set; }
 
     /// <summary>Not raised yet: the desktop works it out from the far end's RTCP (MediaRelay).</summary>
@@ -83,11 +94,25 @@ public sealed class NativeCallMedia : ICallMedia
         Video = MediaRelay.HasNegotiatedVideo(rtp) ? Negotiated(rtp.VideoStream) : null;
         if (Audio is { } audio)
         {
-            try { CallAudio = new CallAudio(rtp, audio.ToAudioFormat()); }
+            try { CallAudio = new CallAudio(rtp, audio.ToAudioFormat(), TheirOtherPayloadType(rtp, audio)); }
             catch (Exception ex) { log($"audio: couldn't start it: {ex.GetType().Name}: {ex.Message}"); }
         }
         _onReport = (_, kind, report) => OnReport(kind, report);
         rtp.OnReceiveReport += _onReport;
+    }
+
+    /// <summary>
+    /// Another payload type they may send the agreed codec with. The session keeps their numbers for
+    /// what's agreed, which is what they send with when they numbered it as we did, or when we
+    /// answered. But if our offer numbered Opus 111 and their answer numbered it otherwise, RFC 3264
+    /// has them send it to us as 111, the number in our SDP. -1 when there's no such other.
+    /// </summary>
+    private static int TheirOtherPayloadType(RTPSession rtp, SDPAudioVideoMediaFormat agreed)
+    {
+        if (!string.Equals(agreed.Name(), "OPUS", StringComparison.OrdinalIgnoreCase) || agreed.ID == OpusAudio.PayloadType) return -1;
+        var audio = rtp.RemoteDescription?.Media.FirstOrDefault(m => m.Media == SDPMediaTypesEnum.audio);
+        // Not if they use 111 for something of their own.
+        return audio == null || audio.MediaFormats.ContainsKey(OpusAudio.PayloadType) ? -1 : OpusAudio.PayloadType;
     }
 
     /// <summary>The codec agreed on the SIP side for a stream, or null if the far end turned the stream down.</summary>
@@ -98,8 +123,8 @@ public sealed class NativeCallMedia : ICallMedia
         catch { return null; }
     }
 
-    // Their reports about what we send: loss and jitter for Call quality, as the desktop's relay
-    // passes them on (without the round trip yet).
+    // Their reports about what we send: loss, jitter and the round trip for Call quality, as the
+    // desktop's relay passes them on, and loss and the round trip for Opus's packet time and FEC.
     private void OnReport(SDPMediaTypesEnum kind, RTCPCompoundPacket report)
     {
         MediaStream? stream = kind == SDPMediaTypesEnum.audio ? (_rtp.HasAudio ? _rtp.AudioStream : null)
@@ -119,8 +144,19 @@ public sealed class NativeCallMedia : ICallMedia
             uint packets = was.Seq == 0 ? 0 : rr.ExtendedHighestSequenceNumber - was.Seq;
             long lost = was.Lost + (long)Math.Round(packets * pct / 100);
             _lost[key] = (rr.ExtendedHighestSequenceNumber, lost);
-            Quality?.Invoke(new QualitySample("sent", key, pct, lost, rr.Jitter * 1000.0 / clock, null));
+            double? rtt = RoundTripMs(rr);
+            if (kind == SDPMediaTypesEnum.audio) CallAudio?.OnTheirReport(pct, rtt);
+            Quality?.Invoke(new QualitySample("sent", key, pct, lost, rr.Jitter * 1000.0 / clock, rtt is { } ms ? Math.Round(ms, 1) : null));
         }
+    }
+
+    // RFC 3550 6.4.1: now - LSR - DLSR, in 1/65536 s; null if they don't echo our sender reports.
+    private static double? RoundTripMs(ReceptionReportSample rr)
+    {
+        if (rr.LastSenderReportTimestamp == 0) return null;
+        uint now = RTCPSession.DateTimeToNtpTimestamp32(DateTime.Now);
+        double ms = (int)(now - rr.LastSenderReportTimestamp - rr.DelaySinceLastSenderReport) * 1000.0 / 65536;
+        return ms >= 0 && ms < 30_000 ? ms : null;
     }
 
     public string Describe() =>

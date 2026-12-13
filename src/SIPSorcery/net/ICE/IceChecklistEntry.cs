@@ -284,6 +284,20 @@ namespace SIPSorcery.Net
         public int TotalChecksSent { get; private set; }
 
         /// <summary>
+        /// The connectivity checks (STUN binding requests) sent on this entry. On an entry with a
+        /// relay candidate, <see cref="TotalChecksSent"/> also counts the TURN Create Permission
+        /// requests sent before its first check; this counts only the checks, so an entry whose
+        /// permission was refused or never answered shows none. For diagnostics.
+        /// </summary>
+        public int BindingChecksSent { get; private set; }
+
+        /// <summary>
+        /// Why the TURN server refused a permission for this entry's remote peer (the error code and
+        /// reason), or null if it hasn't. The entry fails without a check. For diagnostics.
+        /// </summary>
+        public string TurnPermissionError { get; private set; }
+
+        /// <summary>
         /// The success responses received to our connectivity checks on this entry. For diagnostics.
         /// </summary>
         public int ResponsesReceived { get; private set; }
@@ -306,6 +320,9 @@ namespace SIPSorcery.Net
         /// Records a check sent on this entry: <see cref="LastCheckSentAt"/>, and
         /// <see cref="UnansweredSince"/> unless a check is already outstanding.
         /// </summary>
+        /// <summary>A connectivity check (STUN binding request) is going out on this entry.</summary>
+        internal void MarkBindingCheckSent() => BindingChecksSent++;
+
         internal void MarkCheckSent()
         {
             var now = DateTime.Now;
@@ -589,6 +606,7 @@ namespace SIPSorcery.Net
                             error, remoteEndPoint, peer);
                     }
                     TurnPermissionsResponseAt = DateTime.Now;
+                    TurnPermissionError = error;
                     State = ChecklistEntryState.Failed;
                 }
             }
