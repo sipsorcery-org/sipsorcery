@@ -314,19 +314,30 @@ namespace SIPSorcery.Net
         /// from a cookie prior to it being used and prior to it ever having entered the established state.
         /// </summary>
         /// <param name="cookie">The echoed cookie that was returned from the remote party.</param>
+        /// <remarks>
+        /// An association that has sent its own INIT, and is waiting for the INIT ACK (CookieWait) or
+        /// for the COOKIE ACK (CookieEchoed), also accepts a cookie. Both ends sent an INIT at about the
+        /// same time, and the remote party's COOKIE ECHO carries the tag from this end's INIT: the
+        /// association takes the remote party's tag from the cookie, stops its timers, sends a COOKIE ACK
+        /// and is established (RFC 9260 5.2.4, action B). It only applies to a transport, such as
+        /// <see cref="RTCSctpTransport"/>, that answers an INIT with the association's own tag and TSN.
+        /// A cookie with any other tag is for some other association and is discarded.
+        /// </remarks>
         public void GotCookie(SctpTransportCookie cookie)
         {
-            // The CookieEchoed state is allowed, even though a cookie should be creating a brand
-            // new association rather than one that has already sent an INIT, in order to deal with
-            // a race condition where both SCTP end points attempt to establish the association at
-            // the same time using the same ports.
             if (_wasAborted || _wasShutdown)
             {
                 logger.LogWarning("SCTP association cannot initialise with a cookie after an abort or shutdown.");
             }
-            else if (!(State == SctpAssociationState.Closed || State == SctpAssociationState.CookieEchoed))
+            else if (!(State == SctpAssociationState.Closed ||
+                State == SctpAssociationState.CookieWait ||
+                State == SctpAssociationState.CookieEchoed))
             {
                 throw new ApplicationException($"SCTP association cannot initialise with a cookie in state {State}.");
+            }
+            else if (State != SctpAssociationState.Closed && cookie.Tag != VerificationTag)
+            {
+                logger.LogWarning("SCTP association {ID} in state {State} discarded a COOKIE ECHO for tag {CookieTag}, its own is {VerificationTag}.", ID, State, cookie.Tag, VerificationTag);
             }
             else
             {

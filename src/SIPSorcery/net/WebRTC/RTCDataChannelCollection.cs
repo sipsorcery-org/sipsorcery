@@ -17,6 +17,9 @@ namespace SIPSorcery.Net
 
         public int Count => pendingChannels.Count + activeChannels.Count;
 
+        /// <summary>Whether there are channels waiting for the SCTP association to open them.</summary>
+        public bool HasPendingChannels => !pendingChannels.IsEmpty;
+
         public RTCDataChannelCollection(Func<bool> useEvenIds)
             => this.useEvenIds = useEvenIds;
 

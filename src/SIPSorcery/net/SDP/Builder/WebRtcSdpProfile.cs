@@ -8,6 +8,7 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -145,7 +146,7 @@ namespace SIPSorcery.Net
 
             if (IncludeDataChannel)
             {
-                AddDataChannel(sdp, remoteDescription, streamCount, logger);
+                AddDataChannel(sdp, remoteDescription, streamCount);
             }
 
             // Set the Bundle attribute to indicate all media announcements are being multiplexed.
@@ -277,7 +278,12 @@ namespace SIPSorcery.Net
             }
         }
 
-        private void AddDataChannel(SDP sdp, SDP remoteDescription, int streamCount, ILogger logger)
+        /// <summary>
+        /// An offer's data channel m-line: in the place the last exchange gave it, or, for a data channel
+        /// created since an exchange that had none, a new m-line after the existing ones and any new stream's
+        /// (RFC 3264 section 8.1, W3C WebRTC section 6.1).
+        /// </summary>
+        private void AddDataChannel(SDP sdp, SDP remoteDescription, int streamCount)
         {
             (int mindex, string midTag) = remoteDescription == null ?
                 (streamCount, streamCount.ToString()) :
@@ -285,8 +291,8 @@ namespace SIPSorcery.Net
 
             if (mindex == SDP.MEDIA_INDEX_NOT_PRESENT)
             {
-                logger.LogWarning("Media announcement for data channel establishment omitted due to no reciprocal remote announcement.");
-                return;
+                mindex = Math.Max(remoteDescription.Media.Count, sdp.Media.Count == 0 ? 0 : sdp.Media.Max(x => x.MLineIndex) + 1);
+                midTag = GetNewMediaID(mindex);
             }
 
             sdp.Media.Add(CreateDataChannel(mindex, midTag, RTCPeerConnection.RTP_MEDIA_DATACHANNEL_UDPDTLS_PROFILE));
