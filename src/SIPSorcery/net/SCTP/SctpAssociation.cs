@@ -617,7 +617,11 @@ namespace SIPSorcery.Net
                             break;
 
                         case var _ when chunkType == SctpChunkType.INIT_ACK && State == SctpAssociationState.CookieWait:
-                            GotInitAck(chunk as SctpInitChunk);
+                            // The parser makes every INIT ACK chunk an SctpInitChunk.
+                            if (chunk is SctpInitChunk initAck)
+                            {
+                                GotInitAck(initAck);
+                            }
                             break;
 
                         case var _ when chunkType == SctpChunkType.INIT_ACK && State != SctpAssociationState.CookieWait:
