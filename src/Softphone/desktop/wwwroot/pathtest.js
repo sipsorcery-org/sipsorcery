@@ -161,7 +161,7 @@ function nowText(windows, mode) {
     const peak = Math.max(...windows.map((x) => x.rxKbps));
     return peak > 0 ? `peak ${fmtRate(peak)}` : "Waiting…";
   }
-  const what = { ramp: "ramping up", drain: "draining", hold: "holding", both: "both ways", done: "done", rest: "" }[mode ?? ""] ?? "";
+  const what = { ramp: "ramping up", drain: "draining", hold: "holding", both: "both ways", done: "done", rest: "" }[mode] ?? "";
   return `${fmtRate(w.rxKbps)} arriving${what ? ` · ${what}` : ""}`;
 }
 
