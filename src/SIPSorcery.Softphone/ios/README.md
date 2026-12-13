@@ -41,8 +41,9 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `VoipPush.cs` | PushKit's VoIP pushes: the token onto each registration's Contact (RFC 8599's `pn-` parameters, through `Phone.SetPush`), kept for the next launch; each push handed to `CallCenterPush.cs`. |
 | `CallCenterPush.cs` | Calls announced by a push, before their INVITE: rung through CallKit at once, SIP woken, and the INVITE taking over the push's CallKit call (by Call-ID); answered or declined before the INVITE, and given up on when it doesn't come. |
 | `push-test/send-voip-push.cs` | Sends the phone a VoIP push as the server will, with the team's APNs key (`dotnet run`; not part of the app). [Incoming calls by push](#incoming-calls-by-push) says how. |
-| `NativeMedia.cs` | The calls' media seam (`../shared/CallMedia.cs`) done natively: the RTP session (G.722, PCMU, PCMA; H.264 for video; SRTP with SDES keys when the far end takes them), DTMF, and the far end's RTCP reports as call quality. |
-| `CallAudio.cs` | One call's audio over its RTP session: the codec, 20 ms packets out, decoding into the jitter buffer, mute, and taps for the level bars. |
+| `NativeMedia.cs` | The calls' media seam (`../shared/CallMedia.cs`) done natively: the RTP session (Opus, G.722, PCMU, PCMA; H.264 for video; SRTP with SDES keys when the far end takes them), DTMF, and the far end's RTCP reports as call quality, their loss and round trip passed to Opus. |
+| `CallAudio.cs` | One call's audio over its RTP session: the codec, packets out (20 ms, or 40 or 60 for Opus on a poor link), decoding into the jitter buffer, mute, and taps for the level bars. |
+| `OpusAudio.cs` | Opus for a call ([Opus](#opus)): Concentus, SIPSorcery's managed libopus, at 16 kHz; what it offers, the far end's fmtp honoured, in-band FEC, a lost packet made from the next one's FEC or Opus's own concealment, and `OpusSendAdapter`, which lengthens the packets and lowers the bitrate when the far end's reports show loss or a growing round trip. |
 | `Levels.cs` | The level bars' numbers, as the page's WebAudio analyser would have them (FFT 512, the same smoothing, range and 28 bands). |
 | `QuietAudio.cs` | Music on hold (the page's own tune, made the same way) or silence, 20 ms at a time, for the calls without the microphone. |
 | `AudioRoutes.cs` | The ▾ by Mute: the earpiece, the speaker, and each headset, Bluetooth or wired; and where the audio goes now, which the ▾ shows (a handset, a speaker or headphones) as AirPods come and go. |
@@ -57,7 +58,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `FrameTimes.cs`, `DesktopClock.cs` | Their frames arriving and being shown, matched by RTP timestamp, against the audio's time from arriving to being heard, for lip sync; and the desktop's clock from its RTCP sender reports, shown beside their video (**Desktop clock**), so a screenshot beside the test pattern's clock gives the glass-to-glass delay. |
 | `NativeReceive.cs`, `NativeSend.cs`, `NativeVideo.cs` | Their H.264 decoded by VideoToolbox and shown on an `AVSampleBufferDisplayLayer` as soon as it's decoded; our front camera from `AVCaptureSession` through VideoToolbox's encoder (Constrained Baseline, low-latency rate control); Picture in Picture for the video call on leaving the app. |
 | `SystemCpu.cs` | The whole phone's CPU (`host_processor_info`), since Apple's media services capture, encode and decode in other processes. |
-| `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. When the speaker side stops for a while (a route change), it drops what piled up at once. |
+| `JitterBuffer.cs` | The first jitter buffer: reordering, loss concealment, and a delay that follows the network and the drift between the two clocks. When the speaker side stops for a while (a route change), it drops what piled up at once. What Opus makes up for a lost packet goes where that packet would have, if it hasn't been played yet. |
 | `Resampler.cs` | A polyphase windowed-sinc resampler between the hardware's rate and the codec's. |
 | `RtpStats.cs` | Packets, loss and jitter (RFC 3550) of what arrives, for the log. |
 | `ToneAudio.cs` | A stand-in for the microphone and speaker: sends a beep each second and reads the jitter buffer on a clock. Used when the audio engine won't start or there's no microphone. |
@@ -65,7 +66,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `ThreadCpu.cs` | Each thread's CPU from Mach (`task_threads`, `thread_info`), added up by the thread's name, so the readings show where a call's CPU goes: every 10 s in the log file, and for the whole call at its end, with the kernel's part. Apple's audio I/O thread is shown with the time spent in our callbacks inside it. |
 | `Steps.cs` | The time each step of the audio takes, as it runs in a call: resampling, encoding, sending (SRTP inside it), decoding, the jitter buffer, the speaker's reads. Logged every 10 s beside each thread's CPU, and for the whole call at its end. |
 | `RuntimeCheck.cs` | What the runtime runs our code with: the methods CoreCLR interprets (from its own events), the ReadyToRun methods it uses, and each thread's quality of service. Logged every 10 s and after the bench. |
-| `Bench.cs` | *Settings › Diagnostics › Time the audio work*: each step of a call timed on its own, in milliseconds per second of audio, hot and in bursts as a call does it, at three qualities of service (the performance cores, the call's own, the efficiency cores), with UDP sends over the loopback and to the LAN. The same file runs on a PC for comparison. |
+| `Bench.cs` | *Settings › Diagnostics › Time the audio work*: each step of a call timed on its own, in milliseconds per second of audio, hot and in bursts as a call does it, at three qualities of service (the performance cores, the call's own, the efficiency cores), with UDP sends over the loopback and to the LAN, and Opus's encode at four complexities, its decode, FEC and concealment. The same file runs on a PC for comparison. |
 | `../shared/` | The host shared with the desktop (a project reference): the page's messages, SIP and the calls, accounts, contacts, history, and the library's warnings into the log. |
 | `../desktop/wwwroot/` | The page, bundled as it is (`BundleResource`); its iOS look is in `styles.css` under `data-host="ios"`. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
@@ -91,7 +92,8 @@ A desktop softphone registered with a SIP server can be called there instead, su
 `alice@sipsorcery.com`: the signalling goes through the server and the audio straight between
 the two on the Wi-Fi.
 
-The phone offers G.722, then PCMU and PCMA; the desktop sends the first of those it has. Calls
+The phone offers Opus, then G.722, PCMU and PCMA; the desktop sends the first of those it has,
+Opus ([Opus](#opus)), and a phone without Opus gets G.722. Calls
 the other way ring on the phone as a phone call does while the app is open (PushKit, for when
 it isn't, is phase 5). Accounts are added in the page as on the desktop.
 
@@ -134,6 +136,37 @@ much as UDP would have lost those packets.
 As with any phone call under CallKit, the side button hangs up rather than locking the phone,
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
 carries on, and the lock screen's call screen has mute, the speaker and End.
+
+## Opus
+
+Calls use Opus when the far end has it, as the desktop's page does, and G.722 when it doesn't. It's
+Concentus, SIPSorcery's managed libopus, at 16 kHz (wideband, the rate the phone's audio runs at),
+48 kHz in RTP as RFC 7587 has it. PLAN.md section 2 says why not AudioToolbox's Opus.
+
+- **The offer**, first: `a=fmtp:111 minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000`.
+  `maxplaybackrate` asks the far end to send no more than wideband. (When the desktop offers, the
+  phone's answer carries the desktop's fmtp back, as SIPSorcery's answers do, so the page doesn't
+  see it; the phone decodes whatever comes to 16 kHz.)
+- **What it sends**: 24 kbit/s, 20 ms packets, complexity 5, with in-band FEC: each packet carries
+  a rougher copy of the one before, set for 5% loss. The far end's fmtp is followed: FEC only if it
+  asks (`useinbandfec=1`), and its `maxaveragebitrate`, `maxplaybackrate` and `cbr`.
+- **On a poor link** the far end's RTCP reports change it. A report with 3% loss or more, or a
+  round trip over 500 ms or double its shortest (and 150 ms more), makes the packets longer: 40 ms,
+  then 60 ms, at least 2 s apart, at 20 kbit/s (the lowest at which Concentus still sends FEC).
+  FEC is set for the loss they report, 5–25%. After a minute with nothing wrong it steps back.
+  Longer packets mean fewer headers, which on a relay over TCP (about 120 bytes a packet) is most
+  of the cost: what the phone sends falls from about 112 kbit/s for G.722 to about 72 for Opus at
+  20 ms, 44 at 40 ms and 36 at 60 ms.
+- **What arrives**: a lost packet is made from the next packet's FEC if that comes in time, and by
+  Opus's own concealment if not (up to 60 ms of it); the jitter buffer puts it where the lost one
+  would have gone, if that hasn't been played yet.
+
+The log has it. At the start of a call, `audio: OPUS/48000 (payload type 111), … opus 24 kbit/s,
+20 ms packets, FEC for 5% loss, complexity 5; theirs asks for "…"`; on each change,
+`opus: their report: 8.6% lost, round trip 20 ms (shortest 20): loss, so longer packets: now 20
+kbit/s, 40 ms packets, …`; and every 5 s, `opus: sending …; opus received: 1303 decoded, FEC for 129
+lost (2580 ms), concealed 140 ms`. The desktop started with `--loss-audio 10` drops a tenth of the
+audio it sends, which shows the phone's FEC at work.
 
 ## Building
 

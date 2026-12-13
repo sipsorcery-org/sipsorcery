@@ -31,9 +31,12 @@ namespace SIPSorcery.Softphone.iOS;
 /// 2 s stall left it holding 1.7 s, which skipping 40 ms at a time took a minute and a half to get
 /// back from, the call that far behind meanwhile. Over UDP those packets would have been lost.</item>
 /// <item>After 30 s with nothing late, it lowers the target by 5 ms, down to 20 ms.</item>
+/// <item>With Opus, a lost packet's audio is made up by the codec as the next packet arrives
+/// (its FEC, or Opus's concealment) and written in like any other (<see cref="Write"/>'s
+/// recovered), so the repeat-and-fade here is only for what that didn't cover.</item>
 /// </list>
 /// <para>Not yet: time stretching (an insert repeats 10 ms, which can be heard in speech), or a
-/// cleverer concealment; Opus would bring its own. Thread-safe: written from the RTP thread, read
+/// cleverer concealment for G.722 and G.711. Thread-safe: written from the RTP thread, read
 /// from the audio one.</para>
 /// </remarks>
 public sealed class JitterBuffer
@@ -42,6 +45,7 @@ public sealed class JitterBuffer
     private const int CrossfadeMs = 3;
     private const float QuietLevel = 1e-4f;    // Mean square: -40 dBFS.
     private const int BacklogMs = 200;
+    private const int RecoveredReachMs = 200;  // How far past what's arrived a lost packet's audio may go.
 
     private readonly object _lock = new();
     private readonly float[] _ring;
@@ -91,6 +95,8 @@ public sealed class JitterBuffer
     public long CatchUpSamples { get; private set; }
     public long Backlogs { get; private set; }
     public long BacklogSamples { get; private set; }
+    /// <summary>Pieces of lost packets' audio made up by the codec and written in (<see cref="Write"/>'s recovered).</summary>
+    public long Recovered { get; private set; }
 
     public JitterBuffer(int sampleRate, int rtpClockRate, int startTargetMs = 40, int minTargetMs = 20, int maxTargetMs = 300)
     {
@@ -125,7 +131,8 @@ public sealed class JitterBuffer
                 $"skipped {ms(SkippedSamples)} ms" +
                 (CatchUps > 0 ? $" ({ms(CatchUpSamples)} ms of it catching up after the speaker stopped {CatchUps}×)" : "") +
                 (Backlogs > 0 ? $" ({ms(BacklogSamples)} ms of it a backlog after a stall {Backlogs}×)" : "") +
-                $", inserted {ms(InsertedSamples)} ms, {Resyncs} restarts";
+                $", inserted {ms(InsertedSamples)} ms, {Resyncs} restarts" +
+                (Recovered > 0 ? $", {Recovered} pieces of lost packets made up by the codec" : "");
         }
     }
 
@@ -178,13 +185,19 @@ public sealed class JitterBuffer
         _windowRead = 0;
     }
 
-    /// <summary>A packet's decoded audio, at its RTP timestamp. A new SSRC starts the buffer again.</summary>
-    public void Write(uint ssrc, uint timestamp, ReadOnlySpan<float> pcm)
+    /// <summary>
+    /// A packet's decoded audio, at its RTP timestamp. A new SSRC starts the buffer again.
+    /// <paramref name="recovered"/> audio is a lost packet's, made up by the codec (Opus's FEC or
+    /// concealment) when the next one came: if its time's passed it's dropped quietly, not counted
+    /// as a late packet, since it wasn't the network that was late.
+    /// </summary>
+    public void Write(uint ssrc, uint timestamp, ReadOnlySpan<float> pcm, bool recovered = false)
     {
         if (pcm.IsEmpty) return;
         lock (_lock)
         {
             long ext;
+            if (recovered && (!_started || ssrc != _ssrc)) return;
             if (!_started || ssrc != _ssrc)
             {
                 if (_started) Resyncs++;
@@ -203,13 +216,29 @@ public sealed class JitterBuffer
                     _lastTs = timestamp;
                 }
             }
-            WriteAt(ToSamples(ext), pcm);
+            WriteAt(ToSamples(ext), pcm, recovered);
         }
     }
 
-    private void WriteAt(long pos, ReadOnlySpan<float> pcm)
+    private void WriteAt(long pos, ReadOnlySpan<float> pcm, bool recovered)
     {
         long end = pos + pcm.Length;
+        if (recovered)
+        {
+            // A gap's audio, written just before the packet after it: only where nothing real is,
+            // and not far beyond what's arrived (it's never more than a packet and 60 ms).
+            if (end <= _readPos || pos - _maxPos > RecoveredReachMs * _ms || end - _readPos > _ring.Length) return;
+            for (long p = Math.Max(pos, _readPos); p < end; p++)
+            {
+                long i = p & _mask;
+                if (_have[i]) continue;
+                _ring[i] = pcm[(int)(p - pos)];
+                _have[i] = true;
+            }
+            if (end > _maxPos) _maxPos = end;
+            Recovered++;
+            return;
+        }
         if (end <= _readPos)
         {
             // Too late to play. Wait longer from now on, by as much as it was late.
