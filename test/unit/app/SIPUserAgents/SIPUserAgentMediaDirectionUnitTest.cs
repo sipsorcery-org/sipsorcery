@@ -10,6 +10,8 @@
 // History:
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
 // 29 Nov 2026	Vadim Genkin	Inactive answers to re-INVITEs keep the media ports.
+// 13 Dec 2026	Claude Code - Opus 5.5	Holding a call the far end holds offers inactive, and the far end
+//                                      resuming after an inactive answer is answered sendrecv.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -170,6 +172,28 @@ namespace SIPSorcery.SIP.App.UnitTests
             return WaitForOkAnswerAsync(channel, reInvite.Header.CallId, reInvite.Header.CSeq);
         }
 
+        /// <summary>
+        /// Waits for the re-INVITE the agent sends and returns the SDP offer in it.
+        /// </summary>
+        private async Task<SDP> WaitForReInviteOfferAsync(RecordingMockSIPChannel channel)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                var reInvite = channel.AllSentMessages.FirstOrDefault(m => m.StartsWith("INVITE "));
+
+                if (reInvite != null)
+                {
+                    logger.LogDebug("re-INVITE:\n{Request}", reInvite);
+                    int bodyStart = reInvite.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
+                    return SDP.ParseSDPDescription(reInvite.Substring(bodyStart));
+                }
+
+                await Task.Delay(50);
+            }
+
+            throw new TimeoutException("The agent sent no re-INVITE.");
+        }
+
         private static void AssertDirection(SDP answer, MediaStreamStatusEnum expected)
         {
             SdpAssert.HasDirection(SdpAssert.Audio(answer), expected);
@@ -296,6 +320,43 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// The far end holds the call with an inactive re-INVITE, answered inactive, and takes it off
+        /// with a sendrecv one, answered sendrecv: the inactive answer this end gave isn't taken as
+        /// this end's own hold.
+        /// </summary>
+        [Fact]
+        public async Task InactiveReInviteThenResume_AnsweredSendRecv()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6176);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("inactive", 1)),
+                    MediaStreamStatusEnum.Inactive);
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
+                    MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.AudioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.VideoStream.LocalTrack.StreamStatus);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// With the call on hold at this end, a sendrecv re-INVITE from the far end is answered
         /// sendonly: the hold stays.
         /// </summary>
@@ -332,7 +393,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// <summary>
         /// With the call on hold at this end, the far end holds it too with a sendonly re-INVITE.
         /// Both ends on hold is answered inactive, on the media ports: port 0 would remove the
-        /// streams.
+        /// streams. When the far end takes its hold off, the answer is sendonly: this end's hold stays.
         /// </summary>
         [Fact]
         public async Task BothEndsOnHold_ReInviteAnsweredInactiveOnTheMediaPorts()
@@ -356,6 +417,51 @@ namespace SIPSorcery.SIP.App.UnitTests
                 AssertDirection(answer, MediaStreamStatusEnum.Inactive);
                 SdpAssert.IsAccepted(SdpAssert.Audio(answer));
                 SdpAssert.IsAccepted(SdpAssert.Video(answer));
+
+                // The far end takes its hold off; this end's stays.
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
+                    MediaStreamStatusEnum.SendOnly);
+            }
+            finally
+            {
+                agent.Close();
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// The far end holds the call (sendonly, answered recvonly), then this end holds it too. A
+        /// recvonly stream is put on hold by marking it inactive (RFC 3264 section 8.4), so the
+        /// re-INVITE offers inactive, on the media ports, not the tracks' default sendrecv, which
+        /// would take the call off hold at both ends.
+        /// </summary>
+        [Fact]
+        public async Task RemoteHoldThenLocalHold_ReInviteOffersInactive()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6175);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var agent = new SIPUserAgent(transport, null);
+            var mediaSession = CreateMediaSession();
+
+            try
+            {
+                await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
+
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 1)),
+                    MediaStreamStatusEnum.RecvOnly);
+                Assert.True(agent.IsOnRemoteHold);
+
+                agent.PutOnHold();
+
+                SDP offer = await WaitForReInviteOfferAsync(channel);
+                AssertDirection(offer, MediaStreamStatusEnum.Inactive);
+                SdpAssert.IsAccepted(SdpAssert.Audio(offer));
+                SdpAssert.IsAccepted(SdpAssert.Video(offer));
             }
             finally
             {

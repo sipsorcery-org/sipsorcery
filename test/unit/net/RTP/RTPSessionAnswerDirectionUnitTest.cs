@@ -10,6 +10,7 @@
 // History:
 // 16 Nov 2026	Claude Code - Opus 5.5	Created.
 // 29 Nov 2026	Vadim Genkin	An inactive offer is answered on the media port, not declined.
+// 13 Dec 2026	Claude Code - Opus 5.5	A track the application set inactive is answered inactive.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -294,6 +295,63 @@ a={direction}";
                 session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(AudioSdp("sendrecv", 1)));
                 Assert.Equal(MediaStreamStatusEnum.SendOnly, session.AudioStream.LocalTrack.StreamStatus);
             }
+        }
+
+        /// <summary>
+        /// A track the application set inactive, to hold the call (RFC 3264 section 8.4), is answered
+        /// inactive, on its media port, not in its default direction. It stays inactive once the answer is
+        /// set, so the next offer is answered inactive too, until the application sets it sendrecv again.
+        /// </summary>
+        [Fact]
+        public void InactiveSetByApplication_SendRecvOfferAnsweredInactive()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+
+                SDP answer = Answer(session, AudioSdp("sendrecv", 0));
+                SdpAssert.HasDirection(SdpAssert.Audio(answer), MediaStreamStatusEnum.Inactive);
+                SdpAssert.IsAccepted(SdpAssert.Audio(answer));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, session.AudioStream.LocalTrack.StreamStatus);
+
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 1))), MediaStreamStatusEnum.Inactive);
+
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 2))), MediaStreamStatusEnum.SendRecv);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, session.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// A sendonly hold the far end answers inactive leaves the track inactive. A sendrecv offer from
+        /// the far end after that is answered from the application's direction, sendonly, not the track's
+        /// default: sendrecv would take the call off hold.
+        /// </summary>
+        [Fact]
+        public void SendOnlyHoldAnsweredInactive_SendRecvOfferAnsweredSendOnly()
+        {
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                session.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                session.CreateAndSetOffer(IPAddress.Loopback);
+                Assert.Equal(SetDescriptionResultEnum.OK,
+                    session.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(AudioSdp("inactive", 0))));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, session.AudioStream.LocalTrack.StreamStatus);
+
+                SdpAssert.HasDirection(SdpAssert.Audio(Answer(session, AudioSdp("sendrecv", 1))), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, session.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// Sets the far end's offer, and creates and sets the answer to it.
+        /// </summary>
+        private static SDP Answer(RTPSession session, string offer)
+        {
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer)));
+            SDP answer = session.CreateAnswer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetLocalDescription(SdpType.answer, answer));
+            return answer;
         }
 
         /// <summary>

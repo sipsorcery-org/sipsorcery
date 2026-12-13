@@ -197,9 +197,10 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A track explicitly set to Inactive (via DefaultStreamStatus) is
-        /// reverted to its default direction when CreateOffer runs. Mirrors
-        /// the RTCPeerConnection behaviour from Category 2's WebRTC tests.
+        /// A track an earlier exchange left inactive (set directly here, as an inactive answer
+        /// leaves it) is offered in its default direction, and goes back to it when the offer is
+        /// set. Mirrors the RTCPeerConnection behaviour from Category 2's WebRTC tests. One the
+        /// application set inactive stays inactive (InactiveSetByApplication_IsOfferedInactive).
         /// </summary>
         [Fact]
         public void InactiveLocalTrack_RevertsToDefaultStreamStatusOnOffer()
@@ -232,6 +233,104 @@ namespace SIPSorcery.Net.UnitTests
 
                 SdpAssert.HasDirection(SdpAssert.Audio(sdp), MediaStreamStatusEnum.SendOnly);
             }
+        }
+
+        /// <summary>
+        /// Hold by direction (RFC 3264 section 8.4): sendonly, then inactive, then sendrecv again.
+        /// The track the application set inactive is offered inactive, on its media port, not in its
+        /// default direction, and stays inactive after an inactive answer, so a re-offer that
+        /// changes nothing else keeps the call on hold.
+        /// </summary>
+        [Fact]
+        public void InactiveSetByApplication_IsOfferedInactive()
+        {
+            using (var offerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            using (var answerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            {
+                Exchange(offerer, answerer);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var (hold, holdAnswer) = Exchange(offerer, answerer);
+                SdpAssert.HasDirection(SdpAssert.Audio(hold), MediaStreamStatusEnum.SendOnly);
+                SdpAssert.HasDirection(SdpAssert.Audio(holdAnswer), MediaStreamStatusEnum.RecvOnly);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+                var (inactive, inactiveAnswer) = Exchange(offerer, answerer);
+                SdpAssert.HasDirection(SdpAssert.Audio(inactive), MediaStreamStatusEnum.Inactive);
+                SdpAssert.IsAccepted(SdpAssert.Audio(inactive));
+                SdpAssert.HasDirection(SdpAssert.Audio(inactiveAnswer), MediaStreamStatusEnum.Inactive);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, offerer.AudioStream.LocalTrack.StreamStatus);
+
+                var (again, _) = Exchange(offerer, answerer);
+                SdpAssert.HasDirection(SdpAssert.Audio(again), MediaStreamStatusEnum.Inactive);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                var (resume, resumeAnswer) = Exchange(offerer, answerer);
+                SdpAssert.HasDirection(SdpAssert.Audio(resume), MediaStreamStatusEnum.SendRecv);
+                SdpAssert.HasDirection(SdpAssert.Audio(resumeAnswer), MediaStreamStatusEnum.SendRecv);
+            }
+        }
+
+        /// <summary>
+        /// A sendonly hold the far end answers inactive (RFC 3264 section 6.1 allows it) leaves the
+        /// track inactive, but the next offer has the application's direction, sendonly, not the
+        /// track's default: sendrecv would take the call off hold.
+        /// </summary>
+        [Fact]
+        public void SendOnlyHoldAnsweredInactive_IsOfferedSendOnlyAgain()
+        {
+            using (var offerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            using (var answerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().Build())
+            {
+                Exchange(offerer, answerer);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var (hold, _) = Exchange(offerer, answerer,
+                    answer => answer.Replace("a=recvonly", "a=inactive"));
+                SdpAssert.HasDirection(SdpAssert.Audio(hold), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, offerer.AudioStream.LocalTrack.StreamStatus);
+
+                SDP reoffer = offerer.CreateAndSetOffer(IPAddress.Loopback);
+
+                SdpAssert.HasDirection(SdpAssert.Audio(reoffer), MediaStreamStatusEnum.SendOnly);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, offerer.AudioStream.LocalTrack.StreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// For SIP, removing a local track removes its stream: the next offer declines the m-line with
+        /// port 0 (RFC 3264 section 8.2), keeping its place. (A peer connection offers it recvonly, as
+        /// W3C WebRTC's removeTrack has it.)
+        /// </summary>
+        [Fact]
+        public void RemovedTrack_IsOfferedDeclined()
+        {
+            using (var offerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().WithVideoTrack().Build())
+            using (var answerer = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback).WithAudioTrack().WithVideoTrack().Build())
+            {
+                Exchange(offerer, answerer);
+
+                Assert.True(offerer.removeTrack(offerer.VideoStream.LocalTrack));
+                SDP reoffer = offerer.CreateAndSetOffer(IPAddress.Loopback);
+
+                SdpAssert.HasMediaLines(reoffer, "audio", "video");
+                SdpAssert.IsAccepted(SdpAssert.Audio(reoffer));
+                SdpAssert.IsRejected(SdpAssert.Video(reoffer));
+            }
+        }
+
+        /// <summary>
+        /// An offer from one session, set as the other's remote offer, and its answer set back: a
+        /// complete exchange. The answer can be edited before it's set, as a far end would write it.
+        /// </summary>
+        private static (SDP Offer, SDP Answer) Exchange(RTPSession offerer, RTPSession answerer, System.Func<string, string> editAnswer = null)
+        {
+            SDP offer = offerer.CreateAndSetOffer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer.ToString())));
+            SDP answer = answerer.CreateAndSetAnswer(IPAddress.Loopback);
+            string answerSdp = editAnswer != null ? editAnswer(answer.ToString()) : answer.ToString();
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(answerSdp)));
+            return (offer, SDP.ParseSDPDescription(answerSdp));
         }
 
         /// <summary>

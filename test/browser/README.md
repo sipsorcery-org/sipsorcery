@@ -67,7 +67,7 @@ Not covered yet: codecs (the payloads aren't real media), a remote offer rolled 
 ## Known failures
 
 The first runs (Chrome, Edge and Firefox on Windows, December 2026) found five SIPSorcery bugs.
-Four are still open. Their tests fail on all four browsers, so they are skipped, with the bug as
+Two are still open. Their tests fail on all four browsers, so they are skipped, with the bug as
 the reason (`Skip` on the `InlineData` rows in `RenegotiationTests.cs`), and a failure in CI is
 something new. To see one fail, take its `Skip` off; a fix for one of these bugs takes them off.
 
@@ -75,8 +75,10 @@ something new. To see one fail, take its `Skip` off; a fix for one of these bugs
 |---|---|
 | `AddVideo`, browser re-offering | Answering a re-offer that adds a stream ignores the track the application adds between `setRemoteDescription` and `createAnswer`, which goes on a second stream: the answer's m-line is inactive, with every format of the offer echoed back (Chrome and Edge refuse it; Firefox takes it and no video flows). |
 | `AddDataChannel`, SIPSorcery re-offering | `createDataChannel` on a connected call without a data channel throws "No SCTP transport is available" instead of adding one in the next offer. |
-| `HoldAndResume`, SIPSorcery re-offering | A track set inactive with `SetMediaStreamStatus` is offered as sendrecv. |
-| `RemoveVideo`, SIPSorcery re-offering | After `removeTrack` the m-line is offered inactive; W3C makes it recvonly. |
+
+Two more are fixed, both the direction SIPSorcery's re-offer gave an m-line: a track set inactive with
+`SetMediaStreamStatus`, to hold the call (RFC 3264 section 8.4), was offered sendrecv, and is now offered
+inactive; after `removeTrack` the m-line was offered inactive, and is now recvonly, as W3C has it.
 
 The fifth, ICE restarts started by SIPSorcery failing now and then, is fixed (#2023, #2024). Chrome
 makes a restart's offerer controlling while SIPSorcery keeps its role, so the two could claim the

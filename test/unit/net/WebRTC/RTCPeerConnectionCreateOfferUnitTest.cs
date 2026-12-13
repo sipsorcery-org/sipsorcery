@@ -329,22 +329,18 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A stream whose local track was removed after an exchange is offered inactive, with a new local
-        /// track that becomes the stream's when the offer is set, not when it's created. The track has its own
-        /// formats: the remote track's are left as they were.
+        /// A stream whose local track was removed after an exchange is offered recvonly (W3C WebRTC removeTrack:
+        /// a sendrecv transceiver stops sending and still receives), with a new local track that becomes the
+        /// stream's when the offer is set, not when it's created. The track has its own formats: the remote
+        /// track's are left as they were. The other side answers sendonly and goes on sending.
         /// </summary>
         [Fact]
-        public async Task RemovedTrack_GetsInactiveLocalTrack_WhenOfferIsSet()
+        public async Task RemovedTrack_GetsRecvOnlyLocalTrack_WhenOfferIsSet()
         {
             using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
             {
-                var offer = offerer.createOffer(new RTCOfferOptions());
-                Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(offer));
-                Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
-                var answer = answerer.createAnswer();
-                Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
-                Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+                await ExchangeAsync(offerer, answerer);
 
                 var audioStream = offerer.AudioStream;
                 Assert.NotNull(audioStream.RemoteTrack);
@@ -353,17 +349,130 @@ namespace SIPSorcery.Net.UnitTests
 
                 var reoffer = offerer.createOffer(new RTCOfferOptions());
 
-                Assert.Equal(MediaStreamStatusEnum.Inactive, SdpAssert.Parse(reoffer.sdp).Media.Single().MediaStreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, SdpAssert.Parse(reoffer.sdp).Media.Single().MediaStreamStatus);
                 Assert.Null(audioStream.LocalTrack);
 
                 Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(reoffer));
 
                 Assert.NotNull(audioStream.LocalTrack);
-                Assert.Equal(MediaStreamStatusEnum.Inactive, audioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, audioStream.LocalTrack.StreamStatus);
                 Assert.NotSame(audioStream.RemoteTrack.Capabilities, audioStream.LocalTrack.Capabilities);
                 Assert.Equal(remoteFormats, audioStream.RemoteTrack.Capabilities.Select(format => format.ID));
+
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(reoffer));
+                var answer = answerer.createAnswer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, SdpAssert.Parse(answer.sdp).Media.Single().MediaStreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, audioStream.LocalTrack.StreamStatus);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, answerer.AudioStream.LocalTrack.StreamStatus);
             }
         }
+
+        /// <summary>
+        /// The m-line of a removed track the application had made sendonly is offered inactive: without
+        /// sending, a sendonly transceiver has nothing left (W3C WebRTC removeTrack).
+        /// </summary>
+        [Fact]
+        public async Task RemovedSendOnlyTrack_IsOfferedInactive()
+        {
+            using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                await ExchangeAsync(offerer, answerer);
+
+                Assert.True(offerer.removeTrack(offerer.AudioStream.LocalTrack));
+                var reoffer = offerer.createOffer(new RTCOfferOptions());
+
+                Assert.Equal(MediaStreamStatusEnum.Inactive, SdpAssert.Parse(reoffer.sdp).Media.Single().MediaStreamStatus);
+            }
+        }
+
+        /// <summary>
+        /// Hold by direction (RFC 3264 section 8.4): sendonly, then inactive, then sendrecv again. The track
+        /// the application set inactive is offered inactive, not in its default direction, and stays inactive
+        /// after the inactive answer, so a re-offer that changes nothing else keeps the call on hold.
+        /// </summary>
+        [Fact]
+        public async Task InactiveSetByApplication_IsOfferedInactive()
+        {
+            using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                await ExchangeAsync(offerer, answerer);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var (hold, holdAnswer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, Direction(hold));
+                Assert.Equal(MediaStreamStatusEnum.RecvOnly, Direction(holdAnswer));
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.Inactive);
+                var (inactive, inactiveAnswer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, Direction(inactive));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, Direction(inactiveAnswer));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, offerer.AudioStream.LocalTrack.StreamStatus);
+
+                var (again, _) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.Inactive, Direction(again));
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                var (resume, resumeAnswer) = await ExchangeAsync(offerer, answerer);
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(resume));
+                Assert.Equal(MediaStreamStatusEnum.SendRecv, Direction(resumeAnswer));
+            }
+        }
+
+        /// <summary>
+        /// A sendonly hold the other side answers inactive leaves the track inactive, but the next offer has
+        /// the application's direction, sendonly (RFC 9429 section 4.2.3), not the track's default: sendrecv
+        /// would take the call off hold.
+        /// </summary>
+        [Fact]
+        public async Task SendOnlyHoldAnsweredInactive_IsOfferedSendOnlyAgain()
+        {
+            using (var offerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            using (var answerer = new PeerConnectionBuilder().WithAudioTrack().Build())
+            {
+                await ExchangeAsync(offerer, answerer);
+
+                offerer.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+                var hold = offerer.createOffer(new RTCOfferOptions());
+                Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(hold));
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(hold));
+                var answer = answerer.createAnswer();
+                Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(new RTCSessionDescriptionInit
+                {
+                    type = RTCSdpType.answer,
+                    sdp = answer.sdp.Replace("a=recvonly", "a=inactive"),
+                }));
+                Assert.Equal(MediaStreamStatusEnum.Inactive, offerer.AudioStream.LocalTrack.StreamStatus);
+
+                var reoffer = offerer.createOffer(new RTCOfferOptions());
+
+                Assert.Equal(MediaStreamStatusEnum.SendOnly, Direction(reoffer));
+            }
+        }
+
+        /// <summary>
+        /// One offer/answer exchange between two peer connections, each setting its own description.
+        /// </summary>
+        private static async Task<(RTCSessionDescriptionInit Offer, RTCSessionDescriptionInit Answer)> ExchangeAsync(
+            RTCPeerConnection offerer, RTCPeerConnection answerer)
+        {
+            var offer = offerer.createOffer(new RTCOfferOptions());
+            Assert.Equal(SetDescriptionResultEnum.OK, await offerer.setLocalDescription(offer));
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            var answer = answerer.createAnswer();
+            Assert.Equal(SetDescriptionResultEnum.OK, await answerer.setLocalDescription(answer));
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+            return (offer, answer);
+        }
+
+        private static MediaStreamStatusEnum? Direction(RTCSessionDescriptionInit description) =>
+            SdpAssert.Parse(description.sdp).Media.Single().MediaStreamStatus;
 
         /// <summary>
         /// An answer completing an exchange forgets the offer created before it (W3C WebRTC section 4.4.1.4):

@@ -1917,7 +1917,9 @@ namespace SIPSorcery.Net
                     var statusBeforeAnswer = track.StreamStatusBeforeAnswer;
 
                     // An m-line bundled onto another one's transport can have port 0 (bundle-only) or
-                    // no address of its own, which leaves the track inactive: put it back.
+                    // no address of its own, which leaves the track inactive: put it back. A track an
+                    // earlier exchange left inactive has the direction the application last set (the
+                    // transceiver's), or its default: one the application set inactive stays inactive.
                     if (status == MediaStreamStatusEnum.Inactive)
                     {
                         if (statusBeforeAnswer.HasValue)
@@ -1927,7 +1929,7 @@ namespace SIPSorcery.Net
                         }
                         if (status == MediaStreamStatusEnum.Inactive)
                         {
-                            status = track.DefaultStreamStatus;
+                            status = track.ApplicationStreamStatus ?? track.DefaultStreamStatus;
                         }
                     }
 

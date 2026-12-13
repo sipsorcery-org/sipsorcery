@@ -943,6 +943,9 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The local track's direction after a description (RFC 3264 section 6.1 for an offer). An answer
         /// narrows the track's direction, remembering the one before so the next offer is answered from it.
+        /// A track an earlier exchange left inactive is answered from the direction the application last set,
+        /// or its default if it set none, as an offer has it: one the application set inactive, to hold the
+        /// call, is answered inactive (RFC 9429 section 5.3.1, the offered direction with the transceiver's).
         /// </summary>
         private static (MediaStreamStatusEnum status, MediaStreamStatusEnum? before) GetLocalStatus(
             SdpTrackSnapshot local,
@@ -960,7 +963,7 @@ namespace SIPSorcery.Net
 
             if (current == MediaStreamStatusEnum.Inactive)
             {
-                current = local.DefaultStreamStatus;
+                current = local.ApplicationStreamStatus ?? local.DefaultStreamStatus;
             }
 
             var status = sdpType == SdpType.offer

@@ -104,8 +104,9 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// Sets an offer or answer from <see cref="CreateOffer"/> or <see cref="CreateAnswer"/> as the
         /// session's own, when it's sent, as WebRTC's setLocalDescription does. The changes creating it
-        /// worked out are made now: a local track an earlier exchange left inactive goes back to its
-        /// default direction, video tracks get their FEC payload types, with SDES the keys are set up (an
+        /// worked out are made now: a local track an earlier exchange left inactive goes back to the
+        /// direction the application last set with <see cref="SetMediaStreamStatus"/>, or its default
+        /// direction, video tracks get their FEC payload types, with SDES the keys are set up (an
         /// answer completes the key exchange), and a WebRTC peer connection takes it as its local
         /// description. A remote answer can't be set while an offer has been created but none set.
         /// </summary>
@@ -154,7 +155,8 @@ namespace SIPSorcery.SIP.App
         /// Sets the stream status on all local audio or all video media track.
         /// </summary>
         /// <param name="kind">The type of the media track. Must be audio or video.</param>
-        /// <param name="status">The stream status for the media track.</param>
+        /// <param name="status">The stream status for the media track. The next offer has it, inactive
+        /// included, which holds the call (RFC 3264 section 8.4), and answers allow no more than it.</param>
         void SetMediaStreamStatus(SDPMediaTypesEnum kind, MediaStreamStatusEnum status);
 
         /// <summary>

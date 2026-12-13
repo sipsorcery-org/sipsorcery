@@ -145,6 +145,14 @@ namespace SIPSorcery.Net
         internal bool RejectedInAnswer { get; set; }
 
         /// <summary>
+        /// The direction the stream's m-line keeps once the application removes its local track: the next offer
+        /// gives the stream a local track with it. Inactive for SIP, which declines the stream with port 0 (RFC
+        /// 3264 section 8.2); for WebRTC the direction it had without sending (RFC 9429 section 4.1.3, W3C
+        /// WebRTC removeTrack), so a sendrecv stream still receives.
+        /// </summary>
+        internal MediaStreamStatusEnum StatusWithoutLocalTrack { get; set; } = MediaStreamStatusEnum.Inactive;
+
+        /// <summary>
         /// Snapshot of the negotiated track's forward error correction policy.
         /// </summary>
         internal RtpUlpfecConfig FecConfig { get; private set; } = new RtpUlpfecConfig();

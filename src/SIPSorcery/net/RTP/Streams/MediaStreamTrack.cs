@@ -189,6 +189,21 @@ namespace SIPSorcery.Net
         internal MediaStreamStatusEnum? StreamStatusBeforeAnswer { get; set; }
 
         /// <summary>
+        /// The direction the application last set with SetMediaStreamStatus (W3C WebRTC's transceiver
+        /// direction), or null if it hasn't set one. It tells a track the application made inactive, to hold
+        /// a call (RFC 3264 section 8.4), from one an earlier exchange left inactive, in offers and answers.
+        /// </summary>
+        internal MediaStreamStatusEnum? ApplicationStreamStatus { get; set; }
+
+        /// <summary>
+        /// The direction an offer gives the track, the application's (RFC 9429 section 4.2.3): the track's own,
+        /// unless an earlier exchange left it inactive (an inactive or port 0 answer, a rejected or left out
+        /// m-line), when it's the direction the application last set, or the track's default if it set none.
+        /// </summary>
+        internal MediaStreamStatusEnum OfferStreamStatus =>
+            StreamStatus == MediaStreamStatusEnum.Inactive ? ApplicationStreamStatus ?? DefaultStreamStatus : StreamStatus;
+
+        /// <summary>
         /// Narrows the stream status for an answer to an offer, keeping what it was before in
         /// <see cref="StreamStatusBeforeAnswer"/> (the first time, if it's narrowed more than once).
         /// </summary>

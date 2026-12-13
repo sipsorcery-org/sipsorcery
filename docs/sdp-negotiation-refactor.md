@@ -880,6 +880,20 @@ own declaration (Opus, VP8, AV1, telephone-event), with the offer's payload type
 and the formats-negotiated events, follow the remote party's. H.264, H.265 and VP9 answers have the
 offer's configuration with our own level and parameters, and our offers after their answer have ours.
 
+Also since (the browser interop tests, `test/browser`): an offer gave a local track any exchange left
+inactive its default direction, including one the application had set inactive with
+`SetMediaStreamStatus` to hold the call, so the hold was offered sendrecv (RFC 3264 section 8.4).
+A track now keeps the direction the application last set, and an offer gives a track an exchange left
+inactive that direction, or its default if the application set none (RFC 9429 section 4.2.3: the
+offer has the transceiver's direction, "even for re-offers"). Answers do the same, in the negotiator
+and `createAnswer`: the offered direction with the application's (RFC 9429 section 5.3.1), so a far
+end's re-offer no longer takes a call the application holds off hold. A peer connection's
+`removeTrack` leaves the m-line the direction it had without sending, recvonly for a sendrecv one
+(RFC 9429 section 4.1.3, W3C WebRTC), where it was offered inactive; for SIP, removing a track still
+declines its stream with port 0 (RFC 3264 section 8.2). Still open: a track an answer narrowed (recvonly,
+answering a sendonly hold) is offered narrowed, where section 4.2.3 gives the application's direction,
+and RFC 6337 section 5.3 sendrecv for a UA that didn't start the hold.
+
 ## 4. Testing
 
 What there is today, in `test/unit/net` unless marked:
