@@ -164,11 +164,13 @@
     <Project Path="examples/WebRTCScenarios/DataChannelBandwidth/DataChannelBandwidth.csproj" />
     <Project Path="examples/WebRTCScenarios/DataChannelStressTest/DataChannelStressTest.csproj" />
   </Folder>
+  <Folder Name="/softphone/">
+    <Project Path="softphone/desktop/SIPSorcery.Softphone.csproj" />
+    <Project Path="softphone/plugins/SIPSorcery.Softphone.Plugins/SIPSorcery.Softphone.Plugins.csproj" />
+    <Project Path="softphone/shared/SIPSorcery.Softphone.Shared.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/SIPSorcery.Cli/SIPSorcery.Cli.csproj" />
-    <Project Path="src/SIPSorcery.Softphone/desktop/SIPSorcery.Softphone.csproj" />
-    <Project Path="src/SIPSorcery.Softphone/shared/SIPSorcery.Softphone.Shared.csproj" />
-    <Project Path="src/SIPSorcery.Softphone/plugins/SIPSorcery.Softphone.Plugins/SIPSorcery.Softphone.Plugins.csproj" />
     <Project Path="src/SIPSorcery/SIPSorcery.csproj" />
     <Project Path="src/SIPSorceryMedia.Abstractions/SIPSorceryMedia.Abstractions.csproj" />
     <Project Path="src/SIPSorceryMedia.FFmpeg/SIPSorceryMedia.FFmpeg.csproj" />

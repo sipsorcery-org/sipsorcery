@@ -71,7 +71,7 @@ log sums them up, split by whether the app was on screen, in the background or t
 | `../desktop/wwwroot/` | The page, bundled as it is (`BundleResource`); its iOS look is in `styles.css` under `data-host="ios"`. |
 | `Assets.xcassets/` | The app icon, 1024 px. Made by `make-icon.py`. |
 | `make-icon.py` | Draws `../desktop/softphone.svg` with headless Edge (as `../store/make-assets.py` does) and cuts the iOS icon from it, and `CallKitIcon.png`, the glyph alone for CallKit's call screen. Run it again if the icon changes. |
-| [`../../../.github/workflows/softphone-ios.yml`](../../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
+| [`../../.github/workflows/softphone-ios.yml`](../../.github/workflows/softphone-ios.yml) | The workflow that builds, signs and uploads it. |
 
 ## Calling the desktop
 

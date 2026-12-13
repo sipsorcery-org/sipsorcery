@@ -1,7 +1,7 @@
 # Softphone v2 desktop – plugins
 
 **Status: version 1 built.** A plugin is a program on the same PC that answers calls for you:
-an answering machine now ([the sample](../../../examples/SoftphonePlugins/AnsweringMachine)),
+an answering machine now ([the sample](../../examples/SoftphonePlugins/AnsweringMachine)),
 an AI receptionist on `SIPSorcery.RealtimeAgents` next. Version 1 gives a plugin the calls you
 don't answer and their audio; the commands a receptionist needs (hold, transfer, ring you with
 who's calling) come with it.
