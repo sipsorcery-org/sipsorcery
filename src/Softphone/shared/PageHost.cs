@@ -143,6 +143,11 @@ public abstract class PageHost : IDisposable
         Phone.LateWire += (c, wire) => OnMainThread(() => SaveLateWire(c.Id, wire));
         Phone.StreamRates += rates => { if (PageReady) Post(new { type = "stream-rates", rates }); };
         Phone.VideoRefused += c => Post(new { type = "video-refused", id = c.Id });
+        // Connection tests (docs/bandwidth-test.md): the test as it goes (four times a second, with
+        // the windows since the last), its result, and notes (their phone can't do tests).
+        Phone.PathTestProgress += (c, p) => { if (PageReady) Post(new { type = "pathtest", id = c.Id, number = c.TestCount, p.Phase, p.UpMode, p.UpKbps, p.DownMode, p.RttMs, p.Up, p.Down }); };
+        Phone.PathTestDone += (c, s) => Post(new { type = "pathtest-result", id = c.Id, number = c.TestCount, summary = s });
+        Phone.PathTestNote += (c, text) => Post(new { type = "pathtest-note", id = c.Id, text });
         Phone.MediaOffer += (c, sdp) => PostMedia(new { type = "media-offer", id = c.Id, sdp });
         // The app's own media (the iPhone's): the page draws the call without a connection of its own.
         Phone.MediaNative += (c, video) => PostMedia(new { type = "media-native", id = c.Id, video });
@@ -259,7 +264,18 @@ public abstract class PageHost : IDisposable
                     // Call back from History says which account the call was on, if it's still
                     // there and enabled; otherwise the call goes from Call from's account.
                     var from = Accounts.Find((string?)msg["account"]) is { Enabled: true } back ? back.Id : Accounts.SelectedId;
-                    Phone.Dial((string)msg["address"]!, (bool?)msg["video"] ?? false, from, ContactMedia.Parse((string?)msg["media"]));
+                    // {test: true}: Test the connection (a connection test call), {relay: true} through the relay only.
+                    Phone.Dial((string)msg["address"]!, (bool?)msg["video"] ?? false, from, ContactMedia.Parse((string?)msg["media"]),
+                        test: (bool?)msg["test"] ?? false, relayOnly: (bool?)msg["relay"] ?? false);
+                    break;
+                case "pathtest-again":
+                    Phone.TestAgain(Id(msg));
+                    break;
+                case "pathtest-stop":
+                    Phone.StopTest(Id(msg));
+                    break;
+                case "pathtest-relay":
+                    Phone.TestThroughRelay(Id(msg));
                     break;
                 case "history-remove":
                     WriteLog($"history: removed {History.Remove(Ids(msg))} call(s)");
@@ -618,6 +634,15 @@ public abstract class PageHost : IDisposable
                 agent = c.Live ? c.Agent : null,
                 agentStatus = c.Agent != null ? c.AgentStatus : null,
                 agentLines = c.Agent != null ? c.AgentLines.TakeLast(4).Select(l => new { speaker = l.Speaker, text = l.Text }).ToList() : null,
+                // A connection test call: which test (Test again makes the next), whether one's
+                // running, the last one's result, and whether it went through the relay only.
+                // WebRTC: Test through the relay needs ICE.
+                test = c.Test,
+                testCount = c.TestCount,
+                testing = c.Testing,
+                testRelay = c.TestRelayOnly,
+                pathResult = c.PathResult,
+                webRtc = c.WebRtc,
             }).ToList(),
             maxCalls = Phone.MaxCalls,
             // This host can transfer calls (the web softphone's doesn't, and the page hides Transfer).

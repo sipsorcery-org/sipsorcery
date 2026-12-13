@@ -249,7 +249,9 @@ public sealed class MediaRelay : ICallMedia
         rtp.HasVideo && rtp.VideoLocalTrack is { StreamStatus: not MediaStreamStatusEnum.Inactive } &&
         (rtp is RTCPeerConnection || rtp.VideoStream.HasRtpChannel()) &&
         rtp.RemoteDescription?.Media.Any(m => m.Media == SDPMediaTypesEnum.video && m.Port != 0) == true &&
-        Negotiated(rtp.VideoStream).HasValue;
+        Negotiated(rtp.VideoStream).HasValue &&
+        // A connection test's video line carries the probe (PathProbe), not pictures.
+        !PathProbe.ProbeOnly(rtp.VideoStream);
 
     public MediaRelay(RTPSession sip, Action<string> log)
     {

@@ -5,8 +5,8 @@ Ideas and a recommended design, written on 13 December 2026 from the desktop's
 [README.md](../ios/README.md), the shared host (`shared/Phone.cs`, `shared/VideoRate.cs`,
 `shared/MediaRelay.cs`), the iPhone's media (`ios/NativeMedia.cs`, `NativeSend.cs`,
 `NativeReceive.cs`, `JitterBuffer.cs`, `RtpStats.cs`), the Connection tab
-(`desktop/wwwroot/connection.js`), and the library's RTP and RTCP code. Nothing is built yet. One
-small spike was run to settle whether the library can carry a probe stream today
+(`desktop/wwwroot/connection.js`), and the library's RTP and RTCP code. Steps 1 and 2 are built
+(see [What's built](#whats-built)). One small spike was run to settle whether the library can carry a probe stream today
 ([The spike](#the-spike)): it can.
 
 ## Why
@@ -518,6 +518,51 @@ on the SIP leg.
 5. **Later:** a reflector on sipsorcery.com (`pathtest@sipsorcery.com`, the same code in
    sipsorcery-servers2) to test your own link with no second person; a test on a call that's already
    up; a video check with the real encoder against phones that aren't ours.
+
+### What's built
+
+Steps 1 and 2, desktop to desktop (13 December 2026):
+
+- **The library fix:** `VideoStream` says once per format, not per packet, that it has no
+  depacketiser for it; the packets still reach `OnRtpPacketReceived`
+  (`test/unit/net/RTP/VideoStreamNoDepacketiserUnitTest.cs`).
+- **`shared/PathProbe.cs`** (the format, the header, the m-line), **`PathTest.cs`** (the phases, the
+  ramp and its stop rules, the receiver's windows, the report), **`PathTestReport.cs`** (the reports
+  and the summary card's words), **`PathTestRunner.cs`** (one test on a call's `RTPSession`: its
+  thread and clock, ICE's pair and the TURN TCP drops). The rules are tried against simulated links in
+  `test/SIPSorcery.Softphone.UnitTest/PathTestSimTests.cs`: a fast path, a deep-buffered 1 Mbit/s
+  uplink, a link too slow for the audio, random loss, TCP stalls, a metered end, a test stopped
+  mid-ramp, and the INFO's size.
+- **`Phone.cs`:** `Dial(…, test, relayOnly)`, ringing an incoming test (never offered to a plugin),
+  `Recv-Info` on the INVITE and the 200, the results by INFO with `Info-Package` (469 for any other
+  package, or ours on a call that isn't a test), *their phone can't do connection tests* when the
+  answer turns the probe down, `TestAgain`, `StopTest`, `TestThroughRelay`, the runner stopped (with
+  what it had) when the call ends, `MeteredNetwork` for the iPhone to fill in. `MediaRelay.HasNegotiatedVideo`
+  leaves a probe-only video line out, so `NativeCallMedia` does too.
+- **The page:** *Test the connection* in Recent's and People's details; the ringing card's *Connection
+  test from Alice* with Accept; the test panel (`wwwroot/pathtest.js`) with the phases, a chart per
+  direction (sent and arrived, the queue under it), Stop test, and the summary card with Copy summary,
+  Test again and (WebRTC calls) Test through the relay; history entries marked as tests with their
+  summary.
+
+Where it differs from the design above:
+
+- **The INFO carries the report without its 100 ms windows**, and without empty fields: about 740
+  bytes rather than 30 KB, so it goes over UDP within RFC 3261's 1,300 bytes with its headers. The
+  windows stay in this end's report.
+- **Test again** works from either end: that end's next test starts, and the other end's starts on
+  its hello (the test id is the Call-ID's and the test's number).
+- **Test through the relay** ends the test call and places another, as a WebRTC call with Always
+  relay on for it alone (`NetworkSettings.ForCall(forceRelay)`), so the other end accepts again.
+- **A ramp stopped early** (Stop test, the call ending) reports what it reached, *at least …*, as one
+  out of time does.
+
+Not built yet: step 0; through Cloudflare over UDP and TCP (step 2's last part, not run);
+`pathtests-<profile>.json` and People's last test; the Connection tab's section; the test's windows in
+the saved diagnostics; Settings (*Accept tests from contacts*, light mode); the softphones' own
+User-Agent (open question 8); the menu item's note for contacts not seen on a softphone (its tooltip
+says it instead); the two-`RTPSession` loopback test; and all of step 3 (CallKit names an incoming
+test as an ordinary call for now).
 
 ## Prior art, and what to borrow
 

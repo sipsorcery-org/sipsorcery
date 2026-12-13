@@ -55,6 +55,7 @@ import { captureDiagnostics, closeSnapshot, onDiagSaved, onDiagnosticsSaved, onD
 import { closeTextForGrid, initRtt, onTextReceived, renderText, renderTextControls, setTextOpen, textOpen } from "./rtt.js";
 import { cancelTransfer, initTransfer, renderTransfer, transferNotices, transferState } from "./transfer.js";
 import { initGoLive, renderLive } from "./golive.js";
+import { forgetPathTest, initPathTest, onPathTest, onPathTestNote, onPathTestResult, renderPathTest } from "./pathtest.js";
 import { initNetInput, micToSend, netAudio, netState } from "./netinput.js";
 import { $, ICON, initial, log, nativeMedia, post, shortName } from "./util.js";
 import { cameraInUse, hasCamera, isTestTrack, openSources, placeholderTrack, retryCamera, sameSources, setHasCamera, showSelfVideo, sourceAvailable, sourceOf, stopPlaceholders, syncCamera, videoToSend, wantedSources } from "./video.js";
@@ -116,6 +117,7 @@ function newEntry(id) {
 const dropped = new Set();
 function dropEntry(e) {
   if (e.h.call === "ended") dropped.add(e.id);
+  forgetPathTest(e.id);
   closeMedia(e);
   e.el.remove();
   entries.delete(e.id);
@@ -651,11 +653,14 @@ initTransfer();
 initGoLive();
 initNetInput();
 initQuality();
+initPathTest();
 
 // ---- Rendering the state ----
 
 export function stageMode() {
   if (state.call !== "connected" || !call) return "card";
+  // A connection test call: its panel (pathtest.js), where the call's video would be.
+  if (sel()?.h.test) return "test";
   if (!call.hasVideo) return "audio";
   if (call.native) return "video";   // the app draws it, under the page
   return performance.now() - call.lastFrameAt < NO_FRAMES_MS ? "video" : "nocam";
@@ -749,6 +754,7 @@ export function render() {
   // host's details and the codecs arrive).
   const detailsKey = `${selectedId}:${state.call}`;
   if (detailsKey !== detailsShown) { detailsShown = detailsKey; renderDetails(); }
+  renderPathTest(e, mode === "test" && !grid);
   setInitial($("nocamInitial"), name, remote);
   $("nocamNote").textContent = connected && Date.now() - e.connectedAt > NO_FRAMES_MS ? `No video arriving from ${name}` : "";
   setInitial($("vizThem"), name, remote);
@@ -819,14 +825,15 @@ export function render() {
   // it's Add video, unless video can't be had. Before a call it's disabled: the ▾ picks the camera,
   // and Your devices has the preview. Privacy mode disables it.
   const cam = $("camBtn");
-  const canAdd = connected && !call.hasVideo && videoAllowed && !e.videoRefused;
+  // (A connection test's video line is the probe's: no camera on it.)
+  const canAdd = connected && !call.hasVideo && videoAllowed && !e.videoRefused && !e.h.test;
   const lockedTitle = "Privacy mode is on: your camera stays closed until you turn it off (Shift+M)";
   if (connected && !call.hasVideo) {
     cam.disabled = !canAdd || e.addingVideo || !!privacy;
     cam.setAttribute("aria-pressed", "false");
     setBtn(cam, canAdd ? ICON.video : ICON.videoOff, e.addingVideo ? "Adding video…" : canAdd ? "Add video" : "No video");
     cam.title = privacy && canAdd ? lockedTitle : canAdd ? "Add video to this call. They'll be asked; some phones can't."
-      : e.videoRefused ? "Their phone doesn't do video" : "Video is turned off";
+      : e.videoRefused ? "Their phone doesn't do video" : e.h.test ? "A connection test call has no video" : "Video is turned off";
   } else {
     const on = connected && call.camOn;
     cam.disabled = !connected || !camAvailable || !videoAllowed || !!privacy;
@@ -929,7 +936,7 @@ export function render() {
     case "calling":
       title.textContent = shown;
       markContact(title, remote);
-      sub.textContent = "Calling…";
+      sub.textContent = e?.h.test ? `Calling for a connection test${e.h.testRelay ? ", through the relay" : ""}…` : "Calling…";
       actions.append(button("btn-danger", "Cancel", () => post({ type: "hangup", id: selectedId })));
       break;
     case "ringing": {
@@ -941,7 +948,7 @@ export function render() {
       }
       title.textContent = shown;
       markContact(title, remote);
-      sub.textContent = `${state.incomingVideo ? "Incoming video call" : "Incoming call"}${(() => { const n = calledAccountName(sel()?.h.account); return n ? ` to ${n}` : ""; })()}`;
+      sub.textContent = `${sel()?.h.test ? `Connection test from ${name}` : state.incomingVideo ? "Incoming video call" : "Incoming call"}${(() => { const n = calledAccountName(sel()?.h.account); return n ? ` to ${n}` : ""; })()}`;
       actions.append(button("btn-danger", "Decline", () => post({ type: "decline", id: selectedId })));
       // Answer: you see them (on a video call), your camera stays closed. Answer with video, only
       // when they offered it, opens it too. With another call going, either holds it: the
@@ -949,8 +956,11 @@ export function render() {
       const live = liveCall();
       const holdTail = live ? `, and put ${nameOf(live)} on hold` : "";
       const offered = state.incomingVideo && state.videoAllowed !== false;
-      setBtn(answerBtn, ICON.phone, "Answer");
-      answerBtn.title = offered ? `Answer${holdTail}: you'll see them; your camera stays closed (A)` : `Answer${holdTail} (A)`;
+      // A connection test: Accept, and the two phones measure the connection between them.
+      const test = !!sel()?.h.test;
+      setBtn(answerBtn, ICON.phone, test ? "Accept" : "Answer");
+      answerBtn.title = test ? `Accept${holdTail}: your phone and ${name}'s measure the connection between you, for about half a minute. You can talk meanwhile. (A)`
+        : offered ? `Answer${holdTail}: you'll see them; your camera stays closed (A)` : `Answer${holdTail} (A)`;
       actions.append(answerBtn);
       if (offered) {
         setBtn(answerVideoBtn, ICON.video, "Answer with video");
@@ -1356,7 +1366,8 @@ const ringingWait = (e) => fmtElapsed(Date.now() - (e.ringAt ||= Date.now()));
 // on this phone rings here too, and without it reads as some other call).
 const ringingWhat = (e, many) => {
   const to = calledAccountName(e.h.account);
-  const kind = e.h.incomingVideo ? (to ? `Video call to ${to}` : "Video call") : (to ? `Calling ${to}` : "Calling");
+  const kind = e.h.test ? (to ? `Connection test to ${to}` : "Connection test")
+    : e.h.incomingVideo ? (to ? `Video call to ${to}` : "Video call") : (to ? `Calling ${to}` : "Calling");
   return `${kind}${many ? ` · ${ringingWait(e)}` : ""}`;
 };
 // Two ringing with the same name but from different addresses: each says its address too, so
@@ -1510,6 +1521,16 @@ function onPlacedEnded(e) {
     head: !row, row: row ? { id: e.id, remote: e.h.remote, reason: e.h.reason } : null,
   });
 }
+// A test call their phone answered with the probe turned down: it's an ordinary call now.
+function onPathTestRefused(e, text) {
+  if (!e) return;
+  pushOutcome({
+    key: `pathtest-${e.id}`, callId: e.id, who: nameOf(e), whoTitle: e.h.remote, what: "can't do connection tests",
+    title: text, icon: ICON.phone, tone: "info",
+    ...(!inGrid() && e.id === selectedId ? { head: true } : { note: e.id }),
+  });
+}
+
 function onVideoRefused(e) {
   if (!e) return;
   pushOutcome({
@@ -1977,7 +1998,8 @@ function clearAddressOnAnswer(e) {
 // (desktop only: contacts.js) goes with the call, so the host offers just that. People closes, so
 // the stage shows how the call's going.
 let placedVideo = false;   // the last call you placed: Video call (the host doesn't say), for its card
-export function placeCall(address, account = null, who = null, video = false) {
+// test: Test the connection (docs/bandwidth-test.md): a connection test call, no camera.
+export function placeCall(address, account = null, who = null, video = false, test = false) {
   if (!address) return;
   const blocked = callBlocked();
   if (blocked) { log(`not calling ${address}: ${blocked}`); return; }
@@ -1993,8 +2015,8 @@ export function placeCall(address, account = null, who = null, video = false) {
   // stage when the host reports it).
   holdOthers(null);
   const media = (contactFor(address) ?? contactFor(fieldUri(address)))?.media;
-  placedVideo = state.videoAllowed !== false && video;
-  post({ type: "dial", address, video: placedVideo, ...(account ? { account } : {}), ...(media ? { media } : {}) });
+  placedVideo = !test && state.videoAllowed !== false && video;
+  post({ type: "dial", address, video: placedVideo, ...(account ? { account } : {}), ...(media ? { media } : {}), ...(test ? { test: true } : {}) });
   // If the call never starts (a bad address, say), don't leave the microphone open.
   setTimeout(() => { if (!liveEntries().length) closeMic(); }, 5000);
 }
@@ -2207,6 +2229,9 @@ chrome.webview.addEventListener("message", async (e) => {
     else if (msg.type === "details") { if (e) { e.details = msg; if (e.id === selectedId) { renderDetails(); renderInfoLock(); } } }
     else if (msg.type === "text") onTextReceived(msg.id, msg.text);
     else if (msg.type === "dtmf-in") onDtmfIn(msg.id, msg.digit, msg.via);
+    else if (msg.type === "pathtest") { onPathTest(msg); if (msg.id === selectedId) renderPathTest(e, stageMode() === "test" && !inGrid()); }
+    else if (msg.type === "pathtest-result") { onPathTestResult(msg); render(); }
+    else if (msg.type === "pathtest-note") { onPathTestNote(msg); onPathTestRefused(e, msg.text); render(); }
     else if (msg.type === "video-refused") { if (e) { e.addingVideo = false; e.videoRefused = true; } log("they didn't take video"); onVideoRefused(e); render(); }
     else if (msg.type === "log") log(msg.text, true, !!msg.full);
     else if (msg.type === "contacts") onContacts(msg.contacts);
@@ -2220,6 +2245,7 @@ initAccounts({ post, log });
 initHistory({
   post, log, shortName,
   call: (uri, account, video = false) => placeCall(uri, account, null, video),
+  test: (uri, account) => placeCall(uri, account, null, false, true),
   videoAllowed: () => state.videoAllowed !== false,
   // "Back to …": the call on the stage under the view, if it's still going.
   backTo: () => (isLive(sel()) && !sel().gone ? nameOf(sel()) : null),

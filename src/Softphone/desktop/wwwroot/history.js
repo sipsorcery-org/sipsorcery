@@ -37,6 +37,8 @@ const ICON = {
   copy: svg('<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>'),
   chevronDown: svg('<path d="m6 9 6 6 6-6"/>'),
   diag: svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
+  // Test the connection: a gauge, its needle up and to the right.
+  gauge: svg('<path d="M3.5 18a9 9 0 1 1 17 0"/><path d="m12 15 4-5"/><circle cx="12" cy="15" r="1.2"/>'),
   close: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
   back: svg('<path d="M19 12H5M12 19l-7-7 7-7"/>'),
   addContact: svg('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>'),
@@ -101,7 +103,9 @@ function dayLabel(at) {
 function outcome(e) {
   const ico = e.dir === "missed" ? ICON.missed : e.dir === "in" ? ICON.inbound : ICON.outgoing;
   // A note on a call that connected is how it ended ("Transferred to Dave"), not a problem.
-  const text = e.dir === "missed" ? "Missed"
+  // A connection test: what it found ("↑ 1.2 Mbit/s ↓ 90 kbit/s · relay (TCP)"), if it finished.
+  const text = e.dir === "missed" ? (e.test ? "Missed connection test" : "Missed")
+    : e.test && e.duration ? `Connection test · ${e.pathTest?.short ?? fmtDuration(e.duration)}`
     : e.note && e.duration ? `${e.note} · ${fmtDuration(e.duration)}`
     : e.note ?? `${e.dir === "in" ? "Incoming" : "Outgoing"}${e.duration ? ` · ${fmtDuration(e.duration)}` : ""}`;
   return { ico, text, tone: e.dir === "missed" || (e.note && !e.duration) ? "warn" : "" };
@@ -245,6 +249,12 @@ export function copyAddress(uri) {
   showToast(`Copied <b>${esc(uri)}</b>`, false, 2500);
 }
 
+/** Test the connection (docs/bandwidth-test.md): a button for a call's or a contact's details. */
+export function testBtn(id, name) {
+  const tip = `A connection test call: ${name}'s phone rings as one, and the two measure the connection between you. If theirs can't do tests, it's an ordinary call.`;
+  return `<button type="button" class="btn am-small" data-act="test"${id != null ? ` data-id="${esc(id)}"` : ""} title="${esc(tip)}">${ICON.gauge}Test the connection</button>`;
+}
+
 /** A row's own buttons, rightmost last: Copy address, Call, Video call (unless video's off).
  * attrs: what each button carries for its click handler (data-id, say). */
 export function rowCallBtns(name, attrs, videoAllowed) {
@@ -351,11 +361,14 @@ function renderResults() {
           <div class="wide"><dt>Outcome</dt><dd>${esc(outcomeText)}${e.sip ? `<span class="hv-mono">SIP ${esc(e.sip)}</span>` : ""}</dd></div>
           <div class="wide"><dt>Address</dt><dd class="hv-mono-dd">${esc(e.uri)}</dd></div>
           ${contactOf(e) ? `<div class="wide"><dt>Contact</dt><dd class="hv-contact-dd">${markOf(e)}Saved contact: ${esc(contactOf(e).name)}</dd></div>` : ""}
+          ${e.pathTest ? `<div class="wide"><dt>Connection test</dt><dd><pre class="hv-pathtest">${esc(e.pathTest.text)}</pre></dd></div>` : ""}
         </dl>
         <div class="hv-actions">
           <button type="button" class="btn btn-primary am-small" data-act="call" data-id="${esc(e.id)}">${ICON.phone}Call back</button>
           ${api.videoAllowed() ? `<button type="button" class="btn am-small" data-act="video" data-id="${esc(e.id)}">${ICON.video}Video call</button>` : ""}
           <button type="button" class="btn am-small" data-act="copy" data-id="${esc(e.id)}">${ICON.copy}Copy address</button>
+          ${testBtn(e.id, nameOf(e))}
+          ${e.pathTest ? `<button type="button" class="btn am-small" data-act="copy-test" data-id="${esc(e.id)}">${ICON.copy}Copy summary</button>` : ""}
           <button type="button" class="btn am-small" data-act="contact" data-id="${esc(e.id)}">${contactOf(e) ? `${ICON.contact}Edit contact` : `${ICON.addContact}Add to contacts`}</button>
           ${e.diag ? `<button type="button" class="btn am-small" data-act="diag" data-id="${esc(e.id)}">${ICON.diag}Diagnostics</button>` : ""}
           <span class="am-spacer"></span>
@@ -400,6 +413,12 @@ function onViewClick(ev) {
     case "video": callBack(e, true); break;
     case "contact": if (e) api.editContact(e); break;
     case "copy": if (e) copyAddress(e.uri); break;
+    case "test": if (e) api.test(e.uri, e.account); break;
+    case "copy-test":
+      if (!e?.pathTest) break;
+      api.post({ type: "copy", text: e.pathTest.text });
+      showToast("Copied the connection test's summary", false, 2500);
+      break;
     case "diag": if (e) openSnapshot(e.id, nameOf(e)); break;
     case "remove": if (e) remove([e.id], `Removed <b>${esc(nameOf(e))}</b> from history`); break;
     case "remove-uri": {

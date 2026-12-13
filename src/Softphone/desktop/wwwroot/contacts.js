@@ -26,7 +26,7 @@
 // still go through its server. Contacts are always kept as full addresses, so calls and history
 // still find them.
 
-import { copyAddress, historyEntries, describeCall, rowCallBtns } from "./history.js";
+import { copyAddress, historyEntries, describeCall, rowCallBtns, testBtn } from "./history.js";
 import { accountList, DIRECT } from "./accounts.js";
 import { normAddress, contactMark } from "./contactmark.js";
 import { avatarAttr } from "./avatar.js";
@@ -163,6 +163,7 @@ export function mountContacts(panel) {
         break;
       case "call": if (c) app.call(c.uri); break;
       case "video": if (c) app.call(c.uri, true); break;
+      case "test": if (c) app.test(c.uri); break;
       case "copy": if (c) copyAddress(c.uri); break;
       case "edit": if (c) editContact(c, false); break;
       case "recent": if (c) app.openPeople("recent", { q: c.uri }); break;
@@ -460,6 +461,7 @@ function renderList() {
           <button type="button" class="btn btn-primary am-small" data-act="call">${ICON.phone}Call</button>
           ${app.videoAllowed() ? `<button type="button" class="btn am-small" data-act="video">${ICON.video}Video call</button>` : ""}
           <button type="button" class="btn am-small" data-act="copy">${ICON.copy}Copy address</button>
+          ${testBtn(null, c.name || "Their")}
           <button type="button" class="btn am-small" data-act="edit">${ICON.edit}Edit</button>
           ${mine.length ? `<button type="button" class="btn am-small" data-act="recent">${mine.length === 1 ? "Show the call in Recent" : `Show all ${mine.length} calls in Recent`}</button>` : ""}
           <span class="am-spacer"></span>

@@ -52,6 +52,7 @@ And the part shared with the iPhone app ([../ios](../ios/README.md)), in [../sha
 | `Phone.cs` | SIP: the transport, each account's registration, and up to 8 calls (dial, answer, hold, transfer). |
 | `CallMedia.cs` | What `Phone` needs of a call's media (`ICallMedia`), and the app's factory for it: the desktop's is `MediaRelay`'s, the iPhone's native. |
 | `MediaRelay.cs` | One per call: passes its SIP media to and from the page's WebRTC connection without decoding it. |
+| `PathProbe.cs`, `PathTest.cs`, `PathTestReport.cs`, `PathTestRunner.cs` | Connection tests ([docs/bandwidth-test.md](../docs/bandwidth-test.md)): the probe's format and header, the test's phases and ramp, the reports and the summary card's words, and one test running on a call's `RTPSession`. |
 | `StreamLog.cs` | One per call: its offers and answers as they went over the wire, for Diagnostics' Streams tab. |
 | `TextPeerConnection.cs` | A WebRTC call's SIP leg, with real-time text on a data channel. |
 | `NetworkSettings.cs` | Settings › Network: STUN for WebRTC calls, and the desktop's TURN relay at Cloudflare (its relay passwords fetched with the TURN key's API token, which is kept protected), per profile. |
@@ -82,6 +83,7 @@ The page (`wwwroot`, shared with the web softphone in [../web](../web/README.md)
 | `golive.js` | Go live: the call mixed into one audio and one video track, published to a WHIP endpoint; its popover and LIVE. |
 | `netinput.js` | Network input: the relayed feed as one source for a call, its video and its sound, in the ▾ menus and Your devices; its notices, and back to your devices when it stops. |
 | `quality.js` | Call details and Call quality. |
+| `pathtest.js` | A connection test call's panel: the phases, a chart per direction as it runs, and the summary card. |
 | `sipladder.js` | SIP ladder: every SIP message of a call as it went, a lane per party and an arrow per message, as SIP Trace draws one; each opens whole; copies as Mermaid or text, or saves as a PNG. |
 | `connection.js` | Connection: a call's media, layer by layer (SDP, ICE, DTLS, SRTP, RTP, RTCP), each with its state and why, and a timeline of its setup. |
 | `streams.js` | Streams: each call's media lines, as its offers and answers left them and as they're going. |

@@ -228,9 +228,10 @@ public sealed class NetworkSettings : IDisposable
     /// this device's own addresses). With Always relay, only the relay's, if there are passwords for
     /// it; without them the call uses what there is, and says so in the log. (Passwords are fetched
     /// as the app starts and renewed on a timer, retried every few minutes if that fails: a call
-    /// doesn't fetch them.)
+    /// doesn't fetch them.) <paramref name="forceRelay"/> puts Always relay on for this call alone
+    /// (a connection test's Test through the relay).
     /// </summary>
-    public CallIce? ForCall()
+    public CallIce? ForCall(bool forceRelay = false)
     {
         Relay? relay;
         bool stun, turn, relayOnly;
@@ -238,7 +239,7 @@ public sealed class NetworkSettings : IDisposable
         lock (_lock)
         {
             relay = _relay is { } r && r.Expires > DateTime.UtcNow.AddMinutes(1) ? r : null;
-            (stun, stunServer, turn, relayOnly) = (_file.Stun, _file.StunServer, CanRelay && _file.Turn, _file.RelayOnly || _testRelayOnly);
+            (stun, stunServer, turn, relayOnly) = (_file.Stun, _file.StunServer, CanRelay && _file.Turn, _file.RelayOnly || _testRelayOnly || forceRelay);
         }
         var servers = new List<RTCIceServer>();
         var words = new List<string>();

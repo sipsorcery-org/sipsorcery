@@ -31,6 +31,10 @@ public sealed class HistoryEntry
     /// <summary>Whether Diagnostics' Call details, Streams and Call quality were saved for it, as the
     /// call ended (see <see cref="CallHistory.SaveDiagnostics"/>).</summary>
     public bool Diag { get; set; }
+    /// <summary>A connection test call (docs/bandwidth-test.md).</summary>
+    public bool Test { get; set; }
+    /// <summary>Its last test's result, if one finished: the summary card.</summary>
+    public PathSummary? PathTest { get; set; }
 
     private static readonly Regex NameAddr = new(@"^\s*""?(?<name>[^""<]*?)""?\s*<(?<uri>[^>]+)>", RegexOptions.Compiled);
 
@@ -52,6 +56,8 @@ public sealed class HistoryEntry
             AccountName = c.Account?.Label,
             At = new DateTimeOffset(c.StartedAt).ToUnixTimeMilliseconds(),
             Reason = c.EndReason,
+            Test = c.Test,
+            PathTest = c.PathResult,
         };
         if (c.ConnectedAt is { } connected)
         {
