@@ -66,7 +66,10 @@ namespace SIPSorcery.Net
         public const uint DEFAULT_ADVERTISED_RECEIVE_WINDOW = 262144U;
         public const int DEFAULT_NUMBER_OUTBOUND_STREAMS = 65535;
         public const int DEFAULT_NUMBER_INBOUND_STREAMS = 65535;
-        private const byte SHUTDOWN_CHUNK_TBIT_FLAG = 0x01;
+        /// <summary>
+        /// The T bit in the flags of an ABORT or SHUTDOWN COMPLETE chunk: the verification tag is the sender's own.
+        /// </summary>
+        private const byte CHUNK_TBIT_FLAG = 0x01;
 
         /// <summary>
         /// Length of time to wait for the INIT ACK response after sending an INIT.
@@ -393,7 +396,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("SCTP packet received but association has been aborted, ignoring.");
             }
-            else if (packet.Header.VerificationTag != VerificationTag && !IsReflectedShutdownComplete(packet))
+            else if (packet.Header.VerificationTag != VerificationTag && !IsReflectedTagAccepted(packet))
             {
                 logger.LogWarning("SCTP packet dropped due to wrong verification tag, expected {VerificationTag} got {VerificationTagHeader}.", VerificationTag, packet.Header.VerificationTag);
             }
@@ -711,16 +714,18 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Whether a packet is a SHUTDOWN COMPLETE with the T bit set and the other end's own verification tag,
-        /// which RFC 4960 section 8.5.1 (rule C) says to accept as well as one with ours. It's the form an end
-        /// without the association sends, and the one SIPSorcery sent before 2026-12.
+        /// Whether a packet is an ABORT or a SHUTDOWN COMPLETE with the T bit set and the other end's own
+        /// verification tag, which RFC 9260 section 8.5.1 (rules B and C) says to accept as well as one with ours.
+        /// It's the form an end sends when it doesn't know our tag, or doesn't have the association. SIPSorcery sent
+        /// a SHUTDOWN COMPLETE that way before 2026-12.
         /// </summary>
-        private bool IsReflectedShutdownComplete(SctpPacket packet) =>
+        private bool IsReflectedTagAccepted(SctpPacket packet) =>
             _remoteVerificationTag != 0 &&
             packet.Header.VerificationTag == _remoteVerificationTag &&
             packet.Chunks.Count == 1 &&
-            packet.Chunks[0].KnownType == SctpChunkType.SHUTDOWN_COMPLETE &&
-            (packet.Chunks[0].ChunkFlags & SHUTDOWN_CHUNK_TBIT_FLAG) != 0;
+            (packet.Chunks[0].KnownType == SctpChunkType.SHUTDOWN_COMPLETE ||
+                packet.Chunks[0].KnownType == SctpChunkType.ABORT) &&
+            (packet.Chunks[0].ChunkFlags & CHUNK_TBIT_FLAG) != 0;
 
         /// <summary>
         /// Initiates the shutdown of the association by sending a shutdown
@@ -755,16 +760,35 @@ namespace SIPSorcery.Net
         /// the association.
         /// </summary>
         /// <param name="errorCause">The cause of the abort.</param>
+        /// <remarks>
+        /// The ABORT carries the remote party's verification tag with the T bit clear once that's known, and
+        /// before then, as while waiting for an INIT ACK, this end's own tag with the T bit set (RFC 9260 section
+        /// 8.5.1, rule B). Nothing more is sent on the association after it. With no association, neither set up
+        /// nor being set up, there's nothing to abort and nothing is sent.
+        /// </remarks>
         public void Abort(ISctpErrorCause errorCause)
         {
             if (!_wasAborted)
             {
+                // Set first so nothing else is sent. SendChunk and SendPacket send nothing once it's set, so the
+                // ABORT goes to the transport itself: it used to go through SendChunk, and was never sent.
                 _wasAborted = true;
-                bool tBit = _remoteVerificationTag != 0;
-                var abortChunk = new SctpAbortChunk(tBit);
-                abortChunk.AddErrorCause(errorCause);
 
-                SendChunk(abortChunk);
+                if (State != SctpAssociationState.Closed)
+                {
+                    bool isRemoteTagKnown = _remoteVerificationTag != 0;
+                    var abortChunk = new SctpAbortChunk(!isRemoteTagKnown);
+                    abortChunk.AddErrorCause(errorCause);
+
+                    var abortPacket = new SctpPacket(
+                        _sctpSourcePort,
+                        _sctpDestinationPort,
+                        isRemoteTagKnown ? _remoteVerificationTag : VerificationTag);
+                    abortPacket.AddChunk(abortChunk);
+
+                    var buffer = abortPacket.GetBytes();
+                    _sctpTransport.Send(ID, buffer, 0, buffer.Length);
+                }
 
                 OnAborted?.Invoke(errorCause.CauseCode.ToString());
 

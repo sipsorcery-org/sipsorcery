@@ -58,6 +58,64 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// An ABORT with an abort reason whose length isn't a multiple of four round trips. The error cause's length
+        /// leaves out its padding, and so does the chunk's (RFC 9260 sections 3.2 and 3.3.10). The cause used to give
+        /// its padded length, longer than the chunk, and the chunk didn't parse.
+        /// </summary>
+        [Fact]
+        public void RoundtripAbortChunkWithAnOddLengthReason()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var abortChunk = new SctpAbortChunk(true);
+            abortChunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            byte[] buffer = new byte[abortChunk.GetChunkLength(true)];
+            abortChunk.WriteTo(buffer, 0);
+
+            Assert.Equal(20, buffer.Length);
+            Assert.Equal(18, NetConvert.ParseUInt16(buffer, 2));
+            Assert.Equal(14, NetConvert.ParseUInt16(buffer, 6));
+
+            var rndTripChunk = SctpChunk.Parse(buffer, 0) as SctpAbortChunk;
+
+            Assert.NotNull(rndTripChunk);
+            Assert.Equal(1, rndTripChunk.ChunkFlags);
+            Assert.Equal("Test over.", rndTripChunk.GetAbortReason());
+        }
+
+        /// <summary>
+        /// An ERROR chunk with two error causes whose lengths aren't multiples of four round trips: the chunk length
+        /// counts the padding of the first cause but not the last's (RFC 9260 section 3.2).
+        /// </summary>
+        [Fact]
+        public void RoundtripErrorChunkWithTwoOddLengthCauses()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var errorChunk = new SctpErrorChunk();
+            errorChunk.AddErrorCause(new SctpErrorProtocolViolation { AdditionalInformation = "abc" });
+            errorChunk.AddErrorCause(new SctpErrorProtocolViolation { AdditionalInformation = "hello" });
+
+            byte[] buffer = new byte[errorChunk.GetChunkLength(true)];
+            errorChunk.WriteTo(buffer, 0);
+
+            // 4 for the chunk header, 7 for the first cause padded to 8, and 9 for the last.
+            Assert.Equal(24, buffer.Length);
+            Assert.Equal(21, NetConvert.ParseUInt16(buffer, 2));
+            Assert.Equal(7, NetConvert.ParseUInt16(buffer, 6));
+            Assert.Equal(9, NetConvert.ParseUInt16(buffer, 14));
+
+            var rndTripChunk = SctpChunk.Parse(buffer, 0) as SctpErrorChunk;
+
+            Assert.NotNull(rndTripChunk);
+            Assert.Equal(new[] { "abc", "hello" },
+                rndTripChunk.ErrorCauses.Cast<SctpErrorProtocolViolation>().Select(x => x.AdditionalInformation).ToArray());
+        }
+
+        /// <summary>
         /// Tests that a SACK chunk can be parsed correctly.
         /// </summary>
         [Fact]
