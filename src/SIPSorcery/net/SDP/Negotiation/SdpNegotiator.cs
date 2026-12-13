@@ -389,12 +389,15 @@ namespace SIPSorcery.Net
                     }
                 }
 
+                // The remote track keeps the remote party's entries, fmtp and all: what it asked us to send.
+                // The local track has the same payload types with our own fmtp where that's each side's own
+                // declaration, so our answer and our next offer say what we receive.
                 media.RemoteFormats = agreed;
-                media.LocalFormats = agreed;
+                media.LocalFormats = WithOurFmtp(agreed, localFormats, sdpType == SdpType.offer);
 
                 if (announcement.Media == SDPMediaTypesEnum.audio)
                 {
-                    NegotiateRtpEvents(sdpType, local, remoteFormats, agreed, media);
+                    NegotiateRtpEvents(sdpType, local, remoteFormats, agreed, localFormats, media);
                 }
 
                 if (!TryGetRtpDestination(announcement, connectionAddress, out var rtpEndPoint))
@@ -717,11 +720,18 @@ namespace SIPSorcery.Net
         /// stream is ready to send DTMF and offers it again (an answer may list a format the offer didn't,
         /// RFC 3264 section 6.1), unless the track has no DTMF support or a codec uses its payload ID.
         /// </summary>
+        /// <param name="sdpType">Whether the remote description is an offer or an answer.</param>
+        /// <param name="local">Our track.</param>
+        /// <param name="remoteFormats">The remote m-line's formats.</param>
+        /// <param name="agreed">The formats agreed, the remote party's entries.</param>
+        /// <param name="ourFormats">The formats of ours they were negotiated against, for our own fmtp.</param>
+        /// <param name="media">Gets the local formats and the RTP event payload IDs.</param>
         private static void NegotiateRtpEvents(
             SdpType sdpType,
             SdpTrackSnapshot local,
             List<SDPAudioVideoMediaFormat> remoteFormats,
             List<SDPAudioVideoMediaFormat> agreed,
+            List<SDPAudioVideoMediaFormat> ourFormats,
             SdpMediaNegotiation media)
         {
             // If we made the offer, the answerer sends its RTP events to us on the payload ID we offered (RFC 3264).
@@ -761,7 +771,7 @@ namespace SIPSorcery.Net
                 localFormats.RemoveAll(IsTelephoneEvent);
             }
 
-            media.LocalFormats = localFormats;
+            media.LocalFormats = WithOurFmtp(localFormats, ourFormats, sdpType == SdpType.offer);
 
             var negotiatedEventFormat = SDPAudioVideoMediaFormat.GetFormatForName(localFormats, SDP.TELEPHONE_EVENT_ATTRIBUTE);
             media.NegotiatedRtpEventPayloadID = negotiatedEventFormat.IsEmpty() ? 0 : negotiatedEventFormat.ID;
@@ -818,6 +828,116 @@ namespace SIPSorcery.Net
             }
 
             return format.ClockRate();
+        }
+
+        /// <summary>
+        /// The agreed formats as our m-line has them: each keeps the remote party's payload type, rtpmap and
+        /// RTCP feedback, and gets our fmtp from the format of ours it was matched to where that's ours to say:
+        /// <list type="bullet">
+        /// <item>A codec whose fmtp is each side's own declaration (<see cref="IsFmtpEachSidesOwn"/>): ours.</item>
+        /// <item>A codec with a media format configuration (H.264, H.265, VP9): in an answer, ours with the offer's
+        /// configuration and the level the rules allow (<see cref="SdpFmtpConfiguration"/>); after their answer
+        /// to our offer, ours, the configuration they had to keep.</item>
+        /// </list>
+        /// The rest, and a format we have no match for, keep the remote party's fmtp.
+        /// </summary>
+        /// <param name="formats">The agreed formats, the remote party's entries.</param>
+        /// <param name="ourFormats">The formats of ours they were negotiated against.</param>
+        /// <param name="theyOffered">True when the formats are from a remote offer, false from a remote answer.</param>
+        private static List<SDPAudioVideoMediaFormat> WithOurFmtp(List<SDPAudioVideoMediaFormat> formats, List<SDPAudioVideoMediaFormat> ourFormats, bool theyOffered)
+        {
+            var result = new List<SDPAudioVideoMediaFormat>(formats.Count);
+
+            foreach (var format in formats)
+            {
+                var configured = SdpFmtpConfiguration.HasConfiguration(format);
+
+                if ((configured || IsFmtpEachSidesOwn(format)) && TryGetOurFormat(format, ourFormats, out var ours))
+                {
+                    var fmtp = configured && theyOffered ? SdpFmtpConfiguration.GetAnswerFmtp(format, ours) : ours.Fmtp;
+                    result.Add(string.Equals(format.Fmtp, fmtp, StringComparison.Ordinal) ? format : format.WithUpdatedFmtp(fmtp));
+                }
+                else
+                {
+                    result.Add(format);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a format's fmtp says what the side that wrote it receives, independently of the other side's,
+        /// so an answer carries the answerer's own rather than the offer's:
+        /// <list type="bullet">
+        /// <item>Opus: the parameters of an offer and an answer "are completely orthogonal" (RFC 7587 section 7.1):
+        /// maxplaybackrate, maxaveragebitrate, stereo, cbr, useinbandfec, usedtx and ptime say what the side
+        /// receives, sprop-maxcapturerate and sprop-stereo what it sends.</item>
+        /// <item>VP8: max-fr and max-fs signal the receiver's capabilities (RFC 7741 section 6.1).</item>
+        /// <item>AV1: profile, level-idx and tier are asymmetrical, the answerer may declare its own (AV1 RTP
+        /// specification section 7.2.3).</item>
+        /// <item>telephone-event: the events list is the events the side that wrote it supports, and the other
+        /// side sends only those (RFC 4733 sections 7.1.1 and 2.5.1.1).</item>
+        /// </list>
+        /// H.264, H.265 and VP9 mix the two: their media format configuration is used symmetrically, the rest is
+        /// each side's own, so an answer has ours with the offer's configuration (<see cref="SdpFmtpConfiguration"/>).
+        /// RED (RFC 2198 section 5) and rtx (RFC 4588 section 8.1) keep the offer's: they name payload types of the
+        /// m-line, which in an answer are the offer's. For the others (G.729's annexb, iLBC's mode, AMR's, T.140's
+        /// cps) the rules haven't been checked, so they stay as they were.
+        /// </summary>
+        internal static bool IsFmtpEachSidesOwn(SDPAudioVideoMediaFormat format)
+        {
+            var name = format.Name();
+
+            return string.Equals(name, "opus", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "VP8", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "AV1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, SDP.TELEPHONE_EVENT_ATTRIBUTE, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Our format a remote one was matched to: one with the same codec (<see cref="SDPAudioVideoMediaFormat.AreMatch"/>),
+        /// best with the same media format configuration (<see cref="SdpFmtpConfiguration.IsSameConfiguration"/>), then
+        /// with the same payload type, then the first. For telephone-event, whose events list doesn't depend on the
+        /// clock rate, our first telephone-event of any rate, or the default one an audio stream gets
+        /// (<see cref="MediaStream.DefaultRTPEventFormat"/>).
+        /// </summary>
+        private static bool TryGetOurFormat(SDPAudioVideoMediaFormat format, List<SDPAudioVideoMediaFormat> ourFormats, out SDPAudioVideoMediaFormat ours)
+        {
+            ours = SDPAudioVideoMediaFormat.Empty;
+            var best = -1;
+
+            if (ourFormats != null)
+            {
+                foreach (var candidate in ourFormats)
+                {
+                    if (SDPAudioVideoMediaFormat.AreMatch(format, candidate))
+                    {
+                        var score = (SdpFmtpConfiguration.IsSameConfiguration(format, candidate) ? 2 : 0) + (candidate.ID == format.ID ? 1 : 0);
+                        if (score > best)
+                        {
+                            ours = candidate;
+                            best = score;
+                        }
+                    }
+                }
+            }
+
+            if (best >= 0)
+            {
+                return true;
+            }
+
+            if (IsTelephoneEvent(format))
+            {
+                ours = ourFormats?.Where(IsTelephoneEvent).Take(1).ToList() is { Count: 1 } events
+                    ? events[0]
+                    : MediaStream.DefaultRTPEventFormat;
+                return true;
+            }
+
+            ours = SDPAudioVideoMediaFormat.Empty;
+            return false;
         }
 
         /// <summary>

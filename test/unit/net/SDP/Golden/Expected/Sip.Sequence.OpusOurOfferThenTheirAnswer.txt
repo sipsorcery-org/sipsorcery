@@ -1,0 +1,59 @@
+# Our Opus offer, the desktop softphone's answer, our re-offer (RTPSession)
+
+## start
+remote description: none, renegotiation needed: yes
+audio[0] mid none, local SendRecv, remote none
+  agreed: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000; 0 PCMU/8000; 101 telephone-event/8000 fmtp 0-16
+  telephone-event: negotiated 101, offered 0
+  send: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
+  security: plain, fec: off, rtcp: open
+  destination: none, control: none
+
+## our offer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+c=IN IP4 <IP>
+t=0 0
+m=audio <PORT> RTP/AVP 111 0 101
+a=mid:0
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: first
+standards: no conflict found
+
+## their answer: Opus minptime=10;useinbandfec=1, events 0-15
+result: OK
+remote description event: raised
+remote description: version 7400, renegotiation needed: no
+audio[0] mid none, local SendRecv, remote SendRecv
+  agreed: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000; 101 telephone-event/8000 fmtp 0-16
+  their fmtp: 111 minptime=10;useinbandfec=1; 101 0-15
+  telephone-event: negotiated 101, offered 0
+  send: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1
+  security: plain, fec: off, rtcp: open
+  destination: 192.0.2.90:40000, control: 192.0.2.90:40001
+standards: no conflict found
+
+## our re-offer
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+c=IN IP4 <IP>
+t=0 0
+m=audio <PORT> RTP/AVP 111 101
+a=rtpmap:111 OPUS/48000/2
+a=fmtp:111 minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+o=: session id same, version +1
+standards: no conflict found

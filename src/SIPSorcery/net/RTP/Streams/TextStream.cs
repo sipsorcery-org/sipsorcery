@@ -112,13 +112,17 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Raises <see cref="OnTextFormatsNegotiatedByIndex"/> with the agreed formats, each with the fmtp the
+        /// remote party gave it, if the local track has formats.
+        /// </summary>
         public void CheckTextFormatsNegotiation()
         {
             if (LocalTrack != null && LocalTrack.Capabilities?.Count > 0)
             {
                 OnTextFormatsNegotiatedByIndex?.Invoke(
                             Index,
-                            LocalTrack.Capabilities
+                            GetAgreedFormatsWithTheirFmtp()
                             .Select(x => x.ToTextFormat()).ToList());
             }
         }

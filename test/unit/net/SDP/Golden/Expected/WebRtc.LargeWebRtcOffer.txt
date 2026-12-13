@@ -21,13 +21,15 @@ remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 126 telephone-event/8000
+  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 126 telephone-event/8000 fmtp 0-16
+  their fmtp: 126 none
   telephone-event: negotiated 126, offered 0
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: 203.0.113.10:50000, control: 203.0.113.10:50000
 video[0] mid 1, local SendRecv, remote SendRecv
-  agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f fb [transport-cc, ccm fir, nack, nack pli]; 106 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]; 127 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f fb [transport-cc, ccm fir, nack, nack pli]; 112 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f fb [transport-cc, ccm fir, nack, nack pli]
+  agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp packetization-mode=1;profile-level-id=42001f fb [transport-cc, ccm fir, nack, nack pli]; 106 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]; 127 H264/90000 fmtp packetization-mode=1;profile-level-id=4d001f fb [transport-cc, ccm fir, nack, nack pli]; 112 H264/90000 fmtp packetization-mode=1;profile-level-id=64001f fb [transport-cc, ccm fir, nack, nack pli]
+  their fmtp: 102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f; 106 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f; 127 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f; 112 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f
   send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: 203.0.113.10:50000, control: 203.0.113.10:50000
@@ -54,6 +56,7 @@ a=rtpmap:9 G722/8000
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
 a=rtpmap:126 telephone-event/8000
+a=fmtp:126 0-16
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
@@ -77,25 +80,25 @@ a=rtcp-fb:102 transport-cc
 a=rtcp-fb:102 ccm fir
 a=rtcp-fb:102 nack
 a=rtcp-fb:102 nack pli
-a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f
+a=fmtp:102 packetization-mode=1;profile-level-id=42001f
 a=rtpmap:106 H264/90000
 a=rtcp-fb:106 transport-cc
 a=rtcp-fb:106 ccm fir
 a=rtcp-fb:106 nack
 a=rtcp-fb:106 nack pli
-a=fmtp:106 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
+a=fmtp:106 packetization-mode=1;profile-level-id=42e01f
 a=rtpmap:127 H264/90000
 a=rtcp-fb:127 transport-cc
 a=rtcp-fb:127 ccm fir
 a=rtcp-fb:127 nack
 a=rtcp-fb:127 nack pli
-a=fmtp:127 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f
+a=fmtp:127 packetization-mode=1;profile-level-id=4d001f
 a=rtpmap:112 H264/90000
 a=rtcp-fb:112 transport-cc
 a=rtcp-fb:112 ccm fir
 a=rtcp-fb:112 nack
 a=rtcp-fb:112 nack pli
-a=fmtp:112 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f
+a=fmtp:112 packetization-mode=1;profile-level-id=64001f
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>

@@ -21,7 +21,8 @@ remote description event: raised
 remote description: version 0, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 9 G722/8000/1; 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-15
+  agreed: 9 G722/8000/1; 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-16
+  their fmtp: 101 0-15
   telephone-event: negotiated 101, offered 0
   send: 9 G722/8000/1
   security: waiting for keys, fec: off, rtcp: open
@@ -54,7 +55,7 @@ a=rtpmap:9 G722/8000/1
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
 a=rtpmap:101 telephone-event/8000
-a=fmtp:101 0-15
+a=fmtp:101 0-16
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv

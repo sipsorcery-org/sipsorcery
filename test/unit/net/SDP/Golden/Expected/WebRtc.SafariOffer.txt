@@ -21,13 +21,15 @@ remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
 audio[0] mid 0, local SendRecv, remote SendRecv
-  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 126 telephone-event/8000
+  agreed: 9 G722/8000; 0 PCMU/8000; 8 PCMA/8000; 126 telephone-event/8000 fmtp 0-16
+  their fmtp: 126 none
   telephone-event: negotiated 126, offered 0
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
 video[0] mid 1, local SendRecv, remote SendRecv
-  agreed: 96 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f fb [transport-cc, ccm fir, nack, nack pli]; 98 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]; 100 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
+  agreed: 96 H264/90000 fmtp packetization-mode=1;profile-level-id=640c1f fb [transport-cc, ccm fir, nack, nack pli]; 98 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]; 100 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
+  their fmtp: 96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f; 98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
   send: 96 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
@@ -54,6 +56,7 @@ a=rtpmap:9 G722/8000
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
 a=rtpmap:126 telephone-event/8000
+a=fmtp:126 0-16
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
@@ -72,13 +75,13 @@ a=rtcp-fb:96 transport-cc
 a=rtcp-fb:96 ccm fir
 a=rtcp-fb:96 nack
 a=rtcp-fb:96 nack pli
-a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f
+a=fmtp:96 packetization-mode=1;profile-level-id=640c1f
 a=rtpmap:98 H264/90000
 a=rtcp-fb:98 transport-cc
 a=rtcp-fb:98 ccm fir
 a=rtcp-fb:98 nack
 a=rtcp-fb:98 nack pli
-a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
+a=fmtp:98 packetization-mode=1;profile-level-id=42e01f
 a=rtpmap:100 VP8/90000
 a=rtcp-fb:100 transport-cc
 a=rtcp-fb:100 ccm fir

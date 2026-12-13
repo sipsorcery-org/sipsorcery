@@ -89,15 +89,18 @@ namespace SIPSorcery.Net
         public MediaStreamStatusEnum? LocalStatusBeforeAnswer { get; set; }
 
         /// <summary>
-        /// The remote track's formats: the ones agreed, in the offerer's order, or the m-line's own
-        /// on a declined line.
+        /// The remote track's formats: the ones agreed, in the offerer's order, as the remote party wrote
+        /// them (its fmtp says what it wants to receive), or the m-line's own on a declined line.
         /// </summary>
         public List<SDPAudioVideoMediaFormat> RemoteFormats { get; set; }
 
         /// <summary>
-        /// The local track's formats: the ones agreed, with an audio stream's telephone-event kept or
-        /// dropped by the rules in <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>. For a
-        /// stream with no local track, the formats of the inactive one made for it.
+        /// The local track's formats: the ones agreed, with the remote party's payload types and our own
+        /// fmtp where that's each side's own declaration (<see cref="SdpNegotiator.IsFmtpEachSidesOwn"/>) or,
+        /// for H.264, H.265 and VP9, ours with the offer's configuration (<see cref="SdpFmtpConfiguration"/>),
+        /// and an audio stream's telephone-event kept or dropped by the rules in
+        /// <see cref="RTPSession.SetRemoteDescription(SdpType, SDP)"/>. For a stream with no local track,
+        /// the formats of the inactive one made for it.
         /// </summary>
         public List<SDPAudioVideoMediaFormat> LocalFormats { get; set; }
 

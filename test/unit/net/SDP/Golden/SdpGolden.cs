@@ -162,6 +162,12 @@ namespace SIPSorcery.Net.UnitTests.Golden
 
                 builder.Append("  agreed: ").Append(FormatList(stream.LocalTrack?.Capabilities)).Append('\n');
 
+                var theirFmtp = GetTheirFmtp(stream);
+                if (theirFmtp != null)
+                {
+                    builder.Append("  their fmtp: ").Append(theirFmtp).Append('\n');
+                }
+
                 if (stream is AudioStream)
                 {
                     builder.Append("  telephone-event: negotiated ").Append(stream.NegotiatedRtpEventPayloadID)
@@ -177,6 +183,35 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 builder.Append("  destination: ").Append(stream.DestinationEndPoint?.ToString() ?? "none")
                     .Append(", control: ").Append(stream.ControlDestinationEndPoint?.ToString() ?? "none").Append('\n');
             }
+        }
+
+        /// <summary>
+        /// The remote track's fmtp for each agreed payload type where it isn't the local track's: what the
+        /// far end asked for, where "agreed" has our own (a codec whose fmtp is each side's own). Null if
+        /// there's no such payload type.
+        /// </summary>
+        private static string GetTheirFmtp(MediaStream stream)
+        {
+            var ours = stream.LocalTrack?.Capabilities;
+            var theirs = stream.RemoteTrack?.Capabilities;
+
+            if (ours == null || theirs == null)
+            {
+                return null;
+            }
+
+            var differing = new List<string>();
+            foreach (var format in ours)
+            {
+                // Only where they have a format with the payload type: a list, since the struct's default isn't Empty.
+                var matches = theirs.Where(x => x.ID == format.ID && SDPAudioVideoMediaFormat.AreMatch(x, format)).Take(1).ToList();
+                if (matches.Count == 1 && !string.Equals(matches[0].Fmtp ?? string.Empty, format.Fmtp ?? string.Empty, StringComparison.Ordinal))
+                {
+                    differing.Add($"{format.ID} {(string.IsNullOrEmpty(matches[0].Fmtp) ? "none" : matches[0].Fmtp)}");
+                }
+            }
+
+            return differing.Count == 0 ? null : string.Join("; ", differing);
         }
 
         private static string GetSendingFormat(MediaStream stream)
