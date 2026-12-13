@@ -55,7 +55,7 @@ turned on once, with `safaridriver --enable` (sudo on a CI runner), and a deskto
 
 | File | Scenarios |
 |---|---|
-| [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0. |
+| [OfferAnswerTests](OfferAnswerTests.cs) | Audio; audio, video and a data channel bundled; a data channel alone; video with no codec in common rejected with port 0; the browser closing, whose SCTP ABORT closes SIPSorcery's data channel with an `sctp-failure` error. |
 | [RenegotiationTests](RenegotiationTests.cs) | Video added to an audio call; a data channel added to an audio call, and one from each side with the browser re-offering first; video removed (`removeTrack`); hold and resume by direction (sendonly, inactive, sendrecv); a re-offer that changes nothing; the browser stopping its video transceiver, and a new video track taking the stopped m-line's place. Each for every pairing of who made the first offer and who makes the re-offer. Payload type numbers in SIPSorcery's descriptions checked against RFC 3264 section 8.3.2 throughout. |
 | [GlareTests](GlareTests.cs) | Both sides offering at once, with each as the polite side (W3C "perfect negotiation": the polite side's offer is rolled back by the other's); SIPSorcery rolling back its own offer. |
 | [IceTests](IceTests.cs) | Candidates only in the descriptions (no trickle); candidates only trickled, with end-of-candidates; ICE restart from either side; media relayed through SIPSorcery's own TURN server, with the browser, SIPSorcery or both relay-only, the browser over UDP or TCP. |

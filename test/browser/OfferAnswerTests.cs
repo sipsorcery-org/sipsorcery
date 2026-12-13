@@ -114,6 +114,33 @@ namespace SIPSorcery.BrowserTests
         }
 
         /// <summary>
+        /// The browser closes its peer connection, which sends an SCTP ABORT (W3C WebRTC section 4.4.2). SIPSorcery's
+        /// SCTP transport closes, and its data channel gets an error with the "sctp-failure" detail and closes (W3C
+        /// WebRTC sections 6.1.2 and 6.2.5). It used to stay open.
+        /// </summary>
+        [Fact]
+        public async Task BrowserClosingClosesTheDataChannel()
+        {
+            var (sip, signalling) = Connect();
+            await sip.CreateDataChannelAsync("data");
+            await signalling.NegotiateAsync(Side.Sipsorcery);
+            await signalling.WaitConnectedAsync();
+            await ExpectMessagesAsync(sip, signalling, "data");
+
+            var channel = sip.Channel("data")!;
+            string? error = null;
+            channel.onerror += e => error = e;
+
+            Browser.Close();
+
+            await signalling.UntilAsync(() => channel.readyState == RTCDataChannelState.closed,
+                () => $"SIPSorcery's data channel is {channel.readyState}, its SCTP transport {sip.Pc.sctp.state}.");
+            Assert.Equal(RTCSctpTransportState.Closed, sip.Pc.sctp.state);
+            Assert.NotNull(error);
+            Assert.StartsWith("sctp-failure", error);
+        }
+
+        /// <summary>
         /// A video m-line the answerer has no codec for is rejected with port 0 (RFC 3264 section 6,
         /// RFC 9429 section 5.3.1) and the call goes on with audio. The browser's offer is limited to
         /// VP8 against SIPSorcery's H264; SIPSorcery's offers only H263, which browsers don't have.

@@ -361,6 +361,110 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// An ABORT closes the association at both ends: the end that sent it, and the end that got it, which says
+        /// why (RFC 9260 section 9.1). A received ABORT used to change nothing, and the association stayed
+        /// established.
+        /// </summary>
+        [Fact]
+        public async Task AbortClosesBothEnds()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            string reason = null;
+            bAssoc.OnAbortReceived += (r) => reason = r;
+
+            aAssoc.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+
+            Assert.Equal(SctpAssociationState.Closed, aAssoc.State);
+            await WaitForState(bAssoc, SctpAssociationState.Closed);
+            Assert.Equal("Test over.", reason);
+        }
+
+        /// <summary>
+        /// An ABORT while waiting for the INIT ACK, the other end refusing the association, closes it as well
+        /// (RFC 9260 section 9.1).
+        /// </summary>
+        [Fact]
+        public void AbortWhileWaitingForInitAckClosesTheAssociation()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>())
+            {
+                DropOutgoing = _ => true
+            };
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+            string reason = null;
+            assoc.OnAbortReceived += (r) => reason = r;
+
+            assoc.Init();
+            Assert.Equal(SctpAssociationState.CookieWait, assoc.State);
+
+            var abortPkt = new SctpPacket(5000, 5000, assoc.VerificationTag);
+            var abortChunk = new SctpAbortChunk(false);
+            abortChunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = "No thanks." });
+            abortPkt.AddChunk(abortChunk);
+            assoc.OnPacketReceived(abortPkt);
+
+            Assert.Equal(SctpAssociationState.Closed, assoc.State);
+            Assert.Equal("No thanks.", reason);
+        }
+
+        /// <summary>
+        /// An ABORT with our own verification tag and the T bit set is dropped: with the T bit set the tag must be
+        /// the sender's own (RFC 9260 section 8.5.1, rule B).
+        /// </summary>
+        [Fact]
+        public void AbortWithOurTagAndTheTBitIsDropped()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (_, bAssoc, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            string reason = null;
+            bAssoc.OnAbortReceived += (r) => reason = r;
+
+            var abortPkt = new SctpPacket(5000, 5000, bAssoc.VerificationTag);
+            var abortChunk = new SctpAbortChunk(true);
+            abortChunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = "wrong" });
+            abortPkt.AddChunk(abortChunk);
+            bAssoc.OnPacketReceived(abortPkt);
+
+            Assert.Null(reason);
+            Assert.Equal(SctpAssociationState.Established, bAssoc.State);
+        }
+
+        /// <summary>
+        /// Chunks after an ABORT in the same packet are ignored (RFC 9260 section 3.3.7): the association has ended.
+        /// </summary>
+        [Fact]
+        public void ChunksAfterAnAbortAreIgnored()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var (aAssoc, bAssoc, _, _) = AssociationTestHelper.GetConnectedAssociationsWithTransports(logger, 1400);
+
+            int frames = 0;
+            bAssoc.OnData += (_) => frames++;
+
+            var pkt = new SctpPacket(5000, 5000, bAssoc.VerificationTag);
+            var abortChunk = new SctpAbortChunk(false);
+            abortChunk.AddErrorCause(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
+            pkt.AddChunk(abortChunk);
+            pkt.AddChunk(new SctpDataChunk(false, true, true, aAssoc.TSN, 0, 0, 51, Encoding.UTF8.GetBytes("late")));
+            bAssoc.OnPacketReceived(pkt);
+
+            Assert.Equal(SctpAssociationState.Closed, bAssoc.State);
+            Assert.Equal(0, frames);
+        }
+
+        /// <summary>
         /// A SHUTDOWN COMPLETE with the T bit set and the sender's own verification tag, the form an end
         /// without the association sends and SIPSorcery sent before, is accepted (RFC 4960 section 8.5.1,
         /// rule C) rather than dropped for having the wrong tag.
