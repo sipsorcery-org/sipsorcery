@@ -402,6 +402,40 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
+        /// Checks the H.264 formats of an offer or answer of ours say packetization mode 1, the only one
+        /// SIPSorcery sends: it fragments with FU-A, which mode 0 doesn't allow (S18, RFC 6184 section 6.2), and
+        /// without packetization-mode it's mode 0 (section 8.1). Rejected m= lines don't count.
+        /// </summary>
+        public static List<string> CheckH264PacketizationMode(SDP ours, string what)
+        {
+            var marks = new List<string>();
+
+            for (int i = 0; i < ours.Media.Count; i++)
+            {
+                if (ours.Media[i].Port == 0)
+                {
+                    continue;
+                }
+
+                foreach (var format in ours.Media[i].MediaFormats.Values.Where(x => IsCodec(x, "H264")))
+                {
+                    var mode = (format.Fmtp ?? string.Empty).Split(';')
+                        .Select(x => x.Split('='))
+                        .Where(x => x.Length == 2 && x[0].Trim().Equals("packetization-mode", StringComparison.OrdinalIgnoreCase))
+                        .Select(x => x[1].Trim())
+                        .LastOrDefault() ?? "0";
+
+                    if (mode != "1")
+                    {
+                        marks.Add($"S18 RFC 6184 section 6.2: m= line {i} of {what} has H.264 {format.ID} in packetization mode {mode}, where FUs MUST NOT be used, and we send FU-A.");
+                    }
+                }
+            }
+
+            return marks;
+        }
+
+        /// <summary>
         /// Checks a new offer of ours against our last SDP in the session: RFC 3264 section 8 keeps every
         /// m= line, in its place and of its type, rejected ones with port 0 (S12).
         /// </summary>

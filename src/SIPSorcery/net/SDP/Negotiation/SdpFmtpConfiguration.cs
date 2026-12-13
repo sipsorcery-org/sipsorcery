@@ -1,10 +1,11 @@
 //-----------------------------------------------------------------------------
 // Filename: SdpFmtpConfiguration.cs
 //
-// Description: The fmtp of an answer for the codecs whose fmtp mixes a media
-// format configuration, used by both sides, with parameters that are each
-// side's own: H.264, H.265 and VP9. The answer keeps the offer's configuration
-// and says our own level and the rest of our own parameters.
+// Description: The codecs whose fmtp mixes a media format configuration, used
+// by both sides, with parameters that are each side's own: H.264, H.265 and VP9.
+// A remote format is agreed only if a format of ours covers its configuration,
+// and the answer keeps the offer's configuration and says our own level and the
+// rest of our own parameters.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -35,10 +36,22 @@ namespace SIPSorcery.Net
     /// A format of ours that doesn't say its level (no profile-level-id for H.264, no level-id for H.265) takes
     /// the offer's: by the RFCs it would be H.264's level 1 or H.265's level 3.1, which an application that left
     /// the parameter out rarely means, and the offer's level is what answers always had.
+    /// <para>
+    /// Since the answerer has to keep the configuration, a remote format is agreed only if a format of ours
+    /// covers its configuration (<see cref="Covers"/>): a profile we didn't declare is left out of the answer.
+    /// </para>
     /// </summary>
     internal static class SdpFmtpConfiguration
     {
         private const string H264_PACKETIZATION_MODE = "packetization-mode";
+
+        /// <summary>
+        /// The only H.264 packetization mode SIPSorcery sends: <see cref="H264Packetiser"/> fragments a NAL unit
+        /// too big for one packet with FU-A, which mode 0 doesn't allow (RFC 6184 section 6.2: "STAPs, MTAPs, and
+        /// FUs MUST NOT be used").
+        /// </summary>
+        internal const int H264_SENT_PACKETIZATION_MODE = 1;
+
         private const string H264_PROFILE_LEVEL_ID = "profile-level-id";
         private const string H264_LEVEL_ASYMMETRY_ALLOWED = "level-asymmetry-allowed";
 
@@ -52,6 +65,36 @@ namespace SIPSorcery.Net
         /// constraint_set3_flag for Baseline, Main and Extended) between level 1 (20) and level 1.1 (22).
         /// </summary>
         private const int H264_LEVEL_1B_RANK = 21;
+
+        private const string H264_CONSTRAINED_BASELINE = "CB";
+        private const string H264_BASELINE = "B";
+
+        /// <summary>
+        /// The H.264 sub-profiles of RFC 6184 Table 5 (section 8.1), by profile_idc and the profile-iop bits that
+        /// matter (mask and value): the combinations that are the same sub-profile, such as Constrained Baseline as
+        /// 42e0, 4d80 or 58c0, which a receiver should "be ready to accept" in an offer. Constrained High, added to
+        /// H.264 after the RFC, is High with constraint_set4_flag and constraint_set5_flag (H.264 section A.2.4.2),
+        /// as libwebrtc has it. Other combinations compare as they're written.
+        /// </summary>
+        private static readonly (int ProfileIdc, int Mask, int Value, string SubProfile)[] s_h264SubProfiles =
+        {
+            (0x42, 0x4f, 0x40, H264_CONSTRAINED_BASELINE),  // x1xx0000
+            (0x4d, 0x8f, 0x80, H264_CONSTRAINED_BASELINE),  // 1xxx0000
+            (0x58, 0xcf, 0xc0, H264_CONSTRAINED_BASELINE),  // 11xx0000
+            (0x42, 0x4f, 0x00, H264_BASELINE),              // x0xx0000
+            (0x58, 0xcf, 0x80, H264_BASELINE),              // 10xx0000
+            (0x4d, 0xaf, 0x00, "M"),                        // 0x0x0000
+            (0x58, 0xcf, 0x00, "E"),                        // 00xx0000
+            (0x64, 0xff, 0x00, "H"),                        // 00000000
+            (0x64, 0xff, 0x0c, "CH"),                       // 00001100
+            (0x6e, 0xff, 0x00, "H10"),
+            (0x7a, 0xff, 0x00, "H42"),
+            (0xf4, 0xff, 0x00, "H44"),
+            (0x6e, 0xff, 0x10, "H10I"),                     // 00010000
+            (0x7a, 0xff, 0x10, "H42I"),
+            (0xf4, 0xff, 0x10, "H44I"),
+            (0x2c, 0xff, 0x10, "C44I"),
+        };
 
         private const string H265_LEVEL_ID = "level-id";
         private const string H265_MAX_RECV_LEVEL_ID = "max-recv-level-id";
@@ -83,8 +126,78 @@ namespace SIPSorcery.Net
         internal static bool HasConfiguration(SDPAudioVideoMediaFormat format) => GetCodec(format) != ConfiguredCodec.None;
 
         /// <summary>
+        /// Whether a format of ours covers a remote party's format of the same codec: whether we can agree it,
+        /// which means keeping its media format configuration in our answer and sending and receiving with it.
+        /// Formats of a codec without a configuration always cover each other.
+        /// <list type="bullet">
+        /// <item>H.264: both in packetization mode 1, the only one SIPSorcery sends (<see cref="H264_SENT_PACKETIZATION_MODE"/>):
+        /// theirs saying so, since without packetization-mode it's mode 0 (RFC 6184 section 8.1), and ours saying so
+        /// or leaving it out, since our offers say mode 1 for it. And the same sub-profile (RFC 6184 Table 5), at
+        /// any level, except that Baseline and Constrained Baseline cover each other: Constrained Baseline is the
+        /// part of Baseline every encoder and browser uses (none uses Baseline's FMO, ASO or redundant slices),
+        /// libwebrtc offers both for the same encoder and decoder, Firefox and Safari offer only Constrained
+        /// Baseline, SIP phones often only Baseline (42801f), and a format without profile-level-id is Baseline.
+        /// Main and High don't cover Constrained Baseline or Constrained High: an encoder set up for them can use
+        /// what the constrained profiles leave out (CABAC, B-frames).</item>
+        /// <item>H.265 and VP9: the same configuration (<see cref="IsSameConfiguration"/>).</item>
+        /// </list>
+        /// </summary>
+        /// <param name="ours">Our format.</param>
+        /// <param name="theirs">The remote party's format, from an offer or an answer.</param>
+        internal static bool Covers(SDPAudioVideoMediaFormat ours, SDPAudioVideoMediaFormat theirs)
+        {
+            var codec = GetCodec(theirs);
+
+            if (codec == ConfiguredCodec.None || codec != GetCodec(ours))
+            {
+                return true;
+            }
+            else if (codec != ConfiguredCodec.H264)
+            {
+                return IsSameConfiguration(ours, theirs);
+            }
+
+            var ourParameters = FmtpParameters.Parse(ours.Fmtp);
+            var theirParameters = FmtpParameters.Parse(theirs.Fmtp);
+
+            if (GetH264PacketizationMode(theirParameters) != H264_SENT_PACKETIZATION_MODE ||
+                GetInteger(ourParameters, H264_PACKETIZATION_MODE, H264_SENT_PACKETIZATION_MODE) != H264_SENT_PACKETIZATION_MODE)
+            {
+                return false;
+            }
+
+            var ourProfile = GetH264Profile(ourParameters);
+            var theirProfile = GetH264Profile(theirParameters);
+
+            return ourProfile == theirProfile ||
+                (IsH264Baseline(ourProfile) && IsH264Baseline(theirProfile));
+        }
+
+        /// <summary>
+        /// A format of ours as our offer has it: an H.264 one without packetization-mode, which would say mode 0
+        /// (RFC 6184 section 8.1), gets packetization-mode=1, the mode SIPSorcery sends. Others as they are.
+        /// </summary>
+        internal static SDPAudioVideoMediaFormat WithOurPacketizationMode(SDPAudioVideoMediaFormat format)
+        {
+            if (GetCodec(format) != ConfiguredCodec.H264)
+            {
+                return format;
+            }
+
+            var parameters = FmtpParameters.Parse(format.Fmtp);
+            if (parameters.Get(H264_PACKETIZATION_MODE) != null)
+            {
+                return format;
+            }
+
+            parameters.Set(H264_PACKETIZATION_MODE, H264_SENT_PACKETIZATION_MODE.ToString(CultureInfo.InvariantCulture));
+            return format.WithUpdatedFmtp(parameters.ToString());
+        }
+
+        /// <summary>
         /// Whether two formats of the same codec have the same media format configuration, the parameters left
-        /// out counting as their defaults. Two formats of a codec without one always have.
+        /// out counting as their defaults. Two formats of a codec without one always have. H.264 profiles compare
+        /// by sub-profile (RFC 6184 Table 5): Constrained Baseline as 42e01f and as 4d801f are the same.
         /// </summary>
         internal static bool IsSameConfiguration(SDPAudioVideoMediaFormat format, SDPAudioVideoMediaFormat other)
         {
@@ -246,7 +359,8 @@ namespace SIPSorcery.Net
         private static int GetH264PacketizationMode(FmtpParameters parameters) => GetInteger(parameters, H264_PACKETIZATION_MODE, 0);
 
         /// <summary>
-        /// The profile part of profile-level-id: profile_idc and profile-iop, less constraint_set3_flag for
+        /// The profile part of profile-level-id: its sub-profile in RFC 6184 Table 5 (see <see cref="s_h264SubProfiles"/>),
+        /// or for a combination the table doesn't have, profile_idc and profile-iop, less constraint_set3_flag for
         /// Baseline, Main and Extended, where it's part of the level (RFC 6184 section 8.2.2).
         /// </summary>
         private static string GetH264Profile(FmtpParameters parameters)
@@ -255,6 +369,14 @@ namespace SIPSorcery.Net
 
             if (TryParseH264ProfileLevelId(profileLevelId, out var profileIdc, out var profileIop, out _))
             {
+                foreach (var subProfile in s_h264SubProfiles)
+                {
+                    if (subProfile.ProfileIdc == profileIdc && (profileIop & subProfile.Mask) == subProfile.Value)
+                    {
+                        return subProfile.SubProfile;
+                    }
+                }
+
                 if (IsH264LevelInProfileIop(profileIdc))
                 {
                     profileIop &= ~0x10;
@@ -323,6 +445,9 @@ namespace SIPSorcery.Net
         }
 
         private static bool IsH264LevelInProfileIop(int profileIdc) => profileIdc == 66 || profileIdc == 77 || profileIdc == 88;
+
+        /// <summary>Whether a sub-profile from <see cref="GetH264Profile"/> is Baseline or Constrained Baseline.</summary>
+        private static bool IsH264Baseline(string subProfile) => subProfile == H264_BASELINE || subProfile == H264_CONSTRAINED_BASELINE;
 
         /// <summary>
         /// An H.265 configuration parameter in a form that compares, with its default when it's left out
@@ -406,15 +531,16 @@ namespace SIPSorcery.Net
             }
 
             /// <summary>
-            /// A parameter's value, or null when it isn't there.
+            /// A parameter's value, the last one when it's there more than once (as
+            /// <see cref="SDPAudioVideoMediaFormat.CheckCompatible"/> reads packetization-mode), or null when it isn't there.
             /// </summary>
             public string Get(string name)
             {
-                foreach (var parameter in _parameters)
+                for (int i = _parameters.Count - 1; i >= 0; i--)
                 {
-                    if (string.Equals(parameter.Key, name, StringComparison.OrdinalIgnoreCase))
+                    if (IsNamed(_parameters[i], name))
                     {
-                        return parameter.Value;
+                        return _parameters[i].Value;
                     }
                 }
 
@@ -422,15 +548,16 @@ namespace SIPSorcery.Net
             }
 
             /// <summary>
-            /// Sets a parameter where it is, or at the end when it isn't there. A null value removes it.
+            /// Sets a parameter where it first is, leaving no other of the name, or at the end when it isn't there. A
+            /// null value removes it.
             /// </summary>
             public void Set(string name, string value)
             {
-                var index = _parameters.FindIndex(parameter => string.Equals(parameter.Key, name, StringComparison.OrdinalIgnoreCase));
+                var index = _parameters.FindIndex(parameter => IsNamed(parameter, name));
 
                 if (value == null)
                 {
-                    _parameters.RemoveAll(parameter => string.Equals(parameter.Key, name, StringComparison.OrdinalIgnoreCase));
+                    _parameters.RemoveAll(parameter => IsNamed(parameter, name));
                 }
                 else if (index < 0)
                 {
@@ -439,8 +566,19 @@ namespace SIPSorcery.Net
                 else
                 {
                     _parameters[index] = new KeyValuePair<string, string>(_parameters[index].Key, value);
+
+                    for (int i = _parameters.Count - 1; i > index; i--)
+                    {
+                        if (IsNamed(_parameters[i], name))
+                        {
+                            _parameters.RemoveAt(i);
+                        }
+                    }
                 }
             }
+
+            private static bool IsNamed(KeyValuePair<string, string> parameter, string name)
+                => string.Equals(parameter.Key, name, StringComparison.OrdinalIgnoreCase);
 
             /// <summary>
             /// The fmtp, or null when there are no parameters.
