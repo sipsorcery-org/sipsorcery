@@ -32,6 +32,12 @@ namespace SIPSorcery.Net
         protected static readonly ILogger logger = LogFactory.CreateLogger<VideoStream>();
         protected RtpVideoFramer RtpVideoFramer;
 
+        /// <summary>
+        /// The payload type of the last format found to have no depacketiser (-1 for none), so that's
+        /// logged once rather than for every packet.
+        /// </summary>
+        private int noDepacketiserFormatID = -1;
+
         private VideoFormat sendingFormat;
         private bool sendingFormatFound = false;
 
@@ -814,12 +820,19 @@ namespace SIPSorcery.Net
         {
             if (RtpVideoFramer == null)
             {
+                // A format with no depacketiser (one the application defines for itself, say) is said
+                // once, not for every packet: its packets still go to OnRtpPacketReceived.
+                if (format.ID == noDepacketiserFormatID)
+                {
+                    return null;
+                }
                 var codec = format.ToVideoFormat().Codec;
                 if (codec != VideoCodecsEnum.VP8 && codec != VideoCodecsEnum.VP9 &&
                     codec != VideoCodecsEnum.AV1 && codec != VideoCodecsEnum.H264 &&
                     codec != VideoCodecsEnum.H265 && codec != VideoCodecsEnum.JPEG)
                 {
-                    logger.LogWarning("Video depacketisation logic for codec {CodecName} has not been implemented, PR's welcome!", format.Name());
+                    noDepacketiserFormatID = format.ID;
+                    logger.LogWarning("Video depacketisation logic for codec {CodecName} has not been implemented, PR's welcome! Its RTP packets only go to OnRtpPacketReceived.", format.Name());
                     return null;
                 }
                 logger.LogDebug("Video depacketisation codec set to {Codec} for SSRC {SSRC}.", codec, packet.Header.SyncSource);
