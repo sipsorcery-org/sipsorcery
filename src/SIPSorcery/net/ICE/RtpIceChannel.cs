@@ -983,6 +983,8 @@ namespace SIPSorcery.Net
         /// restart. A peer that does determine it again, as libwebrtc does unless its
         /// redetermine_role_on_ice_restart setting is off, can claim the same role as this end, and the
         /// role conflict that follows is repaired by the tiebreakers (RFC 8445 Section 7.3.1.1).
+        /// The ICE servers are used again for the restart's server reflexive and relay candidates, see
+        /// <see cref="RestartIceServers"/>.
         /// </remarks>
         public void Restart()
         {
@@ -998,11 +1000,65 @@ namespace SIPSorcery.Net
 
             _candidates = new ConcurrentBag<RTCIceCandidate>();
             ResetChecklist();
-            _iceServerResolver.InitialiseIceServers(_iceServers, _policy);
+            RestartIceServers();
             IceGatheringState = RTCIceGatheringState.@new;
             IceConnectionState = RTCIceConnectionState.@new;
 
             StartGathering();
+        }
+
+        /// <summary>
+        /// Readies the ICE servers to gather the server reflexive and relay candidates of an ICE restart.
+        /// The relay candidate from before is the earlier ICE generation's, so the restart's checklist
+        /// doesn't pair it, and the restart's is gathered (RFC 8445 Section 9).
+        /// </summary>
+        /// <remarks>
+        /// A TURN allocation is kept, as the pair in use may be relayed by it until the restart nominates
+        /// another, and as the server would refuse another Allocate from the same 5-tuple with a 437
+        /// (RFC 8656 Section 7.2). A Refresh confirms the server still has it, and its relay and server
+        /// reflexive addresses are then the restart's candidates too (RFC 8445 Section 9 and RFC 8839
+        /// Section 4.4.1.1.1 allow a restart to reuse candidates). A 437 answer says the server no longer
+        /// has it (RFC 8656 Section 8.3), as when it has expired, the server has restarted, or this end's
+        /// address has changed, and a new one is allocated. A TURN server whose Allocate is still to be
+        /// answered is kept too, and goes on with it, as the allocation it makes would refuse a new one.
+        /// The other ICE servers start afresh: a STUN server's binding is done again, and a server that
+        /// failed before is tried again.
+        /// </remarks>
+        private void RestartIceServers()
+        {
+            // Waits for a CheckIceServers the disposed timer may still be running.
+            lock (_iceServerResolver)
+            {
+                var turnServer = _activeIceServer != null &&
+                    _activeIceServer.Error == SocketError.Success &&
+                    (_activeIceServer.Uri.Scheme == STUNSchemesEnum.turn || _activeIceServer.Uri.Scheme == STUNSchemesEnum.turns) ?
+                    _activeIceServer : null;
+
+                _relayChecklistCandidate = null;
+                _iceServerResolver.InitialiseIceServers(_iceServers, _policy, turnServer);
+                _activeIceServer = turnServer;
+
+                if (turnServer?.RelayEndPoint != null)
+                {
+                    turnServer.StartConfirmingAllocation();
+                }
+            }
+        }
+
+        /// <summary>
+        /// The TURN server whose allocation relays the binding requests that come through it: the one the
+        /// relay candidate is from or, during an ICE restart before the restart's relay candidate is
+        /// gathered, the one whose allocation the restart keeps. Null without an allocation.
+        /// </summary>
+        private IceServer RelayIceServer
+        {
+            get
+            {
+                var relayCandidate = _relayChecklistCandidate;
+                var activeIceServer = _activeIceServer;
+                return relayCandidate?.IceServer ??
+                    (activeIceServer?.RelayEndPoint != null ? activeIceServer : null);
+            }
         }
 
         /// <summary>
@@ -1352,13 +1408,14 @@ namespace SIPSorcery.Net
                         logger.LogDebug("RTP ICE Channel was not able to acquire an active ICE server, stopping ICE servers timer.");
                         _processIceServersTimer.Dispose();
                     }
-                    else if (((_activeIceServer._uri.Scheme == STUNSchemesEnum.turn || _activeIceServer._uri.Scheme == STUNSchemesEnum.turns) && _activeIceServer.RelayEndPoint != null) ||
-                        ((_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns) && _activeIceServer.ServerReflexiveEndPoint != null))
+                    else if (!_activeIceServer.ConfirmingAllocation &&
+                        (((_activeIceServer._uri.Scheme == STUNSchemesEnum.turn || _activeIceServer._uri.Scheme == STUNSchemesEnum.turns) && _activeIceServer.RelayEndPoint != null) ||
+                        ((_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns) && _activeIceServer.ServerReflexiveEndPoint != null)))
                     {
                         // Successfully set up the ICE server. Do nothing.
                     }
                     // If the ICE server hasn't yet been resolved skip and retry again when the next ICE server check runs.
-                    if (_activeIceServer.ServerEndPoint == null &&
+                    else if (_activeIceServer.ServerEndPoint == null &&
                         DateTime.Now.Subtract(_activeIceServer.DnsLookupSentAt).TotalSeconds < IceServer.DNS_LOOKUP_TIMEOUT_SECONDS)
                     {
                         // Do nothing.
@@ -1380,6 +1437,12 @@ namespace SIPSorcery.Net
                     {
                         logger.LogWarning("Connection attempt to ICE server {Uri} cancelled after {ErrorResponseCount} error responses.", _activeIceServer._uri, _activeIceServer.ErrorResponseCount);
                         _activeIceServer.Error = SocketError.AccessDenied;
+                    }
+                    // Confirm the TURN allocation an ICE restart keeps.
+                    else if (_activeIceServer.ConfirmingAllocation)
+                    {
+                        logger.LogDebug("Sending TURN refresh request to ICE server {Uri} to confirm its allocation for an ICE restart.", _activeIceServer._uri);
+                        _activeIceServer.Error = SendTurnRefreshRequest(_activeIceServer);
                     }
                     // Send STUN binding request.
                     else if (_activeIceServer.ServerReflexiveEndPoint == null && (_activeIceServer._uri.Scheme == STUNSchemesEnum.stun || _activeIceServer._uri.Scheme == STUNSchemesEnum.stuns))
@@ -1454,7 +1517,7 @@ namespace SIPSorcery.Net
 
                 foreach (var remoteCandidate in GetGenerationRemoteCandidates())
                 {
-                    await UpdateChecklist(_relayChecklistCandidate, remoteCandidate).ConfigureAwait(false);
+                    await UpdateChecklist(relayCandidate, remoteCandidate).ConfigureAwait(false);
                 }
             }
 
@@ -1727,11 +1790,12 @@ namespace SIPSorcery.Net
                         }
 
                         // If a relay server is available add a checklist entry for it as well.
-                        if (_relayChecklistCandidate != null)
+                        var relayChecklistCandidate = _relayChecklistCandidate;
+                        if (relayChecklistCandidate != null)
                         {
                             // The local relay candidate has already been checked and any hostnames 
                             // resolved when the ICE servers were checked.
-                            await UpdateChecklist(_relayChecklistCandidate, candidate).ConfigureAwait(false);
+                            await UpdateChecklist(relayChecklistCandidate, candidate).ConfigureAwait(false);
                         }
                     }
                 }
@@ -2427,7 +2491,7 @@ namespace SIPSorcery.Net
             var response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
             response.Header.TransactionId = bindingRequest.Header.TransactionId;
             response.Attributes.Add(new STUNErrorCodeAttribute(ChecklistEntry.ROLE_CONFLICT_ERROR_CODE, "Role Conflict"));
-            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, _relayChecklistCandidate?.IceServer);
+            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, RelayIceServer);
         }
 
         /// <summary>
@@ -2563,6 +2627,9 @@ namespace SIPSorcery.Net
                 var usernameAttribute = bindingRequest.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
                 bool hasMessageIntegrity = bindingRequest.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.MessageIntegrity);
 
+                // Read once, as an ICE restart clears it.
+                var relayChecklistCandidate = _relayChecklistCandidate;
+
                 if (usernameAttribute == null || !hasMessageIntegrity)
                 {
                     // RFC 8489 Section 9.1.3: a request without both USERNAME and MESSAGE-INTEGRITY is rejected with a 400.
@@ -2595,7 +2662,15 @@ namespace SIPSorcery.Net
                     // restart nominates another, but nothing from it joins the restart's checklist or
                     // nominates a pair (RFC 8445 Section 9).
                     logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from before an ICE restart, answering it without pairing it.", remoteEndPoint);
-                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, _relayChecklistCandidate?.IceServer);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, RelayIceServer);
+                }
+                else if (wasRelayed && relayChecklistCandidate == null)
+                {
+                    // Relayed by the allocation an ICE restart keeps before the restart's relay candidate is
+                    // gathered, so there's no local candidate of this ICE generation to pair it with yet. It's
+                    // answered, and paired when the remote peer checks again.
+                    logger.LogDebug("ICE RTP channel relayed STUN binding request from {RemoteEndPoint} came before the relay candidate was gathered, answering it without pairing it.", remoteEndPoint);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, RelayIceServer);
                 }
                 else
                 {
@@ -2638,7 +2713,7 @@ namespace SIPSorcery.Net
                         RefreshRemoteCandidatesSnapshot();
 
                         // Add a new entry to the check list for the new peer reflexive candidate.
-                        ChecklistEntry entry = new ChecklistEntry(wasRelayed ? _relayChecklistCandidate : _localChecklistCandidate,
+                        ChecklistEntry entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
                             peerRflxCandidate, IsController);
                         entry.State = ChecklistEntryState.Waiting;
 
@@ -2668,7 +2743,7 @@ namespace SIPSorcery.Net
                                 remoteEndPoint, canonicalEndPoint, wasRelayed);
                             if (entry == null)
                             {
-                                entry = new ChecklistEntry(wasRelayed ? _relayChecklistCandidate : _localChecklistCandidate,
+                                entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
                                     canonicalCandidate, IsController);
                                 entry.State = ChecklistEntryState.Waiting;
                                 if (wasRelayed)

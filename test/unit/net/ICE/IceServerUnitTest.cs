@@ -488,6 +488,103 @@ namespace SIPSorcery.Net.UnitTests
             return resp;
         }
 
+        // Builds a 437 Allocation Mismatch Refresh error response carrying the server's current transaction id.
+        private static STUNMessage BuildRefresh437(IceServer server)
+        {
+            var resp = ResponseFor(server, STUNMessageTypesEnum.RefreshErrorResponse);
+            resp.Attributes.Add(new STUNErrorCodeAttribute(IceServer.TURN_ALLOCATION_MISMATCH_ERROR_CODE, "Allocation Mismatch"));
+            return resp;
+        }
+
+        // A TURN server with an allocation, as an Allocate success response leaves it.
+        private static IceServer CreateAllocatedTurnServer()
+        {
+            var server = CreateTurnServer();
+            server.ServerEndPoint = new IPEndPoint(IPAddress.Parse("1.2.3.4"), 3478);
+            server.ServerReflexiveEndPoint = new IPEndPoint(IPAddress.Parse("203.0.113.10"), 50000);
+            server.RelayEndPoint = new IPEndPoint(IPAddress.Parse("198.51.100.20"), 60000);
+            server.TurnTimeToExpiry = DateTime.Now.AddSeconds(600);
+            server.Nonce = Encoding.UTF8.GetBytes("n0");
+            server.LastResponseReceivedAt = DateTime.Now;
+            return server;
+        }
+
+        /// <summary>
+        /// An ICE restart keeps a TURN allocation and confirms it with a Refresh. Its success gives the
+        /// allocation's candidates again, for the restart; a later one, from the periodic refreshes,
+        /// doesn't.
+        /// </summary>
+        [Fact]
+        public void GotStunResponse_RefreshSuccessConfirmingAllocation_GivesItsCandidatesAgain()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateAllocatedTurnServer();
+            var relay = server.RelayEndPoint;
+            var txID = server.TransactionID;
+
+            server.StartConfirmingAllocation();
+
+            Assert.True(server.ConfirmingAllocation);
+            Assert.NotEqual(txID, server.TransactionID);
+            Assert.Equal(DateTime.MinValue, server.LastResponseReceivedAt);
+
+            var resp = ResponseFor(server, STUNMessageTypesEnum.RefreshSuccessResponse);
+            resp.Attributes.Add(Lifetime(600));
+
+            Assert.True(server.GotStunResponse(resp, server.ServerEndPoint));
+            Assert.False(server.ConfirmingAllocation);
+            Assert.Equal(relay, server.RelayEndPoint);
+
+            var later = ResponseFor(server, STUNMessageTypesEnum.RefreshSuccessResponse);
+            later.Attributes.Add(Lifetime(600));
+            Assert.False(server.GotStunResponse(later, server.ServerEndPoint));
+        }
+
+        /// <summary>
+        /// A 437 to the Refresh confirming an allocation says the server no longer has it (RFC 8656
+        /// Section 8.3). It's forgotten, so that the next gathering step allocates again, with the
+        /// credentials already held.
+        /// </summary>
+        [Fact]
+        public void GotStunResponse_Refresh437ConfirmingAllocation_ForgetsIt()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateAllocatedTurnServer();
+            server.StartConfirmingAllocation();
+            var txID = server.TransactionID;
+
+            Assert.False(server.GotStunResponse(BuildRefresh437(server), server.ServerEndPoint));
+
+            Assert.False(server.ConfirmingAllocation);
+            Assert.Null(server.RelayEndPoint);
+            Assert.Null(server.ServerReflexiveEndPoint);
+            Assert.Equal(DateTime.MinValue, server.TurnTimeToExpiry);
+            Assert.Equal(DateTime.MinValue, server.LastResponseReceivedAt);
+            Assert.Equal(0, server.ErrorResponseCount);
+            Assert.NotEqual(txID, server.TransactionID);
+            Assert.NotNull(server.Nonce);
+        }
+
+        /// <summary>
+        /// A 437 to a periodic Refresh, with no ICE restart confirming the allocation, is counted as an
+        /// error as before and leaves the allocation as it is.
+        /// </summary>
+        [Fact]
+        public void GotStunResponse_Refresh437NotConfirmingAllocation_IsCountedAsAnError()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateAllocatedTurnServer();
+            var relay = server.RelayEndPoint;
+
+            Assert.False(server.GotStunResponse(BuildRefresh437(server), server.ServerEndPoint));
+
+            Assert.Equal(relay, server.RelayEndPoint);
+            Assert.Equal(1, server.ErrorResponseCount);
+        }
+
         [Fact]
         public void GotStunResponse_UnrecognisedType_IncrementsErrorCount()
         {
