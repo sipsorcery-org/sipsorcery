@@ -4017,6 +4017,14 @@ namespace SIPSorcery.Net
                         return SocketError.Fault;
                     }
 
+                    // The server's end point as the rest of the channel knows it, for the TLS read loop's
+                    // packets. The connection itself goes through the NAT64 gateway on an IPv6-only network.
+                    IPEndPoint serverEndPoint = dstEndPoint;
+                    if (sendSocket.AddressFamily == AddressFamily.InterNetworkV6)
+                    {
+                        dstEndPoint = Nat64.ToNetwork(dstEndPoint);
+                    }
+
                     //Prevent Send to IPV4 while socket is IPV6 (Mono Error)
                     if (dstEndPoint.AddressFamily == AddressFamily.InterNetwork && sendSocket.AddressFamily != dstEndPoint.AddressFamily)
                     {
@@ -4059,7 +4067,7 @@ namespace SIPSorcery.Net
                                     logger.LogDebug("TLS handshake successful for {Uri}", iceServer._uri);
 
                                     // Start a dedicated read loop for this SSL stream
-                                    _ = StartTlsReadLoop(iceServer._uri, sslStream, dstEndPoint);
+                                    _ = StartTlsReadLoop(iceServer._uri, sslStream, serverEndPoint);
                                 }
                                 catch (Exception tlsEx)
                                 {

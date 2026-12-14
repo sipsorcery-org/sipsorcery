@@ -692,6 +692,10 @@ namespace SIPSorcery.Sys
                 return null;
             }
 
+            // On an IPv6-only network an IPv4 destination is reached through the NAT64 gateway, from a
+            // local IPv6 address. The cache is by the address sent to, so it follows the translator.
+            destination = Nat64.ToNetwork(destination);
+
             if (m_localAddressTable.TryGetValue(destination, out var cachedAddress))
             {
                 if (DateTime.Now.Subtract(cachedAddress.Item2).TotalSeconds < LOCAL_ADDRESS_CACHE_LIFETIME_SECONDS)

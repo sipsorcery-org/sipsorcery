@@ -231,7 +231,7 @@ namespace SIPSorcery.SIP
                 if (remoteEP != null && remoteEP is IPEndPoint && (remoteEP as IPEndPoint).Port != 0)
                 {
                     // Note the SIPEndPoint is being used to take care of any IPv4 mapped to IPv6 addresses.
-                    SIPEndPoint remSIPEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, remoteEP as IPEndPoint);
+                    SIPEndPoint remSIPEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, Nat64.FromNetwork(remoteEP as IPEndPoint));
 
                     // This exception can occur as the result of a Send operation. It's caused by an ICMP packet from a remote host
                     // rejecting an incoming UDP packet. If that happens we want to stop further sends to the socket for a short period.
@@ -303,7 +303,8 @@ namespace SIPSorcery.SIP
                         // The calls have been changed to Begin/EndReceiveFrom in order to support Android. The consequence is the localEndPoint
                         // parameter for the SIPMessageReceived will have an IP address of 0.0.0.0 or [::0] if wildcard addresses are in use.
 
-                        SIPEndPoint remoteEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, remoteEP as IPEndPoint, ID, null);
+                        // A message that came through a NAT64 gateway is from the IPv4 end point it was sent from.
+                        SIPEndPoint remoteEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, Nat64.FromNetwork(remoteEP as IPEndPoint), ID, null);
                         //SIPEndPoint localEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, new IPEndPoint(packetInfo.Address, Port), ID, null);
                         SIPEndPoint localEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, new IPEndPoint(ListeningIPAddress, Port), ID, null);
                         byte[] sipMsgBuffer = new byte[bytesRead];
@@ -352,7 +353,9 @@ namespace SIPSorcery.SIP
 
             try
             {
-                IPEndPoint dstIPEndPoint = dstEndPoint.GetIPEndPoint(m_isDualMode);
+                // On an IPv6-only network an IPv4 destination is reached through its NAT64 gateway.
+                IPEndPoint dstIPEndPoint = m_udpSocket.AddressFamily == AddressFamily.InterNetworkV6 ?
+                    Nat64.ToNetwork(dstEndPoint.GetIPEndPoint(m_isDualMode)) : dstEndPoint.GetIPEndPoint(m_isDualMode);
 
                 if (m_sendFailures.ContainsKey(dstEndPoint.GetIPEndPoint()))
                 {

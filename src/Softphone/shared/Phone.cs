@@ -602,11 +602,21 @@ public sealed class Phone : IDisposable
     /// <summary>Makes each call's media session, and its media once it connects.</summary>
     private readonly ICallMediaFactory _media;
 
+    /// <summary>
+    /// SIP listens on IPv6 as well as IPv4 (dual mode sockets), as a phone that may find itself on
+    /// an IPv6-only network must: there an IPv4 socket can send nothing, and IPv4 servers are
+    /// reached through the network's NAT64 gateway (<see cref="Nat64Translator"/>). The desktop
+    /// listens on IPv4, as it always has.
+    /// </summary>
+    private readonly bool _dualStack;
+
     /// <param name="media">How calls' media is done: by default the page's WebRTC, through a <see cref="MediaRelay"/>.</param>
-    public Phone(Settings settings, ICallMediaFactory? media = null)
+    /// <param name="dualStack">Listen for SIP on IPv6 as well as IPv4 (the iPhone).</param>
+    public Phone(Settings settings, ICallMediaFactory? media = null, bool dualStack = false)
     {
         _settings = settings;
         _media = media ?? MediaRelay.Factory;
+        _dualStack = dualStack;
         AudioLossPercent = settings.AudioLossPercent;
         VideoLossPercent = settings.VideoLossPercent;
         OpenChannels(settings.SipPort);
@@ -641,17 +651,20 @@ public sealed class Phone : IDisposable
     /// </summary>
     private void OpenChannels(int port)
     {
-        var udp = TryChannel(() => new SIPUDPChannel(new IPEndPoint(IPAddress.Any, port)))
-            ?? new SIPUDPChannel(new IPEndPoint(IPAddress.Any, 0));
-        var tcp = TryChannel(() => new SIPTCPChannel(new IPEndPoint(IPAddress.Any, udp.Port)))
-            ?? new SIPTCPChannel(new IPEndPoint(IPAddress.Any, 0));
+        bool dual = _dualStack && System.Net.Sockets.Socket.OSSupportsIPv6;
+        var any = dual ? IPAddress.IPv6Any : IPAddress.Any;
+        var udp = TryChannel(() => new SIPUDPChannel(new IPEndPoint(any, port), dual))
+            ?? new SIPUDPChannel(new IPEndPoint(any, 0), dual);
+        var tcp = TryChannel(() => new SIPTCPChannel(new IPEndPoint(any, udp.Port), dual))
+            ?? new SIPTCPChannel(new IPEndPoint(any, 0), dual);
         _transport.AddSIPChannel(udp);
         _transport.AddSIPChannel(tcp);
         // TLS for accounts set to it: client only, as nothing calls this PC on TLS directly. The
         // connection it opens to the server is the one calls come back on. The server's
         // certificate is checked as for any TLS connection.
-        _transport.AddSIPChannel(new SIPTLSChannel(new IPEndPoint(IPAddress.Any, 0)));
-        DirectAddress = $"sip:{SIPSorcery.Sys.NetServices.InternetDefaultAddress ?? IPAddress.Loopback}:{udp.Port}";
+        _transport.AddSIPChannel(new SIPTLSChannel(new IPEndPoint(any, 0), dual));
+        // On an IPv6-only network the address the internet is reached from is an IPv6 one.
+        DirectAddress = $"sip:{Ep(new IPEndPoint(SIPSorcery.Sys.NetServices.InternetDefaultAddress ?? IPAddress.Loopback, udp.Port))}";
         _sipPort = udp.Port;
 
         // SIP over WebSocket for browser phones, on its own port, only with --ws-port (testing the

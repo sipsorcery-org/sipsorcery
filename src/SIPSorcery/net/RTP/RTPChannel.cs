@@ -308,10 +308,13 @@ public class RTPChannel : IDisposable
                     LastRtpDestination = dstEndPoint;
                 }
 
+                // On an IPv6-only network an IPv4 destination is reached through its NAT64 gateway.
+                IPEndPoint networkEndPoint = sendSocket.AddressFamily == AddressFamily.InterNetworkV6 ? Nat64.ToNetwork(dstEndPoint) : dstEndPoint;
+
                 //Prevent Send to IPV4 while socket is IPV6 (Mono Error)
-                if (dstEndPoint.AddressFamily == AddressFamily.InterNetwork && sendSocket.AddressFamily != dstEndPoint.AddressFamily)
+                if (networkEndPoint.AddressFamily == AddressFamily.InterNetwork && sendSocket.AddressFamily != networkEndPoint.AddressFamily)
                 {
-                    dstEndPoint = new IPEndPoint(dstEndPoint.Address.MapToIPv6(), dstEndPoint.Port);
+                    networkEndPoint = new IPEndPoint(networkEndPoint.Address.MapToIPv6(), networkEndPoint.Port);
                 }
 
                 //Fix ReceiveFrom logic if any previous exception happens
@@ -320,7 +323,7 @@ public class RTPChannel : IDisposable
                     m_rtpReceiver.BeginReceiveFrom();
                 }
 
-                sendSocket.BeginSendTo(buffer, 0, buffer.Length, SocketFlags.None, dstEndPoint, EndSendTo, new SendState(sendSocket, sendOn, dstEndPoint));
+                sendSocket.BeginSendTo(buffer, 0, buffer.Length, SocketFlags.None, networkEndPoint, EndSendTo, new SendState(sendSocket, sendOn, networkEndPoint));
                 return SocketError.Success;
             }
             catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
