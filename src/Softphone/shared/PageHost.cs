@@ -51,11 +51,12 @@ public abstract class PageHost : IDisposable
 
     /// <param name="media">How calls' media is done: by default the page's WebRTC (see <see cref="Phone"/>'s).</param>
     /// <param name="canRelay">The app offers a TURN relay at Cloudflare in Settings (the desktop and the iPhone do).</param>
-    protected PageHost(Settings settings, PluginHost? plugins = null, ICallMediaFactory? media = null, bool canRelay = false)
+    /// <param name="dualStack">SIP listens on IPv6 as well as IPv4 (the iPhone, which may be on an IPv6-only network).</param>
+    protected PageHost(Settings settings, PluginHost? plugins = null, ICallMediaFactory? media = null, bool canRelay = false, bool dualStack = false)
     {
         Settings = settings;
         _dialsLeft = settings.DialCount;
-        Phone = new Phone(settings, media);
+        Phone = new Phone(settings, media, dualStack);
         Network = new NetworkSettings(settings.Profile, canRelay, settings.TurnApi, settings.RelayOnly);
         Network.Log += WriteLog;
         Network.Changed += PostState;

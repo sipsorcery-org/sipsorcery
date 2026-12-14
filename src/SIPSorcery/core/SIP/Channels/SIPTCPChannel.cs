@@ -240,7 +240,8 @@ namespace SIPSorcery.SIP
 
                 try
                 {
-                    var remoteEndPoint = new SIPEndPoint(SIPProtocol, clientSocket.RemoteEndPoint as IPEndPoint);
+                    // A connection that came through a NAT64 gateway is from the IPv4 end point that made it.
+                    var remoteEndPoint = new SIPEndPoint(SIPProtocol, Nat64.FromNetwork(clientSocket.RemoteEndPoint as IPEndPoint));
 
                     logger.LogDebug("SIP {ProtDescr} Channel connection accepted from {RemoteEndPoint} by {ListeningSIPEndPoint}.", ProtDescr, remoteEndPoint, ListeningSIPEndPoint);
 
@@ -344,7 +345,7 @@ namespace SIPSorcery.SIP
                     ProcessSend(e);
                     break;
                 case SocketAsyncOperation.Disconnect:
-                    var sipStreamConn = m_connections.Where(x => x.Value.RemoteSIPEndPoint.GetIPEndPoint().Equals(e.RemoteEndPoint as IPEndPoint)).FirstOrDefault().Value;
+                    var sipStreamConn = m_connections.Where(x => x.Value.RemoteSIPEndPoint.GetIPEndPoint().Equals(Nat64.FromNetwork(e.RemoteEndPoint as IPEndPoint))).FirstOrDefault().Value;
                     OnSIPStreamDisconnected(sipStreamConn, e.SocketError);
                     break;
                 default:
@@ -418,6 +419,16 @@ namespace SIPSorcery.SIP
         {
             try
             {
+                // The connection is known by the destination's own end point, even when it goes through
+                // a NAT64 gateway on an IPv6-only network.
+                IPEndPoint remoteEndPoint = dstEndPoint;
+                bool throughNat64 = false;
+                if (ListeningIPAddress.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    dstEndPoint = Nat64.ToNetwork(dstEndPoint);
+                    throughNat64 = !ReferenceEquals(dstEndPoint, remoteEndPoint);
+                }
+
                 // Map IPv4 to IPv6 for dual mode socket sends.
                 if(dstEndPoint.AddressFamily == AddressFamily.InterNetwork && m_isDualMode)
                 {
@@ -485,7 +496,7 @@ namespace SIPSorcery.SIP
                 {
                     logger.LogDebug("ConnectAsync SIP {ProtDescr} Channel connect completed result for {ListeningSIPEndPoint}->{dstEndPoint} {Result}.", ProtDescr, ListeningSIPEndPoint, dstEndPoint, connectTcs.Task.Result);
 
-                    var remoteSIPEndPoint = new SIPEndPoint(SIPProtocol, clientSocket.RemoteEndPoint as IPEndPoint);
+                    var remoteSIPEndPoint = new SIPEndPoint(SIPProtocol, throughNat64 ? remoteEndPoint : clientSocket.RemoteEndPoint as IPEndPoint);
                     SIPStreamConnection sipStmConn = new SIPStreamConnection(clientSocket,SIPEncoding,SIPBodyEncoding,  remoteSIPEndPoint, SIPProtocol);
                     sipStmConn.SIPMessageReceived += SIPTCPMessageReceived;
 

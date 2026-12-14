@@ -137,6 +137,48 @@ As with any phone call under CallKit, the side button hangs up rather than locki
 unless *Settings › Accessibility › Touch › Prevent Lock to End Call* is on. Locked, the call
 carries on, and the lock screen's call screen has mute, the speaker and End.
 
+## IPv6-only networks (NAT64)
+
+App Review tests apps on an IPv6-only network with DNS64 and NAT64 (guideline 2.5.5), and some
+mobile networks are like it. There the phone has no IPv4 address, and an IPv4 address (sipsorcery.com,
+which has no IPv6, a far end's media, a STUN or TURN server) is reached through the network's NAT64
+gateway, at an IPv6 address the network makes up for it. The app asks iOS for that address
+(`getaddrinfo`, as Apple asks apps to) and SIPSorcery's sockets send to it; SIP listens on IPv6 as
+well as IPv4; and SIP's DNS asks public resolvers through the gateway (`Nat64.cs`,
+[PLAN.md](PLAN.md#4-library-readiness-for-ios)). On any other network none of this changes anything.
+
+The share log says what it found:
+
+- `network: satisfied, wifi, IPv4 no, IPv6 yes, DNS yes (IPv6 only: IPv4 through NAT64)` at launch,
+  and `network: changed to …` on each change of network.
+- `nat64: this network reaches IPv4 through a NAT64 gateway, prefix 64:ff9b::/96` once, on such a
+  network.
+- `sip dns: at launch, asking 64:ff9b::808:808, …`: SIP's DNS servers, here through the gateway.
+
+**Testing it.** Not yet tried on such a network (14 December 2026). Any of these makes one:
+
+- *A Mac*, anyone's, for an hour: System Settings › General › Sharing, Option-click *Internet
+  Sharing* for *Create NAT64 Network*, sharing the Mac's wired or other connection over Wi-Fi
+  ([Apple](https://developer.apple.com/support/ipv6/)). The phone joins that Wi-Fi.
+- *A Linux box or an OpenWrt router* with a Wi-Fi network of its own that gives IPv6 only (router
+  advertisements, no DHCPv4): NAT64 by Jool (`jool` and `kmod-jool-netfilter` on OpenWrt) or Tayga
+  on `64:ff9b::/96`, and DNS64 in Unbound (`module-config: "dns64 validator iterator"`,
+  `dns64-prefix: 64:ff9b::/96`). If the box has no IPv6 to the internet, add
+  `dns64-synthall: yes`, so names with IPv6 addresses (Cloudflare's) go through the gateway too.
+- *A mobile network that's IPv6-only* with NAT64. Many run a CLAT on the phone as well
+  (464XLAT), which hides the problem, so a result there proves less.
+
+Then, on that network: the phone registers (the account shows as registered, with the
+`nat64:` line in the log), a call to the desktop with Media on WebRTC connects both ways, with
+and without *Always relay*, and so does a call from the desktop. A call to the phone by push
+too, with the app closed.
+
+**For App Review**, a call the reviewer makes should be a WebRTC one, with the relay on: plain
+RTP (Media on Automatic, first try) has no way through from an IPv6-only network to a far end
+with IPv4 only, as on mobile data, since the phone's SDP has its IPv6 address. sipsorcery.com
+having an IPv6 address (an AAAA record, and its servers listening on IPv6) would take the
+gateway out of SIP's path, a change on the servers for you to decide.
+
 ## Opus
 
 Calls use Opus when the far end has it, as the desktop's page does, and G.722 when it doesn't. It's

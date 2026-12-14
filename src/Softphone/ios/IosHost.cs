@@ -27,7 +27,8 @@ public sealed class IosHost : PageHost
 
     // canRelay: Settings › Network's Cloudflare relay, as on the desktop. On mobile data UDP from
     // the phone to the far end's relay can fail to get through, where TCP to the phone's own relay doesn't.
-    public IosHost(Settings settings) : base(settings, plugins: null, media: new NativeMediaFactory(), canRelay: true)
+    // dualStack: SIP on IPv6 as well as IPv4, for IPv6-only networks (Nat64.cs).
+    public IosHost(Settings settings) : base(settings, plugins: null, media: new NativeMediaFactory(), canRelay: true, dualStack: true)
     {
         Calls = new CallCenter(Phone);
         Calls.MuteChanged += (id, muted) => Post(new { type = "native-muted", id, muted });

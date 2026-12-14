@@ -422,8 +422,12 @@ public class UdpReceiver
         }
     }
 
+    /// <summary>
+    /// Raises <see cref="OnPacketReceived"/>. A packet that came through a NAT64 gateway is reported
+    /// as from the IPv4 end point it was sent from (<see cref="Nat64"/>).
+    /// </summary>
     protected virtual void CallOnPacketReceivedCallback(int localPort, IPEndPoint remoteEndPoint, byte[] packet)
     {
-        OnPacketReceived?.Invoke(this, localPort, remoteEndPoint, packet);
+        OnPacketReceived?.Invoke(this, localPort, Nat64.FromNetwork(remoteEndPoint), packet);
     }
 }

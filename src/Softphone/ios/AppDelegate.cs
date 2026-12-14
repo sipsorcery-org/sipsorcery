@@ -42,6 +42,11 @@ public class AppDelegate : UIApplicationDelegate
         // The library's warnings and errors (as the desktop has them): the host logs them.
         LibraryLog.Install();
 
+        // IPv4 addresses through the NAT64 gateway on an IPv6-only network, and SIP's DNS servers
+        // (Nat64.cs). Before anything of the library's touches the network: it keeps the address
+        // it finds it reaches the internet from.
+        Nat64Network.Start();
+
         // Accounts, contacts and history in Application Support (backed up, as the user's own
         // data is); their passwords encrypted with a key in the Keychain.
         var support = NSFileManager.DefaultManager.GetUrls(NSSearchPathDirectory.ApplicationSupportDirectory, NSSearchPathDomain.User)[0].Path!;
