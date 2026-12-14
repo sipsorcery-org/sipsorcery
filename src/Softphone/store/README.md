@@ -13,7 +13,7 @@ install .NET), its page, and the package's manifest and images.
 | `screenshots/` | The Store listing's six screenshots, 2732 × 1536, with sample people and addresses. [LISTING.md](LISTING.md#screenshots) has their captions and how they were made. |
 | `make-assets.py` | Draws `../desktop/softphone.svg` with headless Edge and cuts every image from it. Run it again if the icon changes. |
 | [`LISTING.md`](LISTING.md) | Draft text for Partner Center: the Store listing, the certification notes, the reason for `runFullTrust`. |
-| [`PRIVACY.md`](PRIVACY.md) | Draft privacy policy. The Store needs one at a public URL, because the app uses the microphone and camera. |
+| [`PRIVACY.md`](PRIVACY.md) | Draft privacy policy, for the Windows app and the iPhone's. The Store needs one at a public URL, because the app uses the microphone and camera; so does the App Store, for every app ([../ios/APPSTORE.md](../ios/APPSTORE.md)). |
 
 ## Building it
 

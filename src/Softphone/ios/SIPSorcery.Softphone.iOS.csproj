@@ -24,9 +24,10 @@
     <!-- A placeholder: the workflow builds with the bundle ID of the provisioning profile it's
          given, so the real one is chosen in the Apple Developer account, not here. -->
     <ApplicationId>com.sipsorcery.softphone</ApplicationId>
-    <!-- CFBundleShortVersionString. The build number (CFBundleVersion) comes from the workflow
-         run, since every upload to App Store Connect needs a new one. -->
-    <ApplicationDisplayVersion>0.0.1</ApplicationDisplayVersion>
+    <!-- CFBundleShortVersionString: the version the App Store shows, 1.0.0 for the first release
+         (APPSTORE.md). The build number (CFBundleVersion) comes from the workflow run, since every
+         upload to App Store Connect needs a new one. -->
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <!-- Assets.xcassets/AppIcon.appiconset, made from ../desktop/softphone.svg by make-icon.py. -->
     <AppIcon>AppIcon</AppIcon>
@@ -64,6 +65,8 @@
     <BundleResource Include="..\desktop\wwwroot\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- CallKit's icon for its call screen's button back to the app (make-icon.py). -->
     <BundleResource Include="CallKitIcon.png" />
+    <!-- Resources/PrivacyInfo.xcprivacy, the privacy manifest, is bundled by the SDK's default
+         items: anything under Resources/ goes to the bundle's root. -->
   </ItemGroup>
 
   <!-- Push Notifications, which PushKit's VoIP pushes need (VoipPush.cs), only when the

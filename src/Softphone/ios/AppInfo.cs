@@ -8,7 +8,7 @@ public static class AppInfo
 {
     public static string Info(string key) => NSBundle.MainBundle.ObjectForInfoDictionary(key)?.ToString() ?? "?";
 
-    /// <summary>0.0.1 (42.1): the version, and the build number the workflow gave it.</summary>
+    /// <summary>1.0.0 (42.1): the version, and the build number the workflow gave it.</summary>
     public static string Version => $"{Info("CFBundleShortVersionString")} ({Info("CFBundleVersion")})";
 
     public static string LibraryVersion()
