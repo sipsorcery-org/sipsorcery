@@ -259,5 +259,49 @@ namespace SIPSorcery.SIP.UnitTests
 
             Assert.True(SIPContactHeader.AreEqual(contactHeader1, contactHeader2), "The Contact headers were not correctly identified as equal.");
         }
+
+        /// <summary>
+        /// A comma is allowed in the user part of a SIP URI (RFC 3261 §25.1, user-unreserved), and a URI
+        /// with one is put in angle brackets so the comma is not taken for a list separator (RFC 3261 §20,
+        /// RFC 8217). From a pjsip-based device's 200 OK in issue #2046.
+        /// </summary>
+        [Fact]
+        public void ParseContactWithCommaInUserTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string testContactHeader = "<sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP>";
+
+            List<SIPContactHeader> sipContactHeaderList = SIPContactHeader.ParseContactHeader(testContactHeader);
+
+            Assert.Single(sipContactHeaderList);
+            Assert.Equal("Ch666,S2,N1", sipContactHeaderList[0].ContactURI.User);
+            Assert.Equal("192.168.1.107:5060", sipContactHeaderList[0].ContactURI.Host);
+            Assert.Equal("UDP", sipContactHeaderList[0].ContactURI.Parameters.Get("transport"));
+            Assert.Equal("sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP", sipContactHeaderList[0].ContactURI.ToString());
+        }
+
+        /// <summary>
+        /// A list of contacts is still split at the commas outside angle brackets and quoted strings.
+        /// </summary>
+        [Fact]
+        public void ParseContactListWithCommasInUserAndNameTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string testContactHeader = "\"Bloggs, Joe\" <sip:a,b@127.0.0.1:5060>;expires=60;methods=\"INVITE, BYE\", <sip:c@10.0.0.1>,sip:d@10.0.0.2";
+
+            List<SIPContactHeader> sipContactHeaderList = SIPContactHeader.ParseContactHeader(testContactHeader);
+
+            Assert.Equal(3, sipContactHeaderList.Count);
+            Assert.Equal("Bloggs, Joe", sipContactHeaderList[0].ContactName);
+            Assert.Equal("a,b", sipContactHeaderList[0].ContactURI.User);
+            Assert.Equal("60", sipContactHeaderList[0].ContactParameters.Get("expires"));
+            Assert.Equal("\"INVITE, BYE\"", sipContactHeaderList[0].ContactParameters.Get("methods"));
+            Assert.Equal("sip:c@10.0.0.1", sipContactHeaderList[1].ContactURI.ToString());
+            Assert.Equal("sip:d@10.0.0.2", sipContactHeaderList[2].ContactURI.ToString());
+        }
     }
 }

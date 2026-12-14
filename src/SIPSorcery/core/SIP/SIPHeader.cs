@@ -707,7 +707,7 @@ namespace SIPSorcery.SIP
                 //    contactHeaders = SIPParameters.GetKeyValuePairsFromQuoted(contactHeaderStr, ',');
                 //}
 
-                string[] contactHeaders = SIPParameters.GetKeyValuePairsFromQuoted(contactHeaderStr, ',');
+                string[] contactHeaders = SIPParameters.GetNameAddrList(contactHeaderStr);
 
                 List<SIPContactHeader> contactHeaderList = new List<SIPContactHeader>();
 
@@ -1064,7 +1064,7 @@ namespace SIPSorcery.SIP
         {
             SIPRouteSet sipRouteSet = new SIPRouteSet();
 
-            string[] routes = SIPParameters.GetKeyValuePairsFromQuoted(routeSet, ',');
+            string[] routes = SIPParameters.GetNameAddrList(routeSet);
             foreach (string route in routes)
             {
                 SIPRoute sipRoute = SIPRoute.ParseSIPRoute(route);
@@ -1401,7 +1401,7 @@ namespace SIPSorcery.SIP
             {
                 var returnHeaders = new List<SIPUriHeader>();
 
-                string[] uris = SIPParameters.GetKeyValuePairsFromQuoted(headerStr, ',');
+                string[] uris = SIPParameters.GetNameAddrList(headerStr);
 
                 foreach (string uri in uris)
                 {

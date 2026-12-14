@@ -319,6 +319,79 @@ namespace SIPSorcery.SIP
             }
         }
 
+        /// <summary>
+        /// Splits the value of a header that holds a comma separated list of name-addr or addr-spec values,
+        /// such as Contact, Route and Record-Route. A comma separates two values only when it is outside both
+        /// quoted strings and angle brackets: a comma is allowed in the user part of a SIP URI (RFC 3261 §25.1,
+        /// user-unreserved), and a URI with one has to be put in angle brackets (RFC 3261 §20, RFC 8217) so that
+        /// the comma is not taken for a list separator.
+        /// </summary>
+        /// <param name="headerValue">The header value to split.</param>
+        /// <returns>The values, as they were in the header (not trimmed), without empty ones. Null if the
+        /// header value was empty.</returns>
+        internal static string[] GetNameAddrList(string headerValue)
+        {
+            if (string.IsNullOrWhiteSpace(headerValue))
+            {
+                return null;
+            }
+
+            var values = new List<string>();
+            int start = 0;
+            bool inQuotedStr = false;
+            bool inAngleBrackets = false;
+
+            for (int i = 0; i < headerValue.Length; i++)
+            {
+                char c = headerValue[i];
+
+                if (inQuotedStr)
+                {
+                    if (c == BACK_SLASH)
+                    {
+                        // A quoted-pair, the next character is part of the quoted string whatever it is.
+                        i++;
+                    }
+                    else if (c == QUOTE)
+                    {
+                        inQuotedStr = false;
+                    }
+                }
+                else if (inAngleBrackets)
+                {
+                    // Quotes are not allowed in a URI, so only the closing bracket matters here.
+                    if (c == '>')
+                    {
+                        inAngleBrackets = false;
+                    }
+                }
+                else if (c == QUOTE)
+                {
+                    inQuotedStr = true;
+                }
+                else if (c == '<')
+                {
+                    inAngleBrackets = true;
+                }
+                else if (c == ',')
+                {
+                    if (i > start)
+                    {
+                        values.Add(headerValue.Substring(start, i - start));
+                    }
+
+                    start = i + 1;
+                }
+            }
+
+            if (start < headerValue.Length)
+            {
+                values.Add(headerValue.Substring(start));
+            }
+
+            return values.ToArray();
+        }
+
         public void Set(string name, string value)
         {
             if (m_dictionary.ContainsKey(name))
