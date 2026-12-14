@@ -32,8 +32,10 @@ log sums them up, split by whether the app was on screen, in the background or t
 | File | What it is |
 |---|---|
 | [`PLAN.md`](PLAN.md) | The plan: architecture, media, push, phases, risks. |
+| [`APPSTORE.md`](APPSTORE.md) | The App Store release: what's in the app for it, the steps in App Store Connect, the listing, the privacy answers and App Review's notes. |
 | `SIPSorcery.Softphone.iOS.csproj` | The app: `net11.0-ios`, plain UIKit, referencing SIPSorcery. |
 | `Info.plist` | iPhone only, portrait, the scene life cycle Xcode 27 requires; the microphone, camera and local network prompts' text; the `audio` and `voip` background modes (CallKit refuses calls without `voip`). The bundle ID and versions come from the `.csproj` and the workflow. |
+| `Resources/PrivacyInfo.xcprivacy` | The privacy manifest: no tracking, and the reasons for the APIs Apple asks about ([APPSTORE.md](APPSTORE.md)). |
 | `Main.cs`, `AppDelegate.cs`, `SceneDelegate.cs` | The app's start and its one window; the log, the readings and the host started (data in Application Support, passwords through the Keychain), and the app's comings and goings noted. |
 | `PageViewController.cs` | The screen: the page in a WKWebView, served from the bundle at `app://softphone/`, with the `chrome.webview` shim, the page's errors into the log, and a reload if iOS ends the web view's process. Puts the call's video under the page where the page says (`native-layout`), paints the page's colour behind it, and shows the audio route menu and the share sheet. |
 | `IosHost.cs` | The shared host (`../shared/PageHost.cs`) on the phone: messages to the page through the web view, the log into `AppLog`, the microphone and camera asked for before a call, answering and ending through CallKit, what only the phone answers (the level bars, mute, the camera and the self view, the route menu, Share log, Bench, copy), and SIP closed before the app's suspended and opened again on the way back (iOS takes back a suspended app's sockets). |
@@ -222,7 +224,8 @@ audio it sends, which shows the phone's FEC at work.
   simulator, which still checks that the app and SIPSorcery compile and link for iOS.
 
 The build number is the run number and attempt (`42.1`), since App Store Connect takes each number
-once. The version, `0.0.1`, is `ApplicationDisplayVersion` in the `.csproj`.
+once. The version, `1.0.0` (the first App Store release, [APPSTORE.md](APPSTORE.md)), is
+`ApplicationDisplayVersion` in the `.csproj`.
 
 A push builds on CoreCLR (ReadyToRun and the interpreter); *Run workflow* can pick NativeAOT
 instead, uploaded as `42.1.1` (locally, `-p:SoftphoneRuntime=nativeaot`). The screen shows which
