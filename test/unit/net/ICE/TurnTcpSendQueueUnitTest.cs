@@ -321,6 +321,12 @@ namespace SIPSorcery.Net.UnitTests
             const int FRAME_LENGTH = 1000;
             const int STALL_MILLISECONDS = 1500;
 
+            // The most time the far end's buffers get to fill. They aren't the sender's to limit: SO_RCVBUF
+            // on the listener isn't kept by every system's accepted sockets, and macOS grows the receive
+            // buffer of a socket that isn't read, to hundreds of kilobytes on some runs and past the
+            // megabyte and a half sent in a fixed stall on others.
+            const int FILL_TIMEOUT_MILLISECONDS = 20000;
+
             // A STUN message, framed by its own header, which must never be dropped.
             var stunMessage = new STUNMessage(STUNMessageTypesEnum.BindingRequest).ToByteBuffer(null, false);
             Func<byte[], bool> isStun = frame => frame[0] == 0x00 && frame[1] == 0x01;
@@ -339,17 +345,32 @@ namespace SIPSorcery.Net.UnitTests
 
             try
             {
-                // The far end reads nothing. A frame every millisecond or so, far more than the socket's
-                // buffers hold, for the length of the stall.
+                // The far end reads nothing. A frame every millisecond or so until the connection's
+                // buffers are full, which the first RTP dropped shows, and then for the length of the stall.
                 var stall = Stopwatch.StartNew();
+                long stalledAt = -1;
                 long enqueued = 0;
                 long slowestEnqueue = 0;
                 int number = 0;
                 int maxQueuedMedia = 0;
                 bool controlQueued = false;
 
-                while (stall.ElapsedMilliseconds < STALL_MILLISECONDS)
+                while (true)
                 {
+                    if (stalledAt < 0 && queue.MediaPacketsDropped > 0)
+                    {
+                        stalledAt = stall.ElapsedMilliseconds;
+                    }
+
+                    bool done = stalledAt < 0
+                        ? stall.ElapsedMilliseconds > FILL_TIMEOUT_MILLISECONDS
+                        : stall.ElapsedMilliseconds - stalledAt >= STALL_MILLISECONDS;
+
+                    if (done)
+                    {
+                        break;
+                    }
+
                     for (int i = 0; i < 10; i++)
                     {
                         // ChannelData framing, so the far end can split the stream up again.
@@ -361,7 +382,7 @@ namespace SIPSorcery.Net.UnitTests
                         maxQueuedMedia = Math.Max(maxQueuedMedia, queue.QueuedMediaBytes);
                     }
 
-                    if (!controlQueued && stall.ElapsedMilliseconds > STALL_MILLISECONDS / 2)
+                    if (!controlQueued && stalledAt >= 0 && stall.ElapsedMilliseconds - stalledAt > STALL_MILLISECONDS / 2)
                     {
                         queue.Enqueue(stunMessage, false);
                         controlQueued = true;
@@ -370,19 +391,19 @@ namespace SIPSorcery.Net.UnitTests
                     await Task.Delay(10);
                 }
 
-                // What the far end's receive buffer took isn't the sender's to limit: SO_RCVBUF on the
-                // listener isn't kept by every system's accepted sockets, and macOS's took hundreds of
-                // kilobytes. What the sender's system still holds is the rest.
+                // What the far end's receive buffer took isn't the sender's to limit. What the sender's
+                // system still holds is the rest.
                 int heldByFarEnd = server.Available;
                 long writtenDuringStall = target.BytesWritten;
                 long heldBySender = writtenDuringStall - heldByFarEnd;
                 double sentRate = enqueued / (double)stall.ElapsedMilliseconds;
 
-                logger.LogDebug("Stall: {Enqueued} bytes queued, {Written} written to the socket ({HeldBySender} held by the sender's system, {HeldByFarEnd} by the far end's), {Dropped} RTP packets dropped, at most {MaxQueued} bytes of RTP waiting, slowest enqueue {Slowest} ms.",
-                    enqueued, writtenDuringStall, heldBySender, heldByFarEnd, queue.MediaPacketsDropped, maxQueuedMedia, slowestEnqueue);
+                logger.LogDebug("Stall: buffers full after {StalledAt} ms, {Enqueued} bytes queued, {Written} written to the socket ({HeldBySender} held by the sender's system, {HeldByFarEnd} by the far end's), {Dropped} RTP packets dropped, at most {MaxQueued} bytes of RTP waiting, slowest enqueue {Slowest} ms.",
+                    stalledAt, enqueued, writtenDuringStall, heldBySender, heldByFarEnd, queue.MediaPacketsDropped, maxQueuedMedia, slowestEnqueue);
 
                 Assert.True(slowestEnqueue < 50, $"Queueing a frame took {slowestEnqueue} ms: the sender was blocked.");
-                Assert.True(queue.MediaPacketsDropped > 0, "Nothing was dropped, so the socket never stalled and the test proves nothing.");
+                Assert.True(stalledAt >= 0,
+                    $"Nothing was dropped in {stall.ElapsedMilliseconds} ms, so the socket never stalled and the test proves nothing ({writtenDuringStall} bytes written, {heldByFarEnd} waiting at the far end).");
 
                 // The queue's delay, at the rate frames were sent, with room for scheduling.
                 double delayBound = sentRate * MAX_DELAY_MILLISECONDS * 3 + FRAME_LENGTH * 10;
