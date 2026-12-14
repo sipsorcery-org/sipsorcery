@@ -782,6 +782,27 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.True(topRoute.URI.Parameters.Get("ftag") == "12345", "The ftag parameter on the third route was not correctly parsed.");
         }
 
+        /// <summary>
+        /// A route whose URI has a comma in the user part (RFC 3261 §25.1) is not split at that comma,
+        /// since it is inside the angle brackets (issue #2046).
+        /// </summary>
+        [Fact]
+        public void ParseSIPRouteSetWithCommaInUserTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string routeSetString = "<sip:a,b@127.0.0.1:5434;lr>, <sip:10.0.0.1;lr>";
+            SIPRouteSet routeSet = SIPRouteSet.ParseSIPRouteSet(routeSetString);
+
+            Assert.Equal(2, routeSet.Length);
+            SIPRoute topRoute = routeSet.PopRoute();
+            Assert.Equal("a,b", topRoute.URI.User);
+            Assert.Equal("127.0.0.1:5434", topRoute.Host);
+            Assert.False(topRoute.IsStrictRouter);
+            Assert.Equal("10.0.0.1", routeSet.PopRoute().Host);
+        }
+
         [Fact]
         public void AdjustReceivedViaHeaderTest()
         {

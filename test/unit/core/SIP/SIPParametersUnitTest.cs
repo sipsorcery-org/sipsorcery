@@ -104,6 +104,36 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.True(keyValuePairs.Length == 2, "An incorrect number of key value pairs was extracted");
         }
 
+        /// <summary>
+        /// A name-addr list is split only at commas outside quoted strings and angle brackets (issue #2046).
+        /// </summary>
+        [Theory]
+        [InlineData("<sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP>",
+            new[] { "<sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP>" })]
+        [InlineData("<sip:a,b@x>,<sip:c@y>", new[] { "<sip:a,b@x>", "<sip:c@y>" })]
+        [InlineData("\"Bloggs, Joe\" <sip:a,b@x>;methods=\"INVITE, BYE\" , sip:c@y",
+            new[] { "\"Bloggs, Joe\" <sip:a,b@x>;methods=\"INVITE, BYE\" ", " sip:c@y" })]
+        [InlineData("\"<0123>, x\" <sip:0123@x>, <sip:d@y>", new[] { "\"<0123>, x\" <sip:0123@x>", " <sip:d@y>" })]
+        [InlineData("\"a \\\", b\" <sip:a@x>, <sip:b@y>", new[] { "\"a \\\", b\" <sip:a@x>", " <sip:b@y>" })]
+        [InlineData("\"a\\\\\" <sip:a@x>, <sip:b@y>", new[] { "\"a\\\\\" <sip:a@x>", " <sip:b@y>" })]
+        [InlineData("<sip:u@x>;+sip.instance=\"<urn:uuid:1,2>\", <sip:v@y>", new[] { "<sip:u@x>;+sip.instance=\"<urn:uuid:1,2>\"", " <sip:v@y>" })]
+        [InlineData(",<sip:a@x>,,<sip:b@y>,", new[] { "<sip:a@x>", "<sip:b@y>" })]
+        [InlineData("sip:a@x", new[] { "sip:a@x" })]
+        public void GetNameAddrListTest(string headerValue, string[] expected)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            Assert.Equal(expected, SIPParameters.GetNameAddrList(headerValue));
+        }
+
+        [Fact]
+        public void GetNameAddrListEmptyTest()
+        {
+            Assert.Null(SIPParameters.GetNameAddrList(null));
+            Assert.Null(SIPParameters.GetNameAddrList(" "));
+        }
+
         [Fact]
         public void GetHashCodeDiffOrderEqualityUnittest()
         {

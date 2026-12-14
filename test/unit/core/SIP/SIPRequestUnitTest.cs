@@ -892,6 +892,42 @@ Content-Length: 0
             logger.LogDebug("-----------------------------------------");
         }
 
+        /// <summary>
+        /// A comma in the user part of a URI in angle brackets (RFC 3261 §25.1) does not separate the
+        /// values of a P-Asserted-Identity, Diversion or Record-Route list (issue #2046).
+        /// </summary>
+        [Fact]
+        public void CommaInUserOfListHeadersTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string inviteReq =
+                "INVITE sip:bob@10.0.0.1 SIP/2.0" + m_CRLF +
+                "Via: SIP/2.0/UDP 10.0.0.2:5060;branch=z9hG4bK1234567890" + m_CRLF +
+                "Record-Route: <sip:a,b@10.0.0.3;lr>, <sip:10.0.0.4;lr>" + m_CRLF +
+                "From: <sip:alice@10.0.0.2>;tag=abcdef" + m_CRLF +
+                "To: <sip:bob@10.0.0.1>" + m_CRLF +
+                "Call-ID: 0123456789abcdef@10.0.0.2" + m_CRLF +
+                "CSeq: 1 INVITE" + m_CRLF +
+                "Contact: <sip:Ch666,S2,N1@10.0.0.2:5060>" + m_CRLF +
+                "P-Asserted-Identity: \"Alice, A\" <sip:alice,1@10.0.0.2>, <sip:alice@10.0.0.2>" + m_CRLF +
+                "Diversion: <sip:c,d@10.0.0.5>;reason=unconditional" + m_CRLF +
+                "Content-Length: 0" + m_CRLF + m_CRLF;
+
+            SIPRequest req = SIPRequest.ParseSIPRequest(inviteReq);
+
+            Assert.Equal("Ch666,S2,N1", req.Header.Contact[0].ContactURI.User);
+            Assert.Equal(2, req.Header.RecordRoutes.Length);
+            Assert.Equal("a,b", req.Header.RecordRoutes.GetAt(0).URI.User);
+            Assert.Equal(2, req.Header.PassertedIdentity.Count);
+            Assert.Equal("Alice, A", req.Header.PassertedIdentity[0].Name);
+            Assert.Equal("alice,1", req.Header.PassertedIdentity[0].URI.User);
+            Assert.Equal("alice", req.Header.PassertedIdentity[1].URI.User);
+            Assert.Single(req.Header.Diversion);
+            Assert.Equal("c,d", req.Header.Diversion[0].URI.User);
+        }
+
         [Fact]
         public void SupportMultiplePAIHeaderWithCommaTest()
         {

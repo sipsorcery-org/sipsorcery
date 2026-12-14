@@ -72,6 +72,35 @@ namespace SIPSorcery.SIP.UnitTests
             logger.LogDebug("-----------------------------------------");
         }
 
+        /// <summary>
+        /// A 200 OK whose Contact URI has commas in the user part, as a pjsip-based device sent in
+        /// issue #2046, parses. The commas are inside the angle brackets, so they do not separate contacts,
+        /// and the response was dropped when they were taken to.
+        /// </summary>
+        [Fact]
+        public void ParseOKWithCommaInContactUserUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string sipMsg =
+                "SIP/2.0 200 OK" + m_CRLF +
+                "Via: SIP/2.0/UDP 192.168.1.10:5060;rport=5060;received=192.168.1.10;branch=z9hG4bK1234567890" + m_CRLF +
+                "From: <sip:caller@192.168.1.10>;tag=abcdef" + m_CRLF +
+                "To: <sip:Ch666@192.168.1.107>;tag=123456" + m_CRLF +
+                "Call-ID: 0123456789abcdef@192.168.1.10" + m_CRLF +
+                "CSeq: 1 INVITE" + m_CRLF +
+                "Contact: <sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP>" + m_CRLF +
+                "Content-Length: 0" + m_CRLF + m_CRLF;
+
+            SIPMessageBuffer sipMessageBuffer = SIPMessageBuffer.ParseSIPMessage(Encoding.UTF8.GetBytes(sipMsg), null, null);
+            SIPResponse okResp = SIPResponse.ParseSIPResponse(sipMessageBuffer);
+
+            Assert.Equal(SIPResponseStatusCodesEnum.Ok, okResp.Status);
+            Assert.Single(okResp.Header.Contact);
+            Assert.Equal("sip:Ch666,S2,N1@192.168.1.107:5060;transport=UDP", okResp.Header.Contact[0].ContactURI.ToString());
+        }
+
         [Fact]
         public void ParseOptionsBodyResponse()
         {
