@@ -16,6 +16,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -125,9 +126,10 @@ namespace SIPSorcery.Sys.UnitTests
             {
                 Nat64.Translator = translator;
 
-                foreach (var address in new[] { IPAddress.Loopback, IPAddress.Any, IPAddress.Broadcast, IPAddress.IPv6Loopback, IPAddress.IPv6Any })
+                var neverTranslated = new[] { IPAddress.Loopback, IPAddress.Any, IPAddress.Broadcast, IPAddress.IPv6Loopback, IPAddress.IPv6Any }
+                    .Select(address => new IPEndPoint(address, 5060));
+                foreach (var endPoint in neverTranslated)
                 {
-                    var endPoint = new IPEndPoint(address, 5060);
                     Assert.Same(endPoint, Nat64.ToNetwork(endPoint));
                 }
                 Assert.Equal(0, translator.Synthesized);

@@ -85,7 +85,7 @@ public class Nat64TranslatorTests
     {
         long now = 0;
         int asked = 0;
-        var askedAgain = new ManualResetEventSlim();
+        using var askedAgain = new ManualResetEventSlim();
         var wellKnown = IPAddress.Parse("64:ff9b::").GetAddressBytes();
         var translator = new Nat64Translator(v4 =>
         {
