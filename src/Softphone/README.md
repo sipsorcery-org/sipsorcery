@@ -50,8 +50,8 @@ the commit that sets it:
 The tag starts two workflows, which each check first that it's `Version.props`'s version:
 
 - [softphone-windows](../../.github/workflows/softphone-windows.yml) builds the MSIX and uploads it
-  to Partner Center as a draft submission, for you to check and submit there
-  ([store/README.md](store/README.md#releasing) has what it needs set up).
+  to Partner Center as a draft submission, which you submit with the same workflow's *Run workflow*
+  ([store/README.md](store/README.md#releasing) has how, and what it needs set up).
 - [softphone-ios](../../.github/workflows/softphone-ios.yml) builds, signs and uploads the iPhone app
   to App Store Connect, where you add the build to the version and submit it for review.
 
