@@ -220,15 +220,18 @@ audio it sends, which shows the phone's FEC at work.
 - **On Windows**, `dotnet build -c Release -r ios-arm64` in this folder compiles the C#, which
   catches most mistakes, but makes no app: that needs Xcode.
 - **On GitHub**, the `softphone-ios` workflow runs on every push to a branch that changes this
-  folder, except master (a merge there would upload over the branch being tried) and tags, and from
+  folder, except master (a merge there would upload over the branch being tried), and from
   the Actions tab: *Run workflow*, for any branch. It runs on GitHub's `xcode-27` macOS
   runner, free for this public repository. With the secrets below it builds in Release for the
   phone, signs for the App Store and uploads to TestFlight. Without them it builds for the
   simulator, which still checks that the app and SIPSorcery compile and link for iOS.
+- **For a release**, a `softphone-v<version>` tag runs it too, for the build to submit for App
+  Review ([../README.md](../README.md#releasing)). The tag has to be the app's version, and the
+  secrets have to be there, or it stops at the start. Other tags don't run it.
 
 The build number is the run number and attempt (`42.1`), since App Store Connect takes each number
-once. The version, `1.0.0` (the first App Store release), is
-`ApplicationDisplayVersion` in the `.csproj`.
+once. The version, the one the App Store shows, is the softphone's, `SoftphoneVersion` in
+[`../Version.props`](../Version.props), which the Windows app shares.
 
 A push builds on CoreCLR (ReadyToRun and the interpreter); *Run workflow* can pick NativeAOT
 instead, uploaded as `42.1.1` (locally, `-p:SoftphoneRuntime=nativeaot`). The screen shows which

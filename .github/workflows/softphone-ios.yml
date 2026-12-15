@@ -10,18 +10,24 @@ name: softphone-ios
 #
 # Every push to a branch other than master that changes the app uploads a build: at this stage
 # each change is something to try on the phone, and TestFlight offers the newest build. Not master,
-# where a merge would upload over the branch being tried. Nor tags: GitHub doesn't apply path
-# filters to a tag push, so with no branch filter every release tag uploaded its commit's app over
-# the build being tried (v10.0.22's three pushes did). Run workflow still builds any branch.
+# where a merge would upload over the branch being tried. Run workflow still builds any branch.
 # The app is more than ios/: it builds the shared host and bundles the desktop's page.
+#
+# A softphone-v<version> tag (softphone-v1.0.1) is a release: the build to submit for App Review,
+# from a commit whose src/Softphone/Version.props has that version. The softphone-windows workflow
+# builds the Store package from the same tag. Only those tags: GitHub doesn't apply path filters to
+# a tag push, so with no tag filter every library tag (v*) uploaded its commit's app over the build
+# being tried (v10.0.22's three pushes did).
 
 on:
   push:
     branches: ['**', '!master']
+    tags: ['softphone-v*']
     paths:
       - 'src/Softphone/ios/**'
       - 'src/Softphone/shared/**'
       - 'src/Softphone/desktop/wwwroot/**'
+      - 'src/Softphone/Version.props'
       - '.github/workflows/softphone-ios.yml'
   workflow_dispatch:
     inputs:
@@ -57,6 +63,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # The tag names what went to App Store Connect, so it has to be the version the app is built
+      # with. Checked first, as is everything a release needs.
+      - name: Check the release
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's:.*<SoftphoneVersion>\(.*\)</SoftphoneVersion>.*:\1:p' src/Softphone/Version.props)
+          if [ "${GITHUB_REF_NAME#softphone-v}" != "$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME isn't src/Softphone/Version.props's version ($version). Set the version there, then tag that commit softphone-v<version>."
+            exit 1
+          fi
+          if [ "$CAN_SIGN" != 'true' ] || [ "$CAN_UPLOAD" != 'true' ]; then
+            echo "::error::A release needs the signing and App Store Connect secrets (src/Softphone/ios/README.md, Setting up TestFlight)."
+            exit 1
+          fi
+          echo "Releasing $version"
 
       - uses: actions/setup-dotnet@v4
         with:

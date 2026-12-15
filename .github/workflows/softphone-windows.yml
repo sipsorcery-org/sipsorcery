@@ -1,0 +1,105 @@
+name: softphone-windows
+
+# Builds the Windows softphone's Microsoft Store package (src/Softphone/store) on GitHub's Windows
+# runner and, for a release, uploads it to Partner Center.
+#
+# A release is a softphone-v<version> tag (softphone-v1.0.1) on a commit whose
+# src/Softphone/Version.props has that version; the softphone-ios workflow builds the iPhone app
+# from the same tag. Here the package goes to Partner Center as a draft submission, copied from the
+# last published one with this package in place of the old, for you to check and submit there. Not
+# v* tags: those are the library's (nuget.yml).
+#
+# Run workflow builds the package from any branch without uploading it, which checks it builds.
+# Setting up the Store identity and the Partner Center credentials is in src/Softphone/store/README.md.
+
+on:
+  push:
+    tags: ['softphone-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: softphone-windows-${{ github.ref }}
+
+jobs:
+  store:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE: ${{ github.ref_type == 'tag' }}
+      # The app's identity in the Store, from Partner Center's Product identity page. Not secret
+      # (every package carries it), so variables. Without them the package has the test identity.
+      HAS_IDENTITY: ${{ vars.MSSTORE_PACKAGE_NAME != '' && vars.MSSTORE_PUBLISHER != '' && vars.MSSTORE_PUBLISHER_DISPLAY_NAME != '' }}
+      CAN_UPLOAD: ${{ secrets.MSSTORE_TENANT_ID != '' && secrets.MSSTORE_SELLER_ID != '' && secrets.MSSTORE_CLIENT_ID != '' && secrets.MSSTORE_CLIENT_SECRET != '' && vars.MSSTORE_PRODUCT_ID != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The tag names what went to the Store, so it has to be the version the package is built
+      # with. Checked first, as is everything a release needs.
+      - name: Check the release
+        if: env.RELEASE == 'true'
+        shell: bash
+        run: |
+          version=$(sed -n 's:.*<SoftphoneVersion>\(.*\)</SoftphoneVersion>.*:\1:p' src/Softphone/Version.props)
+          if [ "${GITHUB_REF_NAME#softphone-v}" != "$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME isn't src/Softphone/Version.props's version ($version). Set the version there, then tag that commit softphone-v<version>."
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$version isn't three numbers with the first not 0, which the Store needs."
+            exit 1
+          fi
+          if [ "$HAS_IDENTITY" != 'true' ] || [ "$CAN_UPLOAD" != 'true' ]; then
+            echo "::error::A release needs the Store identity variables and the Partner Center secrets (src/Softphone/store/README.md, Releasing)."
+            exit 1
+          fi
+          echo "Releasing $version"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the package
+        shell: pwsh
+        env:
+          NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
+          PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $identity = @{}
+          if ($env:HAS_IDENTITY -eq 'true') {
+            $identity = @{ Name = $env:NAME; Publisher = $env:PUBLISHER; PublisherDisplayName = $env:PUBLISHER_DISPLAY_NAME }
+          }
+          ./src/Softphone/store/build-msix.ps1 @identity
+          $msix = Get-ChildItem src/Softphone/store/bin/*.msix | Select-Object -First 1
+          "MSIX=$($msix.FullName)" >> $env:GITHUB_ENV
+
+      # Microsoft's Store Developer CLI, at a set version.
+      - name: Install the Microsoft Store Developer CLI
+        if: env.RELEASE == 'true'
+        uses: microsoft/microsoft-store-apppublisher@v1.4
+        with:
+          version: v0.4.5
+
+      # publish makes a new submission from the last published one (deleting any draft already in
+      # Partner Center), swaps this package in for the old, and with --noCommit leaves it as a draft.
+      # It can't make an app's first submission: that one is done in Partner Center.
+      - name: Upload to Partner Center
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        env:
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          msstore settings --enableTelemetry false
+          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed ($LASTEXITCODE)." }
+          msstore publish $env:MSIX --appId $env:PRODUCT_ID --noCommit --replacePackages
+          if ($LASTEXITCODE -ne 0) { throw "msstore publish failed ($LASTEXITCODE)." }
+          Write-Host "Uploaded $(Split-Path $env:MSIX -Leaf) to a draft submission. Check it and submit it in Partner Center."

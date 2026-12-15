@@ -20,8 +20,9 @@
   A local test build, with the placeholder identity.
 
 .EXAMPLE
-  ./build-msix.ps1 -Name 12345SIPSorcery.SIPSorcerySoftphone -Publisher "CN=00000000-0000-0000-0000-000000000000" -PublisherDisplayName "SIPSorcery" -DisplayName "SIPSorcery Softphone" -Version 0.1.0.0
-  A Store build: the identity values are Partner Center's (the app's Product identity page).
+  ./build-msix.ps1 -Name 12345SIPSorcery.SIPSorcerySoftphone -Publisher "CN=00000000-0000-0000-0000-000000000000" -PublisherDisplayName "SIPSorcery"
+  A Store build: the identity values are Partner Center's (the app's Product identity page). The
+  softphone-windows workflow builds one this way for a release tag.
 #>
 [CmdletBinding()]
 param(
@@ -29,8 +30,9 @@ param(
     [string]$Publisher = 'CN=SIPSorcery Dev',
     [string]$PublisherDisplayName = 'SIPSorcery (test build)',
     [string]$DisplayName = 'SIPSorcery Softphone',
-    # Four numbers. The Store needs the last to be 0, and each submission to be higher than the last.
-    # Default: the .csproj's <Version> without its suffix, so 0.0.1-preview gives 0.0.1.0.
+    # Four numbers. The Store needs the first not to be 0 and the last to be 0, and customers get the
+    # highest version, so each release goes up. Default: ../Version.props's, so 1.0.1 gives 1.0.1.0.
+    # The exe gets the same version, for the foot of Settings.
     [string]$Version,
     # A .pfx whose subject is $Publisher, to sign a test build. Not for the Store.
     [string]$CertificatePath,
@@ -69,17 +71,18 @@ function Invoke-Tool([string]$exe, [string[]]$arguments) {
 }
 
 if (-not $Version) {
-    $csprojVersion = ([xml](Get-Content $project)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-    $numbers = ($csprojVersion -split '-')[0].Split('.')
-    $Version = (@($numbers) + @('0', '0', '0', '0'))[0..3] -join '.'
-    $Version = ($Version.Split('.')[0..2] + '0') -join '.'
+    $props = Join-Path $here '..\Version.props'
+    $softphoneVersion = ([xml](Get-Content $props -Raw)).Project.PropertyGroup.SoftphoneVersion | Where-Object { $_ } | Select-Object -First 1
+    $Version = "$softphoneVersion.0"
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Version must be four numbers, not '$Version'." }
+$appVersion = ($Version.Split('.')[0..2]) -join '.'
 
 $makeappx = Find-SdkTool 'makeappx.exe'
 $makepri = Find-SdkTool 'makepri.exe'
+$windowsSdk = Split-Path (Split-Path (Split-Path $makeappx)) -Leaf
 
-Write-Host "Packaging $DisplayName $Version as $Name ($Publisher)"
+Write-Host "Packaging $DisplayName $Version as $Name ($Publisher), with .NET SDK $(& dotnet --version) and Windows SDK $windowsSdk"
 foreach ($dir in $publish, $layout, $priRoot) {
     if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 }
@@ -87,7 +90,8 @@ foreach ($dir in $publish, $layout, $priRoot) {
 # 1. The app, self-contained. English only: the app's own text is English, and this drops the
 #    framework's other languages. No .pdb files.
 Invoke-Tool 'dotnet' @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained',
-    '-p:SatelliteResourceLanguages=en', '-p:DebugType=none', '-o', $publish, '-nologo', '-v', 'q')
+    "-p:SoftphoneVersion=$appVersion", '-p:SatelliteResourceLanguages=en', '-p:DebugType=none',
+    '-o', $publish, '-nologo', '-v', 'q')
 
 # 2. The layout. The packages' IntelliSense .xml files are left out; softphone.sample.json isn't
 #    needed either (accounts are added in the app).

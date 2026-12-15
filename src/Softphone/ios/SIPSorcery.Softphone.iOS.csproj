@@ -5,6 +5,9 @@
        iOS compile and link from the start. Builds on Windows compile the C# only; the .app and
        .ipa need macOS and Xcode (a Mac, or the softphone-ios GitHub workflow). -->
 
+  <!-- SoftphoneVersion, which the Windows app and its Store package share. -->
+  <Import Project="..\Version.props" />
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <!-- .NET 11 runs CoreCLR on iOS (ReadyToRun plus an interpreter); PLAN.md section 1 says why. -->
@@ -24,10 +27,10 @@
     <!-- A placeholder: the workflow builds with the bundle ID of the provisioning profile it's
          given, so the real one is chosen in the Apple Developer account, not here. -->
     <ApplicationId>com.sipsorcery.softphone</ApplicationId>
-    <!-- CFBundleShortVersionString: the version the App Store shows, 1.0.0 for the first release.
-         The build number (CFBundleVersion) comes from the workflow run, since every upload to App
+    <!-- CFBundleShortVersionString: the version the App Store shows, from ../Version.props. The
+         build number (CFBundleVersion) comes from the workflow run, since every upload to App
          Store Connect needs a new one. -->
-    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>$(SoftphoneVersion)</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <!-- Assets.xcassets/AppIcon.appiconset, made from ../desktop/softphone.svg by make-icon.py. -->
     <AppIcon>AppIcon</AppIcon>
