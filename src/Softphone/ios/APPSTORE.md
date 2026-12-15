@@ -27,10 +27,10 @@ before it's used.
 
 The app record is already there for TestFlight. For the release:
 
-1. **The privacy policy at a public URL.** Publish PRIVACY.md once its effective date and contact
-   are filled in. The file's page on GitHub on master will do, or a page on sipsorcery.com. Give
-   the URL in App Information (*Privacy Policy URL*). The Microsoft Store listing needs one too:
-   the same URL serves both.
+1. **The privacy policy at a public URL.** PRIVACY.md's page on GitHub on master will do,
+   <https://github.com/sipsorcery-org/sipsorcery/blob/master/src/Softphone/store/PRIVACY.md>, or a
+   page on sipsorcery.com. Give the URL in App Information (*Privacy Policy URL*). The Microsoft
+   Store listing needs one too: the same URL serves both.
 2. **App Information**: the name, the subtitle, the category (below), *Content Rights* (the app
    shows no third-party content of its own), and the age rating questionnaire. The app lets
    people talk to anyone they call, by voice, video and text, and has no content of its own:
@@ -45,8 +45,9 @@ The app record is already there for TestFlight. For the release:
 6. **The build**: one built with version 1.0.0. A push to any branch but master builds one, and
    so does *Run workflow* on master once everything for the release is merged there
    ([README.md](README.md#building)). Pick it under *Build* once TestFlight has processed it.
-7. **App Review Information**: your contact details, the demo account, and the notes (below). If
-   App Review can't place a call, it refuses the app, so the demo matters most.
+7. **App Review Information**: your contact details, the demo account if you give one (if not,
+   untick *Sign-in required*), and the notes (below). If App Review can't place a call, it
+   refuses the app, so try the notes' calls from the phone first.
 8. **Submit**, with *Manually release this version*, so it goes on sale when you say.
 
 ## The listing
@@ -117,33 +118,53 @@ answers are what the App Store shows.
 
 ## The demo, and the notes for App Review
 
-App Review needs a call it can make and one it can receive. A softphone with no account to try it
-with is refused (guideline 2.1). So, before submitting:
+App Review needs a call it can make, or it refuses the app (guideline 2.1). The call needs no
+account: the app calls a full SIP address directly (*No account (direct)*), and iptel.org runs two
+public test addresses that answer any SIP call by themselves:
 
-- **A demo account**: a sipsorcery.com SIP account made for the review, with nothing else on it.
-- **Something that answers**: a second account that answers calls by itself for the weeks the
-  review may take. The desktop softphone with the AnsweringMachine plugin, registered to that
-  account on a PC that stays on, is one way; try it with a WebRTC call from the phone first.
+- `music@iptel.org` plays music.
+- `echo@iptel.org` plays back what it hears, so the reviewer hears their own voice and knows the
+  microphone works.
+
+Both answer with G.711, which the app offers, and send their audio to wherever the phone's audio
+comes from, not to the address in the phone's SDP. So a plain RTP call to them gets through from
+behind a mobile network's NAT, and from an IPv6-only network through its NAT64, where the phone's
+SDP has an IPv6 address they can't reach (iptel.org has IPv4 only). Tried on 15 December 2026
+from a PC, with an offer giving an IPv6 address nobody can reach: both sent their audio back. It
+is someone else's service, though: if it's down while the app is in review, the call fails, and
+the two addresses are on the same server.
+
+Before submitting:
+
+- **Try both calls from the phone**, on the build for review, with no account: on Wi-Fi and on
+  mobile data.
+- **A demo account**, optional: a sipsorcery.com SIP account made for the review, with nothing
+  else on it, so the reviewer sees an account register. Nothing needs to answer it. Without one,
+  untick *Sign-in required* and leave step 4 out of the notes; a reviewer may still ask for one,
+  which costs a round.
 - **A short screen recording** of a call coming in on the locked phone, answered and hung up,
-  linked from the notes. A reviewer often can't arrange an incoming call.
+  linked from the notes. The reviewer can't arrange an incoming call.
 
 The notes, to paste under *App Review Information* with the names filled in:
 
-> Softphone is a SIP (VoIP) phone. It needs a SIP account, or a SIP address to call; it doesn't
-> create accounts.
+> Softphone is a SIP (VoIP) phone. It doesn't create accounts: people use one from their SIP
+> provider, or call a SIP address directly. No account is needed for these calls.
 >
-> 1. Open Accounts, add this account and save: server sipsorcery.com, username [demo username],
->    password [demo password]. It shows as registered.
-> 2. Call [answering account]@sipsorcery.com from the dial bar. It answers by itself; you can
->    talk, use the keypad, put it on hold and hang up.
-> 3. Incoming calls ring through CallKit, also with the app closed (a VoIP push from
->    sipsorcery.com). This recording shows one: [link].
+> 1. Type music@iptel.org in the call field and tap Call. With no account set up, the call goes
+>    straight to that address, a public test service run by iptel.org, which answers with music.
+>    You can mute, switch to the speaker and hang up.
+> 2. Call echo@iptel.org the same way. It plays back what you say, so you hear your own voice.
+> 3. Incoming calls ring through CallKit, also with the app closed (a VoIP push from the SIP
+>    server). This recording shows one: [link].
+> 4. To see an account register: open Accounts, add server sipsorcery.com, username [demo
+>    username], password [demo password], and save. It shows as registered.
 >
 > Background modes: voip (PushKit, for incoming calls, and CallKit) and audio (a call carries on
 > with the phone locked or the app in the background). The app asks for the local network only
 > when it calls a phone or computer on the same Wi-Fi.
 >
-> The app works on IPv6-only networks: sipsorcery.com is reached through the network's NAT64.
+> The app works on IPv6-only networks: SIP servers and addresses with IPv4 only are reached
+> through the network's NAT64.
 
 ## After approval
 

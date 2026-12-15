@@ -1,6 +1,6 @@
 # SIPSorcery Softphone – privacy policy
 
-*Draft, for review before it's published. Effective date: to be set.*
+*Effective date: 15 December 2026.*
 
 SIPSorcery Softphone ("the app") is a SIP phone for Windows and for iPhone. This policy says what
 it does with your information. In short: it keeps your data on your device, sends your calls
@@ -91,4 +91,5 @@ If this policy changes, the new version will be published here with a new effect
 
 ## Contact
 
-Questions about this policy: *(contact address or the repository's issues page)*.
+Questions about this policy: open an issue on the app's repository,
+<https://github.com/sipsorcery-org/sipsorcery/issues>.

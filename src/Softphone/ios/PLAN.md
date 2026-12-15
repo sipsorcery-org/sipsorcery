@@ -644,9 +644,11 @@ What that doesn't show, and what needs work:
     path for SIP; that's a server change (sipsorcery-servers2), for you to decide.
   - *Left*: plain RTP (no ICE) between the phone on such a network and a far end with IPv4 only:
     the phone's SDP has its IPv6 address, which the far end can't reach, and SIPSorcery only
-    latches onto where the media comes from when the SDP address is a private one. WebRTC calls
-    have ICE, and get through on the NAT64's IPv4 address that STUN finds, or the relay. Also
-    left: SRV and NAPTR by the system's resolver (below), and the library's
+    latches onto where the media comes from when the SDP address is a private one. A far end
+    that does latch gets through: iptel.org's `music@` and `echo@`, which App Review calls
+    ([APPSTORE.md](APPSTORE.md#the-demo-and-the-notes-for-app-review)). WebRTC calls have ICE,
+    and get through on the NAT64's IPv4 address that STUN finds, or the relay. Also left: SRV
+    and NAPTR by the system's resolver (below), and the library's
     `InternetDefaultAddress`, which isn't worked out again after a change of network where
     `NetworkChange` isn't supported.
 - **Sockets.** The SIP channels are IPv4 unless made with `IPAddress.IPv6Any` and `useDualMode`
@@ -880,8 +882,9 @@ against the APNs sandbox.
 7. **Lip sync** if audio is native and video stays in the page.
 8. **Yearly churn.** Apple requires a new Xcode and SDK for uploads every spring, which brings a
    .NET for iOS update with it, and WebKit's WebRTC changes with each iOS release.
-9. **App Review.** A calling app needs a working demo account and something to call; an HTML UI is
-   fine as long as the app is clearly more than a website (CallKit, push, native audio).
+9. **App Review.** A calling app needs something to call (iptel.org's public test addresses, with
+   no account, and a demo account to register, optional); an HTML UI is fine as long as the app
+   is clearly more than a website (CallKit, push, native audio).
 
 **Open questions** for the spikes: does the page's video keep going while CallKit holds the audio
 session; does the loopback link form on cellular alone and without local network permission; is
