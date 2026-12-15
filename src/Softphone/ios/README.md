@@ -175,11 +175,16 @@ Then, on that network: the phone registers (the account shows as registered, wit
 and without *Always relay*, and so does a call from the desktop. A call to the phone by push
 too, with the app closed.
 
-**For App Review**, a call the reviewer makes should be a WebRTC one, with the relay on: plain
-RTP (Media on Automatic, first try) has no way through from an IPv6-only network to a far end
-with IPv4 only, as on mobile data, since the phone's SDP has its IPv6 address. sipsorcery.com
-having an IPv6 address (an AAAA record, and its servers listening on IPv6) would take the
-gateway out of SIP's path, a change on the servers for you to decide.
+From an IPv6-only network, plain RTP (Media on Automatic, first try) to a far end with IPv4
+only works just when the far end sends its audio to where the phone's comes from: the phone's
+SDP has its IPv6 address, which the far end can't reach. The desktop softphone doesn't
+(SIPSorcery follows the media's source only when the SDP's address is a private one), so a call
+to it needs WebRTC, with the relay on, as on mobile data. **For App Review** the reviewer calls
+`music@iptel.org` and `echo@iptel.org`
+([APPSTORE.md](APPSTORE.md#the-demo-and-the-notes-for-app-review)), which do follow it, so plain
+RTP gets through. sipsorcery.com having an IPv6 address (an AAAA record, and its servers
+listening on IPv6) would take the gateway out of SIP's path, a change on the servers for you to
+decide.
 
 ## Opus
 
