@@ -7,8 +7,8 @@
        since boot and free disk space whatever the app does
        (https://learn.microsoft.com/dotnet/maui/ios/privacy-manifest), and the app keeps its push
        address in UserDefaults (VoipPush.cs).
-     - No tracking. The data the app collects is declared in App Store Connect's App Privacy
-       (APPSTORE.md): nothing goes to the developer from the app itself. -->
+     - No tracking. The data the app collects is declared in App Store Connect's App Privacy:
+       nothing goes to the developer from the app itself. -->
 <dict>
 	<key>NSPrivacyTracking</key>
 	<false/>
