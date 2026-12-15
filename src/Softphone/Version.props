@@ -1,0 +1,14 @@
+<Project>
+
+  <!--
+    The softphone's version, for each app it ships as: the Windows exe (the foot of Settings), its
+    Microsoft Store package (with a fourth number, 0, which the Store reserves) and the iPhone app
+    (the version the App Store shows). Three numbers, the first not 0: both stores require that.
+
+    A release is a softphone-v<version> tag on the commit that sets it: README.md, Releasing.
+  -->
+  <PropertyGroup>
+    <SoftphoneVersion>1.0.0</SoftphoneVersion>
+  </PropertyGroup>
+
+</Project>

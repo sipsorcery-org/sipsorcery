@@ -30,5 +30,38 @@ The iPhone app isn't in the solution filter: it needs the iOS workload, and an a
 too, so the softphone-ios workflow builds it on GitHub's macOS runner. See
 [ios/README.md](ios/README.md#building).
 
+## Releasing
+
+Both apps have one version, `SoftphoneVersion` in [`Version.props`](Version.props): the Windows
+exe and its Store package (`1.0.1` is `1.0.1.0` there), and the iPhone app. A release is a tag on
+the commit that sets it:
+
+1. Change the version in `Version.props`, by a pull request like any change, and merge it.
+2. Tag the merged commit on master and push the tag:
+
+   ```powershell
+   git tag softphone-v1.0.1 <commit>
+   ```
+
+   ```powershell
+   git push origin softphone-v1.0.1
+   ```
+
+The tag starts two workflows, which each check first that it's `Version.props`'s version:
+
+- [softphone-windows](../../.github/workflows/softphone-windows.yml) builds the MSIX and uploads it
+  to Partner Center as a draft submission, for you to check and submit there
+  ([store/README.md](store/README.md#releasing) has what it needs set up).
+- [softphone-ios](../../.github/workflows/softphone-ios.yml) builds, signs and uploads the iPhone app
+  to App Store Connect, where you add the build to the version and submit it for review.
+
+Submitting is left to you in both stores. A tag that doesn't start with `softphone-` isn't the
+app's: `v*` tags publish the library's NuGet packages. Re-running a tag's run uploads again (the
+iPhone build gets a new build number). A change after a version is released needs a higher one:
+the App Store takes no more builds of a released version, and Store customers only get a higher
+one. The tools are the runners' current ones (the .NET SDK, the iOS
+workload and the Xcode it asks for, the Windows SDK), and each run's log names them, so a tag can be
+built again from the same code but not always with the same tools.
+
 The design history (the UX prototype the page grew from, and the logo) is in
 [examples/Softphonev2](../../examples/Softphonev2/README.md).

@@ -24,14 +24,16 @@ needs the .NET SDK and the Windows SDK (for `makeappx`, `makepri` and `signtool`
 placeholder identity (`SIPSorcery.Softphone.Dev`, `CN=SIPSorcery Dev`), and unsigned.
 
 A Store build needs the identity Partner Center gives when the app's name is reserved (the app's
-*Product identity* page) and a version above the last one submitted:
+*Product identity* page):
 
 ```powershell
-./build-msix.ps1 -Name <Package/Identity/Name> -Publisher "<Package/Identity/Publisher>" -PublisherDisplayName "<Package/Properties/PublisherDisplayName>" -DisplayName "<the reserved name>" -Version 0.1.0.0
+./build-msix.ps1 -Name <Package/Identity/Name> -Publisher "<Package/Identity/Publisher>" -PublisherDisplayName "<Package/Properties/PublisherDisplayName>" -DisplayName "<the reserved name>"
 ```
 
-and is uploaded unsigned: the Store signs it. The version's last number must be 0. Without
-`-Version` it's the `.csproj`'s `<Version>` minus its suffix (`0.0.1-preview` gives `0.0.1.0`).
+and is uploaded unsigned: the Store signs it. A release builds it on GitHub instead
+([Releasing](#releasing)). The version is the softphone's, from [`../Version.props`](../Version.props)
+with a fourth number, 0, which the Store reserves (`1.0.1` gives `1.0.1.0`); the exe gets the same.
+`-Version` overrides it, for both.
 
 ### Installing a test build
 
@@ -114,6 +116,88 @@ What any build needs is here: the package, the script that builds it, its images
 privacy policy. The Store listing, its screenshots, the certification notes and the steps in
 Partner Center are kept outside this repository, with the App Store's.
 
+## Releasing
+
+A `softphone-v<version>` tag ([../README.md](../README.md#releasing)) runs the
+[softphone-windows workflow](../../../.github/workflows/softphone-windows.yml). It builds the package
+with the Store identity on GitHub's Windows runner and uploads it with Microsoft's
+[Store Developer CLI](https://learn.microsoft.com/windows/apps/publish/msstore-dev-cli/overview):
+a new submission, copied from the last published one with this package in place of the old, left
+as a draft. Check it in Partner Center (*What's new in this version*, say) and submit it there.
+
+- **A draft already in Partner Center is deleted** when the tag's package is uploaded, so submit or
+  finish one before tagging.
+- **The first submission can't be made this way.** The CLI only updates an app that's been
+  published; make the first one in Partner Center by hand, with a package from `build-msix.ps1` and
+  the identity. Tags work from the release after.
+- **Microsoft says a submission made through its API is best changed only through the API.** If a
+  draft changed in Partner Center won't go through, delete it and re-run the tag's workflow run,
+  which makes a new one.
+- *Run workflow* on the Actions tab builds the package from any branch, without uploading it.
+
+### Setting up the upload
+
+Once, in Partner Center and the repository's settings, so these steps are yours:
+
+1. **Give the workflow a Partner Center login.** *Account settings*, *User management*,
+   *Microsoft Entra applications*, *Add Microsoft Entra application*: a new application (any name;
+   the reply URL isn't used), with the **Manager** role, which publishing needs. Its page shows the
+   **tenant ID** and **client ID**; *Add new key* makes the **key**, the client secret, which is shown
+   only then. Keys expire: when uploads stop signing in, add a new one and update the secret.
+2. **Find the seller ID**, in *Account settings* (*Legal info*, *Developer*).
+3. **Give the workflow the secrets**, with the GitHub CLI (each command asks for the value):
+
+   ```powershell
+   gh secret set MSSTORE_TENANT_ID --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set MSSTORE_SELLER_ID --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set MSSTORE_CLIENT_ID --repo sipsorcery-org/sipsorcery
+   ```
+
+   ```powershell
+   gh secret set MSSTORE_CLIENT_SECRET --repo sipsorcery-org/sipsorcery
+   ```
+
+4. **And the app's identity, as variables:** it isn't secret, as every package carries it. They're
+   on the app's *Product identity* page:
+
+   ```powershell
+   gh variable set MSSTORE_PRODUCT_ID --repo sipsorcery-org/sipsorcery --body "<Store ID>"
+   ```
+
+   ```powershell
+   gh variable set MSSTORE_PACKAGE_NAME --repo sipsorcery-org/sipsorcery --body "<Package/Identity/Name>"
+   ```
+
+   ```powershell
+   gh variable set MSSTORE_PUBLISHER --repo sipsorcery-org/sipsorcery --body "<Package/Identity/Publisher>"
+   ```
+
+   ```powershell
+   gh variable set MSSTORE_PUBLISHER_DISPLAY_NAME --repo sipsorcery-org/sipsorcery --body "<Package/Properties/PublisherDisplayName>"
+   ```
+
+| Name | Kind | What |
+|---|---|---|
+| `MSSTORE_TENANT_ID` | secret | The Entra application's tenant ID. |
+| `MSSTORE_SELLER_ID` | secret | The Partner Center account's seller ID. |
+| `MSSTORE_CLIENT_ID` | secret | The Entra application's client ID. |
+| `MSSTORE_CLIENT_SECRET` | secret | Its key. |
+| `MSSTORE_PRODUCT_ID` | variable | The app's Store ID (`9N…`). |
+| `MSSTORE_PACKAGE_NAME` | variable | `Package/Identity/Name`. |
+| `MSSTORE_PUBLISHER` | variable | `Package/Identity/Publisher` (`CN=…`). |
+| `MSSTORE_PUBLISHER_DISPLAY_NAME` | variable | `Package/Properties/PublisherDisplayName`. |
+
+With the variables, *Run workflow* builds the package with the Store identity; without them, with
+the test one. A tag needs them all and fails at the start without them. As with the iPhone app's
+secrets, anyone who can push to the repository can run a workflow that reads them; a GitHub
+*environment* with protection rules, and `environment:` on the job, would limit that.
+
 ## Before it's listed publicly
 
 Things a Store user would trip over, still to do:
@@ -121,4 +205,3 @@ Things a Store user would trip over, still to do:
 - **`sip:` and `tel:` links.** The package could make the app their handler (a `uap:Protocol`
   extension). A later launch already hands `--dial` to the running copy, so what's left is taking
   a bare `sip:` or `tel:` address on the command line as `--dial` does.
-- **The version** in Settings is `0.0.1-preview`. It should match the package's version.
