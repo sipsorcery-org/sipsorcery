@@ -8,7 +8,7 @@
     A release is a softphone-v<version> tag on the commit that sets it: README.md, Releasing.
   -->
   <PropertyGroup>
-    <SoftphoneVersion>1.0.0</SoftphoneVersion>
+    <SoftphoneVersion>1.0.1</SoftphoneVersion>
   </PropertyGroup>
 
 </Project>
