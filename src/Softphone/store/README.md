@@ -10,10 +10,8 @@ install .NET), its page, and the package's manifest and images.
 | `Package.appxmanifest` | The manifest, with `$...$` tokens the script fills in (identity, name, version). |
 | `Assets/` | The tile and icon images, every scale and size Windows asks for. Made by `make-assets.py`. |
 | `listing-images/` | Partner Center's two Store listing logos (1:1 app tile icon, 1:1 box art). Also made by `make-assets.py`. |
-| `screenshots/` | The Store listing's six screenshots, 2732 × 1536, with sample people and addresses. [LISTING.md](LISTING.md#screenshots) has their captions and how they were made. |
 | `make-assets.py` | Draws `../desktop/softphone.svg` with headless Edge and cuts every image from it. Run it again if the icon changes. |
-| [`LISTING.md`](LISTING.md) | Draft text for Partner Center: the Store listing, the certification notes, the reason for `runFullTrust`. |
-| [`PRIVACY.md`](PRIVACY.md) | The privacy policy, for the Windows app and the iPhone's. The Store needs one at a public URL, because the app uses the microphone and camera; so does the App Store, for every app ([../ios/APPSTORE.md](../ios/APPSTORE.md)). |
+| [`PRIVACY.md`](PRIVACY.md) | The privacy policy, for the Windows app and the iPhone's. The Store needs one at a public URL, because the app uses the microphone and camera; so does the App Store, for every app. Both stores link to this file on GitHub, so it stays here. |
 
 ## Building it
 
@@ -112,37 +110,9 @@ The Windows App Certification Kit runs the Store's automated checks on an instal
 
 ## Getting it into the Store
 
-Done, in this folder: the package and the script that builds it, its images, and drafts of the
-listing, the certification notes and the privacy policy.
-
-Yours, in [Partner Center](https://partner.microsoft.com/dashboard), because each needs your
-identity or your agreement:
-
-1. **Open a developer account** at [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com).
-   Free for individuals and, since May 2026, for companies too. An individual account needs a
-   personal Microsoft account and an ID check (government ID and a selfie); a company account is
-   verified as the company. The publisher name shown in the Store comes from this.
-2. **Reserve the app's name.** "SIPSorcery Softphone" is the placeholder here; "Softphone" on its
-   own will be taken. The name is the package's `DisplayName`.
-3. **Copy the identity** from the app's *Product identity* page into `build-msix.ps1`'s
-   arguments (above), and build.
-4. **Publish the privacy policy** somewhere public (this repo on GitHub is enough once
-   [PRIVACY.md](PRIVACY.md) is merged and checked) and give its URL in the listing.
-5. **Start a submission:**
-   - *Pricing and availability*: free; markets; and to begin with, **Private audience** or
-     *hidden*, so you can install it from the Store yourself before anyone else sees it.
-   - *Properties*: category (Business, or Productivity), the privacy policy URL, a support URL
-     (the repo's issues page will do), and "This product accesses, collects or transmits personal
-     information": yes.
-   - *Age ratings*: the IARC questionnaire. It's a communication app: users talk to each other by
-     audio, video and text, unmoderated. It doesn't share location or offer purchases.
-   - *Packages*: upload the `.msix`.
-   - *Store listings*: the text from [LISTING.md](LISTING.md), the screenshots in `screenshots/`
-     in their numbered order (with the captions in LISTING.md), and the logos in `listing-images/`.
-   - *Submission options*: the reason for `runFullTrust` and the notes for the testers, both in
-     [LISTING.md](LISTING.md).
-6. **Submit.** Certification usually takes a few days. Its report says what, if anything, to
-   change.
+What any build needs is here: the package, the script that builds it, its images and the
+privacy policy. The Store listing, its screenshots, the certification notes and the steps in
+Partner Center are kept outside this repository, with the App Store's.
 
 ## Before it's listed publicly
 
