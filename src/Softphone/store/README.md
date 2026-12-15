@@ -133,7 +133,8 @@ as a draft. Check it in Partner Center (*What's new in this version*, say) and s
 - **Microsoft says a submission made through its API is best changed only through the API.** If a
   draft changed in Partner Center won't go through, delete it and re-run the tag's workflow run,
   which makes a new one.
-- *Run workflow* on the Actions tab builds the package from any branch, without uploading it.
+- *Run workflow* on the Actions tab builds the package from any branch, without uploading it, or
+  with *Only check the Partner Center login* just signs in (below).
 
 ### Setting up the upload
 
@@ -194,9 +195,16 @@ Once, in Partner Center and the repository's settings, so these steps are yours:
 | `MSSTORE_PUBLISHER_DISPLAY_NAME` | variable | `Package/Properties/PublisherDisplayName`. |
 
 With the variables, *Run workflow* builds the package with the Store identity; without them, with
-the test one. A tag needs them all and fails at the start without them. As with the iPhone app's
-secrets, anyone who can push to the repository can run a workflow that reads them; a GitHub
-*environment* with protection rules, and `environment:` on the job, would limit that.
+the test one. A tag needs them all and fails at the start without them.
+
+To try the secrets before a release, *Run workflow* with **Only check the Partner Center login**
+ticked. It builds and uploads nothing: it signs in, reads the app, and says whether its package
+name matches `MSSTORE_PACKAGE_NAME`, whether it has a published submission (an upload needs one) and
+whether a draft is open (a tag would delete it). Run it again after changing a key.
+
+As with the iPhone app's secrets, anyone who can push to the repository can run a workflow that
+reads them; a GitHub *environment* with protection rules, and `environment:` on the job, would
+limit that.
 
 ## Before it's listed publicly
 

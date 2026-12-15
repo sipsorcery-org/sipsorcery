@@ -10,12 +10,19 @@ name: softphone-windows
 # v* tags: those are the library's (nuget.yml).
 #
 # Run workflow builds the package from any branch without uploading it, which checks it builds.
+# With "Only check the Partner Center login" ticked it builds nothing: it signs in with the secrets
+# and shows the app, whether it has a published submission (which an upload needs) and any draft.
 # Setting up the Store identity and the Partner Center credentials is in src/Softphone/store/README.md.
 
 on:
   push:
     tags: ['softphone-v*']
   workflow_dispatch:
+    inputs:
+      check_store_login:
+        description: 'Only check the Partner Center login: sign in and show the app, build and upload nothing'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +35,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      RELEASE: ${{ github.ref_type == 'tag' }}
+      CHECK_LOGIN: ${{ inputs.check_store_login == true }}
+      RELEASE: ${{ github.ref_type == 'tag' && inputs.check_store_login != true }}
       # The app's identity in the Store, from Partner Center's Product identity page. Not secret
       # (every package carries it), so variables. Without them the package has the test identity.
       HAS_IDENTITY: ${{ vars.MSSTORE_PACKAGE_NAME != '' && vars.MSSTORE_PUBLISHER != '' && vars.MSSTORE_PUBLISHER_DISPLAY_NAME != '' }}
@@ -58,11 +66,20 @@ jobs:
           fi
           echo "Releasing $version"
 
+      - name: Check the login can be tried
+        if: env.CHECK_LOGIN == 'true' && env.CAN_UPLOAD != 'true'
+        shell: bash
+        run: |
+          echo "::error::The Partner Center secrets and MSSTORE_PRODUCT_ID aren't all set (src/Softphone/store/README.md, Releasing)."
+          exit 1
+
       - uses: actions/setup-dotnet@v4
+        if: env.CHECK_LOGIN != 'true'
         with:
           dotnet-version: '10.0.x'
 
       - name: Build the package
+        if: env.CHECK_LOGIN != 'true'
         shell: pwsh
         env:
           NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
@@ -79,10 +96,55 @@ jobs:
 
       # Microsoft's Store Developer CLI, at a set version.
       - name: Install the Microsoft Store Developer CLI
-        if: env.RELEASE == 'true'
+        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true'
         uses: microsoft/microsoft-store-apppublisher@v1.4
         with:
           version: v0.4.5
+
+      - name: Sign in to Partner Center
+        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true'
+        shell: pwsh
+        env:
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: |
+          msstore settings --enableTelemetry false
+          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed ($LASTEXITCODE)." }
+
+      # Reads the app through the submission API, which signs in with the secrets, so a wrong one
+      # fails here. Only a summary goes in the log, which is public.
+      - name: Show the app in Partner Center
+        if: env.CHECK_LOGIN == 'true'
+        shell: pwsh
+        env:
+          PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
+        run: |
+          $json = msstore apps get $env:PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore apps get failed ($LASTEXITCODE): a secret or MSSTORE_PRODUCT_ID is wrong, or the Entra application lacks the Manager role." }
+          # The app as JSON, on its own on stdout, but take just the object in case of other lines.
+          $text = $json -join "`n"
+          $start = $text.IndexOf('{')
+          $end = $text.LastIndexOf('}')
+          if ($start -lt 0 -or $end -lt $start) { throw "msstore apps get printed no app." }
+          $app = $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+          Write-Host "Signed in. $($app.primaryName) ($($app.id)), package $($app.packageIdentityName), publisher $($app.publisherName)"
+          if ($env:PACKAGE_NAME -and $app.packageIdentityName -ne $env:PACKAGE_NAME) {
+            Write-Host "::error::MSSTORE_PACKAGE_NAME is '$($env:PACKAGE_NAME)', but Partner Center has '$($app.packageIdentityName)'."
+            exit 1
+          }
+          if ($app.lastPublishedApplicationSubmission) {
+            $first = if ($app.firstPublishedDate) { " (first on $(([datetime]$app.firstPublishedDate).ToString('yyyy-MM-dd')))" } else { '' }
+            Write-Host "Published$first, so a release tag can upload."
+          } else {
+            Write-Host "::warning::No published submission yet. A release tag can't upload until the first one is made and published in Partner Center."
+          }
+          if ($app.pendingApplicationSubmission) {
+            Write-Host "A draft submission is open ($($app.pendingApplicationSubmission.id)); a release tag deletes it."
+          }
 
       # publish makes a new submission from the last published one (deleting any draft already in
       # Partner Center), swaps this package in for the old, and with --noCommit leaves it as a draft.
@@ -91,15 +153,8 @@ jobs:
         if: env.RELEASE == 'true'
         shell: pwsh
         env:
-          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
-          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
-          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
           PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
         run: |
-          msstore settings --enableTelemetry false
-          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
-          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed ($LASTEXITCODE)." }
           msstore publish $env:MSIX --appId $env:PRODUCT_ID --noCommit --replacePackages
           if ($LASTEXITCODE -ne 0) { throw "msstore publish failed ($LASTEXITCODE)." }
           Write-Host "Uploaded $(Split-Path $env:MSIX -Leaf) to a draft submission. Check it and submit it in Partner Center."
