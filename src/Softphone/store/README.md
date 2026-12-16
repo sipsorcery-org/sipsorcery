@@ -123,18 +123,25 @@ A `softphone-v<version>` tag ([../README.md](../README.md#releasing)) runs the
 with the Store identity on GitHub's Windows runner and uploads it with Microsoft's
 [Store Developer CLI](https://learn.microsoft.com/windows/apps/publish/msstore-dev-cli/overview):
 a new submission, copied from the last published one with this package in place of the old, left
-as a draft. Check it in Partner Center (*What's new in this version*, say) and submit it there.
+as a draft. To send it for certification, *Run workflow* on the same workflow, from `master`, with
+**Submit the draft for certification**, not Partner Center's *Submit for certification*:
 
-- **A draft already in Partner Center is deleted** when the tag's package is uploaded, so submit or
-  finish one before tagging.
+- **Partner Center takes the package in only when the draft is submitted.** Until then its page
+  lists the last release's package as *Unchanged*. The run's log lists the draft's packages, the
+  new one included, and submitting checks the new one is `Version.props`'s version, then waits for
+  Partner Center to take it (a refusal's reasons go in the log).
+- **Microsoft says a draft the API made is best changed and submitted only through the API**: one
+  changed in Partner Center can't be submitted by the workflow, and can be left stuck. So the
+  listing (*What's new in this version*, say) is the last submission's. Changes to it go in through
+  Partner Center in a submission of their own, before the tag or after this one is published.
+- **A draft already open when the tag uploads** is replaced if an earlier tag made it. One started
+  in Partner Center fails the upload, as the API can't delete it: submit or delete it there, then
+  re-run the failed job.
 - **The first submission can't be made this way.** The CLI only updates an app that's been
   published; make the first one in Partner Center by hand, with a package from `build-msix.ps1` and
   the identity. Tags work from the release after.
-- **Microsoft says a submission made through its API is best changed only through the API.** If a
-  draft changed in Partner Center won't go through, delete it and re-run the tag's workflow run,
-  which makes a new one.
-- *Run workflow* on the Actions tab builds the package from any branch, without uploading it, or
-  with *Only check the Partner Center login* just signs in (below).
+- *Run workflow*'s other choices: **Build the package** builds it from any branch without uploading
+  it, and **Check the Partner Center login** just signs in (below).
 
 ### Setting up the upload
 
@@ -197,10 +204,10 @@ Once, in Partner Center and the repository's settings, so these steps are yours:
 With the variables, *Run workflow* builds the package with the Store identity; without them, with
 the test one. A tag needs them all and fails at the start without them.
 
-To try the secrets before a release, *Run workflow* with **Only check the Partner Center login**
-ticked. It builds and uploads nothing: it signs in, reads the app, and says whether its package
-name matches `MSSTORE_PACKAGE_NAME`, whether it has a published submission (an upload needs one) and
-whether a draft is open (a tag would delete it). Run it again after changing a key.
+To try the secrets before a release, *Run workflow* with **Check the Partner Center login**. It
+builds, uploads and submits nothing: it signs in, reads the app, and says whether its package name
+matches `MSSTORE_PACKAGE_NAME`, whether it has a published submission (an upload needs one) and
+what's in any open draft. Run it again after changing a key.
 
 As with the iPhone app's secrets, anyone who can push to the repository can run a workflow that
 reads them; a GitHub *environment* with protection rules, and `environment:` on the job, would

@@ -6,23 +6,29 @@ name: softphone-windows
 # A release is a softphone-v<version> tag (softphone-v1.0.1) on a commit whose
 # src/Softphone/Version.props has that version; the softphone-ios workflow builds the iPhone app
 # from the same tag. Here the package goes to Partner Center as a draft submission, copied from the
-# last published one with this package in place of the old, for you to check and submit there. Not
-# v* tags: those are the library's (nuget.yml).
+# last published one with this package in place of the old. Not v* tags: those are the library's
+# (nuget.yml).
 #
-# Run workflow builds the package from any branch without uploading it, which checks it builds.
-# With "Only check the Partner Center login" ticked it builds nothing: it signs in with the secrets
-# and shows the app, whether it has a published submission (which an upload needs) and any draft.
-# Setting up the Store identity and the Partner Center credentials is in src/Softphone/store/README.md.
+# Partner Center takes the package in only when the draft is submitted, and submitting a draft the
+# API made from Partner Center's page can leave it stuck, so Run workflow submits it: "Submit the
+# draft for certification". Run workflow's other choices: "Build the package" builds it from any
+# branch without uploading it, and "Check the Partner Center login" builds nothing, signs in and
+# shows the app and any draft. Setting up the Store identity and the Partner Center credentials is
+# in src/Softphone/store/README.md.
 
 on:
   push:
     tags: ['softphone-v*']
   workflow_dispatch:
     inputs:
-      check_store_login:
-        description: 'Only check the Partner Center login: sign in and show the app, build and upload nothing'
-        type: boolean
-        default: false
+      action:
+        description: 'What to do'
+        type: choice
+        default: 'Build the package'
+        options:
+          - 'Build the package'
+          - 'Check the Partner Center login'
+          - 'Submit the draft for certification'
 
 permissions:
   contents: read
@@ -35,8 +41,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      CHECK_LOGIN: ${{ inputs.check_store_login == true }}
-      RELEASE: ${{ github.ref_type == 'tag' && inputs.check_store_login != true }}
+      RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      BUILD: ${{ github.event_name == 'push' || inputs.action == 'Build the package' }}
+      CHECK_LOGIN: ${{ inputs.action == 'Check the Partner Center login' }}
+      SUBMIT: ${{ inputs.action == 'Submit the draft for certification' }}
       # The app's identity in the Store, from Partner Center's Product identity page. Not secret
       # (every package carries it), so variables. Without them the package has the test identity.
       HAS_IDENTITY: ${{ vars.MSSTORE_PACKAGE_NAME != '' && vars.MSSTORE_PUBLISHER != '' && vars.MSSTORE_PUBLISHER_DISPLAY_NAME != '' }}
@@ -66,20 +74,20 @@ jobs:
           fi
           echo "Releasing $version"
 
-      - name: Check the login can be tried
-        if: env.CHECK_LOGIN == 'true' && env.CAN_UPLOAD != 'true'
+      - name: Check Partner Center can be signed in to
+        if: (env.CHECK_LOGIN == 'true' || env.SUBMIT == 'true') && env.CAN_UPLOAD != 'true'
         shell: bash
         run: |
           echo "::error::The Partner Center secrets and MSSTORE_PRODUCT_ID aren't all set (src/Softphone/store/README.md, Releasing)."
           exit 1
 
       - uses: actions/setup-dotnet@v4
-        if: env.CHECK_LOGIN != 'true'
+        if: env.BUILD == 'true'
         with:
           dotnet-version: '10.0.x'
 
       - name: Build the package
-        if: env.CHECK_LOGIN != 'true'
+        if: env.BUILD == 'true'
         shell: pwsh
         env:
           NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
@@ -96,13 +104,13 @@ jobs:
 
       # Microsoft's Store Developer CLI, at a set version.
       - name: Install the Microsoft Store Developer CLI
-        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true'
+        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true' || env.SUBMIT == 'true'
         uses: microsoft/microsoft-store-apppublisher@v1.4
         with:
           version: v0.4.5
 
       - name: Sign in to Partner Center
-        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true'
+        if: env.RELEASE == 'true' || env.CHECK_LOGIN == 'true' || env.SUBMIT == 'true'
         shell: pwsh
         env:
           TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
@@ -114,23 +122,29 @@ jobs:
           msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
           if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed ($LASTEXITCODE)." }
 
-      # Reads the app through the submission API, which signs in with the secrets, so a wrong one
-      # fails here. Only a summary goes in the log, which is public.
+      # Reads the app, and any draft, through the submission API, which signs in with the secrets, so
+      # a wrong one fails here. The CLI prints them as JSON, which has the draft's upload URL, so only
+      # a summary goes in the log, which is public. For submitting, the draft and its new packages go
+      # to the next step.
       - name: Show the app in Partner Center
-        if: env.CHECK_LOGIN == 'true'
+        if: env.CHECK_LOGIN == 'true' || env.SUBMIT == 'true'
         shell: pwsh
         env:
           PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
           PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
         run: |
-          $json = msstore apps get $env:PRODUCT_ID
+          # The JSON object in what the CLI printed, in case it printed other lines too.
+          function ConvertFrom-CliJson($lines) {
+            $text = $lines -join "`n"
+            $start = $text.IndexOf('{')
+            $end = $text.LastIndexOf('}')
+            if ($start -lt 0 -or $end -lt $start) { return $null }
+            $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+          }
+          $out = msstore apps get $env:PRODUCT_ID
           if ($LASTEXITCODE -ne 0) { throw "msstore apps get failed ($LASTEXITCODE): a secret or MSSTORE_PRODUCT_ID is wrong, or the Entra application lacks the Manager role." }
-          # The app as JSON, on its own on stdout, but take just the object in case of other lines.
-          $text = $json -join "`n"
-          $start = $text.IndexOf('{')
-          $end = $text.LastIndexOf('}')
-          if ($start -lt 0 -or $end -lt $start) { throw "msstore apps get printed no app." }
-          $app = $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+          $app = ConvertFrom-CliJson $out
+          if (-not $app) { throw "msstore apps get printed no app." }
           Write-Host "Signed in. $($app.primaryName) ($($app.id)), package $($app.packageIdentityName), publisher $($app.publisherName)"
           if ($env:PACKAGE_NAME -and $app.packageIdentityName -ne $env:PACKAGE_NAME) {
             Write-Host "::error::MSSTORE_PACKAGE_NAME is '$($env:PACKAGE_NAME)', but Partner Center has '$($app.packageIdentityName)'."
@@ -142,13 +156,35 @@ jobs:
           } else {
             Write-Host "::warning::No published submission yet. A release tag can't upload until the first one is made and published in Partner Center."
           }
-          if ($app.pendingApplicationSubmission) {
-            Write-Host "A draft submission is open ($($app.pendingApplicationSubmission.id)); a release tag deletes it."
+          $draft = $app.pendingApplicationSubmission
+          if (-not $draft) {
+            Write-Host "No draft submission is open."
+            exit 0
           }
+          # With no draft, submission get falls back to the published submission, hence the check.
+          $out = msstore submission get $env:PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission get failed ($LASTEXITCODE)." }
+          $submission = ConvertFrom-CliJson $out
+          if (-not $submission -or $submission.id -ne $draft.id) { throw "msstore submission get didn't return the draft ($($draft.id))." }
+          Write-Host "A draft submission is open ($($draft.id), $($submission.status)), with:"
+          foreach ($package in $submission.applicationPackages) {
+            $what = switch ($package.fileStatus) {
+              'PendingUpload' { 'new: taken in when the draft is submitted' }
+              'PendingDelete' { 'removed when the draft is submitted' }
+              default { 'kept' }
+            }
+            Write-Host "  $($package.fileName) ($what)"
+          }
+          Write-Host "A release tag replaces a draft an earlier tag made. One started in Partner Center has to be submitted or deleted there first."
+          $new = @($submission.applicationPackages | Where-Object fileStatus -eq 'PendingUpload' | ForEach-Object fileName)
+          "DRAFT_ID=$($draft.id)" >> $env:GITHUB_ENV
+          "NEW_PACKAGES=$($new -join ' ')" >> $env:GITHUB_ENV
 
-      # publish makes a new submission from the last published one (deleting any draft already in
-      # Partner Center), swaps this package in for the old, and with --noCommit leaves it as a draft.
-      # It can't make an app's first submission: that one is done in Partner Center.
+      # publish makes a new submission from the last published one, swaps this package in for the
+      # old, and with --noCommit leaves it as a draft. A draft already open is deleted first, which
+      # the API only allows for a draft it made: one started in Partner Center fails the upload, and
+      # has to be submitted or deleted there. publish can't make an app's first submission either:
+      # that one is done in Partner Center.
       - name: Upload to Partner Center
         if: env.RELEASE == 'true'
         shell: pwsh
@@ -157,4 +193,64 @@ jobs:
         run: |
           msstore publish $env:MSIX --appId $env:PRODUCT_ID --noCommit --replacePackages
           if ($LASTEXITCODE -ne 0) { throw "msstore publish failed ($LASTEXITCODE)." }
-          Write-Host "Uploaded $(Split-Path $env:MSIX -Leaf) to a draft submission. Check it and submit it in Partner Center."
+          Write-Host "Uploaded $(Split-Path $env:MSIX -Leaf) to a draft submission. Partner Center lists the old package until it's submitted. Submit it with Run workflow, 'Submit the draft for certification', not from Partner Center's page."
+
+      # Commits the draft: Partner Center takes in its new package and starts certification, and
+      # the app is published as the draft's options say (copied from the last submission). Only a
+      # draft with a new package of this branch's version, so a stale draft or one with no new
+      # package isn't certified by mistake.
+      - name: Submit the draft for certification
+        if: env.SUBMIT == 'true'
+        shell: pwsh
+        env:
+          PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          function ConvertFrom-CliJson($lines) {
+            $text = $lines -join "`n"
+            $start = $text.IndexOf('{')
+            $end = $text.LastIndexOf('}')
+            if ($start -lt 0 -or $end -lt $start) { return $null }
+            $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+          }
+          if (-not $env:DRAFT_ID) {
+            Write-Host "::error::No draft submission is open, so there's nothing to submit. A softphone-v<version> tag uploads one."
+            exit 1
+          }
+          $version = (Select-String -Path src/Softphone/Version.props -Pattern '<SoftphoneVersion>(.+)</SoftphoneVersion>').Matches[0].Groups[1].Value
+          $new = @($env:NEW_PACKAGES -split ' ' | Where-Object { $_ })
+          if ($new.Count -eq 0) {
+            Write-Host "::error::The draft has no new package, so submitting it would certify the published package again. A softphone-v<version> tag uploads one."
+            exit 1
+          }
+          if (-not ($new | Where-Object { $_ -like "*_$version.0_*" })) {
+            Write-Host "::error::The draft's new package is $($new -join ', '), not version $version.0, which src/Softphone/Version.props has on $($env:GITHUB_REF_NAME)."
+            exit 1
+          }
+          Write-Host "Submitting draft $($env:DRAFT_ID) with $($new -join ', ')."
+          msstore submission publish $env:PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore submission publish failed ($LASTEXITCODE)." }
+          # Partner Center checks the draft and takes in its package: CommitStarted until it's done,
+          # then PreProcessing and on through certification, or CommitFailed.
+          $deadline = (Get-Date).AddMinutes(15)
+          do {
+            Start-Sleep -Seconds 20
+            $out = msstore submission get $env:PRODUCT_ID
+            if ($LASTEXITCODE -ne 0) { throw "msstore submission get failed ($LASTEXITCODE)." }
+            $submission = ConvertFrom-CliJson $out
+            if (-not $submission -or $submission.id -ne $env:DRAFT_ID) { throw "msstore submission get didn't return the submission ($($env:DRAFT_ID))." }
+            Write-Host "Status: $($submission.status)"
+          } while ($submission.status -eq 'CommitStarted' -and (Get-Date) -lt $deadline)
+          switch ($submission.status) {
+            'CommitFailed' {
+              foreach ($e in $submission.statusDetails.errors) { Write-Host "::error::$($e.code): $($e.details)" }
+              Write-Host "::error::Partner Center didn't take the draft. Fix what's above (some errors show only on Partner Center's page), then delete the draft there and re-run the tag's run for a new one."
+              exit 1
+            }
+            'CommitStarted' {
+              Write-Host "::warning::Still being committed after 15 minutes. Partner Center's page shows how it goes on."
+            }
+            default {
+              foreach ($w in $submission.statusDetails.warnings) { Write-Host "::warning::$($w.code): $($w.details)" }
+              Write-Host "Submitted. Partner Center has it for certification, and publishes it as the submission's options say."
+            }
+          }
