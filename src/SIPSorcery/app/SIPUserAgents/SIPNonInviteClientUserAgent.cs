@@ -17,7 +17,6 @@
 
 using System;
 using System.Net.Sockets;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -34,6 +33,15 @@ namespace SIPSorcery.SIP.App
 
         public event Action<SIPResponse> ResponseReceived;
 
+        /// <summary>
+        /// The largest request, in bytes, this user agent sends over UDP. A larger one goes over TCP to the same address
+        /// and port instead, so it isn't fragmented (RFC 3261 section 18.1.1), and is retried over UDP if the far end
+        /// refuses the TCP connection. Null, the default, sends every request over the transport its destination says.
+        /// A client can set it to <see cref="SIPConstants.MAX_UDP_REQUEST_SIZE"/>. It's off by default because servers
+        /// send requests with this class too.
+        /// </summary>
+        public int? MaxUdpRequestSize { get; set; }
+
         public SIPNonInviteClientUserAgent(
             SIPTransport sipTransport,
             SIPEndPoint outboundProxy,
@@ -49,18 +57,44 @@ namespace SIPSorcery.SIP.App
             try
             {
                 SIPRequest req = GetRequest(method);
-                SIPNonInviteTransaction tran = new SIPNonInviteTransaction(m_sipTransport, req, m_outboundProxy);
-
-                ManualResetEvent waitForResponse = new ManualResetEvent(false);
-                tran.NonInviteTransactionFailed += TransactionFailed;
-                tran.NonInviteTransactionFinalResponseReceived += ServerResponseReceived;
-                tran.SendRequest();
+                SendTransaction(req, ServerResponseReceived);
             }
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception SIPNonInviteClientUserAgent SendRequest to {Uri}. {ErrorMessage}", m_callDescriptor.Uri, excp.Message);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Sends a request in a new transaction, over TCP if it's too big for UDP.
+        /// </summary>
+        /// <param name="request">The request to send.</param>
+        /// <param name="finalResponseReceived">The handler for the final response.</param>
+        private void SendTransaction(SIPRequest request, SIPTransactionResponseReceivedDelegate finalResponseReceived)
+        {
+            var destination = UdpRequestSizeLimit.GetDestination(m_sipTransport, request, m_outboundProxy, MaxUdpRequestSize, out var udpRetry);
+            var transaction = new SIPNonInviteTransaction(m_sipTransport, request, destination);
+            transaction.NonInviteTransactionFinalResponseReceived += finalResponseReceived;
+            transaction.NonInviteTransactionFailed += (tx, failureReason) =>
+            {
+                if (udpRetry != null && UdpRequestSizeLimit.IsRefusedConnection(tx, failureReason))
+                {
+                    // The request went over TCP because of its size and the far end didn't take the connection. RFC 3261
+                    // section 18.1.1 says to retry over UDP, for far ends that don't support TCP.
+                    logger.LogWarning("The TCP connection for the {Method} to {Uri} failed with {FailureReason}, retrying it over UDP.", tx.TransactionRequest.Method, m_callDescriptor.Uri, failureReason);
+
+                    var retryTransaction = new SIPNonInviteTransaction(m_sipTransport, UdpRequestSizeLimit.GetUdpRetry(udpRetry), m_outboundProxy);
+                    retryTransaction.NonInviteTransactionFinalResponseReceived += finalResponseReceived;
+                    retryTransaction.NonInviteTransactionFailed += TransactionFailed;
+                    retryTransaction.SendRequest();
+                }
+                else
+                {
+                    TransactionFailed(tx, failureReason);
+                }
+            };
+            transaction.SendRequest();
         }
 
         private void TransactionFailed(SIPTransaction sipTransaction, SocketError failureReason)
@@ -85,10 +119,7 @@ namespace SIPSorcery.SIP.App
                             SIPRequest authenticatedRequest = sipTransaction.TransactionRequest.DuplicateAndAuthenticate(
                                 sipResponse.Header.AuthenticationHeaders, username, m_callDescriptor.Password);
 
-                            SIPNonInviteTransaction authTransaction = new SIPNonInviteTransaction(m_sipTransport, authenticatedRequest, m_outboundProxy);
-                            authTransaction.NonInviteTransactionFinalResponseReceived += AuthResponseReceived;
-                            authTransaction.NonInviteTransactionFailed += TransactionFailed;
-                            authTransaction.SendRequest();
+                            SendTransaction(authenticatedRequest, AuthResponseReceived);
                         }
                         else
                         {
