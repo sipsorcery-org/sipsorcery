@@ -36,7 +36,7 @@ namespace demo;
 
 class Program
 {
-    private const int TEST_PATTERN_FRAMES_PER_SECOND = 5; //30;
+    private const int TEST_PATTERN_FRAMES_PER_SECOND = 30;
 
     private static Microsoft.Extensions.Logging.ILogger _logger = NullLogger.Instance;
 
