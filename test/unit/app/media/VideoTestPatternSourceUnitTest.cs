@@ -139,10 +139,9 @@ namespace SIPSorcery.SIP.App.UnitTests
             var source = new VideoTestPatternSource(encoder);
             source.SetVideoSourceFormat(encoder.SupportedFormats[0]);
 
-            // Not disposed: if Dispose fails to wait, the held frame still sets these after the test ends.
-            var frameStarted = new ManualResetEventSlim();
-            var disposeCalled = new ManualResetEventSlim();
-            var heldFrameReturned = new ManualResetEventSlim();
+            using var frameStarted = new ManualResetEventSlim();
+            using var disposeCalled = new ManualResetEventSlim();
+            using var heldFrameReturned = new ManualResetEventSlim();
             int framesHeld = 0;
 
             // The raw sample is raised before the frame is encoded, so holding the first one keeps a
@@ -161,25 +160,35 @@ namespace SIPSorcery.SIP.App.UnitTests
             };
             source.OnVideoSourceEncodedSample += (duration, sample) => { };
 
-            await source.StartVideo();
-            Assert.True(frameStarted.Wait(TimeSpan.FromSeconds(5)), "No frame was generated.");
-
-            var disposeTask = Task.Run(() =>
+            try
             {
+                await source.StartVideo();
+                Assert.True(frameStarted.Wait(TimeSpan.FromSeconds(5)), "No frame was generated.");
+
+                var disposeTask = Task.Run(() =>
+                {
+                    disposeCalled.Set();
+                    source.Dispose();
+                    return heldFrameReturned.IsSet;
+                });
+
+                Assert.Same(disposeTask, await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromSeconds(5))));
+                Assert.True(await disposeTask, "Dispose returned while a frame was still being generated.");
+
+                // Give the held frame, and any timer callback queued before Dispose, time to reach the encoder.
+                Assert.True(heldFrameReturned.Wait(TimeSpan.FromSeconds(5)));
+                await Task.Delay(100);
+
+                Assert.True(encoder.IsDisposed);
+                Assert.False(encoder.EncodedAfterDispose, "The encoder was used after it was disposed.");
+            }
+            finally
+            {
+                // Stops the timer and lets a held frame finish before the events are disposed, also
+                // when an assertion failed early. Disposing the source a second time is harmless.
                 disposeCalled.Set();
                 source.Dispose();
-                return heldFrameReturned.IsSet;
-            });
-
-            Assert.Same(disposeTask, await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromSeconds(5))));
-            Assert.True(await disposeTask, "Dispose returned while a frame was still being generated.");
-
-            // Give the held frame, and any timer callback queued before Dispose, time to reach the encoder.
-            Assert.True(heldFrameReturned.Wait(TimeSpan.FromSeconds(5)));
-            await Task.Delay(100);
-
-            Assert.True(encoder.IsDisposed);
-            Assert.False(encoder.EncodedAfterDispose, "The encoder was used after it was disposed.");
+            }
         }
     }
 }
