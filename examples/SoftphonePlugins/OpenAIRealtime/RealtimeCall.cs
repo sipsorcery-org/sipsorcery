@@ -77,6 +77,7 @@ public sealed class RealtimeCall
     private bool _hungUp;
     private string? _status;
     private int _replies;
+    private int _skipped;   // OpenAI events that couldn't be read
 
     public RealtimeCall(PluginCall call, RealtimeOptions options, Action<string> log)
     {
@@ -89,7 +90,12 @@ public sealed class RealtimeCall
         _playout = new Playout(call.SampleRate);
     }
 
-    /// <summary>Talks to the caller until the call ends, the model hangs up, OpenAI goes, or it's gone on too long.</summary>
+    /// <summary>
+    /// Talks to the caller until the call ends, the model hangs up, OpenAI goes, or it's gone on
+    /// too long, then hangs up if the caller hasn't and leaves a note saying how it went. Anything
+    /// else that goes wrong is a bug: the WebSocket is closed and the loops stopped, and the
+    /// returned task faults with it.
+    /// </summary>
     public async Task RunAsync()
     {
         var started = Stopwatch.StartNew();
@@ -140,15 +146,9 @@ public sealed class RealtimeCall
             failure = ws.HttpStatusCode == HttpStatusCode.Unauthorized ? "OpenAI turned down the API key" : "couldn't reach OpenAI";
             _log($"OpenAI connection for {_who} failed: {ex.Message}{(ex.InnerException is { } inner ? $" ({inner.Message})" : "")}");
         }
-        catch (Exception ex)
-        {
-            // Anything else is a bug in the plugin. The call runs on a task nobody awaits, so it's
-            // caught here, logged in full, and the caller hung up on rather than left on a silent line.
-            failure = "the plugin failed";
-            _log($"Call from {_who} failed: {ex}");
-        }
         finally
         {
+            _closing = true;
             stop.Cancel();   // ends the play loop whichever way this went
             _call.AudioReceived -= OnCallerAudio;
             _outgoing.Writer.TryComplete();
@@ -316,8 +316,19 @@ public sealed class RealtimeCall
 
                 JsonNode? node;
                 try { node = JsonNode.Parse(message.GetBuffer().AsSpan(0, (int)message.Length)); }
-                catch (JsonException) { continue; }
-                if (node is JsonObject evt && !_closing) OnServerEvent(evt);
+                catch (JsonException ex)
+                {
+                    Skipped("a message that isn't JSON", ex);
+                    continue;
+                }
+                if (node is not JsonObject evt || _closing) continue;
+                // OpenAI's events are input like any other: one not as documented (a delta that
+                // isn't base64, a field of another type) is skipped, not the end of the call.
+                try { OnServerEvent(evt); }
+                catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+                {
+                    Skipped($"a malformed {evt["type"]?.ToJsonString() ?? "untyped"} event", ex);
+                }
             }
         }
         catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or OperationCanceledException)
@@ -326,6 +337,12 @@ public sealed class RealtimeCall
             _log($"OpenAI connection for {_who} dropped: {ex.Message}");
             return true;
         }
+    }
+
+    /// <summary>Logs the first few events from OpenAI that couldn't be read: enough to see what's wrong, not one a delta.</summary>
+    private void Skipped(string what, Exception ex)
+    {
+        if (++_skipped <= 3) _log($"Skipped {what} from OpenAI for {_who}: {ex.Message}");
     }
 
     /// <summary>Completes a little after the call stops: how long OpenAI has to answer our close.</summary>

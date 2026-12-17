@@ -118,7 +118,17 @@ while (!stop.IsCancellationRequested)
     {
         string who = call.Name is { Length: > 0 } n ? $"{n} <{call.From}>" : call.From;
         Console.WriteLine($"Answering {who} ({call.Codec}, {call.SampleRate} Hz).");
-        _ = Task.Run(() => new RealtimeCall(call, options, Log).RunAsync());
+        // Nothing awaits a call, so a fault (a bug in the plugin) is handled here: say what it
+        // was, and hang up rather than leave the caller on a silent line.
+        _ = Task.Run(() => new RealtimeCall(call, options, Log).RunAsync()).ContinueWith(t =>
+        {
+            Log($"Call from {who} failed: {t.Exception!.GetBaseException()}");
+            if (call.EndReason == null)
+            {
+                call.SetNotes("the plugin failed");
+                call.Hangup();
+            }
+        }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
     };
     try
     {
