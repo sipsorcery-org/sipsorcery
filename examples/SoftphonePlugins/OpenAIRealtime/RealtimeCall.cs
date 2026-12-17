@@ -131,7 +131,10 @@ public sealed class RealtimeCall
             stop.Cancel();
             await Task.WhenAll(sending, playing).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // The call ended, or ran out of time, while connecting to OpenAI: the outcome below says which.
+        }
         catch (WebSocketException ex)
         {
             failure = ws.HttpStatusCode == HttpStatusCode.Unauthorized ? "OpenAI turned down the API key" : "couldn't reach OpenAI";
@@ -139,11 +142,14 @@ public sealed class RealtimeCall
         }
         catch (Exception ex)
         {
+            // Anything else is a bug in the plugin. The call runs on a task nobody awaits, so it's
+            // caught here, logged in full, and the caller hung up on rather than left on a silent line.
             failure = "the plugin failed";
             _log($"Call from {_who} failed: {ex}");
         }
         finally
         {
+            stop.Cancel();   // ends the play loop whichever way this went
             _call.AudioReceived -= OnCallerAudio;
             _outgoing.Writer.TryComplete();
             if (ws.State == WebSocketState.Open) ws.Abort();
@@ -276,8 +282,12 @@ public sealed class RealtimeCall
                 await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "call over", CancellationToken.None).ConfigureAwait(false);
             }
         }
-        catch (WebSocketException) { }   // the receiver sees it too
-        catch (ObjectDisposedException) { }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException)
+        {
+            // A send that fails leaves the socket unusable: abort it, so the receiver, which says
+            // why the session ended, isn't left waiting on it.
+            ws.Abort();
+        }
     }
 
     /// <summary>Handles OpenAI's events until the WebSocket closes: true if OpenAI closed it or it dropped, false if we did.</summary>
@@ -321,7 +331,11 @@ public sealed class RealtimeCall
     /// <summary>Completes a little after the call stops: how long OpenAI has to answer our close.</summary>
     private static async Task StoppedAsync(CancellationToken stop)
     {
-        try { await Task.Delay(Timeout.Infinite, stop).ConfigureAwait(false); } catch (OperationCanceledException) { }
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (stop.Register(() => stopped.TrySetResult()))
+        {
+            await stopped.Task.ConfigureAwait(false);
+        }
         await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
     }
 
@@ -401,36 +415,45 @@ public sealed class RealtimeCall
     {
         int chunk = _call.SampleRate / 50;   // 20 ms
         var clock = Stopwatch.StartNew();
-        double sentUntilMs = 0;   // on the clock: when what's been sent will have played
-        try
+        double sentUntilMs = 0;     // on the clock: when what's been sent will have played
+        double goodbyeAtMs = -1;    // on the clock: when the goodbye before an end_call had played
+        // Stopping disposes the timer, and a disposed timer's wait returns false: the loop ends.
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+        using var stopping = cancellationToken.Register(timer.Dispose);
+        while (await timer.WaitForNextTickAsync().ConfigureAwait(false))
         {
-            while (!cancellationToken.IsCancellationRequested)
+            double now = clock.Elapsed.TotalMilliseconds;
+            if (sentUntilMs < now) sentUntilMs = now;   // a gap: the softphone played silence meanwhile
+            while (sentUntilMs - now < LeadMs && _playout.TryTake(chunk, out var pcm))
             {
-                double now = clock.Elapsed.TotalMilliseconds;
-                if (sentUntilMs < now) sentUntilMs = now;   // a gap: the softphone played silence meanwhile
-                while (sentUntilMs - now < LeadMs && _playout.TryTake(chunk, out var pcm))
-                {
-                    if (!_hangupAsked) SetStatus("Talking");
-                    _call.SendAudio(pcm);
-                    sentUntilMs += pcm.Length * 1000.0 / _call.SampleRate;
-                }
-                _playout.SetAhead(sentUntilMs - now);
+                if (!_hangupAsked) SetStatus("Talking");
+                _call.SendAudio(pcm);
+                sentUntilMs += pcm.Length * 1000.0 / _call.SampleRate;
+            }
+            _playout.SetAhead(sentUntilMs - now);
 
-                if (_playout.IsDrained)
+            if (_playout.IsDrained)
+            {
+                if (_hangupReady)
                 {
-                    if (_hangupReady)
+                    if (goodbyeAtMs < 0) goodbyeAtMs = now;
+                    if (now - goodbyeAtMs >= HangupGrace.TotalMilliseconds)
                     {
-                        await Task.Delay(HangupGrace, cancellationToken).ConfigureAwait(false);
                         _hungUp = true;
                         _stop?.Cancel();
                         return;
                     }
-                    if (!_hangupAsked && _status == "Talking") SetStatus("Listening");
                 }
-                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+                else if (!_hangupAsked && _status == "Talking")
+                {
+                    SetStatus("Listening");
+                }
+            }
+            else
+            {
+                goodbyeAtMs = -1;   // more to play first
             }
         }
-        catch (OperationCanceledException) { }
     }
 
     /// <summary>

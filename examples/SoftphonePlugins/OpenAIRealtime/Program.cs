@@ -132,7 +132,7 @@ while (!stop.IsCancellationRequested)
     catch (Exception ex) when (ex is TimeoutException or IOException)
     {
         Console.WriteLine("No softphone listening (is it running, with plugins on in its Settings?). Trying again in 5 s.");
-        try { await Task.Delay(5000, stop.Token); } catch (OperationCanceledException) { }
+        await Task.WhenAny(Task.Delay(5000, stop.Token));   // over early, without throwing, on Ctrl+C
         continue;
     }
     catch (OperationCanceledException) { break; }
@@ -142,6 +142,6 @@ while (!stop.IsCancellationRequested)
     if (!stop.IsCancellationRequested)
     {
         Console.WriteLine("The softphone went. Trying again in 5 s.");
-        try { await Task.Delay(5000, stop.Token); } catch (OperationCanceledException) { }
+        await Task.WhenAny(Task.Delay(5000, stop.Token));   // over early, without throwing, on Ctrl+C
     }
 }

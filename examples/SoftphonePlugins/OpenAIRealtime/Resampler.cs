@@ -117,7 +117,8 @@ public sealed class Resampler
         return output.ToArray();
     }
 
-    private static double Sinc(double x) => x == 0 ? 1 : Math.Sin(Math.PI * x) / (Math.PI * x);
+    // sin(πx)/(πx), and its limit, 1, at and very near zero (where the division loses precision).
+    private static double Sinc(double x) => Math.Abs(x) < 1e-9 ? 1 : Math.Sin(Math.PI * x) / (Math.PI * x);
 
     private static int Gcd(int a, int b)
     {
