@@ -262,11 +262,13 @@ namespace SIPSorcery.SIP.App.UnitTests
             transport.AddSIPChannel(channel);
 
             var proxy = new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Parse("192.0.2.50"), 5070);
-            var userAgent = new SIPUserAgent(transport, proxy);
             var mediaSession = new RtpSessionBuilder().WithAudioTrack().Build();
 
             try
             {
+                // Disposed at the end of the try block, before the transport shuts down.
+                using var userAgent = new SIPUserAgent(transport, proxy);
+
                 var descriptor = new SIPCallDescriptor("alice", "secret", "sip:bob@192.0.2.10", "sip:alice@example.com",
                     "sip:bob@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null);
                 await userAgent.InitiateCallAsync(descriptor, mediaSession);
@@ -308,7 +310,6 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
             finally
             {
-                userAgent.Dispose();
                 mediaSession.Close(null);
                 transport.Shutdown();
             }
