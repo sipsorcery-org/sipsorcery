@@ -1,7 +1,8 @@
 # Softphone v2 desktop – plugins
 
 **Status: version 1 built.** A plugin is a program on the same PC that answers calls for you:
-an answering machine now ([the sample](../../../examples/SoftphonePlugins/AnsweringMachine)),
+an answering machine ([the sample](../../../examples/SoftphonePlugins/AnsweringMachine)), an
+OpenAI Realtime voice agent ([the sample](../../../examples/SoftphonePlugins/OpenAIRealtime)), and
 an AI receptionist on `SIPSorcery.RealtimeAgents` next. Version 1 gives a plugin the calls you
 don't answer and their audio; the commands a receptionist needs (hold, transfer, ring you with
 who's calling) come with it.
@@ -62,6 +63,7 @@ Softphone (Store app, plus a plugin host)                 A plugin (own exe, own
 | `shared/PluginMedia.cs` | A plugin's call: its SIP audio decoded for the plugin, the plugin's audio encoded and sent on a 20 ms clock. |
 | `shared/Phone.cs` | Answering a call for a plugin, taking it over, and ending it. |
 | `examples/SoftphonePlugins/AnsweringMachine` | The sample: a spoken greeting, a beep, and a message saved as a WAV file. |
+| `examples/SoftphonePlugins/OpenAIRealtime` | An OpenAI Realtime voice agent answers: the call's PCM to and from a Realtime WebSocket session at 24 kHz. |
 
 ## The pipe
 
