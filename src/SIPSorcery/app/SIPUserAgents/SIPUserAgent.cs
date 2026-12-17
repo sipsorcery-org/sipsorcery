@@ -2160,7 +2160,9 @@ namespace SIPSorcery.SIP.App
                 {
                     var authRequest = sipTransaction.TransactionRequest.DuplicateAndAuthenticate(sipResponse.Header.AuthenticationHeaders,
                                 username, password);
-                    var destination = UdpRequestSizeLimit.GetDestination(m_transport, authRequest, null, MaxUdpRequestSize, out _);
+                    // The authenticated re-INVITE goes the same way as the one that was challenged: via the
+                    // outbound proxy if there is one.
+                    var destination = UdpRequestSizeLimit.GetDestination(m_transport, authRequest, m_outboundProxy, MaxUdpRequestSize, out _);
                     UACInviteTransaction authenticateInviteTransaction = new UACInviteTransaction(m_transport, authRequest, destination);
                     authenticateInviteTransaction.SendInviteRequest();
                 }

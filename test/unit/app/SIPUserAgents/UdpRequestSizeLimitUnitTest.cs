@@ -580,8 +580,12 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// <summary>
         /// Waits for a request with the method to be sent, skipping any others.
         /// </summary>
+        /// <param name="method">The request's method.</param>
+        /// <param name="match">Optional. A test the request must pass too, for example on its CSeq, to skip
+        /// retransmits of an earlier one.</param>
+        /// <param name="timeoutMilliseconds">How long to wait.</param>
         /// <returns>Where it was sent and the request, or nulls if none was sent in time.</returns>
-        public (SIPEndPoint Destination, SIPRequest Request) WaitForRequest(SIPMethodsEnum method, int timeoutMilliseconds = 5000)
+        public (SIPEndPoint Destination, SIPRequest Request) WaitForRequest(SIPMethodsEnum method, Func<SIPRequest, bool> match = null, int timeoutMilliseconds = 5000)
         {
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
 
@@ -595,10 +599,22 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 if (sent.Message.StartsWith(method + " "))
                 {
-                    return (sent.Destination, SIPRequest.ParseSIPRequest(sent.Message));
+                    var request = SIPRequest.ParseSIPRequest(sent.Message);
+                    if (match == null || match(request))
+                    {
+                        return (sent.Destination, request);
+                    }
                 }
             }
         }
+
+        /// <summary>
+        /// Passes a message to the transport as if it had arrived on this channel.
+        /// </summary>
+        /// <param name="remoteEndPoint">Where the message came from.</param>
+        /// <param name="message">The message.</param>
+        public void Receive(SIPEndPoint remoteEndPoint, string message) =>
+            SIPMessageReceived?.Invoke(this, new SIPEndPoint(SIPProtocol, IPAddress.Loopback, Port, ID, null), remoteEndPoint, Encoding.UTF8.GetBytes(message));
 
         public override Task<SocketError> SendAsync(SIPEndPoint dstEndPoint, byte[] buffer, bool canInitiateConnection, string connectionIDHint)
         {
