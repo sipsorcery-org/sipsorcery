@@ -12,6 +12,8 @@
 // 05 Nov 2020  Aaron Clauson   Added video encoder parameter.
 // 20 Sep 2026  Aaron Clauson   Raise OnVideoSourceRawSampleFaster for consumers that want the
 //                              frame as a RawImage rather than a byte array.
+// 17 Dec 2026  Aaron Clauson   Dispose waits for a frame being generated before disposing the
+//                              encoder.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -54,6 +56,12 @@ namespace SIPSorcery.Media
         private int _frameCount;
         private IVideoEncoder _videoEncoder;
         private MediaFormatManager<VideoFormat> _formatManager;
+
+        /// <summary>
+        /// Held while a frame is generated and encoded, and by <see cref="Dispose"/> while it disposes
+        /// the encoder, so the encoder is never disposed part way through a frame.
+        /// </summary>
+        private readonly object _generateLock = new object();
 
         /// <summary>
         /// Unencoded test pattern samples.
@@ -226,7 +234,7 @@ namespace SIPSorcery.Media
 
         private void GenerateTestPattern(object state)
         {
-            lock (_sendTestPatternTimer)
+            lock (_generateLock)
             {
                 if (!_isClosed && (OnVideoSourceRawSample != null || OnVideoSourceRawSampleFaster != null || OnVideoSourceEncodedSample != null))
                 {
@@ -244,7 +252,9 @@ namespace SIPSorcery.Media
                         GenerateRawSampleFaster(TEST_PATTERN_WIDTH, TEST_PATTERN_HEIGHT, _testI420Buffer);
                     }
 
-                    if (_videoEncoder != null && OnVideoSourceEncodedSample != null && !_formatManager.SelectedFormat.IsEmpty())
+                    // A raw sample handler can dispose the source from this thread, since the lock is
+                    // reentrant, so check again before the encoder is used.
+                    if (!_isClosed && _videoEncoder != null && OnVideoSourceEncodedSample != null && !_formatManager.SelectedFormat.IsEmpty())
                     {
                         var encodedBuffer = _videoEncoder.EncodeVideo(TEST_PATTERN_WIDTH, TEST_PATTERN_HEIGHT, _testI420Buffer, VideoPixelFormatsEnum.I420, _formatManager.SelectedFormat.Codec);
 
@@ -338,11 +348,21 @@ namespace SIPSorcery.Media
             }
         }
 
+        /// <summary>
+        /// Stops the test pattern and disposes the video encoder. A frame already being generated
+        /// on a timer thread is finished first, so this can block for up to one frame's encode.
+        /// </summary>
         public void Dispose()
         {
             _isClosed = true;
             _sendTestPatternTimer?.Dispose();
-            _videoEncoder?.Dispose();
+
+            // A timer callback that got past its _isClosed check holds the lock until its encode
+            // returns. A callback that takes the lock after this one sees _isClosed and does nothing.
+            lock (_generateLock)
+            {
+                _videoEncoder?.Dispose();
+            }
         }
     }
 }
