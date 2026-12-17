@@ -186,21 +186,14 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// Gets the next hop the transport sends a request to when its transaction has no outbound proxy: the top
         /// Route if there is one, otherwise the Request-URI. Only the DNS cache is used, as the transport does on
-        /// a request's first send.
+        /// a request's first send. Like the transport, it doesn't catch what the resolver throws: that goes to the
+        /// caller sending the request.
         /// </summary>
         private static SIPEndPoint ResolveNextHopFromCache(SIPTransport transport, SIPRequest request)
         {
-            try
-            {
-                var routes = request.Header.Routes;
-                SIPURI lookupUri = (routes != null && routes.Length > 0) ? routes.TopRoute.URI : request.URI;
-                return transport.ResolveSIPUriFromCacheCallback?.Invoke(lookupUri, transport.PreferIPv6NameResolution);
-            }
-            catch (Exception excp)
-            {
-                logger.LogDebug(excp, "Could not look up the next hop for the {Method} request in the DNS cache. {ErrorMessage}", request.Method, excp.Message);
-                return null;
-            }
+            var routes = request.Header.Routes;
+            SIPURI lookupUri = (routes != null && routes.Length > 0) ? routes.TopRoute.URI : request.URI;
+            return transport.ResolveSIPUriFromCacheCallback?.Invoke(lookupUri, transport.PreferIPv6NameResolution);
         }
 
         /// <summary>

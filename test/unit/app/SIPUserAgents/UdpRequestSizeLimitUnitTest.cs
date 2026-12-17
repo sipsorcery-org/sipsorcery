@@ -593,7 +593,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                     return (null, null);
                 }
 
-                if (sent.Message.StartsWith(method.ToString() + " "))
+                if (sent.Message.StartsWith(method + " "))
                 {
                     return (sent.Destination, SIPRequest.ParseSIPRequest(sent.Message));
                 }
