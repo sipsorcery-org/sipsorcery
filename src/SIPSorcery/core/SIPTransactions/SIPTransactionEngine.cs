@@ -10,6 +10,7 @@
 // ??	        Aaron Clauson	Created, Hobart, Australia
 // 30 Oct 2019  Aaron Clauson   Added support for reliable provisional responses as per RFC3262.
 // 06 Dec 2020  Aaron Clauson   Added DisableRetransmitSending property.
+// 17 Dec 2026  Aaron Clauson   ACKs matched only to server INVITE transactions, tags first (issue 2054).
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -162,49 +163,7 @@ namespace SIPSorcery.SIP
                     // No normal match found so look of a 2xx INVITE response waiting for an ACK.
                     if (sipRequest.Method == SIPMethodsEnum.ACK)
                     {
-                        //logger.LogDebug("Looking for ACK transaction, branchid=" + sipRequest.Header.Via.TopViaHeader.Branch + ".");
-
-                        foreach (var (_, transaction) in m_pendingTransactions)
-                        {
-                            // According to the standard an ACK should only not get matched by the branchid on the original INVITE for a non-2xx response. However
-                            // my Cisco phone created a new branchid on ACKs to 487 responses and since the Cisco also used the same Call-ID and From tag on the initial
-                            // unauthenticated request and the subsequent authenticated request the condition below was found to be the best way to match the ACK.
-                            /*if (transaction.TransactionType == SIPTransactionTypesEnum.Invite && transaction.TransactionFinalResponse != null && transaction.TransactionState == SIPTransactionStatesEnum.Completed)
-                            {
-                                if (transaction.TransactionFinalResponse.Header.CallId == sipRequest.Header.CallId &&
-                                    transaction.TransactionFinalResponse.Header.To.ToTag == sipRequest.Header.To.ToTag &&
-                                    transaction.TransactionFinalResponse.Header.From.FromTag == sipRequest.Header.From.FromTag)
-                                {
-                                    return transaction;
-                                }
-                            }*/
-
-                            // As an experiment going to try matching on the Call-ID. This field seems to be unique and therefore the chance
-                            // of collisions seemingly very slim. As a safeguard if there happen to be two transactions with the same Call-ID in the list the match will not be made.
-                            // One case where the Call-Id match breaks down is for in-Dialogue requests in that case there will be multiple transactions with the same Call-ID and tags.
-                            //if (transaction.TransactionType == SIPTransactionTypesEnum.Invite && transaction.TransactionFinalResponse != null && transaction.TransactionState == SIPTransactionStatesEnum.Completed)
-                            if ((transaction.TransactionType == SIPTransactionTypesEnum.InviteClient || transaction.TransactionType == SIPTransactionTypesEnum.InviteServer)
-                                && transaction.TransactionFinalResponse != null)
-                            {
-                                if (transaction.TransactionRequest.Header.CallId == sipRequest.Header.CallId &&
-                                    transaction.TransactionFinalResponse.Header.To.ToTag == sipRequest.Header.To.ToTag &&
-                                    transaction.TransactionFinalResponse.Header.From.FromTag == sipRequest.Header.From.FromTag &&
-                                    transaction.TransactionFinalResponse.Header.CSeq == sipRequest.Header.CSeq)
-                                {
-                                    //logger.LogInformation("ACK for contact=" + contactAddress + ", cseq=" + sipRequest.Header.CSeq + " was matched by callid, tags and cseq.");
-
-                                    return transaction;
-                                }
-                                else if (transaction.TransactionRequest.Header.CallId == sipRequest.Header.CallId &&
-                                    transaction.TransactionFinalResponse.Header.CSeq == sipRequest.Header.CSeq &&
-                                    IsCallIdUniqueForPending(sipRequest.Header.CallId))
-                                {
-                                    //string requestEndPoint = (sipRequest.RemoteSIPEndPoint != null) ? sipRequest.RemoteSIPEndPoint.ToString() : " ? ";
-                                    //logger.LogInformation("ACK for contact=" + contactAddress + ", cseq=" + sipRequest.Header.CSeq + " was matched using Call-ID mechanism (to tags: " + transaction.TransactionFinalResponse.Header.To.ToTag + "=" + sipRequest.Header.To.ToTag + ", from tags:" + transaction.TransactionFinalResponse.Header.From.FromTag + "=" + sipRequest.Header.From.FromTag + ").");
-                                    return transaction;
-                                }
-                            }
-                        }
+                        return GetAckTransaction(sipRequest);
                     }
                     else if (sipRequest.Method == SIPMethodsEnum.PRACK)
                     {
@@ -282,38 +241,63 @@ namespace SIPSorcery.SIP
         }
 
         /// <summary>
-        ///  Checks whether there is only a single transaction outstanding for a Call-ID header. This is used in an experimental trial of matching
-        ///  ACK's on the Call-ID if the full check fails.
+        /// Finds the server INVITE transaction for an ACK that did not match one on its branch. That is the ACK for a
+        /// 2xx response, which has a branch of its own (RFC 3261 13.2.2.4), or an ACK from a user agent that changed
+        /// the branch when it should not have. It is matched to the transaction so the transaction stops resending its
+        /// final response.
         /// </summary>
-        /// <param name="callId">The SIP Header Call-ID to check for.</param>
-        /// <returns>True if there is only a single pending transaction with the specified  Call-ID, false otherwise.</returns>
-        private bool IsCallIdUniqueForPending(string callId)
+        /// <remarks>
+        /// Only server transactions are looked at: an ACK we receive acknowledges a response we sent. Our own client
+        /// transaction can have the same Call-ID and CSeq number as the far end's re-INVITE, since each side numbers
+        /// its own requests, and taking it for the re-INVITE's left the 2xx resent until T6 (issue 2054).
+        ///
+        /// The tags are checked across every transaction before any fallback, so the result does not depend on the
+        /// order the transactions are kept in. Must be called holding the lock on the pending transactions.
+        /// </remarks>
+        /// <param name="ackRequest">The ACK request.</param>
+        /// <returns>The server transaction the ACK acknowledges, or null if none does.</returns>
+        private SIPTransaction GetAckTransaction(SIPRequest ackRequest)
         {
-            bool match = false;
+            var ackHeader = ackRequest.Header;
 
-            lock (m_pendingTransactions)
+            // The ACK has the Call-ID, tags and CSeq number of the response it acknowledges. Its transaction may
+            // have been confirmed already, by an earlier copy of the ACK.
+            foreach (var (_, transaction) in m_pendingTransactions)
             {
-                foreach (var (_, transaction) in m_pendingTransactions)
+                if (IsServerInviteWithFinalResponse(transaction, ackHeader.CallId) &&
+                    transaction.TransactionFinalResponse.Header.To.ToTag == ackHeader.To.ToTag &&
+                    transaction.TransactionFinalResponse.Header.From.FromTag == ackHeader.From.FromTag &&
+                    transaction.TransactionFinalResponse.Header.CSeq == ackHeader.CSeq)
                 {
-                    if ((transaction.TransactionType == SIPTransactionTypesEnum.InviteClient || transaction.TransactionType == SIPTransactionTypesEnum.InviteServer) &&
-                        transaction.TransactionFinalResponse != null &&
-                        transaction.TransactionState == SIPTransactionStatesEnum.Completed &&
-                        transaction.TransactionRequest.Header.CallId == callId)
-                    {
-                        if (!match)
-                        {
-                            match = true;
-                        }
-                        else
-                        {
-                            return false;
-                        }
-                    }
+                    return transaction;
                 }
             }
 
-            return match;
+            // For a user agent that gets the tags wrong: the one server transaction for the Call-ID still waiting for
+            // an ACK, if the CSeq number matches. With more than one waiting there is no telling which it is for.
+            SIPTransaction waiting = null;
+
+            foreach (var (_, transaction) in m_pendingTransactions)
+            {
+                if (IsServerInviteWithFinalResponse(transaction, ackHeader.CallId) &&
+                    transaction.TransactionState == SIPTransactionStatesEnum.Completed)
+                {
+                    if (waiting != null)
+                    {
+                        return null;
+                    }
+
+                    waiting = transaction;
+                }
+            }
+
+            return waiting?.TransactionFinalResponse.Header.CSeq == ackHeader.CSeq ? waiting : null;
         }
+
+        private static bool IsServerInviteWithFinalResponse(SIPTransaction transaction, string callId)
+            => transaction.TransactionType == SIPTransactionTypesEnum.InviteServer &&
+               transaction.TransactionFinalResponse != null &&
+               transaction.TransactionRequest.Header.CallId == callId;
 
         /// <summary>
         /// A long running method that monitors and processes a list of transactions that need to send a reliable

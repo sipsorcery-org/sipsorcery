@@ -15,6 +15,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
@@ -26,6 +27,16 @@ namespace SIPSorcery.SIP.UnitTests
     public class SIPTransactionEngineUnitTest
     {
         private const int TRANSACTION_EXCHANGE_TIMEOUT_MS = 15000;
+
+        /// <summary>
+        /// The calls an ACK matching test keeps pending at once. The engine looks through its transactions in an
+        /// order that changes with their random branches, so with this many a test that needs the wrong one met
+        /// first gets it for at least one call in all but one run in tens of thousands.
+        /// </summary>
+        private const int CALLS_FOR_ENUMERATION_ORDER = 16;
+        private const string OUR_TAG = "ourtag";
+        private const string THEIR_TAG = "theirtag";
+        private static readonly SIPEndPoint FarEnd = SIPEndPoint.ParseSIPEndPoint("udp:198.51.100.20:5060");
 
         private Microsoft.Extensions.Logging.ILogger logger = null;
         protected static readonly string m_CRLF = SIPConstants.CRLF;
@@ -293,6 +304,169 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
+        /// Issue 2054: our INVITE, resent with CSeq 2 after a 407, and the far end's first re-INVITE in the same
+        /// call, CSeq 2 in its own numbering, have the same Call-ID and CSeq number. The ACK for our 200 to the
+        /// re-INVITE must confirm the re-INVITE's server transaction, not our own client transaction, which has
+        /// already been confirmed and would ignore it. Several calls are pending at once so that, whatever order
+        /// the engine keeps its transactions in, it meets the client transaction first for some of them.
+        /// </summary>
+        [Fact]
+        public async Task AckForAReinviteConfirmsItWhenOurInviteHadTheSameCSeq()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var channel = new MockSIPChannel(new IPEndPoint(IPAddress.Loopback, 5060));
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var engine = transport.m_transactionEngine;
+
+            try
+            {
+                var calls = new List<(UASInviteTransaction Reinvite, SIPRequest Ack, Task Confirmed)>();
+
+                for (int i = 0; i < CALLS_FOR_ENUMERATION_ORDER; i++)
+                {
+                    string callId = CallProperties.CreateNewCallId();
+
+                    // Our INVITE, answered and acknowledged.
+                    var invite = GetDialogRequest(SIPMethodsEnum.INVITE, callId, 2, OUR_TAG, null);
+                    var ourInvite = new UACInviteTransaction(transport, invite, null);
+                    engine.AddTransaction(ourInvite);
+                    await ourInvite.GotResponse(channel.ListeningSIPEndPoint, FarEnd, GetResponse(invite, SIPResponseStatusCodesEnum.Ok, THEIR_TAG));
+                    Assert.Equal(SIPTransactionStatesEnum.Confirmed, ourInvite.TransactionState);
+
+                    // The far end's re-INVITE, answered and waiting for its ACK.
+                    var reinviteRequest = GetDialogRequest(SIPMethodsEnum.INVITE, callId, 2, THEIR_TAG, OUR_TAG);
+                    var reinvite = new UASInviteTransaction(transport, reinviteRequest, null, true);
+                    var confirmed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    reinvite.TransactionStateChanged += tx =>
+                    {
+                        if (tx.TransactionState == SIPTransactionStatesEnum.Confirmed)
+                        {
+                            confirmed.TrySetResult(true);
+                        }
+                    };
+                    reinvite.SendFinalResponse(GetResponse(reinviteRequest, SIPResponseStatusCodesEnum.Ok, OUR_TAG));
+                    Assert.Equal(SIPTransactionStatesEnum.Completed, reinvite.TransactionState);
+
+                    // An ACK for a 2xx has a branch of its own (RFC 3261 13.2.2.4).
+                    calls.Add((reinvite, GetDialogRequest(SIPMethodsEnum.ACK, callId, 2, THEIR_TAG, OUR_TAG), confirmed.Task));
+                }
+
+                foreach (var call in calls)
+                {
+                    Assert.Same(call.Reinvite, engine.GetTransaction(call.Ack));
+                }
+
+                // And as the transport receives it.
+                foreach (var call in calls)
+                {
+                    channel.FireMessageReceived(channel.ListeningSIPEndPoint, FarEnd, Encoding.UTF8.GetBytes(call.Ack.ToString()));
+                }
+
+                var allConfirmed = Task.WhenAll(calls.Select(c => c.Confirmed));
+                await Task.WhenAny(allConfirmed, Task.Delay(TRANSACTION_EXCHANGE_TIMEOUT_MS));
+
+                Assert.All(calls, c => Assert.Equal(SIPTransactionStatesEnum.Confirmed, c.Reinvite.TransactionState));
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Two copies of the far end's INVITE, forked by a proxy, reached us: one was answered with a 200 and the
+        /// other was turned away as a merged request (RFC 3261 8.2.2.2) and its ACK has come in. The ACK for the
+        /// 200 has the same Call-ID and CSeq as both, and must go to the transaction that sent the 200.
+        /// </summary>
+        [Fact]
+        public void AckForA2xxIsNotTakenByAConfirmedTransactionWithTheSameCSeq()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var channel = new MockSIPChannel(new IPEndPoint(IPAddress.Loopback, 5060));
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var engine = transport.m_transactionEngine;
+
+            try
+            {
+                var calls = new List<(UASInviteTransaction Answered, SIPRequest Ack)>();
+
+                for (int i = 0; i < CALLS_FOR_ENUMERATION_ORDER; i++)
+                {
+                    string callId = CallProperties.CreateNewCallId();
+
+                    var answeredRequest = GetDialogRequest(SIPMethodsEnum.INVITE, callId, 1, THEIR_TAG, null);
+                    var answered = new UASInviteTransaction(transport, answeredRequest, null, true);
+                    answered.SendFinalResponse(GetResponse(answeredRequest, SIPResponseStatusCodesEnum.Ok, OUR_TAG));
+
+                    var mergedRequest = GetDialogRequest(SIPMethodsEnum.INVITE, callId, 1, THEIR_TAG, null);
+                    var merged = new UASInviteTransaction(transport, mergedRequest, null, true);
+                    merged.SendFinalResponse(GetResponse(mergedRequest, SIPResponseStatusCodesEnum.LoopDetected, "merged"));
+                    merged.ACKReceived(channel.ListeningSIPEndPoint, FarEnd, GetDialogRequest(SIPMethodsEnum.ACK, callId, 1, THEIR_TAG, "merged"));
+                    Assert.Equal(SIPTransactionStatesEnum.Confirmed, merged.TransactionState);
+
+                    calls.Add((answered, GetDialogRequest(SIPMethodsEnum.ACK, callId, 1, THEIR_TAG, OUR_TAG)));
+                }
+
+                foreach (var call in calls)
+                {
+                    Assert.Same(call.Answered, engine.GetTransaction(call.Ack));
+                }
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// An ACK whose tags do not match the response is still matched to the one server transaction for its
+        /// Call-ID and CSeq that is waiting for an ACK, but never to one of our client transactions.
+        /// </summary>
+        [Fact]
+        public async Task AckWithMismatchedTagsMatchesOnlyAWaitingServerTransaction()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var channel = new MockSIPChannel(new IPEndPoint(IPAddress.Loopback, 5060));
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+            var engine = transport.m_transactionEngine;
+
+            try
+            {
+                // A server transaction waiting for the ACK for its 200.
+                string serverCallId = CallProperties.CreateNewCallId();
+                var request = GetDialogRequest(SIPMethodsEnum.INVITE, serverCallId, 1, THEIR_TAG, null);
+                var waiting = new UASInviteTransaction(transport, request, null, true);
+                waiting.SendFinalResponse(GetResponse(request, SIPResponseStatusCodesEnum.Ok, OUR_TAG));
+
+                Assert.Same(waiting, engine.GetTransaction(GetDialogRequest(SIPMethodsEnum.ACK, serverCallId, 1, THEIR_TAG, "other")));
+                Assert.Null(engine.GetTransaction(GetDialogRequest(SIPMethodsEnum.ACK, serverCallId, 2, THEIR_TAG, "other")));
+
+                // One of our client transactions, answered and acknowledged.
+                string clientCallId = CallProperties.CreateNewCallId();
+                var invite = GetDialogRequest(SIPMethodsEnum.INVITE, clientCallId, 1, OUR_TAG, null);
+                var ourInvite = new UACInviteTransaction(transport, invite, null);
+                engine.AddTransaction(ourInvite);
+                await ourInvite.GotResponse(channel.ListeningSIPEndPoint, FarEnd, GetResponse(invite, SIPResponseStatusCodesEnum.Ok, THEIR_TAG));
+
+                Assert.Null(engine.GetTransaction(GetDialogRequest(SIPMethodsEnum.ACK, clientCallId, 1, OUR_TAG, THEIR_TAG)));
+                Assert.Null(engine.GetTransaction(GetDialogRequest(SIPMethodsEnum.ACK, clientCallId, 1, THEIR_TAG, OUR_TAG)));
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
         /// Tests that an INVITE final response is sent as soon as it is queued rather than on the
         /// engine's next polling interval.
         /// </summary>
@@ -417,6 +591,36 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.NotNull(engine.GetTransaction(inviteRequest));
 
             sipTransport.Shutdown();
+        }
+
+        /// <summary>
+        /// A request between us and the far end, from us when the From tag is ours, with a branch of its own.
+        /// </summary>
+        private static SIPRequest GetDialogRequest(SIPMethodsEnum method, string callId, int cseq, string fromTag, string toTag)
+        {
+            bool fromUs = fromTag == OUR_TAG;
+            var ourUri = SIPURI.ParseSIPURI("sip:aaron@127.0.0.1:5060");
+            var theirUri = SIPURI.ParseSIPURI($"sip:music@{FarEnd.GetIPEndPoint()}");
+
+            var request = new SIPRequest(method, fromUs ? theirUri : ourUri);
+            request.Header = new SIPHeader(
+                new SIPFromHeader(null, fromUs ? ourUri : theirUri, fromTag),
+                new SIPToHeader(null, fromUs ? theirUri : ourUri, toTag),
+                cseq,
+                callId);
+            request.Header.CSeqMethod = method;
+            request.Header.Vias.PushViaHeader(new SIPViaHeader(fromUs ? new IPEndPoint(IPAddress.Loopback, 5060) : FarEnd.GetIPEndPoint(), CallProperties.CreateBranchId()));
+            return request;
+        }
+
+        private static SIPResponse GetResponse(SIPRequest request, SIPResponseStatusCodesEnum status, string toTag)
+        {
+            var response = SIPResponse.GetResponse(request, status, null);
+
+            // Its own To header: GetResponse shares the request's, and tagging that would tag the request too.
+            response.Header.To = new SIPToHeader(null, request.Header.To.ToURI, toTag);
+            response.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, request.URI) };
+            return response;
         }
 
         private SIPRequest GetDummyINVITERequest(SIPURI dummyURI)
