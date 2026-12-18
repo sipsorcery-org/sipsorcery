@@ -247,6 +247,7 @@ namespace SIPSorcery.SIP
 
                     clientSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                     clientSocket.LingerState = new LingerOption(true, 0);
+                    clientSocket.NoDelay = true;
 
                     sipStmConn = new SIPStreamConnection(clientSocket, SIPEncoding, SIPBodyEncoding, remoteEndPoint, SIPProtocol);
                     sipStmConn.SIPMessageReceived += SIPTCPMessageReceived;
@@ -440,6 +441,7 @@ namespace SIPSorcery.SIP
                 Socket clientSocket = new Socket(ListeningIPAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                 clientSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 clientSocket.LingerState = new LingerOption(true, 0);
+                clientSocket.NoDelay = true;
 
                 if (m_isDualMode && ListeningIPAddress.AddressFamily == AddressFamily.InterNetworkV6)
                 {

@@ -64,6 +64,27 @@ namespace SIPSorcery.SIP.UnitTests
             }
         }
 
+        private class NoDelayTestTCPChannel : SIPTCPChannel
+        {
+            public Socket AcceptedSocket { get; private set; }
+            public Socket OutboundSocket { get; private set; }
+
+            public NoDelayTestTCPChannel() : base(new IPEndPoint(IPAddress.Loopback, 0))
+            { }
+
+            protected override void OnAccept(SIPStreamConnection streamConnection)
+            {
+                AcceptedSocket = streamConnection.StreamSocket;
+                base.OnAccept(streamConnection);
+            }
+
+            protected override Task<SocketError> OnClientConnect(SIPStreamConnection streamConnection, string certificateName)
+            {
+                OutboundSocket = streamConnection.StreamSocket;
+                return base.OnClientConnect(streamConnection, certificateName);
+            }
+        }
+
         private static async Task<bool> WaitForAsync(Func<bool> condition, int timeoutMilliseconds)
         {
             var timeout = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
@@ -174,6 +195,54 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.InRange(failureCounts.Count - failuresAtClose, 0, 1);
 
             logger.LogDebug("-----------------------------------------");
+        }
+
+        [Fact]
+        public async Task AcceptedConnectionUsesNoDelayUnitTest()
+        {
+            var channel = new NoDelayTestTCPChannel();
+
+            try
+            {
+                using (var client = new TcpClient())
+                {
+                    await client.ConnectAsync(IPAddress.Loopback, channel.ListeningSIPEndPoint.Port);
+
+                    Assert.True(await WaitForAsync(() => channel.AcceptedSocket != null, 5000));
+                    Assert.True(channel.AcceptedSocket.NoDelay);
+                }
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        [Fact]
+        public async Task OutboundConnectionUsesNoDelayUnitTest()
+        {
+            var channel = new NoDelayTestTCPChannel();
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+
+            try
+            {
+                var remoteEndPoint = (IPEndPoint)listener.LocalEndpoint;
+                var sendResult = await channel.SendAsync(
+                    new SIPEndPoint(SIPProtocolsEnum.tcp, remoteEndPoint),
+                    new byte[] { 1 },
+                    true,
+                    null);
+
+                Assert.Equal(SocketError.Success, sendResult);
+                Assert.NotNull(channel.OutboundSocket);
+                Assert.True(channel.OutboundSocket.NoDelay);
+            }
+            finally
+            {
+                listener.Stop();
+                channel.Close();
+            }
         }
     }
 }
