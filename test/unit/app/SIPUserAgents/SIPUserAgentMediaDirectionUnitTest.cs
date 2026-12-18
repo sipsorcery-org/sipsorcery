@@ -224,9 +224,12 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// The far end's 200 OK to the agent's re-INVITE, with its SDP answer, and waits for the agent's ACK.
+        /// The far end's 200 OK to the agent's re-INVITE, with its SDP answer, and waits for the agent's ACK
+        /// and for the agent to take the answer. The ACK goes before the answer is set (UACInviteTransaction
+        /// sends it, then raises the final response), so a check of the streams' directions straight after
+        /// the ACK can see them as they were.
         /// </summary>
-        private async Task AcceptReInviteAsync(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPRequest reInvite, string answer)
+        private async Task AcceptReInviteAsync(SIPUserAgent agent, RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPRequest reInvite, string answer)
         {
             int acks = channel.AllSentMessages.Count(m => m.StartsWith("ACK "));
 
@@ -247,6 +250,14 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
 
             Assert.True(channel.AllSentMessages.Count(m => m.StartsWith("ACK ")) > acks, "The agent didn't ACK the 200 OK to its re-INVITE.");
+
+            // The dialogue takes the answer once the media session has set it.
+            for (int i = 0; i < 100 && agent.Dialogue?.RemoteSDP != answer; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(agent.Dialogue?.RemoteSDP == answer, "The agent didn't take the answer in the 200 OK to its re-INVITE.");
         }
 
         private static void AssertDirection(SDP answer, MediaStreamStatusEnum expected)
@@ -554,7 +565,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 agent.PutOnHold();
                 var hold = await WaitForReInviteAsync(channel, 1);
                 AssertDirection(SDP.ParseSDPDescription(hold.Body), MediaStreamStatusEnum.Inactive);
-                await AcceptReInviteAsync(channel, channelEndPoint, hold, RemoteSdp("inactive", 2));
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, hold, RemoteSdp("inactive", 2));
                 Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
 
                 agent.TakeOffHold();
@@ -562,7 +573,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 AssertDirection(SDP.ParseSDPDescription(resume.Body), MediaStreamStatusEnum.SendRecv);
                 Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
 
-                await AcceptReInviteAsync(channel, channelEndPoint, resume, RemoteSdp("sendonly", 3));
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, resume, RemoteSdp("sendonly", 3));
                 Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
                 Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.VideoStream.LocalTrack.StreamStatus);
                 Assert.True(agent.IsOnRemoteHold);
@@ -600,7 +611,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 agent.PutOnHold();
                 var hold = await WaitForReInviteAsync(channel, 1);
                 AssertDirection(SDP.ParseSDPDescription(hold.Body), MediaStreamStatusEnum.SendOnly);
-                await AcceptReInviteAsync(channel, channelEndPoint, hold, RemoteSdp("inactive", 1));
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, hold, RemoteSdp("inactive", 1));
                 Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
 
                 agent.TakeOffHold();
@@ -608,7 +619,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 AssertDirection(SDP.ParseSDPDescription(resume.Body), MediaStreamStatusEnum.SendRecv);
                 Assert.Equal(MediaStreamStatusEnum.Inactive, mediaSession.AudioStream.LocalTrack.StreamStatus);
 
-                await AcceptReInviteAsync(channel, channelEndPoint, resume, RemoteSdp("sendrecv", 2));
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, resume, RemoteSdp("sendrecv", 2));
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.AudioStream.LocalTrack.StreamStatus);
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.VideoStream.LocalTrack.StreamStatus);
             }
@@ -651,7 +662,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 SdpAssert.HasDirection(SdpAssert.Audio(offer), MediaStreamStatusEnum.SendRecv);
                 Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
 
-                await AcceptReInviteAsync(channel, channelEndPoint, reInvite, RemoteSdp("sendonly", 2));
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, reInvite, RemoteSdp("sendonly", 2));
                 Assert.Equal(MediaStreamStatusEnum.RecvOnly, mediaSession.AudioStream.LocalTrack.StreamStatus);
             }
             finally
