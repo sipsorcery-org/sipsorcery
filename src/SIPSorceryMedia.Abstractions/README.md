@@ -46,7 +46,7 @@ them generically.
 
 | Interface | Implement when... | Reference implementation |
 |---|---|---|
-| `IVideoSource` | Your class is a source of raw video frames (webcam, file player, test pattern) | [`WindowsVideoEndPoint`](https://github.com/sipsorcery-org/sipsorcery/blob/master/src/SIPSorceryMedia.Windows/WindowsVideoEndPoint.cs); `VideoTestPatternSource` in the main SIPSorcery package |
+| `IVideoSource` | Your class is a source of raw video frames (webcam, file player, test pattern) | [`WindowsVideoEndPoint`](https://github.com/sipsorcery-org/sipsorcery/blob/master/src/SIPSorceryMedia.Windows/WindowsVideoEndPoint.cs); `VideoTestPatternSource` and `VideoTestCardSource` in the main SIPSorcery package |
 | `IVideoSink`   | Your class consumes raw video frames (display, recorder) | `WindowsVideoEndPoint`, `FFmpegVideoEndPoint` |
 | `IVideoEndPoint` | Both a source and a sink for video | various |
 
