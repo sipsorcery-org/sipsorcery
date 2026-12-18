@@ -519,7 +519,14 @@ namespace SIPSorcery.Net
                     ushort? start = null;
                     uint prev = 0;
 
-                    foreach (var tsn in _forwardTSN.Keys)
+                    // The blocks go in ascending order of their offsets from the cumulative TSN ACK, and SHOULD be
+                    // isolated (RFC9260 3.3.4), so a block can run across the wrap of the TSN to 0. The
+                    // dictionary is sorted by TSN, which puts the TSNs past the wrap first: take the TSNs after
+                    // the cumulative TSN ACK, then those past the wrap.
+                    var tsnsInOffsetOrder = _forwardTSN.Keys.Where(tsn => tsn > tsnAck)
+                        .Concat(_forwardTSN.Keys.Where(tsn => tsn < tsnAck));
+
+                    foreach (var tsn in tsnsInOffsetOrder)
                     {
                         if (start == null)
                         {

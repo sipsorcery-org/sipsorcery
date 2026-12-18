@@ -268,6 +268,230 @@ namespace SIPSorcery.Net.UnitTests
             Assert.All(tailSendCounts, count => Assert.Equal(2, count));
         }
 
+        /// <summary>
+        /// A gap report with blocks that overlap or go past the last chunk sent is ignored as a whole, and the next
+        /// valid one is used. An end of 65535 used to keep the thread that handles the SACK in a loop for good.
+        /// </summary>
+        [Theory]
+        [InlineData(2, 65535)]
+        [InlineData(2, 65534)]
+        [InlineData(2, 5)] // One past the last chunk sent.
+        [InlineData(0, 4)]
+        [InlineData(4, 2, 3, 3)] // Ends before it starts
+        [InlineData(2, 3, 3, 4)] // Overlap
+        [InlineData(3, 4, 2, 3)] // Overlap once sorted
+        public async Task InvalidGapReportIsIgnored(params int[] blocks)
+        {
+            const ushort mtu = 100;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, 1, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._congestionWindow = 10 * mtu;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[5 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 5 * mtu, TimeSpan.FromSeconds(5));
+            sender.GotSack(new SctpSackChunk(1, 1 << 20));
+            Assert.Equal(4u * mtu, sender._outstandingBytes);
+
+            var sack = new SctpSackChunk(1, 1 << 20);
+            for (int i = 0; i < blocks.Length; i += 2)
+            {
+                sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = (ushort)blocks[i], End = (ushort)blocks[i + 1] });
+            }
+            AssertReturns(() => sender.GotSack(sack));
+            Assert.Equal(4u * mtu, sender._outstandingBytes);
+
+            sack = new SctpSackChunk(1, 1 << 20);
+            sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = 2, End = 2 });
+            sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = 4, End = 4 });
+            sender.GotSack(sack);
+            sender.Close();
+            Assert.Equal(2u * mtu, sender._outstandingBytes);
+        }
+
+        /// <summary>
+        /// SIPSorcery's receiver lists gap blocks by TSN, so after the TSN wraps around to 0 they are out of order,
+        /// and the blocks just before and after 0 are not joined. Such a gap report is still used.
+        /// </summary>
+        [Fact]
+        public async Task GapReportIsUsedWhenTheTsnWrapsAround()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = uint.MaxValue - 4;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._congestionWindow = 10 * mtu;
+            var receiver = new SctpDataReceiver(1 << 20, mtu, initialTSN);
+
+            // Eight chunks, from TSN 2^32 - 5 to 2. Two before 0 and one after it are lost.
+            var lost = new[] { uint.MaxValue - 3, uint.MaxValue - 1, 1u };
+            sender._sendDataChunk = chunk =>
+            {
+                if (!lost.Contains(chunk.TSN))
+                {
+                    receiver.OnDataChunk(chunk);
+                }
+            };
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[8 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 8 * mtu, TimeSpan.FromSeconds(5));
+
+            var sack = receiver.GetSackChunk();
+            Assert.Equal(initialTSN, sack.CumulativeTsnAck);
+            Assert.Equal(new (ushort, ushort)[] { (2, 2), (4, 5), (7, 7) }, sack.GapAckBlocks.Select(block => (block.Start, block.End)));
+
+            sender.GotSack(sack);
+            sender.Close();
+            Assert.Equal(3u * mtu, sender._outstandingBytes);
+            Assert.Equal(lost.OrderBy(tsn => tsn), sender._missingChunks.Keys.OrderBy(tsn => tsn));
+        }
+
+        /// <summary>
+        /// Earlier versions of SIPSorcery's receiver listed gap blocks by TSN, so after the TSN wrapped around
+        /// to 0 the blocks past the wrap came first, and the blocks either side of 0 were not joined. Such a gap
+        /// report is still used.
+        /// </summary>
+        [Fact]
+        public async Task GapReportOutOfOrderAfterTheTsnWrapIsUsed()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = uint.MaxValue - 4;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._congestionWindow = 10 * mtu;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[8 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 8 * mtu, TimeSpan.FromSeconds(5));
+
+            // Eight chunks, from TSN 2^32 - 5 to 2: 2^32 - 4, 2^32 - 2 and 1 were lost.
+            var sack = new SctpSackChunk(initialTSN, 1 << 20);
+            foreach (ushort offset in new ushort[] { 5, 7, 2, 4 })
+            {
+                sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = offset, End = offset });
+            }
+            sender.GotSack(sack);
+            sender.Close();
+
+            Assert.Equal(3u * mtu, sender._outstandingBytes);
+            Assert.Equal(new[] { 1u, uint.MaxValue - 3, uint.MaxValue - 1 }, sender._missingChunks.Keys.OrderBy(tsn => tsn));
+        }
+
+        /// <summary>
+        /// A peer that lost the initial TSN acknowledges the initial TSN minus one (RFC9260 3.3.4). Its gap
+        /// report is used, from that TSN. It used to be read as offsets from TSN 0.
+        /// </summary>
+        [Fact]
+        public async Task FirstSackOfTheInitialTsnMinusOneUsesItsGapReport()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[3 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 3 * mtu, TimeSpan.FromSeconds(5));
+
+            var sack = new SctpSackChunk(initialTSN - 1, 1 << 20);
+            sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = 2, End = 3 });
+            sender.GotSack(sack);
+            sender.Close();
+
+            Assert.Equal((uint)mtu, sender._outstandingBytes);
+            Assert.Equal(new[] { initialTSN }, sender._missingChunks.Keys);
+        }
+
+        /// <summary>
+        /// A SACK can't acknowledge the next TSN, which hasn't been sent yet, as the first SACK or a later one.
+        /// </summary>
+        [Fact]
+        public async Task SackCannotAcknowledgeTheNextTsn()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[3 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 3 * mtu, TimeSpan.FromSeconds(5));
+            Assert.Equal(initialTSN + 3, sender.TSN);
+
+            sender.GotSack(new SctpSackChunk(initialTSN + 3, 1 << 20));
+            Assert.Equal(3u * mtu, sender._outstandingBytes);
+
+            sender.GotSack(new SctpSackChunk(initialTSN, 1 << 20));
+            Assert.Equal(2u * mtu, sender._outstandingBytes);
+
+            sender.GotSack(new SctpSackChunk(initialTSN + 3, 1 << 20));
+            Assert.Equal(2u * mtu, sender._outstandingBytes);
+
+            sender.GotSack(new SctpSackChunk(initialTSN + 2, 1 << 20));
+            sender.Close();
+            Assert.Equal(0u, sender._outstandingBytes);
+        }
+
+        /// <summary>
+        /// 65535 is also the end of a valid block, if that many chunks are in flight.
+        /// </summary>
+        [Fact]
+        public async Task GapBlockCanEndAtTheHighestOffset()
+        {
+            const ushort mtu = 100;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, 1, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[3 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 3 * mtu, TimeSpan.FromSeconds(5));
+
+            // As if 70000 chunks had been sent. Really sending them would take too long.
+            sender.TSN = 70001;
+            var sack = new SctpSackChunk(1, 1 << 20);
+            sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = 2, End = 65535 });
+            AssertReturns(() => sender.GotSack(sack));
+            sender.Close();
+
+            // Only the chunk before the block is left.
+            Assert.Equal((uint)mtu, sender._outstandingBytes);
+        }
+
+        /// <summary>
+        /// The first SACK can't acknowledge chunks that were not sent either. It used to be able to, and the
+        /// sender then went through up to 2^31 TSNs to remove them.
+        /// </summary>
+        [Fact]
+        public async Task FirstSackCannotAcknowledgeChunksThatWereNotSent()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 0x40000000;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender.StartSending();
+            sender.SendData(0, 0, new byte[3 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 3 * mtu, TimeSpan.FromSeconds(5));
+
+            AssertReturns(() => sender.GotSack(new SctpSackChunk(initialTSN + 0x3FFFFFFF, 1 << 20)));
+            Assert.Equal(3u * mtu, sender._outstandingBytes);
+
+            sender.GotSack(new SctpSackChunk(initialTSN + 1, 1 << 20));
+            sender.Close();
+            Assert.Equal((uint)mtu, sender._outstandingBytes);
+        }
+
+        /// <summary>
+        /// Runs something that may never return, without keeping the test run waiting for it.
+        /// </summary>
+        private static void AssertReturns(Action action)
+        {
+            var thread = new Thread(() => action()) { IsBackground = true };
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "It did not return.");
+        }
+
         private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
