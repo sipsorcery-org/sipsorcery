@@ -2597,7 +2597,7 @@ namespace SIPSorcery.Net
         /// <param name="own">The connectivity checks timer of the callback sending the check. It's stopped
         /// if the pair has failed, and not the timer of an ICE restart that the application may start from
         /// its handler for the failed state.</param>
-        private void SendCheckOnConnectedPair(ChecklistEntry candidatePair, Timer own)
+        internal void SendCheckOnConnectedPair(ChecklistEntry candidatePair, Timer own)
         {
             if (candidatePair == null)
             {
@@ -2630,8 +2630,11 @@ namespace SIPSorcery.Net
                             OnIceConnectionStateChange?.Invoke(IceConnectionState);
                         }
                     }
-                    else if (IceConnectionState != RTCIceConnectionState.connected)
+                    else if (IceConnectionState == RTCIceConnectionState.disconnected)
                     {
+                        // Only a disconnected pair connects again. The callback that called this found the channel
+                        // connected or disconnected, but an ICE restart may have set its state to new since, and
+                        // the pair from before the restart doesn't take the restart's state back.
                         logger.LogDebug("ICE RTP channel has re-connected {LocalCandidate}->{RemoteCandidate}.", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
 
                         // Re-connected.
