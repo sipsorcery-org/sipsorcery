@@ -13,6 +13,7 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -627,6 +628,175 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.NotNull(sack);
             Assert.Empty(sack.GapAckBlocks);
+        }
+
+        /// <summary>
+        /// In order fragments of a message that is never ended are held only up to the window. They used to
+        /// be held without limit, as only out of order chunks were checked against it.
+        /// </summary>
+        [Fact]
+        public void InOrderFragmentsPastTheWindowAreDropped()
+        {
+            var receiver = new SctpDataReceiver(10000, 1000, 0);
+
+            for (uint tsn = 0; tsn < 20; tsn++)
+            {
+                Assert.Empty(receiver.OnDataChunk(Fragment(tsn, tsn == 0, false, 1000)));
+            }
+
+            Assert.Equal(10000, receiver.HeldBytes);
+            Assert.Equal(9U, receiver.CumulativeAckTSN);
+            Assert.Equal(0U, receiver.GetSackChunk().ARwnd);
+        }
+
+        /// <summary>
+        /// A message as long as the window is still received.
+        /// </summary>
+        [Fact]
+        public void MessageFillingTheWindowIsDelivered()
+        {
+            var receiver = new SctpDataReceiver(10000, 1000, 0);
+            var frames = new List<SctpDataFrame>();
+
+            for (uint tsn = 0; tsn < 10; tsn++)
+            {
+                frames.AddRange(receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == 9, 1000)));
+            }
+
+            Assert.Equal(10000, frames.Single().UserData.Length);
+            Assert.Equal(0, receiver.HeldBytes);
+            Assert.Equal(0, receiver.HeldCount);
+        }
+
+        /// <summary>
+        /// A message longer than 256 KB, in a window that has room for it, is delivered whole. It used to be
+        /// copied into a 256 KB buffer, which threw part way through and left the rest of its fragments held.
+        /// </summary>
+        [Fact]
+        public void MessageLongerThan256KBIsDelivered()
+        {
+            const uint count = 300;
+            const int length = 1200;
+            var receiver = new SctpDataReceiver(1000000, 1200, 0);
+            var frames = new List<SctpDataFrame>();
+
+            for (uint tsn = 0; tsn < count; tsn++)
+            {
+                frames.AddRange(receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == count - 1, length)));
+            }
+
+            var message = frames.Single().UserData;
+            Assert.Equal(count * length, (uint)message.Length);
+            Assert.All(Enumerable.Range(0, (int)count), index => Assert.Equal((byte)index, message[index * length]));
+            Assert.Equal(0, receiver.HeldBytes);
+            Assert.Equal(0, receiver.HeldCount);
+        }
+
+        /// <summary>
+        /// With the window full, a chunk that fills a gap is still taken: it is what lets the data held after
+        /// it be delivered.
+        /// </summary>
+        [Fact]
+        public void ChunkFillingAGapIsTakenWithTheWindowFull()
+        {
+            var receiver = new SctpDataReceiver(9500, 1000, 0);
+
+            Assert.Empty(receiver.OnDataChunk(Fragment(0, true, false, 1000)));
+            for (uint tsn = 2; tsn < 10; tsn++)
+            {
+                Assert.Empty(receiver.OnDataChunk(Fragment(tsn, false, tsn == 9, 1000)));
+            }
+            Assert.Equal(9000, receiver.HeldBytes);
+
+            var frames = receiver.OnDataChunk(Fragment(1, false, false, 1000));
+
+            Assert.Equal(10000, frames.Single().UserData.Length);
+            Assert.Equal(9U, receiver.CumulativeAckTSN);
+            Assert.Equal(0, receiver.HeldBytes);
+        }
+
+        /// <summary>
+        /// With the window full, a chunk past the largest TSN received is dropped (RFC9260 6.2), even one that
+        /// wouldn't be held, in order or not.
+        /// </summary>
+        [Fact]
+        public void NewDataIsDroppedWithTheWindowFull()
+        {
+            var receiver = new SctpDataReceiver(10000, 1000, 0);
+            for (uint tsn = 0; tsn < 10; tsn++)
+            {
+                receiver.OnDataChunk(Fragment(tsn, tsn == 0, false, 1000));
+            }
+
+            Assert.Empty(receiver.OnDataChunk(new SctpDataChunk(true, true, true, 10, 1, 0, 0, new byte[10])));
+            Assert.Empty(receiver.OnDataChunk(new SctpDataChunk(true, true, true, 12, 1, 0, 0, new byte[10])));
+
+            var sack = receiver.GetSackChunk();
+            Assert.Equal(9U, sack.CumulativeTsnAck);
+            Assert.Empty(sack.GapAckBlocks);
+        }
+
+        /// <summary>
+        /// The number of chunks held is limited as well as their bytes, so tiny chunks can't have a very large
+        /// number held. The window is advertised as closed when the limit is reached.
+        /// </summary>
+        [Fact]
+        public void HeldChunksAreLimitedInNumber()
+        {
+            // The default 262144 byte window holds up to 4096 chunks.
+            var receiver = new SctpDataReceiver(0, 0, 0);
+
+            for (uint tsn = 0; tsn < 5000; tsn++)
+            {
+                receiver.OnDataChunk(Fragment(tsn, tsn == 0, false, 1));
+            }
+
+            Assert.Equal(4096, receiver.HeldCount);
+            Assert.Equal(4095U, receiver.CumulativeAckTSN);
+            Assert.Equal(0U, receiver.GetSackChunk().ARwnd);
+        }
+
+        /// <summary>
+        /// A second message held with the same stream sequence number is ignored. Holding it used to throw.
+        /// </summary>
+        [Fact]
+        public void SecondMessageWithAHeldStreamSequenceNumberIsIgnored()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0);
+
+            Assert.Empty(receiver.OnDataChunk(new SctpDataChunk(false, true, true, 0, 0, 1, 0, new byte[] { 1 })));
+            Assert.Empty(receiver.OnDataChunk(new SctpDataChunk(false, true, true, 1, 0, 1, 0, new byte[] { 2 })));
+
+            Assert.Equal(1, receiver.HeldCount);
+            Assert.Equal(new byte[] { 0, 1 }, receiver.OnDataChunk(new SctpDataChunk(false, true, true, 2, 0, 0, 0, new byte[] { 0 }))
+                .Select(frame => frame.UserData[0]));
+            Assert.Equal(0, receiver.HeldCount);
+        }
+
+        /// <summary>
+        /// A FORWARD TSN that skips a partly received message releases its fragments from what is held.
+        /// </summary>
+        [Fact]
+        public void ForwardTsnReleasesTheFragmentsOfASkippedMessage()
+        {
+            var receiver = new SctpDataReceiver(0, 0, 0);
+            receiver.OnDataChunk(Fragment(0, true, false, 100));
+            receiver.OnDataChunk(Fragment(1, false, false, 100));
+            receiver.OnDataChunk(Fragment(3, false, false, 100));
+            Assert.Equal(3, receiver.HeldCount);
+
+            receiver.OnForwardTsnChunk(new SctpForwardCumulativeTSNChunk(2, new SctpForwardTsnStreamSequence[0]));
+
+            Assert.Equal(0, receiver.HeldCount);
+            Assert.Equal(0, receiver.HeldBytes);
+        }
+
+        /// <summary>
+        /// An unordered fragment of a message, filled with its TSN.
+        /// </summary>
+        private static SctpDataChunk Fragment(uint tsn, bool begin, bool end, int length)
+        {
+            return new SctpDataChunk(true, begin, end, tsn, 0, 0, 0, Enumerable.Repeat((byte)tsn, length).ToArray());
         }
     }
 }

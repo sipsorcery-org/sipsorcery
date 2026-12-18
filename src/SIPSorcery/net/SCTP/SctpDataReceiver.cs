@@ -88,9 +88,12 @@ namespace SIPSorcery.Net
         private const ushort WINDOW_SIZE_MINIMUM = 100;
 
         /// <summary>
-        /// The maximum size of an SCTP fragmented message.
+        /// The chunks held are limited to one for this many bytes of the window, as well as by their bytes.
+        /// Each one costs memory beyond its user data, so a peer sending tiny chunks could otherwise have a
+        /// very large number held. Fragments of a message are as big as the path allows, and only the last
+        /// is smaller.
         /// </summary>
-        private const int MAX_FRAME_SIZE = 262144;
+        private const uint WINDOW_BYTES_PER_HELD_CHUNK = 64;
 
         private static ILogger logger = LogFactory.CreateLogger<SctpDataReceiver>();
 
@@ -168,6 +171,21 @@ namespace SIPSorcery.Net
         private uint _inOrderReceiveCount;
 
         /// <summary>
+        /// The user data bytes in <see cref="_fragmentedChunks"/> and <see cref="_streamOutOfOrderFrames"/>.
+        /// </summary>
+        private long _heldBytes;
+
+        /// <summary>
+        /// The number of entries in <see cref="_fragmentedChunks"/> and <see cref="_streamOutOfOrderFrames"/>.
+        /// </summary>
+        private int _heldCount;
+
+        /// <summary>
+        /// The most chunks and frames that are held at once.
+        /// </summary>
+        private readonly int _maxHeldCount;
+
+        /// <summary>
         /// Creates a new SCTP data receiver instance.
         /// </summary>
         /// <param name="receiveWindow">The size of the receive window. This is the window around the 
@@ -184,6 +202,9 @@ namespace SIPSorcery.Net
             mtu = mtu != 0 ? mtu : SctpUdpTransport.DEFAULT_UDP_MTU;
             _windowSize = (ushort)(_receiveWindow / mtu);
             _windowSize = (_windowSize < WINDOW_SIZE_MINIMUM) ? WINDOW_SIZE_MINIMUM : _windowSize;
+
+            // No fewer than the chunks that can be out of order, and a few times over.
+            _maxHeldCount = (int)Math.Max(_receiveWindow / WINDOW_BYTES_PER_HELD_CHUNK, 4u * _windowSize);
 
             logger.LogDebug("SCTP windows size for data receiver set at {WindowSize}.", _windowSize);
         }
@@ -235,8 +256,23 @@ namespace SIPSorcery.Net
                 // Relying on unsigned integer wrapping.
                 unchecked
                 {
-                    if ((_inOrderReceiveCount > 0 && _lastInOrderTSN + 1 == dataChunk.TSN) ||
-                        (_inOrderReceiveCount == 0 && dataChunk.TSN == _initialTSN))
+                    bool isInOrder = (_inOrderReceiveCount > 0 && _lastInOrderTSN + 1 == dataChunk.TSN) ||
+                        (_inOrderReceiveCount == 0 && dataChunk.TSN == _initialTSN);
+
+                    // With the window full, the only chunk taken is one that fills a gap: an in order chunk
+                    // while later TSNs have been received. Any other is past the largest TSN received and is
+                    // dropped (RFC9260 6.2), an in order one included. Otherwise a peer that ignores the
+                    // window has everything it sends held: the fragments of a message it never ends, or the
+                    // messages on a stream after one it never sends. How far past the cumulative TSN a gap
+                    // can reach is limited by the TSN window. Held data is bounded by the advertised window,
+                    // and by a count that is generous and closes the advertised window as well, so a partially
+                    // reliable sender is never left to abandon a chunk that it sent within the window.
+                    if (IsWindowFull(dataChunk) && !(isInOrder && _forwardTSN.Count > 0))
+                    {
+                        logger.LogWarning("SCTP data receiver window is full. Rejected data chunk TSN {TSN} on stream {StreamID}.", dataChunk.TSN, dataChunk.StreamID);
+                        processFrame = false;
+                    }
+                    else if (isInOrder)
                     {
                         _inOrderReceiveCount++;
                         _lastInOrderTSN = dataChunk.TSN;
@@ -255,19 +291,7 @@ namespace SIPSorcery.Net
                     }
                     else
                     {
-                        if (MayBeHeld(dataChunk) &&
-                            HeldBytes + (uint)dataChunk.UserData.Length > _receiveWindow)
-                        {
-                            // Held data is bounded by the advertised window, not a count, so a partially
-                            // reliable sender is never left to abandon a chunk that arrived (RFC4960 6.2).
-                            // Only chunks that advance _lastInOrderTSN can be accepted.
-                            logger.LogWarning("SCTP data receiver window is full. Rejected out-of-order data chunk TSN {TSN} on stream {StreamID}.", dataChunk.TSN, dataChunk.StreamID);
-                            processFrame = false;
-                        }
-                        else
-                        {
-                            _forwardTSN.Add(dataChunk.TSN, 1);
-                        }
+                        _forwardTSN.Add(dataChunk.TSN, 1);
                     }
                 }
 
@@ -287,12 +311,12 @@ namespace SIPSorcery.Net
                     else
                     {
                         // This is a data chunk fragment.
-                        _fragmentedChunks.Add(dataChunk.TSN, dataChunk);
+                        HoldFragment(dataChunk);
                         (var begin, var end) = GetChunkBeginAndEnd(_fragmentedChunks, dataChunk.TSN);
 
                         if (begin != null && end != null)
                         {
-                            frame = GetFragmentedChunk(_fragmentedChunks, begin.Value, end.Value);
+                            frame = GetFragmentedChunk(begin.Value, end.Value);
                         }
                     }
                 }
@@ -399,7 +423,7 @@ namespace SIPSorcery.Net
             {
                 foreach (var tsn in _fragmentedChunks.Keys.Where(x => !IsNewer(newCumulativeTSN, x)).ToList())
                 {
-                    _fragmentedChunks.Remove(tsn);
+                    ReleaseFragment(tsn);
                 }
 
                 // Messages are not interleaved, so a run of received non-beginning fragments directly
@@ -408,7 +432,7 @@ namespace SIPSorcery.Net
                 uint next = newCumulativeTSN + 1;
                 while (_fragmentedChunks.TryGetValue(next, out var fragment) && !fragment.Begining)
                 {
-                    _fragmentedChunks.Remove(next);
+                    ReleaseFragment(next);
                     next++;
                 }
             }
@@ -439,18 +463,16 @@ namespace SIPSorcery.Net
                         .OrderBy(x => (ushort)(x - latest))
                         .ToList())
                     {
-                        frames.Add(outOfOrder[seqNum]);
-                        outOfOrder.Remove(seqNum);
+                        frames.Add(ReleaseStreamFrame(outOfOrder, seqNum));
                     }
                 }
 
                 latest = skippedSeqNum;
 
-                while (outOfOrder != null && outOfOrder.TryGetValue((ushort)(latest + 1), out var next))
+                while (outOfOrder != null && outOfOrder.ContainsKey((ushort)(latest + 1)))
                 {
                     latest++;
-                    frames.Add(next);
-                    outOfOrder.Remove(latest);
+                    frames.Add(ReleaseStreamFrame(outOfOrder, latest));
                 }
 
                 _streamLatestSeqNums[streamID] = latest;
@@ -463,15 +485,54 @@ namespace SIPSorcery.Net
         /// The bytes of user data received but not yet delivered: message fragments awaiting
         /// reassembly and ordered frames awaiting an earlier stream sequence number.
         /// </summary>
-        private uint HeldBytes =>
-            (uint)(_fragmentedChunks.Values.Sum(x => (long)x.UserData.Length) +
-                _streamOutOfOrderFrames.Values.Sum(stream => stream.Values.Sum(x => (long)x.UserData.Length)));
+        internal long HeldBytes => _heldBytes;
+
+        /// <summary>
+        /// The number of message fragments and ordered frames held, as in <see cref="HeldBytes"/>.
+        /// </summary>
+        internal int HeldCount => _heldCount;
 
         /// <summary>
         /// Whether a chunk could be held rather than delivered at once. A complete unordered
         /// message never is.
         /// </summary>
         private static bool MayBeHeld(SctpDataChunk chunk) => !(chunk.Unordered && chunk.Begining && chunk.Ending);
+
+        /// <summary>
+        /// Whether the window has no room for a chunk: its user data, if it may be held, would take the
+        /// held bytes past the window, or none is left, or as many chunks are held as may be.
+        /// </summary>
+        private bool IsWindowFull(SctpDataChunk chunk) =>
+            _heldCount >= _maxHeldCount ||
+            (MayBeHeld(chunk) ? _heldBytes + chunk.UserData.Length > _receiveWindow : _heldBytes >= _receiveWindow);
+
+        private void HoldFragment(SctpDataChunk chunk)
+        {
+            _fragmentedChunks.Add(chunk.TSN, chunk);
+            _heldBytes += chunk.UserData.Length;
+            _heldCount++;
+        }
+
+        private SctpDataChunk ReleaseFragment(uint tsn)
+        {
+            if (_fragmentedChunks.TryGetValue(tsn, out var chunk))
+            {
+                _fragmentedChunks.Remove(tsn);
+                _heldBytes -= chunk.UserData.Length;
+                _heldCount--;
+            }
+
+            return chunk;
+        }
+
+        private SctpDataFrame ReleaseStreamFrame(Dictionary<ushort, SctpDataFrame> outOfOrder, ushort seqNum)
+        {
+            var frame = outOfOrder[seqNum];
+            outOfOrder.Remove(seqNum);
+            _heldBytes -= frame.UserData.Length;
+            _heldCount--;
+            return frame;
+        }
 
         private ushort GetLatestSeqNum(ushort streamID) =>
             _streamLatestSeqNums.TryGetValue(streamID, out var latest) ? latest : STREAM_SEQNUM_BEFORE_FIRST;
@@ -486,8 +547,8 @@ namespace SIPSorcery.Net
             // Can't create a SACK until the initial DATA chunk has been received.
             if (_inOrderReceiveCount > 0)
             {
-                uint heldBytes = HeldBytes;
-                uint arwnd = heldBytes < _receiveWindow ? _receiveWindow - heldBytes : 0;
+                // The window is closed, as well, when as many chunks are held as may be.
+                uint arwnd = _heldCount < _maxHeldCount && _heldBytes < _receiveWindow ? _receiveWindow - (uint)_heldBytes : 0;
                 SctpSackChunk sack = new SctpSackChunk(_lastInOrderTSN, arwnd);
                 sack.GapAckBlocks = GetForwardTSNGaps();
                 sack.DuplicateTSN = _duplicateTSN.Keys.ToList();
@@ -583,12 +644,10 @@ namespace SIPSorcery.Net
                         var outOfOrder = _streamOutOfOrderFrames[frame.StreamID];
 
                         ushort nextSeqnum = (ushort)(_streamLatestSeqNums[frame.StreamID] + 1);
-                        while (outOfOrder.ContainsKey(nextSeqnum) &&
-                            outOfOrder.TryGetValue(nextSeqnum, out var nextFrame))
+                        while (outOfOrder.ContainsKey(nextSeqnum))
                         {
-                            sortedFrames.Add(nextFrame);
+                            sortedFrames.Add(ReleaseStreamFrame(outOfOrder, nextSeqnum));
                             _streamLatestSeqNums[frame.StreamID] = nextSeqnum;
-                            outOfOrder.Remove(nextSeqnum);
                             nextSeqnum++;
                         }
                     }
@@ -596,12 +655,23 @@ namespace SIPSorcery.Net
                 else
                 {
                     // Stream seqnum is out of order.
-                    if (!_streamOutOfOrderFrames.ContainsKey(frame.StreamID))
+                    if (!_streamOutOfOrderFrames.TryGetValue(frame.StreamID, out var outOfOrder))
                     {
-                        _streamOutOfOrderFrames[frame.StreamID] = new Dictionary<ushort, SctpDataFrame>();
+                        outOfOrder = new Dictionary<ushort, SctpDataFrame>();
+                        _streamOutOfOrderFrames[frame.StreamID] = outOfOrder;
                     }
 
-                    _streamOutOfOrderFrames[frame.StreamID].Add(frame.StreamSeqNum, frame);
+                    if (outOfOrder.ContainsKey(frame.StreamSeqNum))
+                    {
+                        // Two messages with one stream sequence number: the peer has it wrong. This used to throw.
+                        logger.LogWarning("SCTP data receiver already holds a message with stream sequence number {StreamSeqNum} on stream {StreamID}, ignoring another.", frame.StreamSeqNum, frame.StreamID);
+                    }
+                    else
+                    {
+                        outOfOrder.Add(frame.StreamSeqNum, frame);
+                        _heldBytes += frame.UserData.Length;
+                        _heldCount++;
+                    }
                 }
 
                 return sortedFrames;
@@ -657,33 +727,35 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Extracts a fragmented chunk from the receive dictionary and passes it to the ULP.
+        /// Extracts a fragmented chunk from the fragments held and passes it to the ULP.
         /// </summary>
-        /// <param name="fragments">The dictionary containing the chunk fragments.</param>
         /// <param name="beginTSN">The beginning TSN for the fragment.</param>
         /// <param name="endTSN">The end TSN for the fragment.</param>
-        private SctpDataFrame GetFragmentedChunk(Dictionary<uint, SctpDataChunk> fragments, uint beginTSN, uint endTSN)
+        private SctpDataFrame GetFragmentedChunk(uint beginTSN, uint endTSN)
         {
             unchecked
             {
-                byte[] full = new byte[MAX_FRAME_SIZE];
-                int posn = 0;
-                var beginChunk = fragments[beginTSN];
-                var frame = new SctpDataFrame(beginChunk.Unordered, beginChunk.StreamID, beginChunk.StreamSeqNum, beginChunk.PPID, full);
-
                 uint afterEndTSN = endTSN + 1;
-                uint tsn = beginTSN;
 
-                while (tsn != afterEndTSN)
+                // The message is as long as its fragments. It used to be copied into a fixed 256 KB buffer, and
+                // one any longer threw part way through, leaving the rest of its fragments held for good.
+                long length = 0;
+                for (uint tsn = beginTSN; tsn != afterEndTSN; tsn++)
                 {
-                    var fragment = fragments[tsn].UserData;
-                    Buffer.BlockCopy(fragment, 0, full, posn, fragment.Length);
-                    posn += fragment.Length;
-                    fragments.Remove(tsn);
-                    tsn++;
+                    length += _fragmentedChunks[tsn].UserData.Length;
                 }
 
-                frame.UserData = frame.UserData.AsSpan(0, posn).ToArray();
+                byte[] full = new byte[length];
+                int posn = 0;
+                var beginChunk = _fragmentedChunks[beginTSN];
+                var frame = new SctpDataFrame(beginChunk.Unordered, beginChunk.StreamID, beginChunk.StreamSeqNum, beginChunk.PPID, full);
+
+                for (uint tsn = beginTSN; tsn != afterEndTSN; tsn++)
+                {
+                    var fragment = ReleaseFragment(tsn).UserData;
+                    Buffer.BlockCopy(fragment, 0, full, posn, fragment.Length);
+                    posn += fragment.Length;
+                }
 
                 return frame;
             }

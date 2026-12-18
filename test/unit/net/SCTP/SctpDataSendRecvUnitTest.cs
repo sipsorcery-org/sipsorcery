@@ -196,8 +196,9 @@ namespace SIPSorcery.Net.UnitTests
         public void MediumBufferSend()
         {
             ushort mtu = 1400;
-            SctpDataReceiver receiver = new SctpDataReceiver(1000, mtu, 0);
-            SctpDataSender sender = new SctpDataSender("dummy", null, mtu, 0, 1000);
+            // The window has to hold the whole message: chunks past it are dropped (RFC9260 6.2).
+            SctpDataReceiver receiver = new SctpDataReceiver(10u * mtu, mtu, 0);
+            SctpDataSender sender = new SctpDataSender("dummy", null, mtu, 0, 10u * mtu);
             sender.StartSending();
 
             SctpDataFrame frame = SctpDataFrame.Empty;
@@ -292,8 +293,9 @@ namespace SIPSorcery.Net.UnitTests
         public void MediumBufferSendWithRandomDrops()
         {
             ushort mtu = 1400;
-            SctpDataReceiver receiver = new SctpDataReceiver(1000, mtu, 0);
-            SctpDataSender sender = new SctpDataSender("dummy", null, mtu, 0, 1000);
+            // The window has to hold the whole message: chunks past it are dropped (RFC9260 6.2).
+            SctpDataReceiver receiver = new SctpDataReceiver(10u * mtu, mtu, 0);
+            SctpDataSender sender = new SctpDataSender("dummy", null, mtu, 0, 10u * mtu);
             sender._burstPeriodMilliseconds = 1;
             sender._rtoInitialMilliseconds = 1;
             sender._rtoMinimumMilliseconds = 1;
@@ -350,8 +352,10 @@ namespace SIPSorcery.Net.UnitTests
         [Fact(Skip = "Frequently fails to start the sending thread.")]
         public async Task MaxBufferSendWithRandomDrops()
         {
-            SctpDataReceiver receiver = new SctpDataReceiver(1000, 1400, 0);
-            SctpDataSender sender = new SctpDataSender("dummy", null, 1400, 0, 1000);
+            // The window has to hold the whole message: chunks past it are dropped (RFC9260 6.2).
+            uint arwnd = SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW;
+            SctpDataReceiver receiver = new SctpDataReceiver(arwnd, 1400, 0);
+            SctpDataSender sender = new SctpDataSender("dummy", null, 1400, 0, arwnd);
             sender._burstPeriodMilliseconds = 1;
             sender._rtoInitialMilliseconds = 1;
             sender._rtoMinimumMilliseconds = 1;
