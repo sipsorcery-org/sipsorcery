@@ -525,6 +525,46 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
+        /// <summary>
+        /// A callback of the connectivity checks timer from before a restart found the channel connected, and
+        /// checks the nominated pair only once the restart has started, as when the restart comes just as the
+        /// timer fires. The check leaves the restart's state alone. It used to take any state but connected for
+        /// disconnected, and so set the restart's new state back to connected, on the pair from before the
+        /// restart: the restart's timer then only checked that pair, not the restart's checklist, and a remote
+        /// peer that kept its port looked connected to the restart before it was.
+        /// </summary>
+        [Fact]
+        public async Task ConnectedPairCheckFromBeforeARestartLeavesTheRestartsState()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            using var first = new PeerSocket(channel, Before);
+            try
+            {
+                first.Nominate();
+                await WaitFor(() => IsConnectedTo(channel, first), "connected over the first path");
+                var nominated = channel.NominatedEntry;
+                var before = channel._connectivityChecksTimer;
+
+                var states = new ConcurrentQueue<RTCIceConnectionState>();
+                channel.OnIceConnectionStateChange += states.Enqueue;
+
+                channel.Restart();
+                Assert.NotSame(before, channel._connectivityChecksTimer);
+
+                // What the callback from before the restart does once it has found the channel connected.
+                channel.SendCheckOnConnectedPair(nominated, before);
+
+                Assert.NotEqual(RTCIceConnectionState.connected, channel.IceConnectionState);
+                Assert.DoesNotContain(RTCIceConnectionState.connected, states);
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
         private static RtpIceChannel NewChannel(bool controlling)
         {
             var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp);
