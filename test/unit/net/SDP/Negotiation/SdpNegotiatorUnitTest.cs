@@ -154,15 +154,15 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         [Fact]
-        public void RemoteAnswerIsOrderedByOurOfferAndKeepsTheOfferedEventId()
+        public void RemoteAnswerIsOrderedByTheAnswerAndKeepsTheOfferedEventId()
         {
-            // We offered PCMU, PCMA, G722 and telephone-event 101; the answer picks PCMA and G722 and
-            // puts telephone-event on 96.
+            // We offered PCMU, PCMA, G722 and telephone-event 101; the answer picks G722 then PCMA and
+            // puts telephone-event on 96. We send the answer's first (RFC 3264 section 7).
             var config = Config();
             var result = Negotiate(SdpType.answer, AudioOffer(formats: "9 8 96"), config, new[] { Audio(config) });
 
             var media = Assert.Single(result.Media);
-            Assert.Equal("8:PCMA 9:G722 96:telephone-event", Ids(media.RemoteFormats));
+            Assert.Equal("9:G722 8:PCMA 96:telephone-event", Ids(media.RemoteFormats));
             Assert.Equal(96, media.NegotiatedRtpEventPayloadID);
             Assert.Equal(101, media.OfferedRtpEventPayloadID);
         }

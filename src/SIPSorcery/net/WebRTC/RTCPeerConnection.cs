@@ -283,6 +283,10 @@ namespace SIPSorcery.Net
 
         private Dictionary<string, int> _rtpExtensionsUsed; // < Uri, Id>
 
+        /// <summary>The transceiver handed out for each media stream, so it's the same object each time.</summary>
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<MediaStream, RTCRtpTransceiver> _transceivers =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<MediaStream, RTCRtpTransceiver>();
+
         /// <summary>
         /// Local ICE candidates that have been supplied directly by the application.
         /// Useful for cases where the application may has extra information about the
@@ -1969,6 +1973,15 @@ namespace SIPSorcery.Net
 
                     buildStream.StreamStatus = status;
                     AddDirection(created, stream, track, status, statusBeforeAnswer);
+
+                    // Codec preferences set since the remote offer choose the answer's codecs from what it
+                    // agreed (W3C WebRTC section 4.4.2).
+                    var formats = GetAnswerFormats(stream, track);
+                    if (formats != null)
+                    {
+                        buildStream.Formats = formats.Chosen.LocalFormats;
+                        created.Formats.Add(formats);
+                    }
                 }
 
                 bool excludeIceCandidates = options != null && options.X_ExcludeIceCandidates;
@@ -2684,6 +2697,25 @@ namespace SIPSorcery.Net
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// The peer connection's transceivers: one for each audio and video stream with a track, in the order of
+        /// their m-lines.
+        /// </summary>
+        /// <remarks>
+        /// WebRTC API definition: https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-gettransceivers. A stream
+        /// has one once a track is added for it, or a remote offer has an m-line for it.
+        /// </remarks>
+        /// <returns>The transceivers. The same stream gives the same object each time.</returns>
+        public List<RTCRtpTransceiver> getTransceivers()
+        {
+            return AudioStreamList
+                .Concat<MediaStream>(VideoStreamList)
+                .Where(stream => stream.LocalTrack != null || stream.RemoteTrack != null)
+                .OrderBy(stream => stream.MediaInsertionOrder)
+                .Select(stream => _transceivers.GetValue(stream, x => new RTCRtpTransceiver(x)))
+                .ToList();
         }
 
         /// <summary>

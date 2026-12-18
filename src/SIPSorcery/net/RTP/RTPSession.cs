@@ -1043,6 +1043,33 @@ namespace SIPSorcery.Net
 
             /// <summary>WebRTC: the ID of each header extension URI after this SDP, for the next one.</summary>
             public Dictionary<string, int> HeaderExtensionIds;
+
+            /// <summary>
+            /// An offer: the formats codec preferences chose for each stream's m-line, or null where it has the
+            /// local track's.
+            /// </summary>
+            public readonly List<(MediaStream Stream, List<SDPAudioVideoMediaFormat> Formats)> OfferedFormats =
+                new List<(MediaStream, List<SDPAudioVideoMediaFormat>)>();
+
+            /// <summary>
+            /// An answer: the formats codec preferences set after the remote offer chose for a stream, where they
+            /// differ from the ones it agreed with the preferences it had.
+            /// </summary>
+            public readonly List<AnswerFormats> Formats = new List<AnswerFormats>();
+        }
+
+        /// <summary>
+        /// The formats an answer gives a stream, chosen by codec preferences set after the remote offer, with the
+        /// local track's formats when the answer was created: the change is made only if it still has them.
+        /// </summary>
+        private protected sealed class AnswerFormats
+        {
+            public MediaStream Stream;
+            public MediaStreamTrack Track;
+            public List<SDPAudioVideoMediaFormat> FromFormats;
+
+            /// <summary>The formats, as the negotiator chose them (<see cref="SdpNegotiator.ChooseAnswerFormats"/>).</summary>
+            public SdpMediaNegotiation Chosen;
         }
 
         /// <summary>
@@ -1081,6 +1108,10 @@ namespace SIPSorcery.Net
             };
             buildStreams = new List<SdpBuildStream>();
 
+            // The payload types the offer's streams use, so a codec that codec preferences bring back doesn't take one.
+            var usedPayloadIds = new HashSet<int>(streams.SelectMany(x =>
+                (created.Fec.GetVideoFormats(x.Track) ?? x.Track.Capabilities ?? new List<SDPAudioVideoMediaFormat>()).Select(format => format.ID)));
+
             foreach (var (stream, track) in streams)
             {
                 if (!ReferenceEquals(stream.LocalTrack, track))
@@ -1090,6 +1121,27 @@ namespace SIPSorcery.Net
 
                 var buildStream = SdpBuildStream.Take(stream, track, rtpPort?.Invoke(stream) ?? 0);
                 buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
+
+                // The codec preferences of the stream's transceiver choose and order the offer's codecs, from all
+                // the track supports: a codec the last exchange left out comes back if they prefer it (RFC 9429
+                // sections 5.2.1 and 5.2.2).
+                List<SDPAudioVideoMediaFormat> offered = null;
+                var preferences = SdpCodecPreferences.Current(stream.CodecPreferences, track.SupportedCapabilities);
+                if (preferences != null && buildStream.Formats != null)
+                {
+                    offered = SdpCodecPreferences.Apply(SdpCodecPreferences.WithPreferredCodecs(buildStream.Formats, preferences, usedPayloadIds), preferences);
+                    if (offered.Any(SdpCodecPreferences.IsChosenByPreferences))
+                    {
+                        buildStream.Formats = offered;
+                        usedPayloadIds.UnionWith(offered.Select(x => x.ID));
+                    }
+                    else
+                    {
+                        logger.LogWarning("There's no free payload type for the {MediaType} codec preferences, so the offer has the track's formats.", stream.MediaType);
+                        offered = null;
+                    }
+                }
+                created.OfferedFormats.Add((stream, offered));
 
                 // The offer has the application's direction: a local track an answer narrowed is offered the
                 // direction it had before, and one an earlier exchange left inactive the direction the
@@ -1183,12 +1235,123 @@ namespace SIPSorcery.Net
                 InstallLocalKeys(created.LocalKeys);
             }
 
+            // The remote answer to an offer is negotiated against the formats the offer had.
+            foreach (var (stream, offered) in created.OfferedFormats)
+            {
+                stream.OfferedFormats = offered;
+            }
+
+            var formatsChanged = new List<MediaStream>();
+            foreach (var formats in created.Formats)
+            {
+                if (ApplyAnswerFormats(formats))
+                {
+                    formatsChanged.Add(formats.Stream);
+                }
+            }
+
             if (created.Type == SdpType.offer)
             {
                 _isLocalOfferSet = true;
             }
 
             _isRemoteOfferPending = false;
+
+            foreach (var stream in formatsChanged)
+            {
+                (stream as AudioStream)?.CheckAudioFormatsNegotiation();
+                (stream as VideoStream)?.CheckVideoFormatsNegotiation();
+            }
+        }
+
+        /// <summary>
+        /// For an answer that codec preferences set after the remote offer chose the codecs of: the codecs a stream's
+        /// m-line has in it, if they differ from the ones the offer agreed (W3C WebRTC section 4.4.2, RFC 9429 section
+        /// 5.3.1). They're kept with the answer, for <see cref="ApplyAnswerFormats"/>.
+        /// </summary>
+        /// <param name="stream">The stream.</param>
+        /// <param name="track">The local track the answer has for it.</param>
+        /// <returns>The formats, or null to keep the track's.</returns>
+        private protected AnswerFormats GetAnswerFormats(MediaStream stream, MediaStreamTrack track)
+        {
+            var agreement = stream.OfferAgreement;
+            if (agreement == null || !ReferenceEquals(stream.LocalTrack, track) || stream.RejectedInAnswer)
+            {
+                return null;
+            }
+
+            var preferences = SdpCodecPreferences.Current(stream.CodecPreferences, track.SupportedCapabilities);
+            if (SdpCodecPreferences.AreSame(preferences, agreement.CodecPreferences))
+            {
+                return null;
+            }
+
+            var chosen = SdpNegotiator.ChooseAnswerFormats(agreement, stream.MediaType, preferences);
+            if (chosen == null)
+            {
+                // RFC 9429 section 5.3.1 would reject the m-line, which the offer has already been applied as
+                // accepting.
+                logger.LogWarning("The {MediaType} codec preferences have none of the remote offer's codecs, so the answer has the ones it agreed.", stream.MediaType);
+                return null;
+            }
+
+            return new AnswerFormats { Stream = stream, Track = track, FromFormats = track.Capabilities, Chosen = chosen };
+        }
+
+        /// <summary>
+        /// Gives a stream the formats an answer chose for it, now it's set as the local description, if the local
+        /// track still has the ones it had when the answer was created: the remote and local tracks' formats, the
+        /// RTP event payload ID, the RTCP clock rate, the resend buffer and the codec video FEC protects. The next
+        /// send picks its format from them (RFC 3264 section 7).
+        /// </summary>
+        /// <returns>True if the formats were changed.</returns>
+        private bool ApplyAnswerFormats(AnswerFormats formats)
+        {
+            var stream = formats.Stream;
+            var chosen = formats.Chosen;
+
+            if (!ReferenceEquals(stream.LocalTrack, formats.Track) || !ReferenceEquals(formats.Track.Capabilities, formats.FromFormats))
+            {
+                return false;
+            }
+
+            formats.Track.Capabilities = chosen.LocalFormats;
+            if (stream.RemoteTrack != null)
+            {
+                stream.RemoteTrack.Capabilities = chosen.RemoteFormats;
+            }
+
+            if (chosen.NegotiatedRtpEventPayloadID.HasValue)
+            {
+                stream.NegotiatedRtpEventPayloadID = chosen.NegotiatedRtpEventPayloadID.Value;
+            }
+
+            stream.SetRtcpRtpClockRate(chosen.RemoteFormats);
+            stream.ConfigureResendBuffer(chosen.RemoteFormats);
+
+            // ULPFEC protects the first video codec agreed (SdpNegotiator), which the preferences can change.
+            var fecEncoder = stream.FecEncoder;
+            if (fecEncoder != null)
+            {
+                foreach (var format in chosen.RemoteFormats)
+                {
+                    if (format.IsVideoMediaCodec)
+                    {
+                        if (format.ID != fecEncoder.MediaPayloadType)
+                        {
+                            stream.EnableUlpfec(fecEncoder.RedPayloadType, fecEncoder.UlpfecPayloadType, format.ID, formats.Track.FecConfig);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            stream.ResetSendingFormat();
+
+            logger.LogDebug("The answer's {MediaType} codecs, chosen by codec preferences set after the offer, are {Codecs}.",
+                stream.MediaType, string.Join(", ", chosen.LocalFormats.Select(x => x.Rtpmap)));
+
+            return true;
         }
 
         /// <summary>
@@ -1771,6 +1934,9 @@ namespace SIPSorcery.Net
         /// <returns>False if the m-line is declined (port 0) or our answer rejects it.</returns>
         private bool ApplyStreamNegotiation(MediaStream stream, SdpMediaNegotiation media, SDP sessionDescription)
         {
+            // What a remote offer agreed before the codec preferences, for an answer created with others.
+            stream.OfferAgreement = media.Declined || media.Rejected ? null : media.OfferAgreement;
+
             if (media.Declined || media.Rejected)
             {
                 // RFC 3264 section 6: port zero declines the stream, the remote party's or ours in the

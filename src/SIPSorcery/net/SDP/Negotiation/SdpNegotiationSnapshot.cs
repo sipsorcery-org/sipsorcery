@@ -127,6 +127,18 @@ namespace SIPSorcery.Net
 
         public IPEndPoint ControlDestinationEndPoint { get; set; }
 
+        /// <summary>
+        /// The codec preferences of the stream's transceiver that still apply, or null for none
+        /// (<see cref="SdpCodecPreferences.Current"/>).
+        /// </summary>
+        public List<SDPAudioVideoMediaFormat> CodecPreferences { get; set; }
+
+        /// <summary>
+        /// The formats our last offer had for the stream, where codec preferences chose them; null where it had
+        /// the local track's.
+        /// </summary>
+        public List<SDPAudioVideoMediaFormat> OfferedFormats { get; set; }
+
         public static SdpStreamSnapshot Take(MediaStream stream)
         {
             var handler = stream.CurrentSrtpHandler;
@@ -138,6 +150,8 @@ namespace SIPSorcery.Net
                 Index = stream.Index,
                 LocalTrack = stream.LocalTrack == null ? null : SdpTrackSnapshot.Take(stream.LocalTrack),
                 MediaID = stream.MediaID,
+                CodecPreferences = SdpCodecPreferences.Current(stream.CodecPreferences, stream.LocalTrack?.SupportedCapabilities),
+                OfferedFormats = stream.OfferedFormats,
                 IsPlainRtpAgreed = stream.IsPlainRtpAgreed,
                 UsesSecureProfile = stream.UsesSecureProfile,
                 Srtp = handler == null ? null : new SdpSrtpSnapshot
