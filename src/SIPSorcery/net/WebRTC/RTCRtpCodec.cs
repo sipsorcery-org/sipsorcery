@@ -16,6 +16,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.Net
@@ -178,9 +179,8 @@ namespace SIPSorcery.Net
                 return parameters;
             }
 
-            foreach (var part in fmtp.Split(';'))
+            foreach (var parameter in fmtp.Split(';').Select(x => x.Trim()))
             {
-                var parameter = part.Trim();
                 if (parameter.Length == 0)
                 {
                     continue;
