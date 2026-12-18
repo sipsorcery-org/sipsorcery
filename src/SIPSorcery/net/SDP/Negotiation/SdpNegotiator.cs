@@ -341,14 +341,23 @@ namespace SIPSorcery.Net
                 media.CreatesLocalTrack = true;
                 media.RemoteFormats = agreed;
                 media.LocalFormats = localFormats;
+
+                // The track made for it has no codec preferences yet; the application can set some before the
+                // answer is created.
+                if (sdpType == SdpType.offer)
+                {
+                    media.OfferAgreement = new SdpOfferAgreement { OfferedFormats = remoteFormats, Agreed = agreed, MadeTrackFormats = localFormats };
+                }
                 media.LocalStatus = MediaStreamStatusEnum.Inactive;
                 media.LocalStatusBeforeAnswer = null;
             }
             else
             {
                 // A remote offer is negotiated against what the track supports, a remote answer against
-                // what we offered (section 2.3 of the refactor plan).
-                var localFormats = sdpType == SdpType.offer ? local.SupportedCapabilities : local.Capabilities;
+                // what we offered (section 2.3 of the refactor plan): the track's formats, or the ones codec
+                // preferences chose for the offer.
+                var offered = sdpType == SdpType.offer ? null : stream.OfferedFormats ?? local.Capabilities;
+                var localFormats = sdpType == SdpType.offer ? local.SupportedCapabilities : offered;
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     localFormats = fec.GetNegotiationCapabilities(stream.Stream, localFormats, remoteFormats, sdpType == SdpType.offer);
@@ -373,8 +382,26 @@ namespace SIPSorcery.Net
                 // one for a format that isn't agreed goes (RFC 4588 section 8.1).
                 agreed = SDPAudioVideoMediaFormat.WithoutOrphanRtx(agreed);
 
-                // The offerer sets the codec priority: the remote party for a remote offer, us for a remote answer.
-                SDPAudioVideoMediaFormat.SortMediaCapability(agreed, sdpType == SdpType.offer ? remoteFormats : local.Capabilities);
+                // The formats in the order of the remote description: a remote offer's, which the answerer sends
+                // the most preferred of (RFC 3264 section 6.1), and a remote answer's, whose first the offerer sends
+                // (section 7).
+                SDPAudioVideoMediaFormat.SortMediaCapability(agreed, remoteFormats);
+
+                // The codec preferences of the stream's transceiver choose a remote offer's codecs for the answer,
+                // and their order whatever the offer's (RFC 9429 section 5.3.1); with none left the m-line is
+                // rejected. What was agreed before them is kept, for an answer created with other preferences.
+                var agreedBeforePreferences = agreed;
+                if (sdpType == SdpType.offer && stream.CodecPreferences != null)
+                {
+                    agreed = SdpCodecPreferences.Apply(agreed, stream.CodecPreferences);
+
+                    if (!agreed.Any(SdpCodecPreferences.IsChosenByPreferences))
+                    {
+                        return RejectOrFail(sdpType, media, local, remoteFormats,
+                            SdpNegotiationResult.Failed(announcement.Media == SDPMediaTypesEnum.video ? SetDescriptionResultEnum.VideoIncompatible : SetDescriptionResultEnum.AudioIncompatible,
+                                $"The {announcement.Media} transceiver's codec preferences have none of the offer's codecs."));
+                    }
+                }
 
                 // No format in common: a remote offer's m-line is rejected, a remote answer fails (RFC 3264
                 // section 6.1). Checked before the FEC payload types are recorded.
@@ -402,6 +429,18 @@ namespace SIPSorcery.Net
                 // declaration, so our answer and our next offer say what we receive.
                 media.RemoteFormats = agreed;
                 media.LocalFormats = WithOurFmtp(agreed, localFormats, sdpType == SdpType.offer);
+
+                if (sdpType == SdpType.offer)
+                {
+                    media.OfferAgreement = new SdpOfferAgreement
+                    {
+                        OfferedFormats = remoteFormats,
+                        Agreed = agreedBeforePreferences,
+                        OurFormats = localFormats,
+                        LocalTrack = local,
+                        CodecPreferences = stream.CodecPreferences,
+                    };
+                }
 
                 if (announcement.Media == SDPMediaTypesEnum.audio)
                 {
@@ -1078,7 +1117,8 @@ namespace SIPSorcery.Net
                 }
 
                 var streams = ours.GetStreams(announcement.Media);
-                var local = index < streams.Count ? streams[index].LocalTrack : null;
+                var stream = index < streams.Count ? streams[index] : null;
+                var local = stream?.LocalTrack;
                 var remoteFormats = announcement.MediaFormats.Values.ToList();
 
                 if (local != null && IsDeclined(announcement, remote, ours))
@@ -1089,7 +1129,7 @@ namespace SIPSorcery.Net
 
                 var agreed = local == null
                     ? remoteFormats.Where(format => format.CheckCompatible()).ToList()
-                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, sdpType == SdpType.offer ? local.SupportedCapabilities : local.Capabilities);
+                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, sdpType == SdpType.offer ? local.SupportedCapabilities : stream.OfferedFormats ?? local.Capabilities);
 
                 var result = CheckAgreedFormats(announcement.Media, agreed);
                 if (result != SetDescriptionResultEnum.OK)
@@ -1099,6 +1139,41 @@ namespace SIPSorcery.Net
             }
 
             return SetDescriptionResultEnum.OK;
+        }
+
+        /// <summary>
+        /// The formats of an answer to a remote offer whose m-line agreed these, with other codec preferences
+        /// than it was negotiated with: the codecs they choose, in their order, our own fmtp, and for audio the
+        /// telephone-event by the usual rules (<see cref="NegotiateRtpEvents"/>). Null if they leave no codec.
+        /// </summary>
+        /// <param name="agreement">What the offer's m-line agreed before codec preferences.</param>
+        /// <param name="kind">The m-line's media type.</param>
+        /// <param name="preferences">The codec preferences now, or null for none.</param>
+        /// <returns>The remote and local formats and the RTP event payload ID, or null.</returns>
+        internal static SdpMediaNegotiation ChooseAnswerFormats(SdpOfferAgreement agreement, SDPMediaTypesEnum kind, List<SDPAudioVideoMediaFormat> preferences)
+        {
+            var agreed = SdpCodecPreferences.Apply(agreement.Agreed, preferences);
+            if (!agreed.Any(SdpCodecPreferences.IsChosenByPreferences))
+            {
+                return null;
+            }
+
+            var media = new SdpMediaNegotiation { Kind = kind, RemoteFormats = agreed };
+
+            if (agreement.LocalTrack == null)
+            {
+                media.LocalFormats = SdpCodecPreferences.Apply(agreement.MadeTrackFormats, preferences);
+                return media;
+            }
+
+            media.LocalFormats = WithOurFmtp(agreed, agreement.OurFormats, true);
+
+            if (kind == SDPMediaTypesEnum.audio)
+            {
+                NegotiateRtpEvents(SdpType.offer, agreement.LocalTrack, agreement.OfferedFormats, agreed, agreement.OurFormats, media);
+            }
+
+            return media;
         }
 
         /// <summary>

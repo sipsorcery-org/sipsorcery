@@ -502,6 +502,26 @@ namespace SIPSorcery.Net
         internal string MediaID { get; set; }
 
         /// <summary>
+        /// The codec preferences of the stream's transceiver (<see cref="RTCRtpTransceiver.setCodecPreferences"/>):
+        /// entries of the local track's supported formats, most preferred first, or null for none. Replaced, never
+        /// changed in place.
+        /// </summary>
+        internal List<SDPAudioVideoMediaFormat> CodecPreferences { get; set; }
+
+        /// <summary>
+        /// The formats our last offer set as the local description had for the stream, where codec preferences
+        /// chose them, for the remote answer to it to be negotiated against; null where the offer had the local
+        /// track's formats.
+        /// </summary>
+        internal List<SDPAudioVideoMediaFormat> OfferedFormats { get; set; }
+
+        /// <summary>
+        /// What the last remote offer agreed for the stream before its codec preferences, for an answer created
+        /// after the application changes them. Null once an exchange of ours or a remote answer has followed.
+        /// </summary>
+        internal SdpOfferAgreement OfferAgreement { get; set; }
+
+        /// <summary>
         /// The ID of the MID header extension in the remote description's m= section for this
         /// stream, or 0 if it wasn't there.
         /// </summary>

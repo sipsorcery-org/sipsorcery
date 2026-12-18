@@ -244,6 +244,7 @@ The clauses were checked against the RFC text and the W3C Recommendation of 13 M
 | S16 | When an offer lists `telephone-event/48000` before `telephone-event/8000` (Chrome, Safari, FreeSWITCH), the answer agrees on the 48 kHz one beside 8 kHz codecs (found in step 1). | RFC 4733 §2.1: events "MUST use the same sequence number and timestamp base as the regular audio channel". The RFC has no rule on the rate itself; a 48 kHz event clock can't share an 8 kHz audio stream's timestamps. | 5 (done) |
 | S17 | An answer's agreed formats carry the offer's fmtp, copied back, and so do our offers after an exchange. Where a codec's fmtp is each side's own, we told the far end its own parameters: an iPhone's Opus `maxplaybackrate=16000` never reached the desktop, and Firefox's VP8 `max-fs` went back as ours (found adding Opus to the iOS softphone). | RFC 7587 §7.1: Opus parameters of an offer and an answer "are completely orthogonal"; unknown ones "MUST be removed from the answer". RFC 7741 §6.1: VP8's "signal the capabilities of a receiver". AV1 RTP §7.2.3: the answerer "MAY declare its own media configuration". RFC 4733 §7.1.1: events "supported by the implementation". RFC 6184 §8.2.2, RFC 7798 §7.2.2, RFC 9628 §6.1.2: H.264, H.265 and VP9's configuration is used symmetrically, but the level within each codec's rules, the receive limits and the parameter sets are each side's own ("Parameter sets included in an answer are independent of those parameter sets included in the offer"). | after the refactor (done) |
 | S18 | An offered H.264, H.265 or VP9 format is agreed whenever its codec matches one of ours, whatever its configuration: a session that declared only Constrained Baseline answered Chrome's Main and High, and sent Safari's Constrained High. An H.264 format without packetization-mode, which is mode 0, is agreed too (Firefox offers one), and our offer of an H.264 format without the parameter says mode 0, yet `H264Packetiser` fragments with FU-A (found after S17). | RFC 6184 §8.2.2: "the answerer MUST either maintain all configuration parameters or remove the media format (payload type) completely" if one or more of the values aren't supported; RFC 7798 §7.2.2 and RFC 9628 §6.1.2 the same for H.265 and VP9. RFC 6184 §8.1: "When the value of packetization-mode is equal to 0 or packetization-mode is not present, the single NAL mode MUST be used"; §6.2: in that mode "STAPs, MTAPs, and FUs MUST NOT be used." | after the refactor (done) |
+| S19 | A remote answer's formats are put in the order of our offer, so we send our own first choice of the codecs it agreed, whatever its order. | RFC 3264 §7: the offerer "SHOULD use the first media format listed in the answer when it does send". RFC 9429 §5.3.1: an answerer with codec preferences lists the codecs in their order, "regardless of the order in the offer". | after the refactor (done) |
 
 Two places where the standards differ, and which one wins:
 
@@ -385,7 +386,8 @@ receiving, the formats-negotiated events): the formats agreed.
 - A **remote offer** is negotiated against `SupportedCapabilities`. The agreed formats take the
   offer's payload IDs, as now (`AreMatch` ignores IDs).
 - A **remote answer** is negotiated against what we offered, which is `Capabilities` at the time
-  of the offer, as now.
+  of the offer, as now, or the formats codec preferences chose for it (`MediaStream.OfferedFormats`).
+  The agreed formats are in the answer's order (S19).
 - **fmtp** (S17, after the refactor): the local track's agreed formats have the remote party's
   payload types, and our own fmtp where a codec's fmtp is each side's own declaration (Opus, VP8,
   AV1, telephone-event; `SdpNegotiator.IsFmtpEachSidesOwn`). The remote track's have the remote
@@ -422,7 +424,10 @@ receiving, the formats-negotiated events): the formats agreed.
   already did, and with nothing left it fails like any answer with no format in common. That
   isn't kept as a tolerance: we'd send FU-A to a peer that said mode 0, or receive a profile we
   didn't declare.
-- **Our offers** are built from `Capabilities`, as now. Whether a re-offer should offer every
+- **Our offers** are built from `Capabilities`, as now, unless the stream's transceiver has codec
+  preferences (`RTCRtpTransceiver.setCodecPreferences`): then from `Capabilities` with the preferred
+  codecs it lacks added from `SupportedCapabilities`, chosen and ordered by the preferences (RFC
+  9429 §5.2.1, §5.2.2). Whether a re-offer should offer every
   supported format again is a choice the standards leave open; see
   [open questions](#6-open-questions). Either way, a payload type number keeps one codec for
   the whole session, in every offer and answer the builder makes (RFC 3264 §8.3.2); and in a
@@ -885,7 +890,9 @@ and after each remote description, never straight after an offer.
   back to stable (from reading).
 - The immutable per-stream agreed state of 2.1, which would close the window the receive thread
   can see a stream half applied in (section 5, "Threads").
-- Re-offers offering every supported format again (open question 1).
+- Re-offers offering every supported format again (open question 1). Codec preferences bring back the
+  codecs they name; without them a re-offer still has only what the last exchange agreed, so a far end
+  answering a SIPSorcery re-offer can't switch to a codec that exchange left out.
 - H.264 in packetization mode 0 isn't sent: it would need an encoder that keeps every NAL unit to
   one packet, which SIPSorcery doesn't control, so mode 0 formats aren't agreed (S18).
 - H.265 configurations compare interop-constraints and profile-compatibility-indicator too, as
@@ -915,6 +922,19 @@ without it. The golden transcripts show Chrome's whole H.264 list, Safari's Cons
 Firefox's mode 0 format answered by sessions declaring Constrained Baseline, Constrained High, or
 `packetization-mode=1` alone, and a SIP phone offering only mode 0; the harness marks an offer or
 answer of ours with H.264 in another mode than 1.
+
+Also since (codec preferences): `RTCPeerConnection.getTransceivers` and `RTCRtpTransceiver.setCodecPreferences`
+(W3C WebRTC section 5.4), with codecs named by `RTCRtpCodec` and checked against the local track's supported
+formats. Preferences choose and order an offer's codecs, including ones the last exchange left out (RFC 9429
+sections 5.2.1 and 5.2.2), and a remote offer's codecs for the answer, in their order whatever the offer's,
+rejecting the m-line if none is left (section 5.3.1). Set before the remote offer they apply as it's set; set
+after it, `createAnswer` chooses again from what the offer agreed and `setLocalDescription` applies it: the
+formats, what's sent, the codec ULPFEC protects and the formats-negotiated events. They govern audio and video
+codecs only: RED, ULPFEC, telephone-event and comfort noise follow the track's own settings, and rtx its codec.
+Two deviations: preferences set after the offer that leave none of its codecs give an answer with all of them
+and a warning, since the offer was applied accepting the line, and a codec the preferences in force when the
+offer was set left out can't come back in that answer. A remote answer's formats now keep the answer's order
+(S19), so we send its first.
 
 Also since (the browser interop tests, `test/browser`): an offer gave a local track any exchange left
 inactive its default direction, including one the application had set inactive with

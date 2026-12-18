@@ -124,6 +124,39 @@ namespace SIPSorcery.Net
 
         /// <summary>The stream's RTCP session is closed: it's declined or inactive (RFC 3264 section 8.2).</summary>
         public bool CloseRtcp { get; set; }
+
+        /// <summary>
+        /// For a remote offer's accepted m-line: what it agreed before the stream's codec preferences, for an
+        /// answer created after the application changes them. Null for a remote answer.
+        /// </summary>
+        public SdpOfferAgreement OfferAgreement { get; set; }
+    }
+
+    /// <summary>
+    /// What a remote offer's m-line agreed before the stream's codec preferences chose from it, and what the
+    /// choice needs. An answer created with other preferences chooses again from these
+    /// (<see cref="SdpNegotiator.ChooseAnswerFormats"/>; W3C WebRTC section 4.4.2: createAnswer uses the codec
+    /// preferences the transceiver has then; RFC 9429 section 5.3.1).
+    /// </summary>
+    internal sealed class SdpOfferAgreement
+    {
+        /// <summary>The offer m-line's formats.</summary>
+        public List<SDPAudioVideoMediaFormat> OfferedFormats { get; set; }
+
+        /// <summary>The formats agreed, as the remote party wrote them, in the offer's order.</summary>
+        public List<SDPAudioVideoMediaFormat> Agreed { get; set; }
+
+        /// <summary>Our formats the offer was negotiated against, for our own fmtp.</summary>
+        public List<SDPAudioVideoMediaFormat> OurFormats { get; set; }
+
+        /// <summary>The local track as it was, or null if the stream had none and one was made for it.</summary>
+        public SdpTrackSnapshot LocalTrack { get; set; }
+
+        /// <summary>For a stream that had no local track: the formats of the one made for it.</summary>
+        public List<SDPAudioVideoMediaFormat> MadeTrackFormats { get; set; }
+
+        /// <summary>The codec preferences the offer was negotiated with, or null.</summary>
+        public List<SDPAudioVideoMediaFormat> CodecPreferences { get; set; }
     }
 
     /// <summary>
