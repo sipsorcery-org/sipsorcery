@@ -1,0 +1,95 @@
+﻿using Serilog;
+using Serilog.Events;
+using Serilog.Extensions.Logging;
+using SIPSorcery.Media;
+using SIPSorcery.Net;
+using SIPSorcery.VP9;
+
+public class Program
+{
+    private static Microsoft.Extensions.Logging.ILogger _logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
+    public static async Task Main(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        var config = builder.Configuration;
+
+        Log.Logger = new LoggerConfiguration()
+            .MinimumLevel.Debug()
+            .MinimumLevel.Override("Microsoft", LogEventLevel.Information)
+            .Enrich.FromLogContext()
+            .WriteTo.Console()
+            .CreateLogger();
+        builder.Host.UseSerilog();
+
+        var factory = new SerilogLoggerFactory(Log.Logger);
+        SIPSorcery.LogFactory.Set(factory);
+        _logger = factory.CreateLogger<Program>();
+
+        var app = builder.Build();
+
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+        app.UseWebSockets();
+
+        // Keep the web socket open for subseqeuent offers from the browser to allow the codec switch to occur.
+        app.MapWebRTC("/ws", CreatePeerConnection, options => options.KeepOpen = true);
+
+        app.Run();
+    }
+
+    private static Task<RTCPeerConnection> CreatePeerConnection()
+    {
+        var pc = new RTCPeerConnection(new RTCConfiguration { X_ICEIncludeAllInterfaceAddresses = true });
+
+        var vp9Codec = new VP9Codec();
+        var testPatternSource = new VideoTestPatternSource(vp9Codec);
+        var audioSource = new AudioExtrasSource(new AudioEncoder(), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
+
+        MediaStreamTrack videoTrack = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(), MediaStreamStatusEnum.SendRecv);
+        pc.addTrack(videoTrack);
+        MediaStreamTrack audioTrack = new MediaStreamTrack(audioSource.GetAudioSourceFormats(), MediaStreamStatusEnum.SendRecv);
+        pc.addTrack(audioTrack);
+
+        testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
+        audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
+
+        pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());
+        pc.OnAudioFormatsNegotiated += (formats) => audioSource.SetAudioSourceFormat(formats.First());
+        pc.onsignalingstatechange += () =>
+        {
+            _logger.LogDebug($"Signalling state change to {pc.signalingState}.");
+
+            if (pc.signalingState == RTCSignalingState.have_local_offer)
+            {
+                _logger.LogDebug($"Local SDP offer:\n{pc.localDescription.sdp}");
+            }
+            else if (pc.signalingState == RTCSignalingState.have_remote_offer)
+            {
+                _logger.LogDebug($"Remote SDP offer:\n{pc.remoteDescription.sdp}");
+            }
+        };
+
+        pc.onconnectionstatechange += async (state) =>
+        {
+            _logger.LogDebug($"Peer connection state change to {state}.");
+
+            if (state == RTCPeerConnectionState.connected)
+            {
+                await audioSource.StartAudio();
+                await testPatternSource.StartVideo();
+            }
+            else if (state == RTCPeerConnectionState.failed)
+            {
+                pc.Close("ice disconnection");
+            }
+            else if (state == RTCPeerConnectionState.closed)
+            {
+                await testPatternSource.CloseVideo();
+                await audioSource.CloseAudio();
+            }
+        };
+
+        return Task.FromResult(pc);
+    }
+}
