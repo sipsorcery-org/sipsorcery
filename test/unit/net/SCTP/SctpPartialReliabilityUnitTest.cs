@@ -432,9 +432,13 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Empty(receiver.OnDataChunk(Ordered(2, 2)));
             Assert.Empty(receiver.OnDataChunk(Ordered(3, 3)));
 
+            Assert.Equal(2, receiver.HeldCount);
+
             var released = receiver.OnForwardTsnChunk(ForwardTsn(1, new SctpForwardTsnStreamSequence(0, 1)));
 
             Assert.Equal(new ushort[] { 2, 3 }, released.Select(x => x.StreamSeqNum).ToArray());
+            Assert.Equal(0, receiver.HeldCount);
+            Assert.Equal(0, receiver.HeldBytes);
             Assert.Single(receiver.OnDataChunk(Ordered(4, 4)));
         }
 
