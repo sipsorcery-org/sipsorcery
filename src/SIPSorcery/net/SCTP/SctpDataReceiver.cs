@@ -183,7 +183,7 @@ namespace SIPSorcery.Net
         /// <summary>
         /// The most chunks and frames that are held at once.
         /// </summary>
-        private int _maxHeldCount;
+        private readonly int _maxHeldCount;
 
         /// <summary>
         /// Creates a new SCTP data receiver instance.

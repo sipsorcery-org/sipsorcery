@@ -635,11 +635,11 @@ namespace SIPSorcery.Net.UnitTests
         public void MessageFillingTheWindowIsDelivered()
         {
             var receiver = new SctpDataReceiver(10000, 1000, 0);
-            List<SctpDataFrame> frames = null;
+            var frames = new List<SctpDataFrame>();
 
             for (uint tsn = 0; tsn < 10; tsn++)
             {
-                frames = receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == 9, 1000));
+                frames.AddRange(receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == 9, 1000)));
             }
 
             Assert.Equal(10000, frames.Single().UserData.Length);
@@ -657,11 +657,11 @@ namespace SIPSorcery.Net.UnitTests
             const uint count = 300;
             const int length = 1200;
             var receiver = new SctpDataReceiver(1000000, 1200, 0);
-            List<SctpDataFrame> frames = null;
+            var frames = new List<SctpDataFrame>();
 
             for (uint tsn = 0; tsn < count; tsn++)
             {
-                frames = receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == count - 1, length));
+                frames.AddRange(receiver.OnDataChunk(Fragment(tsn, tsn == 0, tsn == count - 1, length)));
             }
 
             var message = frames.Single().UserData;
