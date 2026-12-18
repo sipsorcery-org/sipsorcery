@@ -255,6 +255,14 @@ namespace SIPSorcery.SIP.UnitTests
 
                 release.Set();
 
+                // The first of the backlog, before waiting for the rest to stop coming: on a macOS runner none of
+                // it had come in by the end of the first 250 ms wait below, and the test stopped there.
+                var firstOfBacklog = DateTime.Now.AddSeconds(5);
+                while (received < 2 && DateTime.Now < firstOfBacklog)
+                {
+                    await Task.Delay(50);
+                }
+
                 // Some of the backlog may not fit in the socket's receive buffer.
                 int last;
                 do

@@ -17,6 +17,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -84,7 +85,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             Assert.Equal(5070, destination.Port);
             Assert.NotNull(udpRetry);
             Assert.NotSame(request, udpRetry);
-            Assert.Equal(request.ToString(), udpRetry.ToString());
+            Assert.Equal(WithSortedParameters(request.ToString()), WithSortedParameters(udpRetry.ToString()));
 
             transport.Shutdown();
         }
@@ -438,7 +439,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             var (cancelDestination, cancel) = tcp.WaitForRequest(SIPMethodsEnum.CANCEL);
             Assert.NotNull(cancel);
             Assert.Equal(inviteDestination, cancelDestination);
-            Assert.Equal(invite.Header.Vias.TopViaHeader.ToString(), cancel.Header.Vias.TopViaHeader.ToString());
+            Assert.Equal(WithSortedParameters(invite.Header.Vias.TopViaHeader.ToString()), WithSortedParameters(cancel.Header.Vias.TopViaHeader.ToString()));
             Assert.Empty(udp.Sent);
 
             transport.Shutdown();
@@ -537,6 +538,20 @@ namespace SIPSorcery.SIP.App.UnitTests
             request.Header.ContentLength = bodySize;
             return request;
         }
+
+        /// <summary>
+        /// A SIP message with each line's parameters in order, to compare two that may list them in different
+        /// orders. The order of parameters isn't significant in SIP, and SIPParameters doesn't keep it: it lists
+        /// them in the order of its ConcurrentDictionary, which goes by the string hash codes .NET randomises for
+        /// each process. So in a few processes in a hundred a header copied by a round trip through its text, as
+        /// SIPRequest.Copy does, lists the same parameters in a different order.
+        /// </summary>
+        private static string WithSortedParameters(string message) =>
+            string.Join("\n", message.Split(new[] { "\r\n" }, StringSplitOptions.None).Select(line =>
+            {
+                var parts = line.Split(';');
+                return parts[0] + string.Concat(parts.Skip(1).OrderBy(x => x, StringComparer.Ordinal).Select(x => ";" + x));
+            }));
 
         private static SIPCallDescriptor GetCallDescriptor(int bodySize) =>
             new SIPCallDescriptor(
