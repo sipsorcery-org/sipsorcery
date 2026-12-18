@@ -63,6 +63,7 @@ namespace SIPSorcery.Media
 
         private IOpusDecoder _opusDecoder;
         private IOpusEncoder _opusEncoder;
+        private string _opusEncoderParameters;   // The fmtp the OPUS encoder's bandwidth was last set from.
 
         private List<AudioFormat> _linearFormats = new List<AudioFormat>
         {
@@ -183,6 +184,14 @@ namespace SIPSorcery.Media
                     // makes it consume every two mono samples as one stereo frame, halving the
                     // duration and doubling the pitch of the audio.
                     _opusEncoder = OpusCodecFactory.CreateEncoder(format.ClockRate, OPUS_STREAM_CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP);
+                    _opusEncoder.MaxBandwidth = GetOpusMaxBandwidth(format.Parameters);
+                    _opusEncoderParameters = format.Parameters;
+                }
+                else if (!string.Equals(format.Parameters, _opusEncoderParameters, StringComparison.Ordinal))
+                {
+                    // The far end's fmtp changed (a re-INVITE, a new remote description).
+                    _opusEncoder.MaxBandwidth = GetOpusMaxBandwidth(format.Parameters);
+                    _opusEncoderParameters = format.Parameters;
                 }
 
                 if (pcm.Length > _opusEncoder.NumChannels * OPUS_MAXIMUM_INPUT_SAMPLES_PER_CHANNEL)
@@ -201,6 +210,40 @@ namespace SIPSorcery.Media
             {
                 throw new ApplicationException($"Audio format {format.Codec} cannot be encoded.");
             }
+        }
+
+        /// <summary>
+        /// The widest audio bandwidth to encode OPUS with for a far end whose fmtp is
+        /// <paramref name="fmtp"/>. Its maxplaybackrate is the highest sample rate it renders at
+        /// (RFC 7587 section 6.1), so what's sent is kept within half of it: anything wider is
+        /// thrown away at their end. A decoder running at a low rate may not cope with the wider
+        /// modes at all: Concentus up to 2.2.2, decoding below 48 kHz, turns hybrid packets (the
+        /// super-wideband and fullband modes speech gets at 48 kHz) into silence (Concentus issue
+        /// 67, fixed in 2.2.3), and phones built with it, such as the softphone's iPhone app,
+        /// decode at 16 kHz. Without a maxplaybackrate the far end takes fullband.
+        /// </summary>
+        /// <param name="fmtp">The far end's OPUS format parameters, such as
+        /// "minptime=10;useinbandfec=1;maxplaybackrate=16000"; may be null.</param>
+        internal static OpusBandwidth GetOpusMaxBandwidth(string fmtp)
+        {
+            int maxPlaybackRate = 0;
+            foreach (var parameter in (fmtp ?? string.Empty).Split(';'))
+            {
+                int equals = parameter.IndexOf('=');
+                if (equals > 0 &&
+                    parameter.Substring(0, equals).Trim().Equals("maxplaybackrate", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(parameter.Substring(equals + 1).Trim(), out int rate) && rate > 0)
+                {
+                    maxPlaybackRate = rate;
+                }
+            }
+
+            return maxPlaybackRate == 0 ? OpusBandwidth.OPUS_BANDWIDTH_FULLBAND
+                : maxPlaybackRate <= 8000 ? OpusBandwidth.OPUS_BANDWIDTH_NARROWBAND
+                : maxPlaybackRate <= 12000 ? OpusBandwidth.OPUS_BANDWIDTH_MEDIUMBAND
+                : maxPlaybackRate <= 16000 ? OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND
+                : maxPlaybackRate <= 24000 ? OpusBandwidth.OPUS_BANDWIDTH_SUPERWIDEBAND
+                : OpusBandwidth.OPUS_BANDWIDTH_FULLBAND;
         }
 
         /// <summary>
