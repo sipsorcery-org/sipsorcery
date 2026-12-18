@@ -1,4 +1,20 @@
-﻿using Serilog;
+﻿//-----------------------------------------------------------------------------
+// Filename: Program.cs
+//
+// Description: A demo WebRTC application that shows how the video codec selection
+// can be adjusted using SDP renegotiation on an established peer connection.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+// 
+// History:
+// 18 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+//
+// License: 
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using Serilog;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
 using SIPSorcery.Media;
