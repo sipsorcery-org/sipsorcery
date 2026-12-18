@@ -1,5 +1,9 @@
-﻿using System.Net;
+﻿using System.Collections.Generic;
+using System.Net;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Net;
+using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.UnitTests;
 using Xunit;
 
@@ -232,6 +236,83 @@ namespace SIPSorcery.SIP.App.UnitTests
             Assert.NotNull(authenticatedRequest);
             Assert.Equal(SIPMethodsEnum.REFER, authenticatedRequest.Method);
             Assert.Equal(referRequest.Header.ReferTo, authenticatedRequest.Header.ReferTo);
+        }
+
+        /// <summary>
+        /// A re-INVITE that's challenged for credentials is sent again with them via the outbound proxy, the same
+        /// way as the re-INVITE that was challenged. It used to go straight to the far end's Contact.
+        /// </summary>
+        [Fact]
+        public async Task AuthenticatedReInviteGoesViaTheOutboundProxy()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const string audioAnswer =
+                "v=0\r\n" +
+                "o=- 3000 1 IN IP4 192.0.2.10\r\n" +
+                "s=-\r\n" +
+                "c=IN IP4 192.0.2.10\r\n" +
+                "t=0 0\r\n" +
+                "m=audio 49170 RTP/AVP 0\r\n" +
+                "a=rtpmap:0 PCMU/8000\r\n" +
+                "a=sendrecv\r\n";
+
+            var transport = new SIPTransport();
+            var channel = new RecordingSIPChannel(SIPProtocolsEnum.udp, 15070);
+            transport.AddSIPChannel(channel);
+
+            var proxy = new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Parse("192.0.2.50"), 5070);
+            var mediaSession = new RtpSessionBuilder().WithAudioTrack().Build();
+
+            try
+            {
+                // Disposed at the end of the try block, before the transport shuts down.
+                using var userAgent = new SIPUserAgent(transport, proxy);
+
+                var descriptor = new SIPCallDescriptor("alice", "secret", "sip:bob@192.0.2.10", "sip:alice@example.com",
+                    "sip:bob@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null);
+                await userAgent.InitiateCallAsync(descriptor, mediaSession);
+
+                // The far end answers, with a Contact that isn't the proxy.
+                var (inviteDestination, invite) = channel.WaitForRequest(SIPMethodsEnum.INVITE);
+                Assert.NotNull(invite);
+                Assert.Equal(proxy, inviteDestination);
+
+                var ok = SIPResponse.GetResponse(invite, SIPResponseStatusCodesEnum.Ok, null);
+                ok.Header.To.ToTag = CallProperties.CreateNewTag();
+                ok.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI("sip:bob@192.0.2.10:5060")) };
+                ok.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+                ok.Body = audioAnswer;
+                channel.Receive(proxy, ok.ToString());
+
+                for (int i = 0; i < 100 && !userAgent.IsCallActive; i++)
+                {
+                    await Task.Delay(50);
+                }
+                Assert.True(userAgent.IsCallActive, "The call wasn't answered.");
+
+                // Putting the call on hold sends a re-INVITE via the proxy, which challenges it.
+                userAgent.PutOnHold();
+
+                var (reInviteDestination, reInvite) = channel.WaitForRequest(SIPMethodsEnum.INVITE,
+                    r => r.Header.CSeq > invite.Header.CSeq && !r.Header.HasAuthenticationHeader);
+                Assert.NotNull(reInvite);
+                Assert.Equal(proxy, reInviteDestination);
+
+                var challenge = SIPResponse.GetResponse(reInvite, SIPResponseStatusCodesEnum.ProxyAuthenticationRequired, null);
+                challenge.Header.AuthenticationHeaders.Add(new SIPAuthenticationHeader(
+                    SIPAuthorisationHeadersEnum.ProxyAuthenticate, "sipsorcery.test", CallProperties.CreateNewTag()));
+                channel.Receive(proxy, challenge.ToString());
+
+                var (authDestination, authReInvite) = channel.WaitForRequest(SIPMethodsEnum.INVITE, r => r.Header.HasAuthenticationHeader);
+                Assert.NotNull(authReInvite);
+                Assert.Equal(proxy, authDestination);
+            }
+            finally
+            {
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
         }
     }
 }

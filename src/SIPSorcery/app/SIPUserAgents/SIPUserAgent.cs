@@ -509,6 +509,15 @@ namespace SIPSorcery.SIP.App
         public bool PrackSupported { get; set; } = true;
 
         /// <summary>
+        /// The largest INVITE, in bytes, this user agent sends over UDP, for calls it places and for its re-INVITEs.
+        /// A larger one, typically an INVITE whose SDP offers video, goes over TCP to the same address and port instead,
+        /// so it isn't split into IP fragments that some networks drop (RFC 3261 section 18.1.1). It's retried over UDP
+        /// if the far end refuses the TCP connection. Defaults to <see cref="SIPConstants.MAX_UDP_REQUEST_SIZE"/>, set
+        /// it to null to send every request over the transport its destination says. Set it before placing the call.
+        /// </summary>
+        public int? MaxUdpRequestSize { get; set; } = SIPConstants.MAX_UDP_REQUEST_SIZE;
+
+        /// <summary>
         /// Gets fired when no RTP or RTCP packets have been received on one of the call's media
         /// streams for longer than the stream's RTCP session no activity timeout. The parameter is
         /// the media type of the stream that timed out. It is fired regardless of the
@@ -749,6 +758,7 @@ namespace SIPSorcery.SIP.App
 
             m_uac = new SIPClientUserAgent(m_transport, m_outboundProxy);
             m_uac.PrackSupported = PrackSupported;
+            m_uac.MaxUdpRequestSize = MaxUdpRequestSize;
             m_uac.CallTrying += ClientCallTryingHandler;
             m_uac.CallRinging += (uac, resp) => ClientCallRingingHandler(uac, resp, attempt);
             m_uac.CallAnswered += (uac, resp) => ClientCallAnsweredHandler(uac, resp, attempt);
@@ -1857,10 +1867,36 @@ namespace SIPSorcery.SIP.App
                     reinviteRequest.Header.Contact = new List<SIPContactHeader>() { SIPContactHeader.GetDefaultSIPContactHeader(reinviteRequest.URI.Scheme) };
                 }
 
-                UACInviteTransaction reinviteTransaction = new UACInviteTransaction(m_transport, reinviteRequest, m_outboundProxy);
+                var destination = UdpRequestSizeLimit.GetDestination(m_transport, reinviteRequest, m_outboundProxy, MaxUdpRequestSize, out var udpRetry);
+                UACInviteTransaction reinviteTransaction = new UACInviteTransaction(m_transport, reinviteRequest, destination);
                 reinviteTransaction.UACInviteTransactionFinalResponseReceived += ReinviteRequestFinalResponseReceived;
+                if (udpRetry != null)
+                {
+                    reinviteTransaction.UACInviteTransactionFailed += (tx, failureReason) => RetryReinviteOverUdp(tx, failureReason, udpRetry);
+                }
                 reinviteTransaction.SendInviteRequest();
             }
+        }
+
+        /// <summary>
+        /// Retries a re-INVITE over UDP when it went over TCP because of its size and the far end didn't take the
+        /// connection (RFC 3261 section 18.1.1).
+        /// </summary>
+        /// <param name="transaction">The re-INVITE transaction that failed.</param>
+        /// <param name="failureReason">Why it failed.</param>
+        /// <param name="udpRetry">The unsent copy of the re-INVITE to send over UDP.</param>
+        private void RetryReinviteOverUdp(SIPTransaction transaction, SocketError failureReason, SIPRequest udpRetry)
+        {
+            if (m_sipDialogue == null || !UdpRequestSizeLimit.IsRefusedConnection(transaction, failureReason))
+            {
+                return;
+            }
+
+            logger.LogWarning("The TCP connection for the re-INVITE to {Uri} failed with {FailureReason}, retrying it over UDP.", transaction.TransactionRequest.URI, failureReason);
+
+            var retryTransaction = new UACInviteTransaction(m_transport, UdpRequestSizeLimit.GetUdpRetry(udpRetry), m_outboundProxy);
+            retryTransaction.UACInviteTransactionFinalResponseReceived += ReinviteRequestFinalResponseReceived;
+            retryTransaction.SendInviteRequest();
         }
 
         /// <summary>
@@ -2124,7 +2160,10 @@ namespace SIPSorcery.SIP.App
                 {
                     var authRequest = sipTransaction.TransactionRequest.DuplicateAndAuthenticate(sipResponse.Header.AuthenticationHeaders,
                                 username, password);
-                    UACInviteTransaction authenticateInviteTransaction = new UACInviteTransaction(m_transport, authRequest, null);
+                    // The authenticated re-INVITE goes the same way as the one that was challenged: via the
+                    // outbound proxy if there is one.
+                    var destination = UdpRequestSizeLimit.GetDestination(m_transport, authRequest, m_outboundProxy, MaxUdpRequestSize, out _);
+                    UACInviteTransaction authenticateInviteTransaction = new UACInviteTransaction(m_transport, authRequest, destination);
                     authenticateInviteTransaction.SendInviteRequest();
                 }
             }

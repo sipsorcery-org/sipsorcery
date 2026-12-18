@@ -43,6 +43,8 @@ namespace SIPSorcery.SIP.App
         internal SIPNonInviteTransaction m_cancelTransaction;       // If the server call is cancelled this transaction contains the CANCEL in case it needs to be resent.
         internal SIPNonInviteTransaction m_byeTransaction;          // If the server call is hungup this transaction contains the BYE in case it needs to be resent.
         private SIPEndPoint m_outboundProxy;                        // If the system needs to use an outbound proxy for every request this will be set and overrides any user supplied values.
+        private SIPEndPoint m_nextHop;                              // Where the INVITE goes, if the caller resolved it before placing the call.
+        private SIPRequest m_udpRetry;                              // An unsent copy of an INVITE that went over TCP because of its size, to retry over UDP if the TCP connection is refused.
         private SIPDialogue m_sipDialogue;
 
         public event SIPCallResponseDelegate CallTrying;
@@ -79,6 +81,16 @@ namespace SIPSorcery.SIP.App
         /// If support is not desired it should be set to false before the initial INVITE request is sent.
         /// </summary>
         public bool PrackSupported { get; set; } = true;
+
+        /// <summary>
+        /// The largest INVITE, in bytes, this user agent sends over UDP. A larger one goes over TCP to the same address
+        /// and port instead, so it isn't fragmented (RFC 3261 section 18.1.1), and is retried over UDP if the far end
+        /// refuses the TCP connection. The CANCEL follows the INVITE. Null, the default, sends every request over the
+        /// transport its destination says. <see cref="SIPUserAgent"/> sets it to its own
+        /// <see cref="SIPUserAgent.MaxUdpRequestSize"/>, <see cref="SIPConstants.MAX_UDP_REQUEST_SIZE"/> by default.
+        /// It's off here because servers place calls with this class too.
+        /// </summary>
+        public int? MaxUdpRequestSize { get; set; }
 
         /// <summary>
         /// Creates a new SIP user agent client to act as the client on a SIP INVITE transaction.
@@ -217,7 +229,9 @@ namespace SIPSorcery.SIP.App
                 SIPRequest inviteRequest = GetInviteRequest(m_sipCallDescriptor, m_sipCallDescriptor.BranchId, m_sipCallDescriptor.CallId, routeSet, content, sipCallDescriptor.ContentType);
 
                 // Now that we have a destination socket create a new UAC transaction for forwarded leg of the call.
-                m_serverTransaction = new UACInviteTransaction(m_sipTransport, inviteRequest, m_outboundProxy, sendOkAckManually);
+                m_nextHop = serverEndPoint;
+                var destination = UdpRequestSizeLimit.GetDestination(m_sipTransport, inviteRequest, m_outboundProxy, MaxUdpRequestSize, out m_udpRetry, m_nextHop);
+                m_serverTransaction = new UACInviteTransaction(m_sipTransport, inviteRequest, destination, sendOkAckManually);
 
                 m_serverTransaction.UACInviteTransactionInformationResponseReceived += ServerInformationResponseReceived;
                 m_serverTransaction.UACInviteTransactionFinalResponseReceived += ServerFinalResponseReceived;
@@ -299,7 +313,8 @@ namespace SIPSorcery.SIP.App
                         }
                     }
 
-                    m_cancelTransaction = new SIPNonInviteTransaction(m_sipTransport, cancelRequest, m_outboundProxy);
+                    // The CANCEL goes where the INVITE went, over TCP if the INVITE did because of its size (RFC 3261 section 9.1).
+                    m_cancelTransaction = new SIPNonInviteTransaction(m_sipTransport, cancelRequest, m_serverTransaction.OutboundProxy);
                     m_cancelTransaction.SendRequest();
                 }
 
@@ -426,8 +441,10 @@ namespace SIPSorcery.SIP.App
                             var authRequest = m_serverTransaction.TransactionRequest.DuplicateAndAuthenticate(sipResponse.Header.AuthenticationHeaders,
                                 username, m_sipCallDescriptor.Password);
 
-                            // Create a new UAC transaction to establish the authenticated server call.
-                            m_serverTransaction = new UACInviteTransaction(m_sipTransport, authRequest, m_outboundProxy);
+                            // Create a new UAC transaction to establish the authenticated server call. The credentials
+                            // make the request bigger, so it may need to go over TCP even if the first attempt didn't.
+                            var destination = UdpRequestSizeLimit.GetDestination(m_sipTransport, authRequest, m_outboundProxy, MaxUdpRequestSize, out m_udpRetry, m_nextHop);
+                            m_serverTransaction = new UACInviteTransaction(m_sipTransport, authRequest, destination);
                             if (m_serverTransaction.CDR != null)
                             {
                                 m_serverTransaction.CDR.Updated();
@@ -493,7 +510,34 @@ namespace SIPSorcery.SIP.App
 
         private void ServerTransactionFailed(SIPTransaction sipTransaction, SocketError failureReason)
         {
-            if (!m_callCancelled)
+            if (m_callCancelled)
+            {
+                return;
+            }
+
+            var udpRetry = m_udpRetry;
+
+            if (udpRetry != null && sipTransaction == m_serverTransaction && UdpRequestSizeLimit.IsRefusedConnection(sipTransaction, failureReason))
+            {
+                // The INVITE went over TCP because of its size and the far end didn't take the connection. RFC 3261
+                // section 18.1.1 says to retry over UDP, for far ends that don't support TCP.
+                m_udpRetry = null;
+
+                logger.LogWarning("The TCP connection for the INVITE to {Uri} failed with {FailureReason}, retrying it over UDP.", sipTransaction.TransactionRequest.URI, failureReason);
+
+                var failedTransaction = (UACInviteTransaction)sipTransaction;
+                failedTransaction.UACInviteTransactionInformationResponseReceived -= ServerInformationResponseReceived;
+                failedTransaction.UACInviteTransactionFinalResponseReceived -= ServerFinalResponseReceived;
+                failedTransaction.UACInviteTransactionFailed -= ServerTransactionFailed;
+
+                m_serverTransaction = new UACInviteTransaction(m_sipTransport, UdpRequestSizeLimit.GetUdpRetry(udpRetry), m_outboundProxy, failedTransaction.SendOkAckManually);
+                m_serverTransaction.UACInviteTransactionInformationResponseReceived += ServerInformationResponseReceived;
+                m_serverTransaction.UACInviteTransactionFinalResponseReceived += ServerFinalResponseReceived;
+                m_serverTransaction.UACInviteTransactionFailed += ServerTransactionFailed;
+
+                m_serverTransaction.SendInviteRequest();
+            }
+            else
             {
                 CallFailed?.Invoke(this, failureReason.ToString(), null);
             }

@@ -38,6 +38,11 @@ namespace SIPSorcery.SIP
         public event SIPTransactionFailedDelegate UACInviteTransactionFailed;
 
         private bool _sendOkAckManually = false;
+
+        /// <summary>
+        /// True if the ACK for a 2xx response is left for the application to send.
+        /// </summary>
+        internal bool SendOkAckManually => _sendOkAckManually;
         internal bool _disablePrackSupport = false;
         internal bool m_sentPrack;                  // Records whether the PRACK request was sent.
         private int m_cseq;

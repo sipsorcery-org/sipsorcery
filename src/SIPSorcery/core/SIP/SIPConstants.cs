@@ -44,6 +44,17 @@ namespace SIPSorcery.SIP
         /// </remarks>
         public const int SIP_MAXIMUM_RECEIVE_LENGTH = 65535;
 
+        /// <summary>
+        /// The largest request, in bytes, a user agent client sends over UDP when it doesn't know the path MTU. A
+        /// larger request goes over TCP instead so it isn't split into IP fragments, which some networks drop.
+        /// </summary>
+        /// <remarks>
+        /// From https://tools.ietf.org/html/rfc3261#section-18.1.1: if a request is within 200 bytes of the path
+        /// MTU, or if it is larger than 1300 bytes and the path MTU is unknown, the request MUST be sent using an
+        /// RFC 2914 congestion controlled transport protocol, such as TCP.
+        /// </remarks>
+        public const int MAX_UDP_REQUEST_SIZE = 1300;
+
         public const string SIP_REQUEST_REGEX = @"^\w+ .* SIP/.*";          // bnf:	Request-Line = Method SP Request-URI SP SIP-Version CRLF
         public const string SIP_RESPONSE_REGEX = @"^SIP/.* \d{3}";          // bnf: Status-Line = SIP-Version SP Status-Code SP Reason-Phrase CRLF
         public const string SIP_BRANCH_MAGICCOOKIE = "z9hG4bK";
