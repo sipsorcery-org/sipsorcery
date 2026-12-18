@@ -1,0 +1,98 @@
+﻿<!DOCTYPE html>
+<head>
+    <script type="text/javascript">
+
+        var pc, ws, statsTimer;
+
+        async function start() {
+            pc = new RTCPeerConnection();
+
+            pc.ontrack = evt => {
+				console.log("Adding track to video control.");
+				document.querySelector('#videoCtl').srcObject = evt.streams[0];
+				
+				evt.streams[0].onunmute = () => {
+					console.log("Adding track to video control.");
+				};
+                    
+			   evt.streams[0].onended = () => {
+				  console.log("Track ended.");
+			   };
+			}
+			
+            pc.onicecandidate = evt => evt.candidate && ws.send(JSON.stringify(evt.candidate));
+
+			pc.onclose= () => {
+			   console.log("pc close");
+			};
+			
+            ws = new WebSocket(`wss://${location.host}/ws`);
+            ws.onmessage = async function (evt) {
+                // The server's keepalive.
+                if (evt.data === "ping") {
+                    return;
+                }
+
+                var obj = JSON.parse(evt.data);
+                if (obj?.candidate) {
+                    pc.addIceCandidate(obj);
+                }
+                else if (obj?.sdp) {
+                    await pc.setRemoteDescription(new RTCSessionDescription(obj));
+
+                    // An answer, to an offer from switchCodec, needs no reply.
+                    if (obj.type === "offer") {
+                        await pc.setLocalDescription(await pc.createAnswer());
+                        ws.send(JSON.stringify(pc.localDescription));
+                    }
+                }
+            };
+
+            ws.onclose = evt => console.log(`Web socket closed, code ${evt.code}.`);
+
+            statsTimer = setInterval(showStats, 1000);
+        };
+
+        async function closePeer() {
+            clearInterval(statsTimer);
+            await pc?.close();
+            await ws?.close();
+        };
+
+        async function switchCodec() {
+            await pc.setLocalDescription(await pc.createOffer());
+            ws.send(JSON.stringify(pc.localDescription));
+        };
+
+        // Shows the video codec and frames the browser is decoding.
+        async function showStats() {
+            if (!pc) {
+                return;
+            }
+
+            const stats = await pc.getStats();
+            let text = "";
+            stats.forEach(report => {
+                if (report.type === "inbound-rtp" && report.kind === "video") {
+                    const codec = stats.get(report.codecId)?.mimeType ?? "";
+                    const size = report.frameWidth ? `${report.frameWidth}x${report.frameHeight}` : "";
+                    text = `${codec} ${size} ${Math.round(report.framesPerSecond ?? 0)} fps, ${report.framesDecoded ?? 0} frames decoded`;
+                }
+            });
+            document.getElementById("stats").textContent = text;
+        }
+
+    </script>
+</head>
+<body>
+
+    <video controls autoplay="autoplay" id="videoCtl" width="640" height="480"></video>
+    <div id="stats"></div>
+    <div>
+        <input type="text" id="websockurl" size="40" />
+        <button type="button" class="btn btn-success" onclick="start();">Start</button>
+        <button type="button" class="btn btn-success" onclick="switchCodec();">Switch Codec</button>
+        <button type="button" class="btn btn-success" onclick="closePeer();">Close</button>
+    </div>
+
+</body>

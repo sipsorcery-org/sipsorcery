@@ -36,6 +36,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+    <ProjectReference Include="..\..\src\SIPSorcery.AspNetCore\SIPSorcery.AspNetCore.csproj" />
+  </ItemGroup>
+
+  <!-- For the SIPSorcery.AspNetCore tests, which run a Kestrel server. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
     
   <ItemGroup>

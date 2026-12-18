@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- The ASP.NET Core shared framework. It's kept out of the SIPSorcery package so that
+       console, desktop and Unity apps using SIPSorcery don't need the ASP.NET Core runtime. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Authors>Aaron Clauson</Authors>
+    <Copyright>Copyright © 2026 Aaron Clauson</Copyright>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+    <Title>SIPSorcery.AspNetCore</Title>
+    <Summary>ASP.NET Core endpoints for SIPSorcery WebRTC: MapWebRTC signals a peer connection over a web socket.</Summary>
+    <Description>ASP.NET Core integration for SIPSorcery. MapWebRTC maps an endpoint that accepts a web socket from a browser, or any other client, and signals a new SIPSorcery peer connection over it: SDP offers and answers and ICE candidates as JSON. It returns the endpoint builder, so authorization, CORS and the other endpoint conventions apply.
+    </Description>
+    <Company>SIP Sorcery PTY LTD</Company>
+    <Product>SIPSorcery.AspNetCore</Product>
+    <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryBranch>master</RepositoryBranch>
+    <PackageTags>WebRTC SIPSorcery ASP.NET Core WebSocket Signalling</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Version>0.1.0-beta</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+</Project>

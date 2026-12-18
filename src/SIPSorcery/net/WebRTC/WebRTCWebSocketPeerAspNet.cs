@@ -16,6 +16,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.IO;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
@@ -26,45 +27,120 @@ namespace SIPSorcery.Net;
 
 /// <summary>
 /// This class is NOT a required component for using WebRTC. It is a convenience
-/// class provided to assist when using an ASP.NET web socket server for the WebRTC
-/// signalling.
+/// class that signals a peer connection over a web socket, such as one an ASP.NET
+/// Core server accepts: SDP offers and answers and ICE candidates as JSON. The
+/// SIPSorcery.AspNetCore package's MapWebRTC sets one up for an endpoint.
 /// </summary>
 public class WebRTCWebSocketPeerAspNet
 {
     private static readonly ILogger _logger = LogFactory.CreateLogger<WebRTCWebSocketPeerAspNet>();
+
+    /// <summary>
+    /// The largest message, in bytes, accepted from the web socket. A larger one ends signalling.
+    /// </summary>
+    private const int MAX_MESSAGE_SIZE = 1024 * 1024;
+
+    /// <summary>
+    /// The text message sent as a keepalive, and ignored when received.
+    /// </summary>
+    private const string KEEPALIVE_MESSAGE = "ping";
 
     private RTCConfiguration _peerConnectionConfig;
     private RTCPeerConnection _pc;
     public RTCPeerConnection RTCPeerConnection => _pc;
 
     private readonly WebSocket _webSocket;
-    private readonly RTCSdpType _peerRole;
+    private readonly WebRTCWebSocketPeerOptions _options;
     private readonly CancellationTokenSource _cts;
 
-    private bool _keepalive = false;
+    // A web socket takes one send at a time, and ICE candidates, answers and keepalives can coincide.
+    private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
+
+    // Set by the keepalive constructor parameter, which pings every KeepAliveTime.
+    private readonly bool _pingEveryKeepAliveTime;
+
+    /// <summary>
+    /// How often a "ping" text message is sent when the keepalive constructor parameter is set. With
+    /// <see cref="WebRTCWebSocketPeerOptions"/>, set <see cref="WebRTCWebSocketPeerOptions.PingInterval"/> instead.
+    /// </summary>
     public TimeSpan KeepAliveTime = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Optional property to allow the peer connection SDP offer options to be set.
     /// </summary>
-    public RTCOfferOptions OfferOptions { get; set; }
+    public RTCOfferOptions OfferOptions
+    {
+        get => _options.OfferOptions;
+        set => _options.OfferOptions = value;
+    }
 
     /// <summary>
     /// Optional property to allow the peer connection SDP answer options to be set.
     /// </summary>
-    public RTCAnswerOptions AnswerOptions { get; set; }
+    public RTCAnswerOptions AnswerOptions
+    {
+        get => _options.AnswerOptions;
+        set => _options.AnswerOptions = value;
+    }
 
     /// <summary>
     /// Optional filter that can be applied to remote ICE candidates. The filter is
     /// primarily intended for use in testing. In real application scenarios it's
     /// normally desirable to accept all remote ICE candidates.
     /// </summary>
-    public Func<RTCIceCandidateInit, bool> FilterRemoteICECandidates { get; set; }
+    public Func<RTCIceCandidateInit, bool> FilterRemoteICECandidates
+    {
+        get => _options.FilterRemoteICECandidates;
+        set => _options.FilterRemoteICECandidates = value;
+    }
 
     public Func<RTCConfiguration, Task<RTCPeerConnection>> CreatePeerConnection;
 
     public event Action OnRTCPeerConnectionConnected;
 
+    /// <summary>
+    /// Raised with an exception from the web socket that would otherwise go unseen: a failure to send
+    /// a local ICE candidate or a keepalive, or an error that ends the receive loop.
+    /// </summary>
+    public event Action<Exception> OnSignallingException;
+
+    /// <summary>
+    /// Creates a signalling peer that exchanges SDP and ICE candidates as JSON over a web socket.
+    /// </summary>
+    /// <param name="webSocket">The web socket to signal over.</param>
+    /// <param name="createPeerConnection">Creates the peer connection, with its configuration, when
+    /// <see cref="Run(CancellationToken)"/> starts.</param>
+    /// <param name="options">Optional. The defaults send the first offer and end signalling once the
+    /// peer connection is connected.</param>
+    public WebRTCWebSocketPeerAspNet(
+        WebSocket webSocket,
+        Func<Task<RTCPeerConnection>> createPeerConnection,
+        WebRTCWebSocketPeerOptions options = null)
+    {
+        if (createPeerConnection == null)
+        {
+            throw new ArgumentNullException(nameof(createPeerConnection));
+        }
+
+        _webSocket = webSocket ?? throw new ArgumentNullException(nameof(webSocket));
+        CreatePeerConnection = _ => createPeerConnection();
+        _options = options?.Copy() ?? new WebRTCWebSocketPeerOptions();
+        _cts = new CancellationTokenSource();
+    }
+
+    /// <summary>
+    /// Creates a signalling peer that exchanges SDP and ICE candidates as JSON over a web socket.
+    /// </summary>
+    /// <param name="webSocket">The web socket to signal over.</param>
+    /// <param name="createPeerConnection">Creates the peer connection when <see cref="Run()"/> starts.</param>
+    /// <param name="peerConnectionConfig">The configuration passed to <paramref name="createPeerConnection"/>.</param>
+    /// <param name="peerRole">Offer to send the first offer, answer to wait for one.</param>
+    /// <param name="keepalive">If false, signalling ends and the web socket is dropped once the peer
+    /// connection is connected. If true, the web socket stays open, with a "ping" text message sent every
+    /// <see cref="KeepAliveTime"/>, until the remote party closes it or the peer connection closes. Later
+    /// offers and answers can then be exchanged over it to renegotiate.</param>
+    /// <param name="cancellationToken">Optional token that closes the web socket when cancelled, for
+    /// example on host shutdown.</param>
     public WebRTCWebSocketPeerAspNet(
         WebSocket webSocket,
         Func<RTCConfiguration, Task<RTCPeerConnection>> createPeerConnection,
@@ -77,18 +153,44 @@ public class WebRTCWebSocketPeerAspNet
         _webSocket = webSocket;
         CreatePeerConnection = createPeerConnection;
         _peerConnectionConfig = peerConnectionConfig;
-        _peerRole = peerRole;
-        _cts = new CancellationTokenSource();
-        _keepalive = keepalive;
-
-        if (cancellationToken != default)
+        _options = new WebRTCWebSocketPeerOptions
         {
-            cancellationToken.Register(async () => await Close());
+            SendOffer = peerRole == RTCSdpType.offer,
+            KeepOpen = keepalive,
+        };
+        _pingEveryKeepAliveTime = keepalive;
+        _cts = new CancellationTokenSource();
+
+        if (cancellationToken.CanBeCanceled)
+        {
+            cancellationToken.Register(() => _ = CloseReportingErrors());
         }
     }
 
-    public async Task Run()
+    /// <summary>
+    /// Creates the peer connection and signals for it until signalling ends: once it's connected,
+    /// or, with <see cref="WebRTCWebSocketPeerOptions.KeepOpen"/>, once the remote party closes the
+    /// web socket or the peer connection closes.
+    /// </summary>
+    public Task Run() => Run(CancellationToken.None);
+
+    /// <summary>
+    /// Creates the peer connection and signals for it until signalling ends: once it's connected,
+    /// or, with <see cref="WebRTCWebSocketPeerOptions.KeepOpen"/>, once the remote party closes the
+    /// web socket or the peer connection closes.
+    /// </summary>
+    /// <param name="cancellationToken">Closes the web socket and ends signalling when cancelled, for
+    /// example ASP.NET Core's HttpContext.RequestAborted. The peer connection is left as it is.</param>
+    public async Task Run(CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            await CloseReportingErrors().ConfigureAwait(false);
+            return;
+        }
+
+        using var cancellation = cancellationToken.Register(() => _ = CloseReportingErrors());
+
         _logger.LogDebug("Web socket client connection established.");
 
         _pc = await CreatePeerConnection(_peerConnectionConfig);
@@ -97,11 +199,23 @@ public class WebRTCWebSocketPeerAspNet
         {
             _logger.LogDebug("Got local ICE candidate, {Candidate}.", iceCandidate.candidate);
 
-            // Once the remote peer has a description to add them to: not in stable before the first exchange.
+            // Only send ICE candidates once the remote peer's offer or answer has arrived.
             if (_pc.signalingState == RTCSignalingState.have_remote_offer ||
                 (_pc.signalingState == RTCSignalingState.stable && _pc.remoteDescription != null))
             {
-                await SendMessageAsync(iceCandidate.toJSON());
+                // Check the web socket can still send in case the client closed it.
+                if (_webSocket.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await SendMessageAsync(iceCandidate.toJSON()).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning("{caller} failed to send a local ICE candidate. {ErrorMessage}", nameof(WebRTCWebSocketPeerAspNet), ex.Message);
+                        OnSignallingException?.Invoke(ex);
+                    }
+                }
             }
         };
 
@@ -113,30 +227,82 @@ public class WebRTCWebSocketPeerAspNet
             {
                 OnRTCPeerConnectionConnected?.Invoke();
 
-                _cts.Cancel();
+                // Kept open, the web socket can carry later offers and answers.
+                if (!_options.KeepOpen)
+                {
+                    _cts.Cancel();
+                }
+            }
+            else if (state == RTCPeerConnectionState.closed)
+            {
+                // Nothing is left to signal for.
+                _ = CloseReportingErrors();
             }
         };
 
-        if (_peerRole == RTCSdpType.offer)
+        if (_options.SendOffer)
         {
             await SendOffer();
         }
 
-        if (_keepalive)
+        var pingInterval = _pingEveryKeepAliveTime ? KeepAliveTime : _options.PingInterval;
+        if (pingInterval > TimeSpan.Zero)
         {
-            _ = Task.Run(async () =>
-            {
-                while (!_cts.Token.IsCancellationRequested && _webSocket.State == WebSocketState.Open)
-                {
-                    await Task.Delay(KeepAliveTime);
-                    _logger.LogTrace("Sending signaling channel keep alive 'ping'.");
-                    await SendMessageAsync("ping");
-                }
-            });
+            _ = Task.Run(() => SendKeepalivesAsync(pingInterval.Value));
         }
 
         // Start the web socket receiving loop.
         await StartReceivingAsync(_cts.Token);
+    }
+
+    private async Task SendKeepalivesAsync(TimeSpan interval)
+    {
+        try
+        {
+            while (!_cts.IsCancellationRequested && _webSocket.State == WebSocketState.Open)
+            {
+                await Task.Delay(interval, _cts.Token).ConfigureAwait(false);
+
+                if (_webSocket.State != WebSocketState.Open)
+                {
+                    break;
+                }
+
+                _logger.LogTrace("Sending signaling channel keep alive 'ping'.");
+                await SendMessageAsync(KEEPALIVE_MESSAGE).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Signalling has ended.
+        }
+        catch (Exception ex) when (_webSocket.State != WebSocketState.Open)
+        {
+            // The web socket closed under the send: the receive loop reports how it ended.
+            _logger.LogDebug("{caller} keepalive stopped, web socket {State}. {ErrorMessage}", nameof(WebRTCWebSocketPeerAspNet), _webSocket.State, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("{caller} failed to send a keepalive. {ErrorMessage}", nameof(WebRTCWebSocketPeerAspNet), ex.Message);
+            OnSignallingException?.Invoke(ex);
+        }
+    }
+
+    /// <summary>
+    /// Closes the web socket from an event handler or callback, where an exception would otherwise
+    /// go unseen or end the process: one is raised on <see cref="OnSignallingException"/> instead.
+    /// </summary>
+    private async Task CloseReportingErrors()
+    {
+        try
+        {
+            await Close().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("{caller} failed to close the web socket. {ErrorMessage}", nameof(WebRTCWebSocketPeerAspNet), ex.Message);
+            OnSignallingException?.Invoke(ex);
+        }
     }
 
     private async Task SendOffer()
@@ -164,6 +330,9 @@ public class WebRTCWebSocketPeerAspNet
 
         var buffer = new byte[1024 * 4];
 
+        // A message can arrive in more than one frame and be larger than the buffer, an offer often is.
+        using var message = new MemoryStream();
+
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -176,9 +345,23 @@ public class WebRTCWebSocketPeerAspNet
                     await Close();
                     break;
                 }
-                else
+
+                message.Write(buffer, 0, receiveResult.Count);
+
+                if (message.Length > MAX_MESSAGE_SIZE)
                 {
-                    await OnMessage(receiveResult, buffer);
+                    _logger.LogWarning("{name} ending signalling, a web socket message was larger than {MaxSize} bytes.", nameof(WebRTCWebSocketPeerAspNet), MAX_MESSAGE_SIZE);
+
+                    _cts.Cancel();
+                    break;
+                }
+
+                if (receiveResult.EndOfMessage)
+                {
+                    var text = Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
+                    message.SetLength(0);
+
+                    await OnMessage(text);
                 }
             }
         }
@@ -189,12 +372,18 @@ public class WebRTCWebSocketPeerAspNet
         catch (Exception ex)
         {
             _logger.LogError("Error while receiving WebSocket message: {Exception}", ex.ToString());
+            OnSignallingException?.Invoke(ex);
         }
     }
 
-    private async Task OnMessage(WebSocketReceiveResult receiveResult, byte[] buffer)
+    private async Task OnMessage(string message)
     {
-        string message = Encoding.UTF8.GetString(buffer, 0, receiveResult.Count);
+        if (message == KEEPALIVE_MESSAGE)
+        {
+            _logger.LogTrace("Received signaling channel keep alive 'ping'.");
+            return;
+        }
+
         _logger.LogDebug("Received message: {Message}", message);
 
         if (RTCIceCandidateInit.TryParse(message, out var iceCandidateInit))
@@ -255,7 +444,8 @@ public class WebRTCWebSocketPeerAspNet
             _cts.Cancel();
         }
 
-        if (_webSocket.State == WebSocketState.Open)
+        // Close received: the remote party's close gets its reply, so the close is clean at both ends.
+        if (_webSocket.State == WebSocketState.Open || _webSocket.State == WebSocketState.CloseReceived)
         {
             await _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed by the server", CancellationToken.None);
         }
@@ -271,6 +461,15 @@ public class WebRTCWebSocketPeerAspNet
         var messageBytes = Encoding.UTF8.GetBytes(message);
         var messageSegment = new ArraySegment<byte>(messageBytes);
 
-        await _webSocket.SendAsync(messageSegment, WebSocketMessageType.Text, true, CancellationToken.None);
+        await _sendLock.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            await _webSocket.SendAsync(messageSegment, WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 }
