@@ -1,9 +1,27 @@
-﻿using Serilog;
+﻿//-----------------------------------------------------------------------------
+// Filename: Program.cs
+//
+// Description: A demo WebRTC application that shows how the video codec selection
+// can be adjusted using SDP renegotiation on an established peer connection.
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+// 
+// History:
+// 18 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+//
+// License: 
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using Serilog;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
+using SIPSorcery.H264;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
 using SIPSorcery.VP9;
+using SIPSorceryMedia.Abstractions;
 
 public class Program
 {
@@ -40,10 +58,12 @@ public class Program
 
     private static Task<RTCPeerConnection> CreatePeerConnection()
     {
-        var pc = new RTCPeerConnection(new RTCConfiguration { X_ICEIncludeAllInterfaceAddresses = true });
-
         var vp9Codec = new VP9Codec();
-        var testPatternSource = new VideoTestPatternSource(vp9Codec);
+        var h264Codec = new H264Codec();
+        IVideoEncoder preferredCodec = vp9Codec;
+
+        var pc = new RTCPeerConnection(new RTCConfiguration { X_ICEIncludeAllInterfaceAddresses = true });
+        var testPatternSource = new VideoTestCardSource(new IVideoEncoder[] { vp9Codec, h264Codec});
         var audioSource = new AudioExtrasSource(new AudioEncoder(), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
 
         MediaStreamTrack videoTrack = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(), MediaStreamStatusEnum.SendRecv);
@@ -67,6 +87,14 @@ public class Program
             else if (pc.signalingState == RTCSignalingState.have_remote_offer)
             {
                 _logger.LogDebug($"Remote SDP offer:\n{pc.remoteDescription.sdp}");
+
+                var video = pc.getTransceivers().First(t => t.kind == SDPMediaTypesEnum.video);
+
+                if(video != null)
+                {
+                    preferredCodec = preferredCodec == vp9Codec ? h264Codec : vp9Codec;
+                    video.setCodecPreferences(preferredCodec.SupportedFormats.Select(format => new RTCRtpCodec(format)));
+                }
             }
         };
 
@@ -81,7 +109,7 @@ public class Program
             }
             else if (state == RTCPeerConnectionState.failed)
             {
-                pc.Close("ice disconnection");
+                pc.Close("ice failed");
             }
             else if (state == RTCPeerConnectionState.closed)
             {
