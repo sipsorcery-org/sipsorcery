@@ -303,9 +303,15 @@ namespace SIPSorcery.Net
 
                 unchecked
                 {
-                    uint maxTSNDistance = SctpDataReceiver.GetDistance(_cumulativeAckTSN, TSN);
+                    // Before the first SACK the cumulative ACK is the initial TSN minus one (RFC9260 3.3.4), not
+                    // _cumulativeAckTSN, which is still 0 then. Measuring from 0 let the first SACK acknowledge
+                    // up to 2^31 chunks that were never sent.
+                    uint cumAckTSNBeforeSackProcessing = EffectiveCumulativeAckTSN;
+                    uint lastSentTSN = TSN - 1;
+
+                    // A SACK can acknowledge the chunks sent since the cumulative ACK, and no further.
+                    uint maxTSNDistance = SctpDataReceiver.GetDistance(cumAckTSNBeforeSackProcessing, lastSentTSN);
                     bool processGapReports = true;
-                    uint cumAckTSNBeforeSackProcessing = _cumulativeAckTSN;
                     uint newlyAckedBytes = 0;
 
                     if (_unconfirmedChunks.TryGetValue(sack.CumulativeTsnAck, out var result))
@@ -319,42 +325,35 @@ namespace SIPSorcery.Net
                         _lastAckedDataChunkSize = result.UserData.Length;
                     }
 
-                    if (!_gotFirstSACK)
+                    if (cumAckTSNBeforeSackProcessing != sack.CumulativeTsnAck &&
+                        SctpDataReceiver.GetDistance(cumAckTSNBeforeSackProcessing, sack.CumulativeTsnAck) > maxTSNDistance)
                     {
-                        if (SctpDataReceiver.GetDistance(_initialTSN, sack.CumulativeTsnAck) < maxTSNDistance
-                            && SctpDataReceiver.IsNewerOrEqual(_initialTSN, sack.CumulativeTsnAck))
-                        {
-                            logger.LogTrace("SCTP first SACK remote peer TSN ACK {CumulativeTsnAck} next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
-                            _gotFirstSACK = true;
-                            _cumulativeAckTSN = _initialTSN;
-                            newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
-                        }
+                        // The gap reports are offsets from this cumulative ACK, so they can't be used either.
+                        logger.LogWarning("SCTP SACK TSN from remote peer of {CumulativeTsnAck} was too distant from the expected {CumulativeAckTSN}, ignoring.", sack.CumulativeTsnAck, cumAckTSNBeforeSackProcessing);
+                        processGapReports = false;
+                    }
+                    else if (cumAckTSNBeforeSackProcessing != sack.CumulativeTsnAck &&
+                        !SctpDataReceiver.IsNewer(cumAckTSNBeforeSackProcessing, sack.CumulativeTsnAck))
+                    {
+                        logger.LogWarning("SCTP SACK TSN from remote peer of {CumulativeTsnAck} was behind expected {CumulativeAckTSN}, ignoring.", sack.CumulativeTsnAck, cumAckTSNBeforeSackProcessing);
+                        processGapReports = false;
                     }
                     else
                     {
-                        if (_cumulativeAckTSN != sack.CumulativeTsnAck)
+                        if (!_gotFirstSACK)
                         {
-                            if (SctpDataReceiver.GetDistance(_cumulativeAckTSN, sack.CumulativeTsnAck) > maxTSNDistance)
-                            {
-                                logger.LogWarning("SCTP SACK TSN from remote peer of {CumulativeTsnAck} was too distant from the expected {CumulativeAckTSN}, ignoring.", sack.CumulativeTsnAck, _cumulativeAckTSN);
-                                processGapReports = false;
-                            }
-                            else if (!SctpDataReceiver.IsNewer(_cumulativeAckTSN, sack.CumulativeTsnAck))
-                            {
-                                logger.LogWarning("SCTP SACK TSN from remote peer of {CumulativeTsnAck} was behind expected {CumulativeAckTSN}, ignoring.", sack.CumulativeTsnAck, _cumulativeAckTSN);
-                                processGapReports = false;
-                            }
-                            else
-                            {
-                                logger.LogTrace("SCTP SACK remote peer TSN ACK {CumulativeTsnAck}, next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
-                                newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
-                            }
+                            // A first SACK of the initial TSN minus one acknowledges nothing: the initial TSN was
+                            // lost. Its gap reports are still used, from that cumulative ACK.
+                            logger.LogTrace("SCTP first SACK remote peer TSN ACK {CumulativeTsnAck} next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
+                            _gotFirstSACK = true;
+                            _cumulativeAckTSN = cumAckTSNBeforeSackProcessing;
                         }
                         else
                         {
-                            logger.LogTrace("SCTP SACK remote peer TSN ACK no change {CumulativeAckTSN}, next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", _cumulativeAckTSN, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
-                            newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
+                            logger.LogTrace("SCTP SACK remote peer TSN ACK {CumulativeTsnAck}, next sender TSN {TSN}, arwnd {ARwnd} (gap reports {GapAckBlocksCount}).", sack.CumulativeTsnAck, TSN, sack.ARwnd, sack.GapAckBlocks.Count);
                         }
+
+                        newlyAckedBytes += RemoveAckedUnconfirmedChunks(sack.CumulativeTsnAck);
                     }
 
                     if (sack.DuplicateTSN.Count > 0)
@@ -492,6 +491,16 @@ namespace SIPSorcery.Net
         /// <returns>The number of user data bytes newly acknowledged by the gap reports.</returns>
         private uint ProcessGapReports(List<SctpTsnGapBlock> sackGapBlocks, uint maxTSNDistance, bool didSackIncrementTSN)
         {
+            // Receivers list the blocks in ascending order, but earlier versions of SIPSorcery's listed them by
+            // TSN, so out of order after the TSN wrapped around to 0. Everything below needs them in order.
+            sackGapBlocks = sackGapBlocks.OrderBy(block => block.Start).ToList();
+
+            if (!AreGapBlocksValid(sackGapBlocks))
+            {
+                logger.LogWarning("SCTP SACK gap report has blocks that overlap or cover chunks that were not sent, ignoring the gap report.");
+                return 0;
+            }
+
             uint lastAckTSN = _cumulativeAckTSN;
             uint newlyAckedBytes = 0;
 
@@ -505,7 +514,8 @@ namespace SIPSorcery.Net
                 // Parse the gap report to identify missing chunks that have now been acknowledged in the gap report
                 foreach (var block in sackGapBlocks)
                 {
-                    for (ushort offset = block.Start; offset <= block.End; offset++)
+                    // Not a ushort: an offset of 65535 is valid, and the counter has to get past it.
+                    for (uint offset = block.Start; offset <= block.End; offset++)
                     {
                         uint goodTSN = _cumulativeAckTSN + offset;
 
@@ -600,6 +610,30 @@ namespace SIPSorcery.Net
             return newlyAckedBytes;
         }
 
+
+        /// <summary>
+        /// Checks gap reports before anything is done with them. They come from the remote peer, and are only
+        /// valid if the blocks, sorted by their start, don't overlap and don't go past the last chunk sent. The
+        /// work for a SACK is then limited by the number of chunks in flight.
+        /// </summary>
+        /// <param name="sackGapBlocks">The gap blocks, sorted by their start.</param>
+        private bool AreGapBlocksValid(List<SctpTsnGapBlock> sackGapBlocks)
+        {
+            uint lastSentTSN = unchecked(TSN - 1);
+            uint chunksSentSinceAck = SctpDataReceiver.IsNewer(_cumulativeAckTSN, lastSentTSN) ? unchecked(lastSentTSN - _cumulativeAckTSN) : 0;
+            uint previousEnd = 0;
+
+            foreach (var block in sackGapBlocks)
+            {
+                if (block.Start <= previousEnd || block.End < block.Start || block.End > chunksSentSinceAck)
+                {
+                    return false;
+                }
+                previousEnd = block.End;
+            }
+
+            return true;
+        }
 
         /// <summary>
         /// Removes the chunks waiting for a SACK confirmation from the unconfirmed queue.

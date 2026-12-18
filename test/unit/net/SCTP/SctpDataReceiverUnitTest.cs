@@ -463,6 +463,27 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Gap reports past a wrap of the TSN to 0 are in ascending order of offset, and a block runs across
+        /// the wrap rather than being split there. They used to be in TSN order, past the wrap first.
+        /// </summary>
+        [Fact]
+        public void GapReportsAcrossTheTsnWrapAreInOrder()
+        {
+            uint initialTSN = uint.MaxValue - 4;
+            SctpDataReceiver receiver = new SctpDataReceiver(0, 0, initialTSN);
+
+            // TSNs 2^32 - 3, 2^32 - 1 and 1 are missing.
+            foreach (uint tsn in new[] { initialTSN, uint.MaxValue - 2, uint.MaxValue, 0u, 2u })
+            {
+                receiver.OnDataChunk(new SctpDataChunk(true, true, true, tsn, 0, 0, 0, new byte[] { 0x33 }));
+            }
+
+            var gapReports = receiver.GetForwardTSNGaps();
+
+            Assert.Equal(new (ushort, ushort)[] { (2, 2), (4, 5), (7, 7) }, gapReports.Select(gap => (gap.Start, gap.End)));
+        }
+
+        /// <summary>
         /// Tests that a forward TSN list with three gaps generates the correct reports.
         /// </summary>
         [Fact]
