@@ -2,10 +2,12 @@
 // Filename: Program.cs
 //
 // Description: A plugin for the SIPSorcery Softphone that answers with video:
-// a moving test card, encoded as VP8, while the caller hears their own voice
+// a moving test card, encoded as VP8, VP9 or H.264 (the softphone's iPhone app
+// does only H.264), while the caller hears their own voice
 // back. It counts the caller's video frames as they arrive. The smallest plugin
 // that sends and receives video: the softphone packetises what it's given, so
-// the plugin brings its own encoder (here SIPSorcery's managed VP8 encoder).
+// the plugin brings its own encoders (here SIPSorcery's managed VP8, VP9 and
+// H.264 encoders; the H.264 one is for educational use, see its README).
 //
 // Run the softphone, turn plugins on in its Settings, run this, and allow it
 // there when asked. Then make a video call to the softphone and don't answer.
@@ -23,8 +25,11 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using SIPSorcery.H264;
 using SIPSorcery.Media;
+using SIPSorcery.Net;
 using SIPSorcery.Softphone.Plugins;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 using Vpx.Net;
 
@@ -44,7 +49,7 @@ for (int i = 0; i < args.Length; i++)
             return;
     }
 }
-Console.WriteLine($"Test card for the softphone's {profile} profile: {width}×{height} VP8. Ctrl+C to stop.");
+Console.WriteLine($"Test card for the softphone's {profile} profile: {width}×{height} VP8, VP9 or H.264. Ctrl+C to stop.");
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
@@ -55,8 +60,9 @@ while (!stop.IsCancellationRequested)
     await using var plugin = new SoftphonePluginClient("Test card", "Answers with a moving test card, and echoes your voice.")
     {
         Profile = profile,
-        // What it can send: calls offering video are answered with VP8 video, if the caller's phone does VP8.
-        VideoCodecs = [PluginProtocol.VideoCodecs.VP8],
+        // What it can send: calls offering video are answered with whichever of these the caller's
+        // phone lists first (H.264 for the softphone's iPhone app, which does only that).
+        VideoCodecs = [PluginProtocol.VideoCodecs.VP8, PluginProtocol.VideoCodecs.VP9, PluginProtocol.VideoCodecs.H264],
     };
     plugin.ApprovedChanged += () => Console.WriteLine("Allowed: calls you don't answer come here.");
     bool turnedDown = false;
@@ -91,7 +97,10 @@ while (!stop.IsCancellationRequested)
 async Task AnswerAsync(PluginCall call)
 {
     string who = call.Name is { Length: > 0 } n ? $"{n} <{call.From}>" : call.From;
-    Console.WriteLine($"Answering {who} ({call.Codec}, {call.SampleRate} Hz, {(call.VideoCodec is { } v ? $"video {v}" : "no video")}).");
+    string video = call.VideoCodec is { } v ? $"video {v}"
+        : call.Offer.Video ? "no video: their phone takes none of VP8, VP9 and H.264"
+        : "no video: they didn't offer any";
+    Console.WriteLine($"Answering {who} ({call.Codec}, {call.SampleRate} Hz, {video}).");
     call.Ended += reason => Console.WriteLine($"Call from {who} over ({reason}).");
 
     // Their voice straight back, 20 ms at a time as it comes: an echo, to hear the call both ways.
@@ -103,16 +112,23 @@ async Task AnswerAsync(PluginCall call)
     call.VideoReceived += (_, frame) =>
     {
         Interlocked.Increment(ref framesIn);
-        if ((frame[0] & 1) == 0) Interlocked.Increment(ref keyframesIn);   // a VP8 keyframe: the frame tag's first bit clear
+        if (IsKeyframe(call.VideoCodec, frame)) Interlocked.Increment(ref keyframesIn);
     };
 
-    // Ours: the test card, encoded as VP8, each frame sent as it's made, stamped on a 90 kHz clock.
+    // Ours: the test card, encoded in the codec agreed, each frame sent as it's made, stamped on a 90 kHz clock.
     VideoTestCardSource? card = null;
     long framesOut = 0;
-    if (call.VideoCodec == PluginProtocol.VideoCodecs.VP8)
+    (IVideoEncoder Encoder, VideoCodecsEnum Codec)? encoder = call.VideoCodec switch
     {
-        card = new VideoTestCardSource(new VP8Codec(), width, height);
-        card.SetVideoSourceFormat(card.GetVideoSourceFormats().First(f => f.Codec == VideoCodecsEnum.VP8));
+        PluginProtocol.VideoCodecs.VP8 => (new VP8Codec(), VideoCodecsEnum.VP8),
+        PluginProtocol.VideoCodecs.VP9 => (new VP9Codec(), VideoCodecsEnum.VP9),
+        PluginProtocol.VideoCodecs.H264 => (new H264Codec(), VideoCodecsEnum.H264),
+        _ => null,
+    };
+    if (encoder is { } e)
+    {
+        card = new VideoTestCardSource(e.Encoder, width, height);
+        card.SetVideoSourceFormat(card.GetVideoSourceFormats().First(f => f.Codec == e.Codec));
         uint ts = 0;
         card.OnVideoSourceEncodedSample += (duration, frame) =>
         {
@@ -144,7 +160,7 @@ async Task AnswerAsync(PluginCall call)
         if (card != null)
         {
             await card.CloseVideo();
-            card.Dispose();
+            card.Dispose();   // and its encoder
         }
         double seconds = (DateTime.Now - started).TotalSeconds;
         string notes = card != null
@@ -153,6 +169,21 @@ async Task AnswerAsync(PluginCall call)
         call.SetNotes(notes);
         Console.WriteLine($"{who}: {notes}.");
     }
+}
+
+// A frame that decodes on its own: a VP8 keyframe has its frame tag's first bit clear; a VP9 one
+// says so in its uncompressed header; an H.264 access unit (Annex B, NAL units after start codes)
+// has an IDR slice, NAL unit type 5.
+static bool IsKeyframe(string? codec, byte[] frame)
+{
+    if (frame.Length == 0) return false;
+    if (codec == PluginProtocol.VideoCodecs.VP8) return (frame[0] & 1) == 0;
+    if (codec == PluginProtocol.VideoCodecs.VP9) return Vp9Packetiser.IsKeyFrame(frame);
+    for (int i = 2; i + 1 < frame.Length; i++)
+    {
+        if (frame[i] == 1 && frame[i - 1] == 0 && frame[i - 2] == 0 && (frame[i + 1] & 0x1f) == 5) return true;
+    }
+    return false;
 }
 
 static bool TrySize(string text, out int width, out int height)

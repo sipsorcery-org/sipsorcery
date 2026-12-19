@@ -276,6 +276,9 @@ public sealed class MediaRelay : ICallMedia
         };
         if (codecs != null)
         {
+            // A plugin's call may have VP9 too: the relay passes any codec the browser does on, but
+            // our own calls keep to these two. Not payload type 98, VP9's usual: real-time text has it.
+            ours.Add(new(VideoCodecsEnum.VP9, 104, 90000, "profile-id=0"));
             ours = codecs.SelectMany(name => ours.Where(f => f.FormatName.Equals(name, StringComparison.OrdinalIgnoreCase))).ToList();
             if (ours.Count == 0) return;
         }
@@ -567,10 +570,13 @@ public sealed class MediaRelay : ICallMedia
     /// <summary>SIPSorcery's own packet size for video (its RTP_MAX_PAYLOAD, which is internal).</summary>
     private const int MaxVideoPayload = 1200;
 
+    /// <summary>The picture ID on the VP9 packets <see cref="SendVideoLossy"/> makes.</summary>
+    private int _vp9PictureId = Random.Shared.Next(Vp9Packetiser.MAX_PICTURE_ID + 1);
+
     private static bool Lose(int percent) => percent > 0 && Random.Shared.Next(100) < percent;
 
     /// <summary>
-    /// Sends a video frame as SIPSorcery would (the same packetisation for VP8 and H264), but
+    /// Sends a video frame as SIPSorcery would (the same packetisation for VP8, VP9 and H264), but
     /// drops packets at random. SIPSorcery packetises inside the library with no way to drop a
     /// packet, so with loss on the relay packetises here and sends each packet with the next
     /// sequence number from the track: lost ones leave a gap, and turning loss off goes back to
@@ -598,6 +604,13 @@ public sealed class MediaRelay : ICallMedia
                 Buffer.BlockCopy(frame, offset, payload, 1, len);
                 Send(payload, offset + len >= frame.Length ? 1 : 0);
             }
+        }
+        else if (format.Name().Equals("VP9", StringComparison.OrdinalIgnoreCase))
+        {
+            // RFC 9628: SIPSorcery's own payloads, each with its descriptor, a picture ID a frame.
+            var payloads = Vp9Packetiser.Packetize(frame, max, Vp9Packetiser.IsKeyFrame(frame), _vp9PictureId);
+            _vp9PictureId = (_vp9PictureId + 1) & Vp9Packetiser.MAX_PICTURE_ID;
+            for (int i = 0; i < payloads.Count; i++) Send(payloads[i], i == payloads.Count - 1 ? 1 : 0);
         }
         else
         {

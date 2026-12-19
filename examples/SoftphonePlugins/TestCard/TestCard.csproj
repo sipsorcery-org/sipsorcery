@@ -9,9 +9,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The test card (VideoTestCardSource), and SIPSorcery's own VP8 encoder: no native libraries. -->
+    <!-- The test card (VideoTestCardSource), and SIPSorcery's own VP8, VP9 and H.264 encoders: no
+         native libraries. SIPSorcery.H264 is for educational use (see its README), so it's only
+         ever built from source. -->
     <ProjectReference Include="..\..\..\src\SIPSorcery\SIPSorcery.csproj" />
     <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
     <ProjectReference Include="..\..\..\src\Softphone\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
   </ItemGroup>
 

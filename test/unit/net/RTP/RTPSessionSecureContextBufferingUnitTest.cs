@@ -144,6 +144,117 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A packet received while the held ones are being delivered (from an event handler here, as a
+        /// receive thread would) comes after them, not in among them.
+        /// </summary>
+        [Fact]
+        public void PacketsReceivedWhileHeldOnesAreDelivered_ComeAfterThem()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var session = CreateSecureSession())
+            {
+                var received = new List<ushort>();
+                session.OnRtpPacketReceived += (ep, mediaType, pkt) =>
+                {
+                    received.Add(pkt.Header.SequenceNumber);
+                    if (pkt.Header.SequenceNumber == 1)
+                    {
+                        session.Receive(CreateRtpPacket(4));
+                    }
+                };
+
+                session.Receive(CreateRtpPacket(1));
+                session.Receive(CreateRtpPacket(2));
+                session.Receive(CreateRtpPacket(3));
+                session.CompleteSecureContext();
+                session.Receive(CreateRtpPacket(5));
+
+                Assert.Equal(new ushort[] { 1, 2, 3, 4, 5 }, received);
+            }
+        }
+
+        /// <summary>
+        /// The held packets are delivered on one thread (here the one that readied the context, as
+        /// setting a description does) while a socket's receive thread carries on. What that thread
+        /// receives meanwhile is queued behind them and delivered by the same thread, in order: a
+        /// stream's depacketiser is never used by two threads at once. Before, it was delivered on
+        /// the receive thread straight away, and an H.264 depacketiser used by both threads threw.
+        /// </summary>
+        [Fact]
+        public void PacketsReceivedOnAnotherThreadMeanwhile_AreDeliveredInOrderOnOneThread()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var session = CreateSecureSession())
+            {
+                var received = new List<(ushort Seq, int Thread)>();
+                int inHandler = 0;
+                bool overlapped = false;
+                session.OnRtpPacketReceived += (ep, mediaType, pkt) =>
+                {
+                    if (System.Threading.Interlocked.Increment(ref inHandler) > 1)
+                    {
+                        overlapped = true;
+                    }
+                    lock (received)
+                    {
+                        received.Add((pkt.Header.SequenceNumber, System.Environment.CurrentManagedThreadId));
+                    }
+                    if (pkt.Header.SequenceNumber == 1)
+                    {
+                        // The receive thread gets 4 while 1 is still being handled.
+                        var receiveThread = new System.Threading.Thread(() => session.Receive(CreateRtpPacket(4)));
+                        receiveThread.Start();
+                        Assert.True(receiveThread.Join(System.TimeSpan.FromSeconds(5)), "the receive thread was held up");
+                    }
+                    System.Threading.Interlocked.Decrement(ref inHandler);
+                };
+
+                session.Receive(CreateRtpPacket(1));
+                session.Receive(CreateRtpPacket(2));
+                session.Receive(CreateRtpPacket(3));
+                session.CompleteSecureContext();
+
+                Assert.False(overlapped);
+                Assert.Equal(new ushort[] { 1, 2, 3, 4 }, received.ConvertAll(r => r.Seq));
+                Assert.All(received, r => Assert.Equal(System.Environment.CurrentManagedThreadId, r.Thread));
+            }
+        }
+
+        /// <summary>
+        /// A held packet that fails (here an application handler throws, as a corrupted depacketiser
+        /// did) is logged as on the receive path. The rest are still delivered, and readying the
+        /// context, which setting a remote description does, doesn't fail.
+        /// </summary>
+        [Fact]
+        public void AHeldPacketThatFails_DoesntStopTheOthersOrFailTheSetUp()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var session = CreateSecureSession())
+            {
+                var received = new List<ushort>();
+                session.OnRtpPacketReceived += (ep, mediaType, pkt) =>
+                {
+                    received.Add(pkt.Header.SequenceNumber);
+                    if (pkt.Header.SequenceNumber == 2)
+                    {
+                        throw new System.ArgumentOutOfRangeException("index");
+                    }
+                };
+
+                session.Receive(CreateRtpPacket(1));
+                session.Receive(CreateRtpPacket(2));
+                session.Receive(CreateRtpPacket(3));
+                session.CompleteSecureContext();
+                session.Receive(CreateRtpPacket(4));
+
+                Assert.Equal(new ushort[] { 1, 2, 3, 4 }, received);
+            }
+        }
+
+        /// <summary>
         /// A peer that never completes its handshake must not be able to grow the queue. The
         /// bound is on packet count and the oldest are the ones discarded.
         /// </summary>

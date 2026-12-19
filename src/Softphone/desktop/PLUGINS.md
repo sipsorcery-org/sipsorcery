@@ -74,7 +74,7 @@ Softphone (Store app, plus a plugin host)                 A plugin (own exe, own
 | `shared/Phone.cs` | Answering a call for a plugin, taking it over, and ending it. |
 | `examples/SoftphonePlugins/AnsweringMachine` | The sample: a spoken greeting, a beep, and a message saved as a WAV file. |
 | `examples/SoftphonePlugins/OpenAIRealtime` | An OpenAI Realtime voice agent answers: the call's PCM to and from a Realtime WebSocket session at 24 kHz. |
-| `examples/SoftphonePlugins/TestCard` | Answers with video: a moving test card encoded as VP8 (SIPSorcery's managed encoder), the caller's voice echoed back, and their video counted. |
+| `examples/SoftphonePlugins/TestCard` | Answers with video: a moving test card encoded as VP8, VP9 or H.264, whichever the caller's phone takes (SIPSorcery's managed encoders), the caller's voice echoed back, and their video counted. |
 
 ## The pipe
 
@@ -90,7 +90,7 @@ encoded frame.
 | Plugin → softphone | |
 |---|---|
 | `hello {protocol, name, description}` | First. The name is what you see, and allow, in Settings. `protocol` is 2 (1 still works, without video). |
-| `call-accept {id, videoCodecs}` / `call-pass {id}` | Takes a call offered, or lets it carry on as if there were no plugin. Within 3 s. `videoCodecs`: the video codecs it sends, best first (`H264`, `VP8`), for an offer with video; left out, audio only. |
+| `call-accept {id, videoCodecs}` / `call-pass {id}` | Takes a call offered, or lets it carry on as if there were no plugin. Within 3 s. `videoCodecs`: the video codecs it sends (`H264`, `VP8`, `VP9`), for an offer with video; left out, audio only. |
 | `call-status {id, text}` | What's happening, in a few words, for the call's card ("Recording a message"). |
 | `call-transcript {id, speaker, text}` | A line said (`caller` or `agent`), for the card. |
 | `call-notes {id, text}` | What the call came to, for its Recent entry ("left a 12 s message"). Counts for a few seconds after the call ends. |
@@ -115,11 +115,12 @@ and drops audio for a plugin that stops reading rather than let it hold up the c
 ## Video
 
 - **Asking for it.** An offer says whether the caller offered video (and the softphone takes
-  video calls: not with `--no-video`). A plugin that sends video lists its codecs in its accept,
-  best first: `H264` (Constrained Baseline, each access unit in Annex B form) or `VP8` (each frame
-  as the encoder wrote it). The softphone answers with video in those codecs only, so a VP8
-  plugin isn't given an H.264 call. If the caller's phone has none of them, or the plugin lists
-  none, the call is audio only: `call-start` says which with `videoCodec`.
+  video calls: not with `--no-video`). A plugin that sends video lists its codecs in its accept:
+  `H264` (Constrained Baseline, each access unit in Annex B form), `VP8` or `VP9` (profile 0;
+  each frame as the encoder wrote it). The softphone answers with video in those codecs only, so a
+  VP8 plugin isn't given an H.264 call, and of those the caller's phone's first choice is used. A
+  softphone from before VP9 leaves it out. If the caller's phone has none of them, or the plugin
+  lists none, the call is audio only: `call-start` says which with `videoCodec`.
 - **Sending.** The plugin sends each frame as it's made, in real time, stamped on its own 90 kHz
   clock (any start); the softphone moves the stamps onto the call's RTP timeline and sends the
   frame on as it is. Start with a keyframe, send one every few seconds (some SIP phones never ask
@@ -210,8 +211,7 @@ every 10 s (`plugin call 1: … video to it … from it …`).
 ## Not in the first cut
 
 - The web softphone: it has no host process.
-- Video codecs beyond H.264 and VP8 (the softphone's own), and video added to a plugin's call
-  mid-call.
+- Video codecs beyond H.264, VP8 and VP9 (AV1, say), and video added to a plugin's call mid-call.
 - Seeing the plugin's video on the page while it has the call (with **Listen in**).
 - Several plugins on one call, or a plugin placing calls.
 - A plugin's own settings page in the softphone: a plugin has its own UI, if any.

@@ -71,8 +71,8 @@ public static class PluginProtocol
 
     /// <summary>
     /// A frame holding one encoded video frame of a call: a 4-byte little-endian call id, a 4-byte
-    /// little-endian timestamp at <see cref="VideoClockRate"/>, then the frame (a VP8 frame, or an
-    /// H.264 access unit in Annex B form, start codes and all).
+    /// little-endian timestamp at <see cref="VideoClockRate"/>, then the frame (a VP8 or VP9 frame,
+    /// or an H.264 access unit in Annex B form, start codes and all).
     /// </summary>
     public const byte VideoFrame = 3;
 
@@ -89,9 +89,14 @@ public static class PluginProtocol
         public const string VP8 = "VP8";
         /// <summary>H.264 (RFC 6184), Constrained Baseline: each access unit in Annex B form.</summary>
         public const string H264 = "H264";
+        /// <summary>
+        /// VP9 (RFC 9628), profile 0: each frame as the encoder wrote it, a superframe as one. A
+        /// softphone from before VP9 leaves it out of the plugin's codecs.
+        /// </summary>
+        public const string VP9 = "VP9";
 
         /// <summary>Every codec there is, in the softphone's order of preference.</summary>
-        public static readonly IReadOnlyList<string> All = [H264, VP8];
+        public static readonly IReadOnlyList<string> All = [H264, VP8, VP9];
 
         /// <summary>The names in <paramref name="names"/> that are codecs here, in their order and spelt as in <see cref="All"/>, each once.</summary>
         public static IReadOnlyList<string> Known(IEnumerable<string?>? names)

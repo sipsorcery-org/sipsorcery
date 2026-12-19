@@ -134,7 +134,7 @@ public class PluginVideoTests
     [Fact]
     public void KnownVideoCodecsKeepTheirOrderAndSpelling()
     {
-        Assert.Equal(["VP8", "H264"], PluginProtocol.VideoCodecs.Known(["vp8", null, "VP9", " h264 ", "VP8"]));
+        Assert.Equal(["VP8", "H264", "VP9"], PluginProtocol.VideoCodecs.Known(["vp8", null, "AV1", " h264 ", "VP8", "vp9"]));
         Assert.Empty(PluginProtocol.VideoCodecs.Known(null));
     }
 
@@ -171,17 +171,26 @@ public class PluginVideoTests
         Assert.True(frames.SendAudio(1, 8000, new short[160]));
     }
 
-    /// <summary>A plugin's call offers only the video codecs the plugin sends, in its order; none of ours, no video.</summary>
+    /// <summary>
+    /// A plugin's call offers only the video codecs the plugin sends, in its order, VP9 among them;
+    /// none of ours, no video. Our own calls keep to H.264 and VP8.
+    /// </summary>
     [Fact]
     public void AVideoTrackCanBeLimitedToAPluginsCodecs()
     {
         var rtp = new RTPSession(new RtpSessionConfig());
         var none = new RTPSession(new RtpSessionConfig());
         var ours = new RTPSession(new RtpSessionConfig());
+        var vp9 = new RTPSession(new RtpSessionConfig());
         try
         {
             MediaRelay.AddVideoTrack(rtp, ["VP8", "H264"]);
             Assert.Equal(["VP8", "H264"], rtp.VideoLocalTrack.Capabilities.Select(f => f.Name()));
+
+            MediaRelay.AddVideoTrack(vp9, ["VP9", "VP8"]);
+            Assert.Equal(["VP9", "VP8"], vp9.VideoLocalTrack.Capabilities.Select(f => f.Name()));
+            // Not 98: the softphone's real-time text has that.
+            Assert.Equal(104, vp9.VideoLocalTrack.Capabilities[0].ID);
 
             MediaRelay.AddVideoTrack(none, ["AV1"]);
             Assert.False(none.HasVideo);
@@ -194,6 +203,7 @@ public class PluginVideoTests
             rtp.Close(null);
             none.Close(null);
             ours.Close(null);
+            vp9.Close(null);
         }
     }
 }
