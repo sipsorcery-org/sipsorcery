@@ -49,6 +49,13 @@ namespace SIPSorcery.BrowserTests
 
     public sealed record BrowserPair(BrowserCandidate Local, BrowserCandidate Remote);
 
+    /// <summary>A data channel's error event (W3C RTCErrorEvent): the message, errorDetail and sctpCauseCode.</summary>
+    public sealed record BrowserChannelError(string? Message, string? Detail, int? SctpCauseCode);
+
+    /// <summary>What a counted data channel has received (times in the page's milliseconds), and the states then.</summary>
+    public sealed record BrowserChannelStats(long Bytes, long Messages, double? FirstAt, double? LastAt, double? ClosedAt,
+        BrowserChannelError? Error, string? ReadyState, string? ConnectionState, string? SctpState);
+
     /// <summary>
     /// The browser's peer connection. Every call runs a function of the page's harness and waits for
     /// its promise; a rejection comes back as a <see cref="BrowserCallException"/>. Calls are one at
@@ -126,6 +133,12 @@ Promise.resolve()
         public void Send(string label, string message) => Call("send", label, message);
 
         public IReadOnlyList<string> Messages(string label) => Call<List<string>>("messages", label);
+
+        /// <summary>Counts what arrives on the channel from now on, rather than keeping it: for bulk transfers.</summary>
+        public void CountChannel(string label) => Call("countChannel", label);
+
+        /// <summary>The counts <see cref="CountChannel"/> keeps, with the channel's and connection's states.</summary>
+        public BrowserChannelStats ChannelStats(string label) => Call<BrowserChannelStats>("channelStats", label);
 
         public void WaitForChannel(string label, int timeoutMs = 15000) => Call("waitForChannel", label, timeoutMs);
 

@@ -26,6 +26,7 @@ const h = (() => {
   let negotiationNeeded = 0;
   const channels = new Map();      // label -> RTCDataChannel
   const messages = new Map();      // label -> messages received
+  const counters = new Map();      // label -> bulk receive counts, see countChannel
   const tracks = new Map();        // id -> { track, sender, stop }
   let audioCtx = null;
   let microphone = null;           // A fake microphone held for Firefox's sake: see holdMicrophone.
@@ -216,6 +217,47 @@ const h = (() => {
     },
 
     messages(label) { return messages.get(label) || []; },
+
+    // Counts what arrives on a channel instead of keeping it, for bulk transfers, and records the
+    // channel's error (W3C RTCErrorEvent: errorDetail and sctpCauseCode) and when it closed.
+    countChannel(label) {
+      const dc = channels.get(label);
+      if (!dc) {
+        throw new Error(`No data channel ${label}.`);
+      }
+      const stats = { bytes: 0, messages: 0, firstAt: null, lastAt: null, closedAt: null, error: null };
+      counters.set(label, stats);
+      dc.binaryType = 'arraybuffer';
+      dc.onmessage = e => {
+        stats.bytes += typeof e.data === 'string' ? e.data.length : e.data.byteLength;
+        stats.messages++;
+        const t = performance.now();
+        if (stats.firstAt === null) {
+          stats.firstAt = t;
+        }
+        stats.lastAt = t;
+      };
+      dc.addEventListener('error', e => {
+        const err = e.error || {};
+        stats.error = {
+          message: err.message ? String(err.message) : null,
+          detail: err.errorDetail || null,
+          sctpCauseCode: typeof err.sctpCauseCode === 'number' ? err.sctpCauseCode : null
+        };
+        log('datachannel-error', stats.error);
+      });
+      dc.addEventListener('close', () => { stats.closedAt = performance.now(); });
+      return true;
+    },
+
+    channelStats(label) {
+      const dc = channels.get(label);
+      return Object.assign({ bytes: 0, messages: 0 }, counters.get(label) || {}, {
+        readyState: dc ? dc.readyState : null,
+        connectionState: pc ? pc.connectionState : null,
+        sctpState: pc && pc.sctp ? pc.sctp.state : null
+      });
+    },
 
     channelState(label) {
       const dc = channels.get(label);
