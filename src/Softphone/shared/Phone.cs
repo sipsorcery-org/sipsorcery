@@ -3064,7 +3064,8 @@ public sealed class Phone : IDisposable
 
     /// <summary>
     /// Gives a ringing call to a plugin: offered to those allowed, and answered with the first
-    /// that takes it, audio only, its audio to and from the plugin. <paramref name="reason"/>
+    /// that takes it, its audio to and from the plugin, and video too if the caller offered it
+    /// and the plugin sends video, in the codecs it sends. <paramref name="reason"/>
     /// is why (see <see cref="PluginProtocol.OfferReasons"/>): unanswered (it rang long enough),
     /// busy (Do not disturb) or sent (you sent it, from its card). If none takes it, it rings on,
     /// or a call under Do not disturb gets busy as it would have.
@@ -3081,7 +3082,7 @@ public sealed class Phone : IDisposable
             c.Offering = true;
         }
         var link = int.TryParse(c.Id, out int n)
-            ? await host.OfferAsync(n, c.CallerUri ?? c.Remote, c.CallerName, c.CalledAor, c.Account?.Label, reason)
+            ? await host.OfferAsync(n, c.CallerUri ?? c.Remote, c.CallerName, c.CalledAor, c.Account?.Label, reason, c.IncomingVideo)
             : null;
         SIPUserAgent? ua = null;
         SIPServerUserAgent? uas = null;
@@ -3105,8 +3106,10 @@ public sealed class Phone : IDisposable
             {
                 c.Answering = true;
                 (ua, uas) = (c.Ua, c.Incoming);
-                // Audio only: a plugin has nothing to do with video.
+                // Video only in the codecs the plugin sends (it encodes, we only packetise), and
+                // only if it sends any: else the answer turns their video down.
                 rtp = NewSession(c, false, c.IncomingOffer);
+                if (c.IncomingVideo && link.VideoCodecs.Count > 0) MediaRelay.AddVideoTrack(rtp, link.VideoCodecs);
                 c.Rtp = rtp;
                 c.PluginLink = link;
                 c.Agent = c.AnsweredBy = link.Name;
@@ -3144,8 +3147,8 @@ public sealed class Phone : IDisposable
             SetState(c, CallState.Connected);
         }
         media.Start();
-        link.Start(media.SampleRate, media.Codec);
-        Log?.Invoke($"call {c.Id}: {link.Name} has it ({media.Codec}, {media.SampleRate} Hz)");
+        link.Start(media.SampleRate, media.Codec, media.VideoCodec);
+        Log?.Invoke($"call {c.Id}: {link.Name} has it ({media.Codec}, {media.SampleRate} Hz{(media.VideoCodec != null ? $", video {media.VideoCodec}" : link.VideoCodecs.Count > 0 ? ", no video: their phone took none of its codecs" : "")})");
     }
 
     /// <summary>What a plugin does on a call: hang up, say how it's going, what's been said, and what it came to.</summary>
@@ -3285,6 +3288,13 @@ public sealed class Phone : IDisposable
         ua.OnRemoteMediaStreamAdded += kind =>
         {
             if (kind != SDPMediaTypesEnum.video || c.Ua != ua || c.WebRtc || !_settings.OfferVideo || c.Rtp is not { } rtp || rtp is RTCPeerConnection) return false;
+            // A plugin's call: its video is settled when it's answered (a plugin sends what it
+            // said it would then). Video can be added once you've taken it over.
+            if (c.PluginLink != null)
+            {
+                Log?.Invoke($"{c.Remote} is adding video: {c.Agent ?? "a plugin"} has the call, so it's turned down");
+                return false;
+            }
             // A video stream already there is one we declined before (port 0, so with no RTP
             // channel; video they offered while putting the call on hold, say): a track can't be
             // put on it now, and the answer declines the video again.

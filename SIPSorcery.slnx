@@ -122,6 +122,7 @@
   <Folder Name="/examples/SoftphonePlugins/">
     <Project Path="examples/SoftphonePlugins/AnsweringMachine/AnsweringMachine.csproj" />
     <Project Path="examples/SoftphonePlugins/OpenAIRealtime/OpenAIRealtime.csproj" />
+    <Project Path="examples/SoftphonePlugins/TestCard/TestCard.csproj" />
   </Folder>
   <Folder Name="/examples/WebRTCExamples/">
     <Project Path="examples/WebRTCExamples/CloudflareSfu/CloudflareSfu.csproj" />

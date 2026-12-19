@@ -27,7 +27,8 @@ namespace SIPSorcery.Softphone.Plugins;
 /// <param name="Name">The caller's display name, if they sent one.</param>
 /// <param name="To">Who they called: the account's address, if it came in on one.</param>
 /// <param name="Reason">Why it's offered: see <see cref="PluginProtocol.OfferReasons"/>.</param>
-public sealed record PluginCallOffer(int Id, string From, string? Name, string? To, string Reason);
+/// <param name="Video">The caller offered video: taken with <see cref="SoftphonePluginClient.VideoCodecs"/> set, the call is answered with video.</param>
+public sealed record PluginCallOffer(int Id, string From, string? Name, string? To, string Reason, bool Video = false);
 
 /// <summary>
 /// Connects a plugin to the softphone and runs its side of the pipe.
@@ -68,6 +69,13 @@ public sealed class SoftphonePluginClient : IAsyncDisposable
     /// <see cref="PluginProtocol.OfferTimeout"/>. Takes every call by default.
     /// </summary>
     public Func<PluginCallOffer, bool> AcceptCall { get; set; } = _ => true;
+
+    /// <summary>
+    /// The video codecs this plugin sends, best first (see <see cref="PluginProtocol.VideoCodecs"/>).
+    /// A call it takes whose caller offered video is answered with video in one of these, if the
+    /// caller's phone has one; empty (the default), its calls are audio only.
+    /// </summary>
+    public IReadOnlyList<string> VideoCodecs { get; init; } = [];
 
     /// <summary>The user has let this plugin answer calls (after it connected and waited).</summary>
     public event Action? ApprovedChanged;
@@ -129,6 +137,10 @@ public sealed class SoftphonePluginClient : IAsyncDisposable
                 {
                     if (PluginProtocol.TryReadAudio(f.Body, out int id, out int rate, out var pcm) && _calls.TryGetValue(id, out var call)) call.RaiseAudio(pcm, rate);
                 }
+                else if (f.Kind == PluginProtocol.VideoFrame)
+                {
+                    if (PluginProtocol.TryReadVideo(f.Body, out int id, out uint ts, out var video) && _calls.TryGetValue(id, out var call)) call.RaiseVideo(ts, video);
+                }
                 else if (f.Json is { } msg && !OnMessage(msg))
                 {
                     break;
@@ -168,19 +180,26 @@ public sealed class SoftphonePluginClient : IAsyncDisposable
                 Denied?.Invoke((string?)msg["reason"] ?? "The softphone turned this plugin down.");
                 return false;
             case M.CallOffer:
-                var offer = new PluginCallOffer(id, (string?)msg["from"] ?? "", (string?)msg["name"], (string?)msg["to"], (string?)msg["reason"] ?? "");
+                var offer = new PluginCallOffer(id, (string?)msg["from"] ?? "", (string?)msg["name"], (string?)msg["to"], (string?)msg["reason"] ?? "",
+                    msg["video"] is JsonValue vv && vv.TryGetValue(out bool video) && video);
                 bool take;
                 try { take = AcceptCall(offer); }
                 catch { take = false; }
-                if (take) _calls[id] = new PluginCall(this, offer);
-                _frames!.Send(new { type = take ? M.CallAccept : M.CallPass, id });
+                if (!take) { _frames!.Send(new { type = M.CallPass, id }); return true; }
+                _calls[id] = new PluginCall(this, offer);
+                var codecs = offer.Video ? PluginProtocol.VideoCodecs.Known(VideoCodecs) : [];
+                if (codecs.Count > 0) _frames!.Send(new { type = M.CallAccept, id, videoCodecs = codecs });
+                else _frames!.Send(new { type = M.CallAccept, id });
                 return true;
             case M.CallStart:
                 if (_calls.TryGetValue(id, out var started))
                 {
-                    started.Start((int?)msg["sampleRate"] ?? 8000, (string?)msg["codec"]);
+                    started.Start((int?)msg["sampleRate"] ?? 8000, (string?)msg["codec"], (string?)msg["videoCodec"]);
                     CallStarted?.Invoke(started);
                 }
+                return true;
+            case M.CallKeyframe:
+                if (_calls.TryGetValue(id, out var wanting)) wanting.RaiseKeyframeRequested();
                 return true;
             case M.CallDtmf:
                 if (_calls.TryGetValue(id, out var keyed) && ((string?)msg["digit"]) is { Length: > 0 } d) keyed.RaiseDtmf(d[0]);
@@ -195,6 +214,7 @@ public sealed class SoftphonePluginClient : IAsyncDisposable
 
     internal void Send(object message) => _frames?.Send(message);
     internal bool SendAudio(int id, int rate, ReadOnlySpan<short> pcm) => _frames?.SendAudio(id, rate, pcm) ?? false;
+    internal bool SendVideo(int id, uint timestamp, ReadOnlySpan<byte> frame) => _frames?.SendVideo(id, timestamp, frame) ?? false;
 
     public async ValueTask DisposeAsync()
     {
@@ -208,13 +228,16 @@ public sealed class SoftphonePluginClient : IAsyncDisposable
 /// <summary>
 /// A call the plugin took. Audio arrives in <see cref="AudioReceived"/> at
 /// <see cref="SampleRate"/>; send yours with <see cref="SendAudio"/> (paced by you) or
-/// <see cref="PlayAsync"/> (paced for you). <see cref="Ended"/> fires when it's over, whoever
+/// <see cref="PlayAsync"/> (paced for you). With video (<see cref="VideoCodec"/> isn't null), the
+/// caller's encoded frames arrive in <see cref="VideoReceived"/>, and yours go with
+/// <see cref="SendVideo(ReadOnlySpan{byte})"/>. <see cref="Ended"/> fires when it's over, whoever
 /// ended it.
 /// </summary>
 public sealed class PluginCall
 {
     private readonly SoftphonePluginClient _client;
     private readonly CancellationTokenSource _ended = new();
+    private readonly System.Diagnostics.Stopwatch _clock = new();
     private int _endedOnce;
 
     internal PluginCall(SoftphonePluginClient client, PluginCallOffer offer)
@@ -235,6 +258,12 @@ public sealed class PluginCall
     /// <summary>The call's codec, for information: "PCMU", "G722", "OPUS"…</summary>
     public string? Codec { get; private set; }
 
+    /// <summary>
+    /// The video codec agreed (see <see cref="PluginProtocol.VideoCodecs"/>): send video encoded in
+    /// it, and the caller's arrives in it. Null if the call has no video.
+    /// </summary>
+    public string? VideoCodec { get; private set; }
+
     /// <summary>Cancelled when the call ends.</summary>
     public CancellationToken EndedToken => _ended.Token;
     /// <summary>Why it ended (see <see cref="PluginProtocol.EndReasons"/>), once it has.</summary>
@@ -244,6 +273,15 @@ public sealed class PluginCall
     public event Action<short[], int>? AudioReceived;
     /// <summary>A key the caller pressed.</summary>
     public event Action<char>? DtmfReceived;
+    /// <summary>
+    /// One of the caller's encoded video frames, in <see cref="VideoCodec"/>, and its RTP timestamp
+    /// (at <see cref="PluginProtocol.VideoClockRate"/>). The array is the handler's to keep. A
+    /// frame lost on the way leaves those after it undecodable: ask for a keyframe with
+    /// <see cref="RequestKeyframe"/>.
+    /// </summary>
+    public event Action<uint, byte[]>? VideoReceived;
+    /// <summary>The caller's phone wants a keyframe of the plugin's video: make the next frame one.</summary>
+    public event Action? KeyframeRequested;
     /// <summary>The call is over: why (see <see cref="PluginProtocol.EndReasons"/>).</summary>
     public event Action<string>? Ended;
 
@@ -281,6 +319,30 @@ public sealed class PluginCall
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>
+    /// Sends one encoded video frame, in <see cref="VideoCodec"/>, as it's made: a VP8 frame, or an
+    /// H.264 access unit in Annex B form. <paramref name="timestamp"/> is its time at
+    /// <see cref="PluginProtocol.VideoClockRate"/> on the plugin's own clock (any start, wrapping
+    /// as RTP's do). Start with a keyframe, and send one every few seconds besides, and whenever
+    /// <see cref="KeyframeRequested"/> asks. False if it wasn't sent (no video on the call, or
+    /// the softphone is behind): make the next frame a keyframe.
+    /// </summary>
+    public bool SendVideo(ReadOnlySpan<byte> frame, uint timestamp)
+    {
+        if (EndReason != null || VideoCodec == null || frame.IsEmpty) return false;
+        return _client.SendVideo(Id, timestamp, frame);
+    }
+
+    /// <summary>Sends one encoded video frame (see <see cref="SendVideo(ReadOnlySpan{byte}, uint)"/>), timestamped now.</summary>
+    public bool SendVideo(ReadOnlySpan<byte> frame) =>
+        SendVideo(frame, (uint)(_clock.ElapsedTicks * PluginProtocol.VideoClockRate / System.Diagnostics.Stopwatch.Frequency));
+
+    /// <summary>Asks the caller's phone for a keyframe of its video: after a frame was lost, or to start decoding.</summary>
+    public void RequestKeyframe()
+    {
+        if (EndReason == null && VideoCodec != null) _client.Send(new { type = M.CallKeyframe, id = Id });
+    }
+
     /// <summary>What's happening on the call, in a few words, for the softphone's call card.</summary>
     public void SetStatus(string text) => _client.Send(new { type = M.CallStatus, id = Id, text });
 
@@ -293,13 +355,17 @@ public sealed class PluginCall
     /// <summary>Hangs up on the caller. <see cref="Ended"/> follows, when the softphone has.</summary>
     public void Hangup() => _client.Send(new { type = M.CallHangup, id = Id });
 
-    internal void Start(int sampleRate, string? codec)
+    internal void Start(int sampleRate, string? codec, string? videoCodec)
     {
         SampleRate = sampleRate > 0 ? sampleRate : 8000;
         Codec = codec;
+        VideoCodec = PluginProtocol.VideoCodecs.Known([videoCodec]).FirstOrDefault();
+        _clock.Start();
     }
 
     internal void RaiseAudio(short[] pcm, int rate) => AudioReceived?.Invoke(pcm, rate);
+    internal void RaiseVideo(uint timestamp, byte[] frame) => VideoReceived?.Invoke(timestamp, frame);
+    internal void RaiseKeyframeRequested() => KeyframeRequested?.Invoke();
     internal void RaiseDtmf(char digit) => DtmfReceived?.Invoke(digit);
 
     internal void EndWith(string reason)
