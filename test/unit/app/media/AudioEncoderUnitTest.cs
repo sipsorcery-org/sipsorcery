@@ -14,13 +14,17 @@
 //
 // History:
 // 11 Jun 2026  Aaron Clauson   Created, Dublin, Ireland.
+// 18 Dec 2026  Aaron Clauson   OPUS bandwidth kept within the far end's maxplaybackrate.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Concentus;
+using Concentus.Enums;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.UnitTests;
@@ -182,6 +186,146 @@ namespace SIPSorcery.Media.UnitTests
 
             // The stereo packet must come back as 20ms of MONO PCM.
             Assert.Equal(SAMPLES_PER_FRAME, decoded.Length);
+        }
+
+        /// <summary>
+        /// One second of a signal with energy right up the spectrum, 20 ms at a time: a 150 Hz
+        /// voice-like buzz with harmonics to 20 kHz, its level rising and falling, plus a little
+        /// noise. Enough for the encoder to pick its widest mode, as it does for speech.
+        /// </summary>
+        private static List<short[]> CreateWideSignalFrames(int frameCount)
+        {
+            var random = new Random(1);
+            var frames = new List<short[]>();
+            for (int f = 0; f < frameCount; f++)
+            {
+                var pcm = new short[SAMPLES_PER_FRAME];
+                for (int i = 0; i < SAMPLES_PER_FRAME; i++)
+                {
+                    int n = f * SAMPLES_PER_FRAME + i;
+                    double t = (double)n / OPUS_CLOCK_RATE;
+                    double sample = 0;
+                    for (int h = 1; h * 150 < 20000; h++)
+                    {
+                        sample += Math.Sin(2.0 * Math.PI * 150 * h * t) / h;
+                    }
+                    double level = 0.5 + 0.5 * Math.Sin(2.0 * Math.PI * 3 * t);
+                    pcm[i] = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, (sample * 0.15 * level + (random.NextDouble() - 0.5) * 0.02) * short.MaxValue));
+                }
+                frames.Add(pcm);
+            }
+            return frames;
+        }
+
+        /// <summary>The audio bandwidth of an OPUS packet, in Hz, from its TOC byte (RFC 6716 section 3.1).</summary>
+        private static int GetPacketBandwidthHz(byte[] packet)
+        {
+            int config = packet[0] >> 3;
+            if (config < 12)
+            {
+                return new[] { 4000, 6000, 8000 }[config / 4];   // SILK: NB, MB, WB.
+            }
+            if (config < 16)
+            {
+                return config < 14 ? 12000 : 20000;              // Hybrid: SWB, FB.
+            }
+            return new[] { 4000, 8000, 12000, 20000 }[(config - 16) / 4];   // CELT: NB, WB, SWB, FB.
+        }
+
+        /// <summary>
+        /// The far end's maxplaybackrate (RFC 7587 section 6.1) is the highest rate it renders at:
+        /// what's encoded for it must stay within half of it.
+        /// </summary>
+        [Theory]
+        [InlineData(8000)]
+        [InlineData(12000)]
+        [InlineData(16000)]
+        [InlineData(24000)]
+        public void OpusEncodeKeepsWithinMaxPlaybackRateUnitTest(int maxPlaybackRate)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, $"minptime=10;useinbandfec=1;maxplaybackrate={maxPlaybackRate}");
+            var encoder = new AudioEncoder(includeOpus: true);
+
+            var packets = CreateWideSignalFrames(50).Select(frame => encoder.EncodeAudio(frame, format)).ToList();
+
+            Assert.All(packets, packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, maxPlaybackRate / 2));
+        }
+
+        /// <summary>
+        /// The softphone's iPhone app asks for maxplaybackrate=16000 and decodes OPUS at 16 kHz
+        /// with Concentus. Encoded for its fmtp, the audio must come through a 16 kHz decoder.
+        /// (Concentus up to 2.2.2 decoded hybrid packets, what speech gets at fullband, to silence
+        /// at that rate, so this failed before the encoder kept within maxplaybackrate; with 2.2.3
+        /// the decoder copes either way, and the bandwidth tests above are what pin the encoder.)
+        /// </summary>
+        [Fact]
+        public void OpusEncodeForMaxPlaybackRate16kDecodesAt16kUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var phoneFormat = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, "minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000");
+            var encoder = new AudioEncoder(includeOpus: true);
+            var frames = CreateWideSignalFrames(50);
+            double inputRms = Math.Sqrt(frames.SelectMany(f => f).Average(x => (double)x * x));
+
+            var decoder = OpusCodecFactory.CreateDecoder(16000, 1);
+            var decoded = new List<short>();
+            var buffer = new short[16000 * 120 / 1000];
+            foreach (var frame in frames)
+            {
+                int samples = decoder.Decode(encoder.EncodeAudio(frame, phoneFormat), buffer, buffer.Length, false);
+                decoded.AddRange(buffer.Take(samples));
+            }
+            // The first frames are the codec starting up.
+            double outputRms = Math.Sqrt(decoded.Skip(16000 / 5).Average(x => (double)x * x));
+
+            logger.LogDebug("Input RMS {Input:0}, decoded at 16 kHz RMS {Output:0}.", inputRms, outputRms);
+            Assert.Equal(50 * 320, decoded.Count);
+            // Most of the signal's energy is below 8 kHz: a good part of it must come through.
+            Assert.True(outputRms > inputRms / 4, $"Decoded at 16 kHz the audio was {outputRms:0} RMS against {inputRms:0} in.");
+        }
+
+        [Theory]
+        [InlineData(null, OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        [InlineData("", OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        [InlineData("useinbandfec=1", OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        [InlineData("maxplaybackrate=48000", OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        [InlineData("minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000", OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND)]
+        [InlineData(" MaxPlaybackRate = 8000 ", OpusBandwidth.OPUS_BANDWIDTH_NARROWBAND)]
+        [InlineData("maxplaybackrate=12000", OpusBandwidth.OPUS_BANDWIDTH_MEDIUMBAND)]
+        [InlineData("maxplaybackrate=24000", OpusBandwidth.OPUS_BANDWIDTH_SUPERWIDEBAND)]
+        [InlineData("maxplaybackrate=nonsense", OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        [InlineData("maxplaybackrate=0", OpusBandwidth.OPUS_BANDWIDTH_FULLBAND)]
+        public void OpusMaxBandwidthFromFmtpUnitTest(string fmtp, OpusBandwidth expected)
+        {
+            Assert.Equal(expected, AudioEncoder.GetOpusMaxBandwidth(fmtp));
+        }
+
+        /// <summary>
+        /// A new remote description that brings maxplaybackrate down to 16 kHz applies from the
+        /// next packet: out of the hybrid modes at once. (Further down, from wideband to
+        /// narrowband, SILK changes over a few seconds, as libopus does.)
+        /// </summary>
+        [Fact]
+        public void OpusEncodeFollowsChangedMaxPlaybackRateUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var fullband = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, "useinbandfec=1");
+            var wideband = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, "useinbandfec=1;maxplaybackrate=16000");
+            var encoder = new AudioEncoder(includeOpus: true);
+            var frames = CreateWideSignalFrames(50);
+
+            var before = frames.Take(25).Select(frame => encoder.EncodeAudio(frame, fullband)).ToList();
+            var after = frames.Skip(25).Select(frame => encoder.EncodeAudio(frame, wideband)).ToList();
+
+            Assert.Contains(before, packet => GetPacketBandwidthHz(packet) > 8000);
+            Assert.All(after, packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, 8000));
         }
     }
 }
