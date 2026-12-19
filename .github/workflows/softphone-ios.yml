@@ -8,27 +8,15 @@ name: softphone-ios
 # checks that the app and SIPSorcery compile and link for iOS. Setting the secrets up is in
 # src/Softphone/ios/README.md.
 #
-# Every push to a branch other than master that changes the app uploads a build: at this stage
-# each change is something to try on the phone, and TestFlight offers the newest build. Not master,
-# where a merge would upload over the branch being tried. Run workflow still builds any branch.
-# The app is more than ios/: it builds the shared host and bundles the desktop's page.
-#
-# A softphone-v<version> tag (softphone-v1.0.1) is a release: the build to submit for App Review,
-# from a commit whose src/Softphone/Version.props has that version. The softphone-windows workflow
-# builds the Store package from the same tag. Only those tags: GitHub doesn't apply path filters to
-# a tag push, so with no tag filter every library tag (v*) uploaded its commit's app over the build
-# being tried (v10.0.22's three pushes did).
+# It runs only for a softphone-v<version> tag (softphone-v1.0.1), a release: the build to submit for
+# App Review, from a commit whose src/Softphone/Version.props has that version. The
+# softphone-windows workflow builds the Store package from the same tag. No branch push runs it, and
+# no other tag: v* tags are the library's (nuget.yml). Run workflow builds any branch by hand, for a
+# build to try on the phone through TestFlight.
 
 on:
   push:
-    branches: ['**', '!master']
     tags: ['softphone-v*']
-    paths:
-      - 'src/Softphone/ios/**'
-      - 'src/Softphone/shared/**'
-      - 'src/Softphone/desktop/wwwroot/**'
-      - 'src/Softphone/Version.props'
-      - '.github/workflows/softphone-ios.yml'
   workflow_dispatch:
     inputs:
       runtime:
@@ -54,7 +42,7 @@ jobs:
       # Unique per upload, as App Store Connect requires: the run, then the attempt (a re-run),
       # and .1 for NativeAOT.
       BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}${{ inputs.runtime == 'nativeaot' && '.1' || '' }}
-      # CoreCLR (ReadyToRun and the interpreter) on a push; Run workflow can pick NativeAOT, which
+      # CoreCLR (ReadyToRun and the interpreter) on a tag; Run workflow can pick NativeAOT, which
       # the project turns into PublishAot. The app shows its runtime by its version. A call costs
       # the same on both (PLAN.md section 2, CPU and battery).
       RUNTIME: ${{ inputs.runtime || 'coreclr' }}
