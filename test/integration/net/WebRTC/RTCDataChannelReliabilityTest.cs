@@ -2,9 +2,10 @@
 // Filename: RTCDataChannelReliabilityTest.cs
 //
 // Description: Checks that a data channel's ordered and maxRetransmits settings
-// change how its messages are delivered across a lossy path. Two peer
-// connections are relayed through a TURN server, with a proxy in front of it
-// that drops some of one peer's relayed datagrams.
+// change how its messages are delivered across a lossy path and across an
+// outage. Two peer connections are relayed through a TURN server, with a proxy
+// in front of it that drops some of one peer's relayed datagrams, or all
+// relayed datagrams both ways while the outage lasts.
 //
 // Remarks:
 // Uses only the public WebRTC API so the same file builds against earlier
@@ -34,7 +35,14 @@ namespace SIPSorcery.Net.IntegrationTests
     {
         private const int MESSAGE_COUNT = 200;
         private const int DROP_EVERY = 10;
+        private const int OUTAGE_MESSAGE_COUNT = 5;
         private static readonly TimeSpan QuietPeriod = TimeSpan.FromSeconds(4);
+        private static readonly TimeSpan Outage = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// Long enough after an outage for a retransmission with a backed off RTO to arrive.
+        /// </summary>
+        private static readonly TimeSpan OutageQuietPeriod = TimeSpan.FromSeconds(8);
 
         private readonly ILogger logger;
 
@@ -87,11 +95,96 @@ namespace SIPSorcery.Net.IntegrationTests
         }
 
         /// <summary>
-        /// Opens a channel with the given settings from Alice to Bob, through a TURN server with
-        /// a proxy that drops every DROP_EVERY'th datagram Alice relays once the channel is open,
-        /// sends MESSAGE_COUNT numbered messages and returns the numbers Bob received, in order.
+        /// Messages sent on a maxRetransmits: 0 channel while the path is down are sent once and
+        /// lost, not delivered when the path comes back (issue 1502). Only the messages sent before
+        /// and after the outage arrive.
         /// </summary>
-        private async Task<List<int>> SendAcrossLossyPathAsync(RTCDataChannelInit init)
+        [Fact]
+        public async Task ZeroRetransmitChannelDropsMessagesSentDuringAnOutage()
+        {
+            var received = await SendAcrossOutageAsync(new RTCDataChannelInit { ordered = false, maxRetransmits = 0 });
+
+            Assert.Equal(new[] { 1, OUTAGE_MESSAGE_COUNT + 2 }, received.OrderBy(n => n));
+        }
+
+        /// <summary>
+        /// Control: a reliable channel delivers the messages sent during an outage once the path
+        /// is back, which shows the outage cut the path and the connection recovered from it.
+        /// </summary>
+        [Fact]
+        public async Task ReliableChannelDeliversMessagesSentDuringAnOutage()
+        {
+            var received = await SendAcrossOutageAsync(new RTCDataChannelInit());
+
+            Assert.Equal(Enumerable.Range(1, OUTAGE_MESSAGE_COUNT + 2), received.OrderBy(n => n));
+        }
+
+        /// <summary>
+        /// Sends MESSAGE_COUNT numbered messages while the proxy drops every DROP_EVERY'th
+        /// datagram Alice relays, and returns the numbers Bob received, in order.
+        /// </summary>
+        private Task<List<int>> SendAcrossLossyPathAsync(RTCDataChannelInit init) =>
+            SendAcrossProxyAsync(init, QuietPeriod, async (dc, proxy) =>
+            {
+                proxy.StartDropping(DROP_EVERY);
+
+                for (int n = 1; n <= MESSAGE_COUNT; n++)
+                {
+                    dc.send(BitConverter.GetBytes(n));
+                    if (n % 10 == 0)
+                    {
+                        await Task.Delay(5);
+                    }
+                }
+
+                return MESSAGE_COUNT;
+            });
+
+        /// <summary>
+        /// Sends message 1, then OUTAGE_MESSAGE_COUNT messages while the proxy drops all relayed
+        /// data both ways for the Outage period, then one more once the path is back, and returns
+        /// the numbers Bob received, in order.
+        /// </summary>
+        private Task<List<int>> SendAcrossOutageAsync(RTCDataChannelInit init) =>
+            SendAcrossProxyAsync(init, OutageQuietPeriod, async (dc, proxy) =>
+            {
+                int n = 0;
+                dc.send(BitConverter.GetBytes(++n));
+                await Task.Delay(500);
+
+                proxy.StartOutage();
+                var outageEnds = DateTime.UtcNow + Outage;
+
+                for (int i = 0; i < OUTAGE_MESSAGE_COUNT; i++)
+                {
+                    dc.send(BitConverter.GetBytes(++n));
+                    await Task.Delay(400);
+                }
+
+                var remaining = outageEnds - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    await Task.Delay(remaining);
+                }
+
+                proxy.EndOutage();
+                logger.LogDebug("Outage ended, {Dropped} relayed datagrams dropped.", proxy.Dropped);
+
+                dc.send(BitConverter.GetBytes(++n));
+                return n;
+            });
+
+        /// <summary>
+        /// Opens a channel with the given settings from Alice to Bob, through a TURN server with
+        /// a proxy in front of it for Alice, then runs the sends. Returns the numbers Bob received,
+        /// in order, once all the messages sent have arrived or nothing has for the quiet period.
+        /// </summary>
+        /// <param name="sendAsync">Sends numbered messages on the open channel, using the proxy to
+        /// drop datagrams, and returns how many it sent.</param>
+        private async Task<List<int>> SendAcrossProxyAsync(
+            RTCDataChannelInit init,
+            TimeSpan quietPeriod,
+            Func<RTCDataChannel, DroppingUdpProxy, Task<int>> sendAsync)
         {
             int turnPort = GetFreeUdpPort();
             using var turn = new TurnServer(new TurnServerConfig
@@ -106,7 +199,7 @@ namespace SIPSorcery.Net.IntegrationTests
             });
             turn.Start();
 
-            using var proxy = new DroppingUdpProxy(new IPEndPoint(IPAddress.Loopback, turnPort), DROP_EVERY);
+            using var proxy = new DroppingUdpProxy(new IPEndPoint(IPAddress.Loopback, turnPort));
 
             var alice = new RTCPeerConnection(RelayOnly(proxy.Port));
             var bob = new RTCPeerConnection(RelayOnly(turnPort));
@@ -142,19 +235,10 @@ namespace SIPSorcery.Net.IntegrationTests
 
                 // Bob's side has spoken once the channel is open on both ends (RFC8832 6), so
                 // Alice's messages now go out with the channel's own settings.
-                proxy.StartDropping();
-
-                for (int n = 1; n <= MESSAGE_COUNT; n++)
-                {
-                    dc.send(BitConverter.GetBytes(n));
-                    if (n % 10 == 0)
-                    {
-                        await Task.Delay(5);
-                    }
-                }
+                int sent = await sendAsync(dc, proxy);
 
                 lastArrival = DateTime.UtcNow;
-                while (received.Count < MESSAGE_COUNT && DateTime.UtcNow - lastArrival < QuietPeriod)
+                while (received.Count < sent && DateTime.UtcNow - lastArrival < quietPeriod)
                 {
                     await Task.Delay(50);
                 }
@@ -185,36 +269,41 @@ namespace SIPSorcery.Net.IntegrationTests
         }
 
         /// <summary>
-        /// Forwards a TURN client's datagrams to a TURN server and back, dropping every nth
-        /// datagram of relayed data (ChannelData or Send indications) once told to.
+        /// Forwards a TURN client's datagrams to a TURN server and back. Once told to, it drops
+        /// every nth datagram of relayed data (ChannelData or Send indications) the client sends,
+        /// or all relayed data both ways for an outage.
         /// </summary>
         private sealed class DroppingUdpProxy : IDisposable
         {
             private const ushort SEND_INDICATION = 0x0016;
+            private const ushort DATA_INDICATION = 0x0017;
 
             private readonly UdpClient _listener;
             private readonly IPEndPoint _turnServer;
-            private readonly int _dropEvery;
             private readonly ConcurrentDictionary<IPEndPoint, UdpClient> _upstreams = new ConcurrentDictionary<IPEndPoint, UdpClient>();
             private readonly CancellationTokenSource _cts = new CancellationTokenSource();
             private int _relayedCount;
             private int _dropped;
-            private volatile bool _dropping;
+            private volatile int _dropEvery;
+            private volatile bool _outage;
 
             public int Port { get; }
 
             public int Dropped => Volatile.Read(ref _dropped);
 
-            public DroppingUdpProxy(IPEndPoint turnServer, int dropEvery)
+            public DroppingUdpProxy(IPEndPoint turnServer)
             {
                 _turnServer = turnServer;
-                _dropEvery = dropEvery;
                 _listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
                 Port = ((IPEndPoint)_listener.Client.LocalEndPoint).Port;
                 _ = ForwardFromClientAsync();
             }
 
-            public void StartDropping() => _dropping = true;
+            public void StartDropping(int dropEvery) => _dropEvery = dropEvery;
+
+            public void StartOutage() => _outage = true;
+
+            public void EndOutage() => _outage = false;
 
             private async Task ForwardFromClientAsync()
             {
@@ -230,10 +319,14 @@ namespace SIPSorcery.Net.IntegrationTests
                         return;
                     }
 
-                    if (_dropping && IsRelayedData(received.Buffer) && Interlocked.Increment(ref _relayedCount) % _dropEvery == 0)
+                    if (IsRelayedData(received.Buffer, SEND_INDICATION))
                     {
-                        Interlocked.Increment(ref _dropped);
-                        continue;
+                        int dropEvery = _dropEvery;
+                        if (_outage || (dropEvery > 0 && Interlocked.Increment(ref _relayedCount) % dropEvery == 0))
+                        {
+                            Interlocked.Increment(ref _dropped);
+                            continue;
+                        }
                     }
 
                     var upstream = _upstreams.GetOrAdd(received.RemoteEndPoint, client =>
@@ -254,6 +347,13 @@ namespace SIPSorcery.Net.IntegrationTests
                     try
                     {
                         var received = await upstream.ReceiveAsync(_cts.Token);
+
+                        if (_outage && IsRelayedData(received.Buffer, DATA_INDICATION))
+                        {
+                            Interlocked.Increment(ref _dropped);
+                            continue;
+                        }
+
                         await _listener.SendAsync(received.Buffer, client, _cts.Token);
                     }
                     catch (Exception ex) when (ex is OperationCanceledException || ex is ObjectDisposedException || ex is SocketException)
@@ -263,9 +363,12 @@ namespace SIPSorcery.Net.IntegrationTests
                 }
             }
 
-            private static bool IsRelayedData(byte[] datagram) =>
+            /// <summary>
+            /// Whether a datagram is ChannelData or the given STUN indication, which carry relayed data.
+            /// </summary>
+            private static bool IsRelayedData(byte[] datagram, ushort indication) =>
                 datagram.Length >= 2 &&
-                ((datagram[0] & 0xC0) == 0x40 || ((datagram[0] << 8) | datagram[1]) == SEND_INDICATION);
+                ((datagram[0] & 0xC0) == 0x40 || ((datagram[0] << 8) | datagram[1]) == indication);
 
             public void Dispose()
             {
