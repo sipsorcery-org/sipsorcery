@@ -22,7 +22,8 @@ namespace SIPSorcery.Softphone;
 /// The app offers a call that's still ringing to the plugins allowed, oldest connection first,
 /// each with <see cref="PluginProtocol.OfferTimeout"/> to take it; the first that does gets it
 /// (<see cref="PluginCallLink"/>), and <see cref="Phone"/> answers it with the call's audio going
-/// to and from the plugin as PCM (<see cref="PluginMedia"/>).
+/// to and from the plugin as PCM, and its video, if the plugin sends some, as encoded frames
+/// (<see cref="PluginMedia"/>).
 /// </summary>
 public sealed class PluginHost : IDisposable
 {
@@ -52,7 +53,8 @@ public sealed class PluginHost : IDisposable
         public string State { get; internal set; } = "hello";
         public DateTime Since { get; } = DateTime.Now;
         internal readonly PluginFrameStream Frames;
-        internal readonly ConcurrentDictionary<int, TaskCompletionSource<bool>> Offers = new();
+        /// <summary>Calls offered, waiting for an answer: null to pass, else the video codecs it sends (empty: none).</summary>
+        internal readonly ConcurrentDictionary<int, TaskCompletionSource<IReadOnlyList<string>?>> Offers = new();
         internal readonly ConcurrentDictionary<int, PluginCallLink> Calls = new();
         internal readonly CancellationTokenSource Closing = new();
     }
@@ -208,22 +210,23 @@ public sealed class PluginHost : IDisposable
 
     /// <summary>
     /// Offers a ringing call to the plugins allowed, one at a time, oldest connection first.
-    /// Returns the one that took it, or null if none did (or none is there).
+    /// Returns the one that took it, or null if none did (or none is there). <paramref name="video"/>:
+    /// the caller offered video we'd take, so the plugin may answer with video.
     /// </summary>
-    public async Task<PluginCallLink?> OfferAsync(int callId, string from, string? name, string? to, string? account, string reason)
+    public async Task<PluginCallLink?> OfferAsync(int callId, string from, string? name, string? to, string? account, string reason, bool video = false)
     {
         foreach (var link in Links.Where(l => l.State == "allowed"))
         {
-            var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answer = new TaskCompletionSource<IReadOnlyList<string>?>(TaskCreationOptions.RunContinuationsAsynchronously);
             link.Offers[callId] = answer;
-            link.Frames.Send(new { type = M.CallOffer, id = callId, from, name, to, account, reason });
+            link.Frames.Send(new { type = M.CallOffer, id = callId, from, name, to, account, reason, video });
             var done = await Task.WhenAny(answer.Task, Task.Delay(PluginProtocol.OfferTimeout)).ConfigureAwait(false);
             link.Offers.TryRemove(callId, out _);
-            if (done == answer.Task && answer.Task.Result && !link.Frames.IsClosed)
+            if (done == answer.Task && answer.Task.Result is { } codecs && !link.Frames.IsClosed)
             {
-                var call = new PluginCallLink(link, callId);
+                var call = new PluginCallLink(link, callId, video ? codecs : []);
                 link.Calls[callId] = call;
-                Log?.Invoke($"plugins: {link.Name} took call {callId} ({reason})");
+                Log?.Invoke($"plugins: {link.Name} took call {callId} ({reason}{(call.VideoCodecs.Count > 0 ? $", with video: {string.Join(" ", call.VideoCodecs)}" : "")})");
                 return call;
             }
             Log?.Invoke($"plugins: {link.Name} {(done == answer.Task ? "passed on" : "didn't answer in time for")} call {callId}");
@@ -284,6 +287,10 @@ public sealed class PluginHost : IDisposable
                 {
                     if (PluginProtocol.TryReadAudio(f.Body, out int id, out int rate, out var pcm) && link.Calls.TryGetValue(id, out var call)) call.RaiseAudio(pcm, rate);
                 }
+                else if (f.Kind == PluginProtocol.VideoFrame)
+                {
+                    if (PluginProtocol.TryReadVideo(f.Body, out int id, out uint ts, out var video) && link.Calls.TryGetValue(id, out var call)) call.RaiseVideo(ts, video);
+                }
                 else if (f.Json is { } msg) OnMessage(link, msg);
                 else if (link.State == "hello") break;   // not this protocol
             }
@@ -297,7 +304,7 @@ public sealed class PluginHost : IDisposable
             if (ex is InvalidDataException) Log?.Invoke($"plugins: {Who(link)}: {ex.Message}");
         }
         lock (_lock) _links.Remove(link);
-        foreach (var offer in link.Offers.Values) offer.TrySetResult(false);
+        foreach (var offer in link.Offers.Values) offer.TrySetResult(null);
         foreach (var call in link.Calls.Values) call.RaiseGone();
         link.Calls.Clear();
         await link.Frames.DisposeAsync().ConfigureAwait(false);
@@ -321,8 +328,15 @@ public sealed class PluginHost : IDisposable
         switch (type)
         {
             case M.CallAccept:
+                // The video codecs it sends, if it sends video: the ones we know, in its order.
+                var codecs = msg["videoCodecs"] is JsonArray list ? PluginProtocol.VideoCodecs.Known(list.Select(n => n is JsonValue jv && jv.TryGetValue(out string? name) ? name : null)) : [];
+                if (link.Offers.TryGetValue(id, out var accepted)) accepted.TrySetResult(codecs);
+                break;
             case M.CallPass:
-                if (link.Offers.TryGetValue(id, out var offer)) offer.TrySetResult(type == M.CallAccept);
+                if (link.Offers.TryGetValue(id, out var passed)) passed.TrySetResult(null);
+                break;
+            case M.CallKeyframe:
+                call?.RaiseKeyframeAsked();
                 break;
             case M.CallHangup:
                 call?.RaiseHangup();
@@ -400,36 +414,50 @@ public sealed class PluginHost : IDisposable
 }
 
 /// <summary>
-/// One call a plugin took: what goes to it (start, audio, keys, end) and what comes from it
-/// (audio, hang up, status, transcript, notes). <see cref="Gone"/>: the plugin disconnected.
+/// One call a plugin took: what goes to it (start, audio, video, keys, keyframe requests, end) and
+/// what comes from it (audio, video, keyframe requests, hang up, status, transcript, notes).
+/// <see cref="Gone"/>: the plugin disconnected.
 /// </summary>
 public sealed class PluginCallLink
 {
     private readonly PluginHost.Link _link;
     private int _ended;
 
-    internal PluginCallLink(PluginHost.Link link, int callId)
+    internal PluginCallLink(PluginHost.Link link, int callId, IReadOnlyList<string> videoCodecs)
     {
         _link = link;
         CallId = callId;
+        VideoCodecs = videoCodecs;
     }
 
     /// <summary>The plugin's name.</summary>
     public string Name => _link.Name;
     public int CallId { get; }
+    /// <summary>The video codecs the plugin sends on this call, best first; empty if it's audio only.</summary>
+    public IReadOnlyList<string> VideoCodecs { get; }
 
     public event Action<short[], int>? Audio;
+    /// <summary>One of the plugin's encoded video frames, and its timestamp on the plugin's own 90 kHz clock.</summary>
+    public event Action<uint, byte[]>? Video;
+    /// <summary>The plugin wants a keyframe of the caller's video.</summary>
+    public event Action? KeyframeAsked;
     public event Action? HangupAsked;
     public event Action<string>? Status;
     public event Action<string, string>? Transcript;
     public event Action<string>? Notes;
     public event Action? Gone;
 
-    /// <summary>The call's answered: audio flows at <paramref name="sampleRate"/>.</summary>
-    public void Start(int sampleRate, string codec) => _link.Frames.Send(new { type = M.CallStart, id = CallId, sampleRate, codec });
+    /// <summary>The call's answered: audio flows at <paramref name="sampleRate"/>, and video in <paramref name="videoCodec"/> if it isn't null.</summary>
+    public void Start(int sampleRate, string codec, string? videoCodec) => _link.Frames.Send(new { type = M.CallStart, id = CallId, sampleRate, codec, videoCodec });
 
     /// <summary>The caller's audio, at the call's rate. False if the plugin is behind and it was dropped.</summary>
     public bool SendAudio(short[] pcm, int sampleRate) => _ended == 0 && _link.Frames.SendAudio(CallId, sampleRate, pcm);
+
+    /// <summary>One of the caller's encoded video frames, with its RTP timestamp. False if the plugin is behind and it was dropped.</summary>
+    public bool SendVideo(uint timestamp, byte[] frame) => _ended == 0 && _link.Frames.SendVideo(CallId, timestamp, frame);
+
+    /// <summary>The caller's phone wants a keyframe of the plugin's video.</summary>
+    public void KeyframeWanted() { if (_ended == 0) _link.Frames.Send(new { type = M.CallKeyframe, id = CallId }); }
 
     public void Dtmf(string digit) { if (_ended == 0) _link.Frames.Send(new { type = M.CallDtmf, id = CallId, digit }); }
 
@@ -445,6 +473,8 @@ public sealed class PluginCallLink
     }
 
     internal void RaiseAudio(short[] pcm, int rate) { if (_ended == 0) Audio?.Invoke(pcm, rate); }
+    internal void RaiseVideo(uint timestamp, byte[] frame) { if (_ended == 0) Video?.Invoke(timestamp, frame); }
+    internal void RaiseKeyframeAsked() { if (_ended == 0) KeyframeAsked?.Invoke(); }
     internal void RaiseHangup() => HangupAsked?.Invoke();
     internal void RaiseStatus(string text) => Status?.Invoke(text);
     internal void RaiseTranscript(string speaker, string text) => Transcript?.Invoke(speaker, text);

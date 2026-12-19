@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SIPSorcery.Media;
 using SIPSorcery.Net;
+using SIPSorcery.Softphone.Plugins;
 using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.Softphone;
@@ -8,7 +9,7 @@ namespace SIPSorcery.Softphone;
 /// <summary>
 /// A call a plugin has: its SIP audio decoded for the plugin, and the plugin's audio encoded
 /// and sent on the call. The one place the app decodes or encodes anything: calls you're on
-/// pass through <see cref="MediaRelay"/> to the page as they are. Audio only.
+/// pass through <see cref="MediaRelay"/> to the page as they are.
 ///
 /// Both ways it's 16-bit mono PCM at the call's codec's rate (<see cref="SampleRate"/>: 8 kHz
 /// for G.711, 16 kHz for G.722, 48 kHz for Opus); what the far end sends in another of the
@@ -16,6 +17,11 @@ namespace SIPSorcery.Softphone;
 /// ms, silence when the plugin has nothing to say, so the far end's jitter buffer and any NAT
 /// on the way see a steady stream. Its sequence numbers and timestamps are the call's
 /// (<see cref="MediaRelay.SipAudioOutOf"/>), so taking the call over carries straight on.
+///
+/// Video, when the call has it (<see cref="VideoCodec"/>), isn't decoded or encoded: the
+/// plugin's encoded frames go out as they come, packetised for RTP, on the call's timeline
+/// (<see cref="MediaRelay.SipVideoOutOf"/>), and the far end's go to the plugin as they're put
+/// back together. Keyframe requests are passed on both ways.
 /// </summary>
 public sealed class PluginMedia : IDisposable
 {
@@ -31,6 +37,14 @@ public sealed class PluginMedia : IDisposable
     private bool _firstSent, _decodeFailing, _disposed;
     private long _framesIn, _framesOut;
 
+    // Video: the shift from the plugin's timestamps onto the call's, set by its first frame; the
+    // SSRC their video last came from (for keyframe requests); and when one was last asked for
+    // because the plugin fell behind reading their video.
+    private readonly MediaRelay.SipVideoOut _videoOut;
+    private uint _videoTsShift, _theirVideoSsrc;
+    private bool _videoShiftSet;
+    private long _videoIn, _videoSent, _videoDropped, _keyframesAsked, _keyframesWanted, _lastDropKeyframe;
+
     public PluginMedia(RTPSession sip, PluginCallLink link, Action<string> log)
     {
         _sip = sip;
@@ -43,11 +57,27 @@ public sealed class PluginMedia : IDisposable
         _clock = new PcmClock(_sendFormat.ClockRate, SendFrame);
         sip.OnAudioFrameReceived += OnSipAudio;
         link.Audio += OnPluginAudio;
+
+        _videoOut = MediaRelay.SipVideoOutOf(sip);
+        // Video only in a codec the plugin said it sends (the session was made with only those).
+        if (MediaRelay.HasNegotiatedVideo(sip) && MediaRelay.Negotiated(sip.VideoStream) is { } video)
+            VideoCodec = PluginProtocol.VideoCodecs.Known([video.Name()]).Intersect(link.VideoCodecs).FirstOrDefault();
+        if (VideoCodec != null)
+        {
+            sip.OnVideoFrameReceived += OnSipVideo;
+            sip.OnRtpPacketReceived += OnSipRtp;
+            sip.OnReceiveReport += OnSipReport;
+            if (sip is RTCPeerConnection pc) pc.onconnectionstatechange += OnSipConnectionState;
+            link.Video += OnPluginVideo;
+            link.KeyframeAsked += OnKeyframeAsked;
+        }
     }
 
     /// <summary>The rate of the PCM both ways: the codec we send.</summary>
     public int SampleRate => _sendFormat.ClockRate;
     public string Codec => _sendFormat.FormatName;
+    /// <summary>The video codec agreed, one the plugin sends (see <see cref="PluginProtocol.VideoCodecs"/>); null if the call has no video.</summary>
+    public string? VideoCodec { get; }
 
     public void Start() => _clock.Start();
 
@@ -83,6 +113,92 @@ public sealed class PluginMedia : IDisposable
         _clock.Write(pcm);
     }
 
+    /// <summary>
+    /// One of the plugin's encoded frames: out on the call as it comes, its timestamp moved onto
+    /// the call's (carrying on from any video sent before it, see <see cref="MediaRelay.SipVideoOut"/>).
+    /// Frames before a WebRTC leg is up are dropped; the plugin's asked for a keyframe once it is.
+    /// </summary>
+    private void OnPluginVideo(uint ts, byte[] frame)
+    {
+        if (_disposed || !SipReady) return;
+        uint rtpTs;
+        lock (_videoOut)
+        {
+            if (!_videoShiftSet)
+            {
+                // Nothing sent before: a random start, as a new stream's.
+                _videoTsShift = _videoOut.Sent ? _videoOut.ShiftFor(ts) : (uint)Random.Shared.Next() - ts;
+                _videoShiftSet = true;
+            }
+            rtpTs = ts + _videoTsShift;
+            _videoOut.Sending(rtpTs);
+        }
+        try
+        {
+            _sip.SendVideoAt(rtpTs, frame);
+            if (++_videoSent == 1) _log($"plugin call {_link.CallId}: first video from {_link.Name} ({VideoCodec}, {frame.Length} bytes)");
+        }
+        catch (Exception ex)
+        {
+            if (_videoSent == 0) _log($"plugin call {_link.CallId}: couldn't send {_link.Name}'s video: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// One of the far end's video frames, put back together: to the plugin as it is. If the
+    /// plugin's behind and it's dropped, those after it can't be decoded, so the far end's asked
+    /// for a keyframe (once a second at most, while the plugin catches up).
+    /// </summary>
+    private void OnSipVideo(System.Net.IPEndPoint from, uint ts, byte[] frame, VideoFormat format)
+    {
+        if (_disposed || frame.Length == 0) return;
+        if (_link.SendVideo(ts, frame)) { _videoIn++; return; }
+        _videoDropped++;
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastDropKeyframe) < 1000) return;
+        Interlocked.Exchange(ref _lastDropKeyframe, now);
+        MediaRelay.RequestKeyframe(_sip, _theirVideoSsrc);
+    }
+
+    /// <summary>Their video from a new source (or the first of it): ask it for a keyframe, so the plugin can start decoding.</summary>
+    private void OnSipRtp(System.Net.IPEndPoint from, SDPMediaTypesEnum kind, RTPPacket pkt)
+    {
+        if (_disposed || kind != SDPMediaTypesEnum.video || pkt.Header.SyncSource == _theirVideoSsrc) return;
+        _theirVideoSsrc = pkt.Header.SyncSource;
+        if (SipReady) MediaRelay.RequestKeyframe(_sip, _theirVideoSsrc);
+    }
+
+    /// <summary>
+    /// A keyframe request from the far end (a PLI or FIR, about our video) goes to the plugin. A
+    /// WebRTC leg bundles audio and video, so it can arrive under either kind.
+    /// </summary>
+    private void OnSipReport(System.Net.IPEndPoint from, SDPMediaTypesEnum kind, RTCPCompoundPacket report)
+    {
+        if (_disposed || (kind != SDPMediaTypesEnum.video && _sip is not RTCPeerConnection)) return;
+        if (!MediaRelay.WantsKeyframe(report, _sip.VideoLocalTrack?.Ssrc)) return;
+        _keyframesWanted++;
+        _link.KeyframeWanted();
+    }
+
+    /// <summary>The plugin wants a keyframe of their video.</summary>
+    private void OnKeyframeAsked()
+    {
+        if (_disposed || !SipReady) return;
+        _keyframesAsked++;
+        MediaRelay.RequestKeyframe(_sip, _theirVideoSsrc);
+    }
+
+    /// <summary>
+    /// A WebRTC leg is up: the plugin's video sent before it was dropped, so the plugin's asked
+    /// for a keyframe, and their video for one too.
+    /// </summary>
+    private void OnSipConnectionState(RTCPeerConnectionState state)
+    {
+        if (_disposed || state != RTCPeerConnectionState.connected) return;
+        _link.KeyframeWanted();
+        MediaRelay.RequestKeyframe(_sip, _theirVideoSsrc);
+    }
+
     private void SendFrame(short[] pcm)
     {
         if (_disposed || !SipReady) return;
@@ -107,7 +223,8 @@ public sealed class PluginMedia : IDisposable
             (_out.Seq, _out.Ts, _out.TsStep, _out.Sent) = (seq, ts, step, true);
         }
         _sip.SendRtpRaw(SDPMediaTypesEnum.audio, payload, ts, marker, _payloadType, seq);
-        if (++_framesOut % 500 == 0) _log($"plugin call {_link.CallId}: audio to {_link.Name} {_framesIn} frames, from it {_framesOut} sent");
+        if (++_framesOut % 500 == 0) _log($"plugin call {_link.CallId}: audio to {_link.Name} {_framesIn} frames, from it {_framesOut} sent" +
+            (VideoCodec == null ? "" : $"; video to it {_videoIn} frames ({_videoDropped} dropped), from it {_videoSent} sent; keyframe requests from them {_keyframesWanted}, from it {_keyframesAsked}"));
     }
 
     public void Dispose()
@@ -116,6 +233,15 @@ public sealed class PluginMedia : IDisposable
         _disposed = true;
         _sip.OnAudioFrameReceived -= OnSipAudio;
         _link.Audio -= OnPluginAudio;
+        if (VideoCodec != null)
+        {
+            _sip.OnVideoFrameReceived -= OnSipVideo;
+            _sip.OnRtpPacketReceived -= OnSipRtp;
+            _sip.OnReceiveReport -= OnSipReport;
+            if (_sip is RTCPeerConnection pc) pc.onconnectionstatechange -= OnSipConnectionState;
+            _link.Video -= OnPluginVideo;
+            _link.KeyframeAsked -= OnKeyframeAsked;
+        }
         _clock.Dispose();
         _encoder.Dispose();
         _decoder.Dispose();

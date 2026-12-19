@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 namespace SIPSorcery.Softphone.Plugins;
 
 /// <summary>
-/// The plugin pipe, version 1.
+/// The plugin pipe, version 2 (version 1 with video added: see <b>Video</b>).
 ///
 /// <para><b>The pipe.</b> Each softphone profile listens on a named pipe, <see cref="PipeName"/>,
 /// while plugins are turned on in its Settings. Only the same Windows user can connect. A plugin
@@ -34,7 +34,8 @@ namespace SIPSorcery.Softphone.Plugins;
 /// <para><b>Frames.</b> Each frame is a 4-byte little-endian length (of what follows it), then a
 /// kind byte, then the body. <see cref="JsonFrame"/>: a UTF-8 JSON object with a <c>type</c>.
 /// <see cref="AudioFrame"/>: a 4-byte little-endian call id, a 4-byte little-endian sample rate,
-/// then 16-bit little-endian mono PCM.</para>
+/// then 16-bit little-endian mono PCM. <see cref="VideoFrame"/>: a 4-byte little-endian call id, a
+/// 4-byte little-endian timestamp, then an encoded video frame.</para>
 ///
 /// <para><b>Calls.</b> The softphone offers a call (<see cref="Messages.CallOffer"/>) and the
 /// plugin answers <see cref="Messages.CallAccept"/> or <see cref="Messages.CallPass"/> within
@@ -44,17 +45,66 @@ namespace SIPSorcery.Softphone.Plugins;
 /// real time (a little ahead is fine; the softphone keeps at most 200 ms and drops the oldest
 /// beyond that). <see cref="Messages.CallEnd"/> says the call is over for the plugin: the caller
 /// hung up, the user took it over, or the plugin's own <see cref="Messages.CallHangup"/>.</para>
+///
+/// <para><b>Video.</b> An offer says whether the caller offered video (<c>video: true</c>). A plugin
+/// that can send video lists the codecs it encodes in its accept (<c>videoCodecs</c>, from
+/// <see cref="VideoCodecs"/>, best first), and the softphone answers the call with video in those
+/// codecs only. <see cref="Messages.CallStart"/> then names the codec agreed
+/// (<c>videoCodec</c>), or has none if the caller's phone took none of them. Video goes both ways
+/// as <see cref="VideoFrame"/>s of encoded frames, which the softphone sends on and receives as
+/// they are: it neither encodes nor decodes video. The plugin sends each frame as it's made, in
+/// real time, starting with a keyframe, and a keyframe every few seconds besides, for phones that
+/// never ask for one. Either end asks the other for a keyframe with
+/// <see cref="Messages.CallKeyframe"/>. Version 1 softphones and plugins leave video out, and the
+/// call is audio only.</para>
 /// </summary>
 public static class PluginProtocol
 {
-    /// <summary>The protocol version this library speaks.</summary>
-    public const int Version = 1;
+    /// <summary>The protocol version this library speaks. 2 added video; everything in 1 is unchanged.</summary>
+    public const int Version = 2;
 
     /// <summary>A frame holding a JSON message.</summary>
     public const byte JsonFrame = 1;
 
     /// <summary>A frame holding a call's audio.</summary>
     public const byte AudioFrame = 2;
+
+    /// <summary>
+    /// A frame holding one encoded video frame of a call: a 4-byte little-endian call id, a 4-byte
+    /// little-endian timestamp at <see cref="VideoClockRate"/>, then the frame (a VP8 frame, or an
+    /// H.264 access unit in Annex B form, start codes and all).
+    /// </summary>
+    public const byte VideoFrame = 3;
+
+    /// <summary>
+    /// The clock of a video frame's timestamp: 90 kHz, as RTP's. The plugin's timestamps are its
+    /// own, starting anywhere and wrapping as RTP's do; the softphone carries them on from the call's.
+    /// </summary>
+    public const int VideoClockRate = 90000;
+
+    /// <summary>The video codecs a plugin can send: what it lists in <c>videoCodecs</c>, and what <c>videoCodec</c> names.</summary>
+    public static class VideoCodecs
+    {
+        /// <summary>VP8 (RFC 7741): each frame as the encoder wrote it.</summary>
+        public const string VP8 = "VP8";
+        /// <summary>H.264 (RFC 6184), Constrained Baseline: each access unit in Annex B form.</summary>
+        public const string H264 = "H264";
+
+        /// <summary>Every codec there is, in the softphone's order of preference.</summary>
+        public static readonly IReadOnlyList<string> All = [H264, VP8];
+
+        /// <summary>The names in <paramref name="names"/> that are codecs here, in their order and spelt as in <see cref="All"/>, each once.</summary>
+        public static IReadOnlyList<string> Known(IEnumerable<string?>? names)
+        {
+            var known = new List<string>();
+            foreach (var name in names ?? [])
+            {
+                var codec = All.FirstOrDefault(c => c.Equals(name?.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (codec != null && !known.Contains(codec)) known.Add(codec);
+            }
+            return known;
+        }
+    }
 
     /// <summary>The largest frame either end accepts.</summary>
     public const int MaxFrameBytes = 4 * 1024 * 1024;
@@ -79,7 +129,11 @@ public static class PluginProtocol
 
         /// <summary><c>{ protocol, name, description }</c>: the plugin's first message. The name is what the user sees and approves.</summary>
         public const string Hello = "hello";
-        /// <summary><c>{ id }</c>: takes a call offered to it.</summary>
+        /// <summary>
+        /// <c>{ id, videoCodecs }</c>: takes a call offered to it. <c>videoCodecs</c>, if the offer
+        /// has video: the codecs the plugin sends video in, best first (see <see cref="VideoCodecs"/>);
+        /// left out or empty, the call is answered audio only.
+        /// </summary>
         public const string CallAccept = "call-accept";
         /// <summary><c>{ id }</c>: doesn't take it; the call goes on as if there were no plugin.</summary>
         public const string CallPass = "call-pass";
@@ -94,6 +148,16 @@ public static class PluginProtocol
         /// <summary><c>{ text }</c>: a line for the softphone's log (its Diagnostics).</summary>
         public const string Log = "log";
 
+        // ---- Both ways ----
+
+        /// <summary>
+        /// <c>{ id }</c>: send a keyframe. From the softphone: the caller's phone asked for one (it
+        /// lost some of the plugin's video, or has just started on it); the plugin's next frame
+        /// should be one. From the plugin: it wants one of the caller's video, and the softphone
+        /// asks the caller's phone. Only on a call with video.
+        /// </summary>
+        public const string CallKeyframe = "call-keyframe";
+
         // ---- Softphone to plugin ----
 
         /// <summary><c>{ protocol, profile, approved }</c>: the answer to hello. Not approved yet: the user hasn't decided.</summary>
@@ -103,13 +167,18 @@ public static class PluginProtocol
         /// <summary><c>{ reason }</c>: the plugin isn't allowed (or plugins were turned off); the pipe closes after it.</summary>
         public const string Denied = "denied";
         /// <summary>
-        /// <c>{ id, from, name, to, account, reason }</c>: a call for the plugin, still ringing.
+        /// <c>{ id, from, name, to, account, reason, video }</c>: a call for the plugin, still ringing.
         /// <c>from</c> is the caller's SIP address, <c>name</c> their display name if they sent one.
         /// <c>reason</c>: "unanswered" (the user didn't answer in time), "busy" (Do not disturb is
-        /// on), or "sent" (the user sent it to the plugin).
+        /// on), or "sent" (the user sent it to the plugin). <c>video</c>: the caller offered video
+        /// (and the softphone takes video calls), so the plugin can answer with video.
         /// </summary>
         public const string CallOffer = "call-offer";
-        /// <summary><c>{ id, sampleRate, codec }</c>: the call is answered; audio frames flow at sampleRate both ways.</summary>
+        /// <summary>
+        /// <c>{ id, sampleRate, codec, videoCodec }</c>: the call is answered; audio frames flow at
+        /// sampleRate both ways. <c>videoCodec</c>: the video codec agreed (see <see cref="VideoCodecs"/>),
+        /// and video frames flow both ways in it; null if the call has no video.
+        /// </summary>
         public const string CallStart = "call-start";
         /// <summary><c>{ id, reason }</c>: the call is over for the plugin. reason: "hung-up" (the caller), "taken-over" (the user), "ended" (anything else).</summary>
         public const string CallEnd = "call-end";
@@ -176,6 +245,30 @@ public static class PluginProtocol
                 pcm[i] = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(i * 2, 2));
             }
         }
+        return true;
+    }
+
+    /// <summary>A video frame's body: call id, timestamp (at <see cref="VideoClockRate"/>), the encoded frame.</summary>
+    public static byte[] VideoBody(int callId, uint timestamp, ReadOnlySpan<byte> frame)
+    {
+        var body = new byte[8 + frame.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(0, 4), callId);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4, 4), timestamp);
+        frame.CopyTo(body.AsSpan(8));
+        return body;
+    }
+
+    /// <summary>Reads a video frame's body. False if it's too short to be one, or holds no frame.</summary>
+    public static bool TryReadVideo(ReadOnlySpan<byte> body, out int callId, out uint timestamp, out byte[] frame)
+    {
+        if (body.Length <= 8)
+        {
+            (callId, timestamp, frame) = (0, 0, Array.Empty<byte>());
+            return false;
+        }
+        callId = BinaryPrimitives.ReadInt32LittleEndian(body.Slice(0, 4));
+        timestamp = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(4, 4));
+        frame = body.Slice(8).ToArray();
         return true;
     }
 }

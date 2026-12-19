@@ -145,6 +145,42 @@ public sealed class MediaRelay : ICallMedia
     internal static SipAudioOut SipAudioOutOf(RTPSession sip) => SipAudioOuts.GetOrCreateValue(sip);
 
     /// <summary>
+    /// Our video on a call's SIP leg: the timestamp last sent on it, and when (a
+    /// <see cref="System.Diagnostics.Stopwatch"/> timestamp). One per SIP session, as
+    /// <see cref="SipAudioOut"/> is for audio. A plugin's video on the call (<see cref="PluginMedia"/>)
+    /// and the page's, once you take the call over, go out on the one stream: its sequence numbers
+    /// are the track's, and carry on by themselves, but each sender's timestamps start anywhere.
+    /// So the page's carry on from the plugin's last, moved on by the time between them, rather
+    /// than jump. Lock it while using it.
+    /// </summary>
+    internal sealed class SipVideoOut
+    {
+        public uint Ts;
+        public long At;
+        public bool Sent;
+
+        /// <summary>
+        /// The shift onto the call's timeline for a sender whose first frame is stamped
+        /// <paramref name="firstTs"/>: carrying on from the last sent, or none (0) if nothing has been.
+        /// </summary>
+        public uint ShiftFor(uint firstTs)
+        {
+            if (!Sent) return 0;
+            long elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - At) * 90000 / System.Diagnostics.Stopwatch.Frequency;
+            return Ts + (uint)Math.Clamp(elapsed, 1, int.MaxValue) - firstTs;
+        }
+
+        public void Sending(uint ts) => (Ts, At, Sent) = (ts, System.Diagnostics.Stopwatch.GetTimestamp(), true);
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RTPSession, SipVideoOut> SipVideoOuts = new();
+    private readonly SipVideoOut _sipVideoOut;
+    private uint _videoTsShift;
+    private bool _videoShiftSet;
+
+    /// <summary>The call's video out on its SIP leg (see <see cref="SipVideoOut"/>); lock it while using it.</summary>
+    internal static SipVideoOut SipVideoOutOf(RTPSession sip) => SipVideoOuts.GetOrCreateValue(sip);
+
+    /// <summary>
     /// Sends a DTMF digit (0–15: 0–9, * is 10, # is 11) as an RFC 4733 telephone-event on the
     /// SIP leg, in the page's audio stream: the event's timestamp is the audio's at the moment the
     /// key was pressed, and its packets take the next sequence numbers, the audio after it moving
@@ -223,16 +259,27 @@ public sealed class MediaRelay : ICallMedia
         return rtp;
     }
 
-    /// <summary>Adds our video codecs to a session: at the start of a video call, or to add video to an audio one.</summary>
-    public static void AddVideoTrack(RTPSession rtp)
+    /// <summary>
+    /// Adds our video codecs to a session: at the start of a video call, or to add video to an
+    /// audio one. <paramref name="codecs"/>, if given, are the only ones it may have, in their
+    /// order of preference (a plugin's: those it can encode, see <see cref="SIPSorcery.Softphone.Plugins.PluginProtocol.VideoCodecs"/>);
+    /// none of ours among them, it gets no video.
+    /// </summary>
+    public static void AddVideoTrack(RTPSession rtp, IReadOnlyList<string>? codecs = null)
     {
         if (rtp.HasVideo) return;
-        rtp.addTrack(new MediaStreamTrack(new List<VideoFormat>
+        var ours = new List<VideoFormat>
         {
             // H264 first: more SIP phones and PBXs take it (and many have hardware for it).
             new(VideoCodecsEnum.H264, 102, 90000, "packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1"),
             new(VideoCodecsEnum.VP8, 96),
-        }));
+        };
+        if (codecs != null)
+        {
+            ours = codecs.SelectMany(name => ours.Where(f => f.FormatName.Equals(name, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (ours.Count == 0) return;
+        }
+        rtp.addTrack(new MediaStreamTrack(ours));
         rtp.MaxReconstructedVideoFrameSize = 4 * 1024 * 1024;
     }
 
@@ -258,6 +305,7 @@ public sealed class MediaRelay : ICallMedia
         _sip = sip;
         _log = log;
         _audioOutLock = _sipAudioOut = SipAudioOuts.GetOrCreateValue(sip);
+        _sipVideoOut = SipVideoOuts.GetOrCreateValue(sip);
         Audio = Negotiated(sip.HasAudio ? sip.AudioStream : null);
         Video = HasNegotiatedVideo(sip) ? Negotiated(sip.VideoStream) : null;
         if (Audio.HasValue)
@@ -269,7 +317,7 @@ public sealed class MediaRelay : ICallMedia
     }
 
     /// <summary>The codec agreed on the SIP side for a stream, or null if the far end turned the stream down.</summary>
-    private static SDPAudioVideoMediaFormat? Negotiated(MediaStream? stream)
+    internal static SDPAudioVideoMediaFormat? Negotiated(MediaStream? stream)
     {
         if (stream?.RemoteTrack == null || stream.RemoteTrack.StreamStatus == MediaStreamStatusEnum.Inactive) return null;
         try { return stream.GetSendingFormat(); }
@@ -400,6 +448,7 @@ public sealed class MediaRelay : ICallMedia
         {
             if (!SipReady) return;
             _videoOut++;
+            ts = SipVideoTimestamp(ts);
             if (VideoLossPercent > 0) SendVideoLossy(ts, frame);
             else _sip.SendVideoAt(ts, frame);
         };
@@ -421,6 +470,29 @@ public sealed class MediaRelay : ICallMedia
         // SIPSorcery's video formats offer "nack pli" and "ccm fir", so the browser asks for
         // keyframes when it needs one.
         return offer.sdp;
+    }
+
+    /// <summary>
+    /// The page's video timestamp on the SIP leg: carried on from the video sent on it before this
+    /// relay (a plugin's, on a call taken over from one; see <see cref="SipVideoOut"/>), else as it is.
+    /// </summary>
+    private uint SipVideoTimestamp(uint pageTs)
+    {
+        bool carriedOn = false;
+        uint ts;
+        lock (_sipVideoOut)
+        {
+            if (!_videoShiftSet)
+            {
+                _videoTsShift = _sipVideoOut.ShiftFor(pageTs);
+                carriedOn = _sipVideoOut.Sent;
+                _videoShiftSet = true;
+            }
+            ts = pageTs + _videoTsShift;
+            _sipVideoOut.Sending(ts);
+        }
+        if (carriedOn) _log("relay: our video carries on its timestamps on the SIP side from the video before");
+        return ts;
     }
 
     /// <summary>
@@ -560,7 +632,7 @@ public sealed class MediaRelay : ICallMedia
     }
 
     /// <summary>A PLI or FIR in the report; with mediaSsrc, only one about that stream (a bundled leg's feedback can arrive under audio).</summary>
-    private static bool WantsKeyframe(RTCPCompoundPacket report, uint? mediaSsrc = null) =>
+    internal static bool WantsKeyframe(RTCPCompoundPacket report, uint? mediaSsrc = null) =>
         report.FeedbackMessages.Any(f => f.Header.PacketType == RTCPReportTypesEnum.PSFB &&
             f.Header.PayloadFeedbackMessageType is PSFBFeedbackTypesEnum.PLI or PSFBFeedbackTypesEnum.FIR &&
             (mediaSsrc == null || f.MediaSSRC == mediaSsrc || f.MediaSSRC == 0));
@@ -570,7 +642,7 @@ public sealed class MediaRelay : ICallMedia
     /// feedback by its media SSRC, so it's the SSRC their video actually arrives with, learned
     /// from RTP, falling back to the one in their SDP.
     /// </summary>
-    private static void RequestKeyframe(RTPSession session, uint learnedSsrc)
+    internal static void RequestKeyframe(RTPSession session, uint learnedSsrc)
     {
         if (session.IsClosed || !session.HasVideo || session.VideoRemoteTrack == null) return;
         var mediaSsrc = learnedSsrc != 0 ? learnedSsrc : session.VideoRemoteTrack.Ssrc;
