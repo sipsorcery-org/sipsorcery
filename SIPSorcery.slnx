@@ -120,6 +120,7 @@
     <Project Path="examples/SIPScenarios/OnHoldScenario/Caller/Caller.csproj" />
   </Folder>
   <Folder Name="/examples/SoftphonePlugins/">
+    <Project Path="examples/SoftphonePlugins/AgentAvatar/AgentAvatar.csproj" />
     <Project Path="examples/SoftphonePlugins/AnsweringMachine/AnsweringMachine.csproj" />
     <Project Path="examples/SoftphonePlugins/OpenAIRealtime/OpenAIRealtime.csproj" />
     <Project Path="examples/SoftphonePlugins/TestCard/TestCard.csproj" />

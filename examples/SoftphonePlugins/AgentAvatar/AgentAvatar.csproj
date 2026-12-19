@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+    <!-- An OpenAI-compatible model endpoint (LLM_ENDPOINT) through Microsoft.Extensions.AI. -->
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The talking: SIPSorcery.RealtimeAgents (an AgentSession per call) and its engine packages,
+         the same as WebRTCVrmAvatar's: sherpa-onnx for the voice and speech recognition and
+         LLamaSharp for the replies in process, or ElevenLabs in the cloud. -->
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents\SIPSorcery.RealtimeAgents.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Sherpa\SIPSorcery.RealtimeAgents.Sherpa.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.LlamaSharp\SIPSorcery.RealtimeAgents.LlamaSharp.csproj" />
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.ElevenLabs\SIPSorcery.RealtimeAgents.ElevenLabs.csproj" />
+    <!-- The face: a VRM, GLB or glTF model drawn on the CPU, encoded by SIPSorcery's own VP8, VP9
+         and H.264 encoders. Nothing native for the picture. SIPSorcery.H264 is for educational use
+         (see its README), so it's only ever built from source. -->
+    <ProjectReference Include="..\..\..\src\RealtimeAgents\SIPSorcery.RealtimeAgents.Avatars\SIPSorcery.RealtimeAgents.Avatars.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
+    <ProjectReference Include="..\..\..\src\Softphone\plugins\SIPSorcery.Softphone.Plugins\SIPSorcery.Softphone.Plugins.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WebRTCVrmAvatar's model (Seed-san, the VRM specification's sample) and its VRM Animation
+         actions, copied beside the plugin rather than kept twice in the repository. -->
+    <None Include="..\..\RealtimeAgents\WebRTCVrmAvatar\models\**\*" LinkBase="models" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -3,8 +3,9 @@
 **Status: version 2 built.** A plugin is a program on the same PC that answers calls for you:
 an answering machine ([the sample](../../../examples/SoftphonePlugins/AnsweringMachine)), an
 OpenAI Realtime voice agent ([the sample](../../../examples/SoftphonePlugins/OpenAIRealtime)), a
-test card that answers with video ([the sample](../../../examples/SoftphonePlugins/TestCard)),
-and an AI receptionist on `SIPSorcery.RealtimeAgents` next. Version 1 gives a plugin the calls
+test card that answers with video ([the sample](../../../examples/SoftphonePlugins/TestCard)), a
+talking avatar on `SIPSorcery.RealtimeAgents` ([the sample](../../../examples/SoftphonePlugins/AgentAvatar)),
+and an AI receptionist on it next. Version 1 gives a plugin the calls
 you don't answer and their audio; version 2 adds their video, both ways ([Video](#video)). The
 commands a receptionist needs (hold, transfer, ring you with who's calling) come with it.
 
@@ -75,6 +76,7 @@ Softphone (Store app, plus a plugin host)                 A plugin (own exe, own
 | `examples/SoftphonePlugins/AnsweringMachine` | The sample: a spoken greeting, a beep, and a message saved as a WAV file. |
 | `examples/SoftphonePlugins/OpenAIRealtime` | An OpenAI Realtime voice agent answers: the call's PCM to and from a Realtime WebSocket session at 24 kHz. |
 | `examples/SoftphonePlugins/TestCard` | Answers with video: a moving test card encoded as VP8, VP9 or H.264, whichever the caller's phone takes (SIPSorcery's managed encoders), the caller's voice echoed back, and their video counted. |
+| `examples/SoftphonePlugins/AgentAvatar` | A talking avatar answers: an `AgentSession` per call on an `IAgentMediaStream` over the pipe (local sherpa-onnx and LLamaSharp, or ElevenLabs and an OpenAI-compatible model), and on a video call a VRM model drawn on the CPU and encoded as VP8, VP9 or H.264. |
 
 ## The pipe
 
@@ -192,15 +194,15 @@ AnsweringMachine.exe --profile b
 Softphone.exe --port 5070 --profile a --fake-media --dial sip:b@127.0.0.1:5080 --hangup-after 20
 ```
 
-Video: run `TestCard.exe --profile b` in place of the answering machine, and add `--video` to the
-second softphone. It shows the test card; the first softphone's log has the frames each way
+Video: run `TestCard.exe --profile b` (or `AgentAvatar.exe --profile b`) in place of the
+answering machine, and add `--video` to the second softphone. It shows the test card; the first softphone's log has the frames each way
 every 10 s (`plugin call 1: … video to it … from it …`).
 
 ## Next
 
-- **The receptionist** (`examples/SoftphonePlugins/Receptionist`): an `AgentSession` per call on
-  an `IAgentMediaStream` over the pipe, with the cascade's engines (ElevenLabs and an
-  OpenAI-compatible model in the cloud, or Sherpa and LlamaSharp locally).
+- **The receptionist** (`examples/SoftphonePlugins/Receptionist`): the
+  [agent avatar](../../../examples/SoftphonePlugins/AgentAvatar)'s `AgentSession` and pipe
+  `IAgentMediaStream`, with the commands below as its tools.
 - **Commands for it**, each a message refused unless you've allowed it, so a tool the model calls
   gets the refusal as its result: `hold`, `transfer` (to contacts you mark), and
   **offer-to-user**: the agent keeps the caller company while the page rings with *Alice Smith ·
