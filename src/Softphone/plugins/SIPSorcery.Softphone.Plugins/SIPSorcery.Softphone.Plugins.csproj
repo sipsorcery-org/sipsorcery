@@ -18,7 +18,7 @@
     <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
     <Title>SIPSorcery.Softphone.Plugins</Title>
     <Summary>Write plugins for the SIPSorcery Softphone: programs on the same PC that answer its calls.</Summary>
-    <Description>The SIPSorcery Softphone (Windows, Microsoft Store) takes plugins: programs on the same PC that connect to it over a named pipe and answer the calls it gives them, as an answering machine or an AI receptionist would. This package is the pipe's wire format and a client: connect, be offered calls, get the caller's audio as 16-bit PCM and send yours back, send and receive video as encoded VP8 or H.264 frames, and tell the softphone what's happening on the call. No dependencies.</Description>
+    <Description>The SIPSorcery Softphone (Windows, Microsoft Store) takes plugins: programs on the same PC that connect to it over a named pipe and answer the calls it gives them, as an answering machine or an AI receptionist would. This package is the pipe's wire format and a client: connect, be offered calls, get the caller's audio as 16-bit PCM and send yours back, send and receive video as encoded VP8, VP9 or H.264 frames, and tell the softphone what's happening on the call. No dependencies.</Description>
     <Company>SIP Sorcery PTY LTD</Company>
     <Product>SIPSorcery.Softphone.Plugins</Product>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>

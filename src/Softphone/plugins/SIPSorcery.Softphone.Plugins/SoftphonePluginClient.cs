@@ -320,8 +320,8 @@ public sealed class PluginCall
     }
 
     /// <summary>
-    /// Sends one encoded video frame, in <see cref="VideoCodec"/>, as it's made: a VP8 frame, or an
-    /// H.264 access unit in Annex B form. <paramref name="timestamp"/> is its time at
+    /// Sends one encoded video frame, in <see cref="VideoCodec"/>, as it's made: a VP8 or VP9 frame,
+    /// or an H.264 access unit in Annex B form. <paramref name="timestamp"/> is its time at
     /// <see cref="PluginProtocol.VideoClockRate"/> on the plugin's own clock (any start, wrapping
     /// as RTP's do). Start with a keyframe, and send one every few seconds besides, and whenever
     /// <see cref="KeyframeRequested"/> asks. False if it wasn't sent (no video on the call, or
