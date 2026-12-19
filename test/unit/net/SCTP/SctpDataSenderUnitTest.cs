@@ -159,43 +159,268 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Tests that the congestion window increases in slow start mode.
+        /// The peer's a_rwnd from its INIT or INIT ACK is the initial receiver window and slow start threshold
+        /// (RFC9260 6.2.1 A, 7.2.1). The threshold used to stay at SIPSorcery's own default window.
         /// </summary>
-        [Fact(Skip = "Regularly failing on AppVeyor CI.")]
-        public async Task IncreaseCongestionWindowSlowStart()
+        [Fact]
+        public void PeersInitialWindowSetsTheReceiverWindowAndSlowStartThreshold()
         {
-            uint arwnd = SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW;
-            ushort mtu = 1400;
-            uint initialTSN = 0;
+            var sender = new SctpDataSender("dummy", _ => { }, 1000, 1, SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW);
 
-            SctpDataReceiver receiver = new SctpDataReceiver(arwnd, mtu, initialTSN);
-            SctpDataSender sender = new SctpDataSender("dummy", null, mtu, initialTSN, arwnd);
+            sender.SetReceiverWindow(4_718_592);
+
+            Assert.Equal(4_718_592u, sender.ReceiverWindow);
+            Assert.Equal(4_718_592u, sender._slowStartThreshold);
+        }
+
+        /// <summary>
+        /// New DATA only goes while the peer's receive window has room for it (RFC9260 6.1 A), however large the
+        /// congestion window and burst. The window is the latest a_rwnd less the bytes in flight (6.2.1). It used
+        /// to be only recomputed on a SACK, so a sender with a large congestion window went on past it.
+        /// </summary>
+        [Fact]
+        public async Task NewDataStaysWithinTheReceiverWindow()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            var sent = new ConcurrentQueue<uint>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue(chunk.TSN), mtu, initialTSN, 3 * mtu);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
             sender._burstPeriodMilliseconds = 1;
-
-            Action<SctpDataChunk> reluctantSender = (chunk) =>
-            {
-                if (chunk.TSN % 5 == 0)
-                {
-                    receiver.OnDataChunk(chunk);
-                    sender.GotSack(receiver.GetSackChunk());
-                }
-            };
-
-            sender._sendDataChunk = reluctantSender;
+            sender._maxBurst = 100;
+            sender._congestionWindow = 100 * mtu;
             sender.StartSending();
 
-            Assert.Equal(SctpDataSender.CONGESTION_WINDOW_FACTOR, sender._congestionWindow);
+            sender.SendData(0, 0, new byte[10 * mtu]);
+            await WaitUntilAsync(() => sent.Count == 3, TimeSpan.FromSeconds(5));
+            await Task.Delay(100);
+            Assert.Equal(3, sent.Count);
+            Assert.Equal(0u, sender.ReceiverWindow);
+            Assert.Equal(7ul * mtu, sender.BufferedAmount);
 
-            var buffer = new byte[mtu];
+            // The first chunk is acknowledged and the peer's buffer is empty again: room for one more chunk
+            // beside the two in flight.
+            sender.GotSack(new SctpSackChunk(initialTSN, 3 * mtu));
+            await WaitUntilAsync(() => sent.Count == 4, TimeSpan.FromSeconds(5));
+            await Task.Delay(100);
+            Assert.Equal(4, sent.Count);
 
-            for (int i = 0; i <= 10; i++)
+            // The peer's application is slow: the second chunk is acknowledged, but the peer still holds two
+            // chunks, so the two in flight fill what's left.
+            sender.GotSack(new SctpSackChunk(initialTSN + 1, mtu));
+            await Task.Delay(100);
+            Assert.Equal(4, sent.Count);
+            Assert.Equal(0u, sender.ReceiverWindow);
+
+            sender.GotSack(new SctpSackChunk(initialTSN + 3, 3 * mtu));
+            await WaitUntilAsync(() => sent.Count == 7, TimeSpan.FromSeconds(5));
+            await Task.Delay(100);
+            sender.Close();
+
+            Assert.Equal(7, sent.Count);
+            Assert.Equal(Enumerable.Range(0, 7).Select(i => initialTSN + (uint)i), sent);
+            Assert.Equal(3ul * mtu, sender.BufferedAmount);
+        }
+
+        /// <summary>
+        /// When the peer's window is closed and nothing is outstanding, a single chunk goes as a zero window probe,
+        /// one RTO after the window was found closed, and the next probe after twice that (RFC9260 6.1 A).
+        /// </summary>
+        [Fact]
+        public async Task ZeroWindowProbesGoOneRtoAfterTheWindowClosesThenDoubling()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            const int rtoMilliseconds = 300;
+            // DateTime.UtcNow can be read a little early on one thread for another.
+            TimeSpan tolerance = TimeSpan.FromMilliseconds(5);
+            var sent = new ConcurrentQueue<(uint tsn, DateTime at)>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue((chunk.TSN, DateTime.UtcNow)), mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = rtoMilliseconds;
+            sender._rtoMinimumMilliseconds = rtoMilliseconds;
+            sender._burstPeriodMilliseconds = 1;
+            sender.StartSending();
+
+            // A slow test run can make the RTO longer than the minimum, from the round trip times its SACKs give,
+            // and a SACK later than the RTO lets the retransmission timer resend a probe: so the waits are long and
+            // look for the TSNs.
+            TimeSpan timeout = TimeSpan.FromSeconds(30);
+            (uint tsn, DateTime at) FirstSendOf(uint tsn) => sent.First(x => x.tsn == tsn);
+
+            sender.SendData(0, 0, new byte[mtu]);
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN), timeout);
+
+            // The peer acknowledges the chunk with its buffer full.
+            sender.GotSack(new SctpSackChunk(initialTSN, 0));
+            DateTime closedAt = DateTime.UtcNow;
+            sender.SendData(0, 0, new byte[4 * mtu]);
+
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN + 1), timeout);
+            var firstProbe = FirstSendOf(initialTSN + 1);
+            Assert.True(firstProbe.at - closedAt >= TimeSpan.FromMilliseconds(rtoMilliseconds) - tolerance,
+                $"The first probe went {(firstProbe.at - closedAt).TotalMilliseconds:F0} ms after the window closed.");
+
+            // Taken in, with the window still closed. Nothing more went while the probe was outstanding.
+            DateTime firstProbeAckedAt = DateTime.UtcNow;
+            sender.GotSack(new SctpSackChunk(initialTSN + 1, 0));
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN + 2), timeout);
+            var secondProbe = FirstSendOf(initialTSN + 2);
+            Assert.True(secondProbe.at >= firstProbeAckedAt - tolerance, "The second probe went before the first was acknowledged.");
+            Assert.True(secondProbe.at - firstProbe.at >= TimeSpan.FromMilliseconds(2 * rtoMilliseconds) - tolerance,
+                $"The second probe went {(secondProbe.at - firstProbe.at).TotalMilliseconds:F0} ms after the first.");
+
+            // The window opens and the rest goes at once.
+            sender.GotSack(new SctpSackChunk(initialTSN + 2, 1 << 20));
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN + 4), timeout);
+            sender.Close();
+        }
+
+        /// <summary>
+        /// In slow start the congestion window only grows while it is fully used, by the bytes acknowledged and
+        /// at most one MTU per SACK (RFC9260 7.2.1). It used to be judged on the bytes still outstanding after
+        /// the SACK's chunks were taken off, so a SACK that acknowledged anything barely ever grew it.
+        /// </summary>
+        [Fact]
+        public async Task SlowStartGrowsTheCongestionWindowOnlyWhenItIsFullyUsed()
+        {
+            const ushort mtu = 1000;
+            const uint initialTSN = 1000;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._burstPeriodMilliseconds = 1;
+            sender._maxBurst = 100;
+            sender.StartSending();
+            uint initialCwnd = sender._congestionWindow;
+            Assert.Equal(4u * mtu, initialCwnd);
+
+            // Two chunks don't fill the window, so acknowledging one doesn't grow it.
+            sender.SendData(0, 0, new byte[2 * mtu]);
+            await WaitUntilAsync(() => sender._outstandingBytes == 2 * mtu, TimeSpan.FromSeconds(5));
+            sender.GotSack(new SctpSackChunk(initialTSN, 1 << 20));
+            Assert.Equal(initialCwnd, sender._congestionWindow);
+
+            // With more queued the sender stops once the flightsize reaches cwnd.
+            sender.SendData(0, 0, new byte[10 * mtu]);
+            await WaitUntilAsync(() => sender.FlightBytes == initialCwnd, TimeSpan.FromSeconds(5));
+            await Task.Delay(50);
+            Assert.Equal(initialCwnd, sender.FlightBytes);
+
+            // Two chunks acknowledged grow it by one MTU.
+            sender.GotSack(new SctpSackChunk(initialTSN + 2, 1 << 20));
+            sender.Close();
+            Assert.Equal(initialCwnd + mtu, sender._congestionWindow);
+        }
+
+        /// <summary>
+        /// Above the slow start threshold the congestion window grows by one MTU for each congestion window of
+        /// bytes acknowledged while it is fully used, about once a round trip (RFC9260 7.2.2). It used to grow
+        /// by an MTU on every SACK.
+        /// </summary>
+        [Fact]
+        public async Task CongestionAvoidanceGrowsTheWindowOnceAWindowIsAcknowledged()
+        {
+            const ushort mtu = 1000;
+            const uint initialTSN = 1000;
+            var sender = new SctpDataSender("dummy", _ => { }, mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._burstPeriodMilliseconds = 1;
+            sender._maxBurst = 100;
+            sender._congestionWindow = 4 * mtu;
+            sender._slowStartThreshold = 2 * mtu;
+            sender.StartSending();
+
+            sender.SendData(0, 0, new byte[20 * mtu]);
+
+            for (uint i = 0; i < 3; i++)
             {
-                sender.SendData(0, 0, buffer);
+                // The sender fills the window again after each SACK, which acknowledges one chunk.
+                await WaitUntilAsync(() => sender.FlightBytes == 4 * mtu, TimeSpan.FromSeconds(5));
+                sender.GotSack(new SctpSackChunk(initialTSN + i, 1 << 20));
+                Assert.Equal(4u * mtu, sender._congestionWindow);
+                Assert.Equal((i + 1) * mtu, sender._partialBytesAcked);
             }
 
-            await Task.Delay(100);
+            await WaitUntilAsync(() => sender.FlightBytes == 4 * mtu, TimeSpan.FromSeconds(5));
+            sender.GotSack(new SctpSackChunk(initialTSN + 3, 1 << 20));
+            sender.Close();
 
-            Assert.Equal(SctpDataSender.CONGESTION_WINDOW_FACTOR + mtu, sender._congestionWindow);
+            Assert.Equal(5u * mtu, sender._congestionWindow);
+            Assert.Equal(0u, sender._partialBytesAcked);
+        }
+
+        /// <summary>
+        /// The third miss indication for a chunk starts Fast Recovery, which halves the congestion window
+        /// (RFC9260 7.2.3): it used to drop to one MTU, the reaction to a retransmission timeout. The chunk is resent
+        /// at once, though the window is full (7.2.4). SACKs for chunks sent before the retransmission don't resend
+        /// it again, as every third SACK used to, but if chunks sent after it arrive without it, it was lost too and
+        /// is resent. Losses before the Fast Recovery exit point don't cut the window again.
+        /// </summary>
+        [Fact]
+        public async Task FastRetransmitHalvesTheCongestionWindowAndResendsOnlyALostRetransmission()
+        {
+            const ushort mtu = 1000;
+            const uint initialTSN = 1000;
+            var sent = new ConcurrentQueue<(uint tsn, int sendCount)>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue((chunk.TSN, chunk.SendCount)), mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._burstPeriodMilliseconds = 1;
+            sender._maxBurst = 100;
+            sender._congestionWindow = 20 * mtu;
+            // Congestion avoidance, so the SACKs below don't grow the window.
+            sender._slowStartThreshold = 10 * mtu;
+            sender.StartSending();
+
+            // Gap report offsets are from the cumulative TSN ACK, the TSN before the lost one.
+            SctpSackChunk SackMissingTheFirst(uint highestTsn)
+            {
+                var sack = new SctpSackChunk(initialTSN - 1, 1 << 20);
+                sack.GapAckBlocks.Add(new SctpTsnGapBlock { Start = 2, End = (ushort)(highestTsn - initialTSN + 1) });
+                return sack;
+            }
+
+            int SendCountOfTheFirst() => sent.Where(x => x.tsn == initialTSN).Max(x => x.sendCount);
+
+            sender.SendData(0, 0, new byte[20 * mtu]);
+            await WaitUntilAsync(() => sender.FlightBytes == 20 * mtu, TimeSpan.FromSeconds(5));
+
+            // The first chunk is lost: the SACKs for the next three are its three miss indications.
+            sender.GotSack(SackMissingTheFirst(initialTSN + 1));
+            sender.GotSack(SackMissingTheFirst(initialTSN + 2));
+            Assert.Equal(20u * mtu, sender._congestionWindow);
+            sender.GotSack(SackMissingTheFirst(initialTSN + 3));
+
+            Assert.Equal(10u * mtu, sender._congestionWindow);
+            Assert.Equal(10u * mtu, sender._slowStartThreshold);
+            await WaitUntilAsync(() => SendCountOfTheFirst() == 2, TimeSpan.FromSeconds(5));
+
+            // SACKs for chunks sent before the retransmission don't count against it.
+            for (uint tsn = initialTSN + 4; tsn <= initialTSN + 6; tsn++)
+            {
+                sender.GotSack(SackMissingTheFirst(tsn));
+            }
+            await Task.Delay(100);
+            Assert.Equal(2, SendCountOfTheFirst());
+
+            // As SACKs open the window new chunks go, sent after the retransmission.
+            sender.SendData(0, 0, new byte[5 * mtu]);
+            sender.GotSack(SackMissingTheFirst(initialTSN + 15));
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN + 24), TimeSpan.FromSeconds(5));
+            Assert.Equal(2, SendCountOfTheFirst());
+
+            // Three of those arrive without the retransmission: it was lost, and goes again.
+            for (uint tsn = initialTSN + 20; tsn <= initialTSN + 22; tsn++)
+            {
+                sender.GotSack(SackMissingTheFirst(tsn));
+            }
+            await WaitUntilAsync(() => SendCountOfTheFirst() == 3, TimeSpan.FromSeconds(5));
+            sender.Close();
+
+            // Still in the same Fast Recovery, so the window wasn't cut again.
+            Assert.Equal(10u * mtu, sender._congestionWindow);
         }
 
         /// <summary>

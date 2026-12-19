@@ -92,11 +92,19 @@ namespace SIPSorcery.Net
         internal int SendCount;
 
         /// <summary>
-        /// Set by the data sender when the retransmission timer expires with this chunk outstanding
-        /// and cleared when the chunk is resent (RFC4960 6.3.3 E3). A marked chunk is not in flight,
-        /// so it can't cause another timer expiry before it is resent. Send thread only.
+        /// Set by the data sender when this chunk is due to be resent, because the retransmission timer
+        /// expired with it outstanding (RFC9260 6.3.3 E3) or on its third miss indication (RFC9260 7.2.4),
+        /// and cleared when it is resent. A marked chunk is not in flight: it doesn't count against the
+        /// congestion or receiver window, and can't cause another timer expiry before it is resent.
+        /// Changed under the data sender's lock for its outstanding chunks.
         /// </summary>
         internal bool MarkedForRetransmit;
+
+        /// <summary>
+        /// The data sender's count of chunks sent when this chunk was last sent, so a SACK can tell
+        /// whether the chunks it acknowledges were sent after this one.
+        /// </summary>
+        internal uint LastSendSequence;
 
         /// <summary>
         /// The user message this chunk is a fragment of. Set for chunks created by the data
