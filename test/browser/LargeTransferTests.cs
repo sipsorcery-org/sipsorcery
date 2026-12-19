@@ -104,33 +104,31 @@ namespace SIPSorcery.BrowserTests
             var payload = new byte[MESSAGE_SIZE];
             new Random(1391).NextBytes(payload);
             long queued = 0;
-            Exception? sendException = null;
             using var stop = new CancellationTokenSource();
+            bool Sending() => !stop.IsCancellationRequested && channel.readyState == RTCDataChannelState.open;
 
             Output.WriteLine($"Sending {total / (1024 * 1024)} MB in {MESSAGE_SIZE} byte messages, bufferedAmount limit {bufferedLimit}" +
                 (lossPerMille > 0 ? $", dropping {lossPerMille} in 1000 outgoing DATA packets." : "."));
             var watch = Stopwatch.StartNew();
 
+            // A send that throws faults the task, which the loop below reports.
             var sender = Task.Run(async () =>
             {
-                try
+                while (Interlocked.Read(ref queued) < total && Sending())
                 {
-                    while (Interlocked.Read(ref queued) < total && !stop.IsCancellationRequested && channel.readyState == RTCDataChannelState.open)
+                    while (bufferedLimit > 0 && channel.bufferedAmount > (ulong)bufferedLimit && Sending())
                     {
-                        while (bufferedLimit > 0 && channel.bufferedAmount > (ulong)bufferedLimit &&
-                            !stop.IsCancellationRequested && channel.readyState == RTCDataChannelState.open)
-                        {
-                            await Task.Delay(1).ConfigureAwait(false);
-                        }
-
-                        int count = (int)Math.Min(MESSAGE_SIZE, total - Interlocked.Read(ref queued));
-                        channel.send(payload, 0, count);
-                        Interlocked.Add(ref queued, count);
+                        await Task.Delay(1).ConfigureAwait(false);
                     }
-                }
-                catch (Exception ex)
-                {
-                    sendException = ex;
+
+                    if (!Sending())
+                    {
+                        break;
+                    }
+
+                    int count = (int)Math.Min(MESSAGE_SIZE, total - Interlocked.Read(ref queued));
+                    channel.send(payload, 0, count);
+                    Interlocked.Add(ref queued, count);
                 }
             });
 
@@ -158,9 +156,9 @@ namespace SIPSorcery.BrowserTests
                     outcome = $"the browser's channel is {stats.ReadyState}, its connection {stats.ConnectionState}";
                     break;
                 }
-                if (sendException != null)
+                if (sender.IsFaulted)
                 {
-                    outcome = $"SIPSorcery's send failed: {sendException.Message}";
+                    outcome = $"SIPSorcery's send failed: {sender.Exception!.GetBaseException().Message}";
                     break;
                 }
                 if (stats.Bytes != lastBytes)
@@ -176,18 +174,20 @@ namespace SIPSorcery.BrowserTests
             }
 
             stop.Cancel();
-            await sender;
+            // Waits for the sender to stop without throwing a send's exception, which the asserts report.
+            await Task.WhenAny(sender);
 
             double seconds = watch.Elapsed.TotalSeconds;
             long discarded = Interlocked.Read(ref dtlsDatagrams) - counting.Received;
             Output.WriteLine($"Outcome: {outcome} after {seconds:F1} s, the browser received {stats.Bytes / (1024.0 * 1024.0):F1} MB " +
-                $"in {stats.Messages} messages ({stats.Bytes * 8 / seconds / 1e6:F0} Mbit/s); DTLS discarded {discarded} records.");
+                $"in {stats.Messages} messages ({stats.Bytes * 8.0 / seconds / 1e6:F0} Mbit/s); DTLS discarded {discarded} records.");
             Output.WriteLine($"Browser channel error: {stats.Error?.ToString() ?? "none"}. SIPSorcery channel error: {sipError ?? "none"}, " +
                 $"SCTP transport {sip.Pc.sctp?.state}.");
             Output.WriteLine($"Browser events: {Browser.Events()}");
 
             Assert.True(outcome == "complete", $"The transfer didn't complete: {outcome}, after {stats.Bytes} of {total} bytes.");
             Assert.Equal((total + MESSAGE_SIZE - 1) / MESSAGE_SIZE, stats.Messages);
+            Assert.Null(sender.Exception);
             Assert.Null(stats.Error);
             Assert.Null(sipError);
             Assert.True(discarded <= DISCARD_ALLOWANCE,
@@ -199,26 +199,21 @@ namespace SIPSorcery.BrowserTests
         /// </summary>
         private static string SenderState(RTCPeerConnection pc)
         {
-            try
-            {
-                var association = pc.sctp?.RTCSctpAssociation;
-                if (association == null)
-                {
-                    return "no SCTP association";
-                }
+            const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
 
-                const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
-                var dataSender = typeof(SctpAssociation).GetField("_dataSender", Instance)!.GetValue(association)!;
-                var type = dataSender.GetType();
-                object? Field(string name) => type.GetField(name, Instance)?.GetValue(dataSender);
-                object? Property(string name) => type.GetProperty(name, Instance)?.GetValue(dataSender);
-
-                return $"cwnd {Field("_congestionWindow")}, rwnd {Field("_receiverWindow")}, outstanding {Property("_outstandingBytes")}";
-            }
-            catch (Exception ex)
+            var association = pc.sctp?.RTCSctpAssociation;
+            var dataSender = association == null ? null : typeof(SctpAssociation).GetField("_dataSender", Instance)?.GetValue(association);
+            if (dataSender == null)
             {
-                return $"SCTP sender state unavailable ({ex.GetType().Name})";
+                // No association yet, or the sender's field has been renamed.
+                return "SCTP sender state unavailable";
             }
+
+            var type = dataSender.GetType();
+            object? Field(string name) => type.GetField(name, Instance)?.GetValue(dataSender);
+            object? Property(string name) => type.GetProperty(name, Instance)?.GetValue(dataSender);
+
+            return $"cwnd {Field("_congestionWindow")}, rwnd {Field("_receiverWindow")}, outstanding {Property("_outstandingBytes")}";
         }
 
         /// <summary>
