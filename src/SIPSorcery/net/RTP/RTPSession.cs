@@ -153,10 +153,18 @@ namespace SIPSorcery.Net
         private readonly object m_pendingSecurePacketsLock = new object();
 
         /// <summary>
-        /// Set whenever <seealso cref="m_pendingSecurePackets"/> is non-empty. Lets the receive
-        /// path skip taking the lock in the overwhelmingly common case of nothing being held.
+        /// Set whenever <seealso cref="m_pendingSecurePackets"/> is non-empty or being delivered. Lets
+        /// the receive path skip taking the lock in the overwhelmingly common case of nothing being held.
         /// </summary>
         private volatile bool m_hasPendingSecurePackets = false;
+
+        /// <summary>
+        /// Set while one thread delivers the held packets (guarded by <seealso cref="m_pendingSecurePacketsLock"/>).
+        /// Packets received meanwhile, on any socket's thread, join the queue behind them instead of being
+        /// delivered alongside, so each stream gets its packets in arrival order and from one thread at a
+        /// time: its depacketiser isn't thread safe.
+        /// </summary>
+        private bool m_drainingPendingSecurePackets = false;
 
         /// <summary>
         /// An RTP or RTCP packet that arrived before the secure context was ready.
@@ -3354,12 +3362,15 @@ namespace SIPSorcery.Net
                     // frame request in the library, the stream never recovers.
                     BufferPacketUntilSecureContextReady(localPort, remoteEndPoint, buffer);
                 }
+                else if (m_hasPendingSecurePackets && QueueBehindPendingSecurePackets(localPort, remoteEndPoint, buffer))
+                {
+                    // Anything held while the secure context was coming up must be delivered first so the
+                    // stream is presented to the depacketisers in arrival order. This packet is queued behind
+                    // it, and delivered with it by whichever thread is delivering them.
+                    DrainPendingSecurePackets();
+                }
                 else
                 {
-                    // Anything held while the secure context was coming up must be delivered first
-                    // so the stream is presented to the depacketisers in arrival order.
-                    DrainPendingSecurePackets();
-
                     DispatchReceivedPacket(localPort, remoteEndPoint, buffer);
                 }
             }
@@ -3464,9 +3475,41 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Delivers any packets that were held while the secure context was being set up. Safe
-        /// to call at any point, it is a no-op when nothing is pending.
+        /// Queues a packet received once the secure context is ready behind any still held from before it
+        /// was, or still being delivered.
         /// </summary>
+        /// <returns>True if it was queued, false if nothing is held, so it can be delivered at once.</returns>
+        private bool QueueBehindPendingSecurePackets(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
+        {
+            lock (m_pendingSecurePacketsLock)
+            {
+                if (m_pendingSecurePackets.Count == 0 && !m_drainingPendingSecurePackets)
+                {
+                    return false;
+                }
+
+                m_pendingSecurePackets.Enqueue(new PendingSecurePacket
+                {
+                    LocalPort = localPort,
+                    RemoteEndPoint = remoteEndPoint,
+                    Buffer = buffer,
+                    ReceivedAt = DateTime.Now
+                });
+                m_hasPendingSecurePackets = true;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Delivers any packets that were held while the secure context was being set up, in the order they
+        /// arrived, along with any received while they're delivered. Safe to call at any point, from any
+        /// thread: it is a no-op when nothing is pending, and while another thread is delivering them.
+        /// </summary>
+        /// <remarks>
+        /// A packet that fails is logged and the rest are still delivered, as on the receive path: nothing the
+        /// remote party sends, nor an exception from an application's handler, makes setting the description
+        /// that readied the secure context fail.
+        /// </remarks>
         protected void DrainPendingSecurePackets()
         {
             if (!m_hasPendingSecurePackets)
@@ -3479,26 +3522,48 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            PendingSecurePacket[] pending = null;
-
             lock (m_pendingSecurePacketsLock)
             {
-                if (m_pendingSecurePackets.Count > 0)
+                if (m_drainingPendingSecurePackets)
                 {
-                    pending = m_pendingSecurePackets.ToArray();
-                    m_pendingSecurePackets.Clear();
+                    // Another thread is delivering them, and delivers any queued behind them too.
+                    return;
                 }
 
-                m_hasPendingSecurePackets = false;
+                m_drainingPendingSecurePackets = true;
             }
 
-            if (pending != null)
-            {
-                logger.LogDebug("Secure context ready, draining {PendingCount} buffered RTP or RTCP packet(s).", pending.Length);
+            int delivered = 0;
 
-                foreach (var packet in pending)
+            while (true)
+            {
+                PendingSecurePacket packet;
+
+                lock (m_pendingSecurePacketsLock)
+                {
+                    if (m_pendingSecurePackets.Count == 0 || IsClosed)
+                    {
+                        m_pendingSecurePackets.Clear();
+                        m_hasPendingSecurePackets = false;
+                        m_drainingPendingSecurePackets = false;
+                        break;
+                    }
+
+                    packet = m_pendingSecurePackets.Dequeue();
+                }
+
+                if (delivered++ == 0)
+                {
+                    logger.LogDebug("Secure context ready, delivering the RTP or RTCP packet(s) buffered for it.");
+                }
+
+                try
                 {
                     DispatchReceivedPacket(packet.LocalPort, packet.RemoteEndPoint, packet.Buffer);
+                }
+                catch (Exception excp)
+                {
+                    logger.LogError(excp, "Exception delivering an RTP or RTCP packet buffered for the secure context. {ErrorMessage}", excp.Message);
                 }
             }
         }
