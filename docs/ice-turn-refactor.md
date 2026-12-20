@@ -1,0 +1,485 @@
+# ICE and TURN refactor – plan
+
+How to take the TURN client and the other jobs `RtpIceChannel` has picked up out of it, into
+classes of their own, so that no class in the ICE code is much over 1,000 lines. It was written
+on 20 December 2026 from master at `131012011`, for the task in
+[issue 1226](https://github.com/sipsorcery-org/sipsorcery/issues/1226): "Refactor for ICE & TURN
+logic. Currently TURN logic is interspersed with the ICE negotiation logic." Line numbers are as
+of that commit; PR #2094 (ICE passwords from a cryptographic random generator), merged after it,
+moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
+code and not by running it, it says so.
+
+**Where it's got to** (20 December 2026): planned, nothing started. PR #2098 (the TURNS and STUNS
+certificate check, I4 below) is open against `RtpIceChannel.cs` and should land before step 2.
+
+## Summary
+
+- **Why.** `RtpIceChannel` is 4,500 lines. In June it was 2,530; nearly all of the growth came
+  after late November (ICE restart, TURN over TCP queueing, channel bindings, gathering from every
+  server at once). About 1,400 of those lines are a TURN client: the TCP and TLS connections to
+  the servers, the allocations, permissions and channel bindings, and the framing of relayed
+  data. The TURN client's state is spread over four classes (`RtpIceChannel`, `IceServer`,
+  `ChecklistEntry`, `RTPChannel`), and a second TURN client, `TurnClient`, used for SIP calls,
+  has its own copy of the requests ([section 1.3](#13-the-turn-client-is-written-three-times)).
+- **The rule.** As for the SDP refactor: where today's behaviour conflicts with the STUN, TURN or
+  ICE standards, the standard wins, even where something may depend on the old behaviour.
+  [Section 1.5](#15-where-todays-behaviour-breaks-the-standards) lists four conflicts, with the
+  clause and the step that fixes each, and [section 1.6](#16-bugs-found-by-reading) five bugs
+  found on the way.
+- **What.** Six internal classes, with `RtpIceChannel` kept as the public face:
+  1. `IceServerConnections`: the TCP and TLS connections to STUN and TURN servers;
+  2. `TurnClientAllocation`: one per TURN server, everything TURN: the allocation, permissions
+     per peer address, channel bindings, framing both ways, refreshes;
+  3. `IceGatherer`: host candidates and the STUN/TURN server state machine;
+  4. `IceRemoteCandidates`: the remote candidates, their ICE generations, end-of-candidates,
+     the source address filter, DNS and mDNS;
+  5. `IceChecklist`: the candidate pairs and their lock;
+  6. `IceConnectivityChecks`: checks, binding requests and responses, nomination, role conflicts;
+
+  and `TurnClient` rebuilt on `TurnClientAllocation`.
+
+  ICE sees a relay as a narrow internal interface: send to a peer through it, ask whether a peer
+  can be reached through it yet, keep the peer in use alive
+  ([section 2.2](#22-the-seam-between-ice-and-turn)).
+- **What stays.** The public and protected surface: every public member of `RtpIceChannel`,
+  `IceServer`, `ChecklistEntry`, `IceCandidatePairStats`, `RTCIceCandidate` and `TurnClient`, and
+  the protected TCP members a subclass could use. Members whose work moves keep forwarding to it.
+  Package validation diffs the API against the NuGet baseline, so removing any of them is a
+  decision for the release, not for this plan.
+- **Order.** Fix the transaction ID and clock bugs in place; pin today's STUN and TURN traffic
+  with golden transcripts; then move the TCP/TLS connections, one sender for server requests, the
+  TURN allocation (the issue's actual ask), the receive path, the gatherer, the remote
+  candidates, and the checklist and checks, each in its own PR
+  ([section 3](#3-steps)). After the TURN steps (2 to 5) `RtpIceChannel` is about 3,100 lines;
+  after all of them, about 1,000.
+
+## 1. Where things are now
+
+### 1.1 The code
+
+`RtpIceChannel.cs`, by job:
+
+| Job | Where (RtpIceChannel.cs) | ~Lines |
+|---|---|---|
+| TCP and TLS connections to STUN/TURN servers: sockets, `IceTcpReceiver` wiring, the TLS stream and its read loop, send queues | 180–257, 426–458, 572–576, 645–691, 708–789, 878–969, 3596–3608, 3979–4347 | 690 |
+| TURN: allocation and permission requests, channel bindings, relayed send and receive, `RefreshTurn` | 170–178, 212–233, 259–270, 1624–1669, 2505–2523, 3460–3594, 3610–3977, 4349–4426, 4472–4498 | 720 |
+| Gathering from STUN/TURN servers: the per-server state machine, restart | 1301–1392, 1671–1927, 3386–3458 | 420 |
+| Host candidates | 1507–1622 | 120 |
+| Remote candidates, ICE generations, end-of-candidates, the source address filter, mDNS/DNS | 1046–1262, 1438–1505, 4428–4470 | 330 |
+| Building and scheduling the checklist | 1929–2359 | 430 |
+| Connectivity checks: sending, binding requests, responses | 2473–2775, 3090–3384 | 580 |
+| Nomination and renomination | 2361–2471, 2957–3088 | 240 |
+| Role conflicts | 2777–2955 | 180 |
+| Core: fields, state, credentials, restart, timers, events | the rest | 800 |
+
+About 1,350 of the 4,500 lines are comments and 500 are blank. Around it:
+
+| File | Lines | TURN in it |
+|---|---|---|
+| `ICE/IceServer.cs` | 698 | The allocation's state (`RelayEndPoint`, `TurnTimeToExpiry`, `ConfirmingAllocation`) and the Allocate and Refresh responses (422–617) |
+| `ICE/IceChecklistEntry.cs` | 619 | Permission state per pair (229–239, 295–298), CreatePermission responses (551–610), a Refresh branch (493–506) |
+| `RTP/RTPChannel.cs` | 553 | Unwraps Data indications (427–488); `SendRelay` builds Send indications (355–376) for SIP calls |
+| `TURN/TurnClient.cs` | 596 | The SIP-call TURN client: Allocate, Refresh, CreatePermission, authentication (407–572) |
+| `ICE/TurnTcpSendQueue.cs`, `ICE/IceTcpReceiver.cs` | 502, 328 | Already separate (PR #1699 took the receiver out in June) |
+
+The other ICE files are under 700 lines. `TURN/TurnServer.cs` (1,471) is the server and isn't
+part of this.
+
+### 1.2 How TURN is mixed into ICE
+
+1. **Permissions live on the candidate pair.** `ChecklistEntry` has `TurnPermissionsRequestSent`,
+   `TurnPermissionsResponseAt` and `TurnPermissionError`. For a relay pair whose permission isn't
+   granted, `SendConnectivityCheck` (2508–2523) sends a CreatePermission instead of the check,
+   with the pair's new check transaction ID, so the response is matched like a check's and handled
+   in `ChecklistEntry.GotStunResponse` (551–610), which puts the pair back to Waiting. Each
+   retransmission is another "check" with a new transaction ID, over TCP as well as UDP; 25
+   without an answer, or the pair's 16 s timeout, fail the pair. A relayed binding request that
+   makes a peer reflexive pair marks its permission granted by hand (3207–3212, 3236–3240).
+2. **`IceServer` is a STUN server's state and the TURN allocation at once.** It parses
+   Allocate and Refresh responses, keeps the relay address and lifetime, and confirms the
+   allocation an ICE restart keeps (`StartConfirmingAllocation`, `ForgetAllocation`).
+3. **`RefreshTurn` (1624–1669) runs from `NominatedEntry`.** It refreshes the allocation, the
+   permission and the channel of the nominated pair only. The permission refresh reuses the pair's
+   last check transaction ID (1660; I1).
+4. **`ProcessStunMessage` (2686–2775) tries three handlers in turn:** ChannelBind responses, then
+   a transaction ID of an ICE server's (Allocate, Refresh, and Binding to a STUN server), then the
+   checklist (checks, and CreatePermission responses).
+5. **The receive path is split.** `RTPChannel` unwraps Data indications;
+   `RtpIceChannel.OnRTPPacketReceived` (3879–3903) unwraps ChannelData. Which TURN server relayed
+   a packet is carried through the base class's `OnStunMessageReceived` event and back into
+   `ProcessStunMessage` by a `[ThreadStatic]` field, `t_relayingServer` (396–397, 624–628).
+6. **The `Send` override (4482–4498) checks `NominatedEntry` on every packet** to decide whether
+   to wrap it for the relay (B2).
+7. **`GotStunBindingRequest` special-cases relayed requests:** the relay candidate of the
+   server that relayed it, answering through it, and the permission marked done.
+8. **The TCP and TLS connections are made on the first send.** The constructor makes one socket
+   per TCP or TLS server URI (645–691); `SendOverTCP` (3990–4164) connects, does the TLS handshake,
+   and starts the read loop when something is first sent, from whichever thread sends it (B3).
+
+### 1.3 The TURN client is written three times
+
+- **Five request builders in `RtpIceChannel`** (Binding to a STUN server 3423, Allocate 3465,
+  Refresh 3511, CreatePermission 3562, ChannelBind 3750) each repeat the same 20 or so lines: add the
+  long-term credentials if there's a nonce, choose the RTP socket or the TCP/TLS connection, log a
+  failed send, raise `OnStunMessageSent`.
+- **`TurnClient`** (SIP calls, `examples/SIPExamples/UserAgentClient` and others) has its own
+  Allocate, Refresh, CreatePermission and `GetAuthenticatedStunRequest`, and handles their
+  responses itself, without channel bindings or TCP.
+- **`RTPChannel.SendRelay`** builds Send indications a third time, for `MediaStream`
+  (MediaStream.cs:1162).
+
+### 1.4 Locks and threads
+
+Eight things are locked: `_checklistLock`, `_serverCandidatesLock`, `_timersLock`,
+`_remoteCandidatesSnapshotLock`, the `_iceServerResolver` monitor, `_channelBindings` and each
+`TurnChannelBinding`, `_tcpSendQueues`, and a semaphore per TLS stream. Three timers (checks every
+`Ta` = 50 ms, then every 3 s once connected; ICE servers every 50 ms; TURN refresh every 2 s) and
+the receive threads all run into them. From reading:
+
+- `ProcessChecklist` holds `_checklistLock` while it sends checks, and a check on a relay pair
+  can go out over TCP or TLS. `CheckIceServers` holds the `_iceServerResolver` monitor while it
+  sends to every server, and the first send to a TCP or TLS server connects and does the TLS
+  handshake synchronously (B3).
+- `RestartIceServers` takes `_serverCandidatesLock` inside the `_iceServerResolver` monitor.
+- `ProcessChecklist` is `async void`, run by the 50 ms timer with nothing to stop two runs
+  overlapping, and it awaits `UpdateChecklist` for relay pairs, which can wait on the remote
+  candidate's mDNS lookup (B4).
+
+The split has to give each class its own lock and not call out of a class while holding it.
+
+### 1.5 Where today's behaviour breaks the standards
+
+The rule (from the SDP refactor, 10 December 2026): where existing behaviour conflicts with the
+standards, the standard wins, even where an application or a peer may have come to depend on the
+old behaviour. Each change is named in its PR and the release notes, with the clause.
+
+The clauses were checked against the RFC text, except where marked.
+
+| # | Today | The standard | Step |
+|---|---|---|---|
+| I1 | `RefreshTurn` sends the nominated pair's CreatePermission refresh with the pair's last connectivity check transaction ID (1660, from 2653): a CreatePermission and a Binding request, to different destinations, share one ID, and successive refreshes usually do too. | RFC 8489 §5: "the client MUST choose a new transaction ID for new transactions unless the new request is bit-wise identical to the previous request and sent from the same transport address to the same IP address". | 0 |
+| I2 | The checks on the connected pair every 3 s reuse the pair's last transaction ID: `SendCheckOnConnectedPair` makes a new one only if there's none (2653). | RFC 7675 §5.1: "Each STUN binding request for consent MUST use a new STUN transaction identifier". | 0 |
+| I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
+| I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (open) |
+
+Not a conflict, but the model the standard has and the code doesn't: RFC 8656 keeps a
+permission per allocation and peer IP address, "(but not the port)" (§2, *Permission*), lasting
+5 minutes unless refreshed (§3.3). Here it's per candidate pair, so two pairs to one address on
+one relay each send their own CreatePermission and can disagree about whether the address is
+permitted. Step 4 keeps permissions on the allocation, per address.
+
+### 1.6 Bugs found by reading
+
+None of these has been reproduced.
+
+| # | What | Where | Step |
+|---|---|---|---|
+| B1 | **Every ICE and TURN timer uses local time.** `DateTime.Now` is used 32 times in `RtpIceChannel`, 6 in `ChecklistEntry`, 4 in `IceServer`, 3 in `IceServerResolver` and 11 in `TurnClient`; only the channel bindings use `UtcNow`. When the clocks go back an hour, whatever is due waits an hour more. A relayed call loses its allocation: the Refresh due when a minute of its lifetime is left (1643) is put off by an hour, and the server drops the allocation when the lifetime runs out, within 10 minutes. A path that dies just after the change isn't noticed for an hour. When the clocks go forward, the connected pair's last answer and the peer's last check both look an hour old at the next 3 s tick, and ICE goes to failed unless one of them came in after the change; a peer that checks often usually saves the call. Servers on UTC are safe; softphones aren't. | `RefreshTurn` 1643, `SendCheckOnConnectedPair` 2608–2622, and every elapsed time in the files listed | 0 |
+| B2 | `Send` reads `NominatedEntry` five times. A renomination between the reads can throw a `NullReferenceException` on the media thread (a host pair has no `IceServer`) or send to the old relay. `RefreshTurn` takes a copy, then goes on reading the property. | 4484–4492, 1637–1663 | 0 |
+| B3 | A connect or TLS handshake to a server can run synchronously under the `_iceServerResolver` monitor (holding up the other servers and `Restart`) or under `_checklistLock` (holding up every check, and the receive threads that take the lock), when the connection is first made or made again after its read loop ended. | 4055–4067, 4121–4131, 1696, 2215 | 2 (moved), then fixed in `IceServerConnections` |
+| B4 | `ProcessChecklist` runs can overlap: it's `async void`, started every 50 ms, and awaits an mDNS lookup for each relay pair of a remote candidate with a `.local` name. | 2183–2209 | 8 |
+| B5 | The DNS client for remote candidates with host names is a static field, replaced by every channel's constructor. | 137, 698–705 | 7 |
+
+Dead code, to go in the step that moves it: the Refresh branch in `ChecklistEntry.GotStunResponse`
+(493–506; a Refresh carries its server's transaction ID, so `IceServer` gets the response
+first), the commented-out code in `ProcessNominateLogicAsController` (3071–3087), and
+`EndSendToTCP` (4325–4347, kept for subclasses: it stays, see 2.5).
+
+## 2. The target design
+
+### 2.1 Pieces
+
+```
+                 RtpIceChannel  (public API unchanged; still an RTPChannel)
+          state, credentials, restart, timers, events, Send, receive demux
+    ┌───────────────┬──────────────────┬───────────────┬──────────────────────┐
+    ▼               ▼                  ▼               ▼                      │
+IceGatherer   IceRemoteCandidates  IceChecklist ◄── IceConnectivityChecks     │
+    │                                                  │  (relay pairs)       │
+    │ TURN servers                                     ▼                      │
+    └──────────────────────────────►  TurnClientAllocation (one per server) ◄─┘
+                                               │                  ▲
+                                               ▼                  │ also TurnClient (step 9)
+                                      IceServerConnections (TCP, TLS)   or the RTP socket (UDP)
+```
+
+| Class (internal) | What it owns | Takes over | ~Lines |
+|---|---|---|---|
+| `RtpIceChannel` | The public API; ICE state, credentials, generations, restart orchestration; the timers; events; `Send` and the receive demux | what's left | 1,000 |
+| `IceServerConnections` | Per TCP or TLS server URI: the socket, `IceTcpReceiver`, the TLS stream and read loop, the send queue, socket options; connecting | 1.1 row 1 | 650 |
+| `TurnClientAllocation` | Per TURN server: Allocate, Refresh, confirming after a restart, permissions per peer address, channel bindings, Send indication and ChannelData out, Data indication and ChannelData in, its own transactions and retransmissions | 1.1 row 2, `IceServer`'s TURN half, `ChecklistEntry`'s permission handling, `TurnClient`'s requests | 800 |
+| `IceGatherer` | Host candidates; each server's state machine (DNS, Binding to a STUN server, the allocation for a TURN server); gathering state; gathering again on restart | 1.1 rows 3–4 | 550 |
+| `IceRemoteCandidates` | The remote candidates, which ICE generation each is from, end-of-candidates, the known end point snapshot, DNS and mDNS resolution | 1.1 row 5, the resolution half of `UpdateChecklist` | 400 |
+| `IceChecklist` | The pairs and `_checklistLock`; adding, sorting, pruning; finding a pair for a response or a request; timeouts and failure; `IsAuthenticatedRemoteEndPoint`; the snapshot | 1.1 row 6 | 450 |
+| `IceConnectivityChecks` | Sending checks, binding requests and responses, nomination (controlling, the relayed-pair wait, renomination), role conflicts | 1.1 rows 7–9 | 1,000 |
+
+`TurnAllocation` is taken: the server's public class (TurnServer.cs:112), in the same namespace.
+Hence `TurnClientAllocation`. `IceServer` keeps what any server has: the URI, credentials, end
+point and DNS state, error counts, nonce and realm, the server reflexive address. Its TURN members
+that are public (`TurnTimeToExpiry`) forward to the allocation.
+
+### 2.2 The seam between ICE and TURN
+
+What ICE needs from a relay:
+
+```csharp
+internal interface IIceRelay
+{
+    /// The relay candidate of this ICE generation, or null before it's gathered.
+    RTCIceCandidate Candidate { get; }
+
+    /// Whether data to this peer can go through the relay yet: Ready, Pending, Refused (with the
+    /// error), or Unknown. Unknown asks for it: a CreatePermission for the peer's address, unless
+    /// one is held or being asked for.
+    RelayPeerState Reach(IPEndPoint peer);
+
+    /// Sends to the peer: ChannelData if a channel is bound, else a Send indication.
+    SocketError SendTo(IPEndPoint peer, byte[] data, bool isMedia);
+
+    /// For the pair in use: refresh the allocation, the peer's permission and its channel.
+    void KeepAlive(IPEndPoint peer);
+
+    /// Raised when a peer's permission is granted or refused.
+    event Action<IPAddress, RelayPeerState> PeerStateChanged;
+}
+```
+
+On the way in, the channel's one demux finds the allocation a packet came through (by the
+socket and the source: `FindRelayingServer`, 1369–1392), lets it unwrap the packet, and passes
+the peer, the data and the allocation on: a STUN message to `ProcessStunMessage(message, peer,
+relayedBy)`, anything else to the base class's dispatch. No thread-static.
+
+How today's behaviour maps onto it:
+
+| Today | After |
+|---|---|
+| A relay pair's check is a CreatePermission until one is answered; the answer puts the pair back to Waiting | The check asks `Reach(peer)`. Pending: the pair waits, as today. `PeerStateChanged` Ready puts every pair to that address on that relay back to Waiting; Refused fails them, with the error the pair's `TurnPermissionError` shows now |
+| Each permission retransmission is a new check with a new transaction ID, over TCP too; 25 without an answer, or the pair's timeout, fail the pair | The allocation retransmits a CreatePermission over UDP with the same transaction ID (RFC 8489 §5: "Resends of the same request reuse the same transaction ID"), and sends it once over TCP or TLS, where "there are no retransmissions at the STUN protocol level" (§6.2.2). The pair's timeout still applies; `TurnPermissionsRequestSent` shows the requests sent |
+| A relayed binding request marks the peer reflexive pair's permission granted | Relayed data from an address is proof the server holds a permission for it: the allocation marks it Ready |
+| `RefreshTurn` (allocation, permission, channel) for `NominatedEntry` | `KeepAlive(peer)` on the nominated pair's relay, from the same timer |
+| `SendRelay` and the `Send` override | `SendTo` on the nominated pair's relay, read once |
+| CreatePermission and ChannelBind responses matched by a random ID | Every request to a server carries its transaction ID prefix (`ICE_SERVER_TXID_PREFIX` and the server's id), as Allocate and Refresh do now, so a response is routed by its prefix to the server, then to the allocation's transaction |
+
+`ChecklistEntry`'s public permission properties stay, set from the allocation's state for the
+pair's address, so `IceCandidatePairStats` and the diagnostics read the same values.
+
+### 2.3 Dispatch of a STUN message
+
+Today (1.2 item 4): ChannelBind, then ICE server, then checklist. After:
+
+1. A response whose transaction ID has a server's prefix goes to that server: a Binding response
+   to the gatherer, any TURN response to the server's allocation.
+2. A binding request (from a peer, directly or through a relay) or a response to a check goes to
+   `IceConnectivityChecks`.
+
+### 2.4 Clocks
+
+Every elapsed time uses `DateTime.UtcNow` from step 0 (B1). Step 1 adds an internal clock to the
+channel, a `Func<DateTime>` that tests can move, and every class reads it, so the refresh paths
+(allocation after 9 minutes, permission after 4, channel after 5) can be tested without waiting.
+
+### 2.5 The public surface that stays
+
+| Member | After |
+|---|---|
+| `RtpIceChannel`: everything public now, including `ProcessStunMessage`, `OnStunMessageSent`, `TurnTcpMediaPacketsDropped`, `TurnTcpMediaBytesDropped`, `RtpTcpSocketByUri`, and the static settings (`TURN_TCP_*`, `REFRESH_PERMISSION_PERIOD`, `ALLOCATION_TIME_TO_EXPIRY_VALUE`, the timeouts) | Unchanged; forward where the work moved |
+| `RtpIceChannel` protected: `m_rtpTcpReceiverByUri`, `StartTcpRtpReceiver`, both `CloseTcp`, `SendOverTCP` (virtual), `EndSendToTCP` (virtual), the `OnRTPPacketReceived` override | Kept. The field holds the dictionary `IceServerConnections` uses. The virtual `SendOverTCP(IceServer, byte[])` is called today for the Binding, Allocate, Refresh and CreatePermission requests, not for ChannelBind or relayed data; after step 3 the one sender calls it for every request to a server over TCP or TLS, ChannelBind included, and relayed data still doesn't go through it |
+| `IceServer`, `IceServerResolver` (public classes) | Members unchanged; `TurnTimeToExpiry` forwards |
+| `ChecklistEntry` (public class): `TurnPermissionsRequestSent`, `TurnPermissionsResponseAt`, `TurnPermissionError` | Kept, set from the allocation |
+| `IceCandidatePairStats`, `RTCIceCandidate.IceServer` | Unchanged |
+| `TurnClient`, `RTPChannel.SendRelay`, `RTPChannel.OnStunMessageReceived` | Unchanged. `RtpIceChannel` still raises `OnStunMessageReceived` for every STUN message, relayed or not |
+
+`RtpIceChannel` isn't sealed, so an application may subclass it. Nothing in this repository
+does. An override of `SendOverTCP` or `OnRTPPacketReceived` sees the same calls, from different
+places.
+
+## 3. Steps
+
+Each step is one PR, and only the ones marked change behaviour. The last column is an estimate
+of `RtpIceChannel`'s lines after the step.
+
+| Step | What | Size | Behaviour change | After |
+|---|---|---|---|---|
+| 0 | Fix I1, I2, B1, B2 in place | S | yes: transaction IDs; times in the public diagnostics are UTC | 4,500 |
+| 1 | Golden STUN/TURN transcripts; the clock | M | no | 4,500 |
+| 2 | `IceServerConnections` | M | no | 3,900 |
+| 3 | One sender for requests to STUN/TURN servers | S | no | 3,750 |
+| 4 | `TurnClientAllocation` and the relay seam | L | yes: permissions per address, their retransmissions (2.2) | 3,150 |
+| 5 | One receive path for relayed packets | S | no | 3,100 |
+| 6 | `IceGatherer` | M | no | 2,650 |
+| 7 | `IceRemoteCandidates` | S | B5 | 2,300 |
+| 8 | `IceChecklist` and `IceConnectivityChecks` | L | B4: one checklist run at a time | 1,000 |
+| 9 | `TurnClient` and `RTPChannel.SendRelay` on `TurnClientAllocation` | M | open question 4 | — |
+
+**Step 0 – fixes in place.** I1: the permission refresh gets a transaction ID of its own. I2:
+each check on the connected pair gets a new one. B1: `DateTime.Now` becomes `DateTime.UtcNow`
+in the ICE files and `TurnClient`. The public `DateTime` values that come from these
+(`ChecklistEntry`'s times, `IceServer.TurnTimeToExpiry`, `IceCandidatePairStats`) become UTC: say
+so in the release notes. B2: `Send` and `RefreshTurn` read `NominatedEntry` once. Tests: a
+renomination racing `Send`; a consent check's ID differing from the last; the existing tests
+that compare times with `DateTime.Now` (IceServerUnitTest.cs:298, 457;
+ChecklistEntryUnitTest.cs:433) change to UTC. B1 is checked by review, with no `DateTime.Now`
+left in these files: a test can't change the machine's time zone, and once the code reads UTC a
+change of local time can't reach it.
+
+**Step 1 – pin today's traffic.** About 230 ICE tests exist (section 4), but none records the
+whole conversation with a TURN server, and the TURN steps change who sends what and when. So a
+golden transcript per scenario: every STUN message the channel sends and receives, in order, with
+its type, where it went (a named server, peer host, peer through relay), the attributes that
+matter (LIFETIME, REQUESTED-TRANSPORT, CHANNEL-NUMBER, XOR-PEER-ADDRESS by name, USE-CANDIDATE,
+the role attribute, ERROR-CODE), and transaction IDs renamed t1, t2… in order of first use, so
+that a reused ID shows. Written from the code with an environment variable, like the SDP
+corpus's. Run against the library's `TurnServer` (UDP and TCP) and `FakeIcePeer`.
+
+The scenarios: a UDP relay to a peer; a TCP relay; both, the UDP one preferred; the TCP one used
+when the UDP one doesn't answer; relay-only policy; refused credentials; a peer reflexive pair
+through a relay; a channel bound, then refreshed; the allocation refreshed; the permission
+refreshed; an ICE restart that keeps the allocation; a 437 on the restart's Refresh; a relayed
+check before the restart's relay candidate; `Close`. The refresh scenarios need the clock: add
+it here (2.4). TURNS needs a TLS front on the test `TurnServer`, which needs
+PR #2098's way to accept a test certificate; add it once that's merged.
+
+**Step 2 – `IceServerConnections`.** Moves the sockets per URI from the constructor, the socket
+options (`ConfigureTurnTcpSocket`, `TrySetNotSentLowWaterMark`), starting and closing the
+receivers, the TCP and TLS halves of `SendOverTCP`, the send queues and `TlsStreamTarget`, and
+`StartTlsReadLoop`. Received packets come back through a callback into the channel's
+`OnRTPPacketReceived`, as now. The protected members forward (2.5). After PR #2098. Then fix B3
+in the new class: connect and handshake once, off the caller's thread, queueing what's sent
+until then (behaviour: the first send no longer blocks; a PR of its own).
+
+**Step 3 – one sender.** `SendToServer(IceServer, STUNMessage)`: long-term credentials if
+there's a nonce, the RTP socket or the connection, the log, `OnStunMessageSent`. The five
+builders keep only what makes their message different. `GetAuthenticatedStunRequest` moves to
+`IceServer`, and `TurnClient` uses it.
+
+**Step 4 – `TurnClientAllocation`.** The issue's ask. Moves `IceServer`'s Allocate and Refresh
+handling and allocation state, `ChecklistEntry`'s CreatePermission handling, the channel
+bindings (`TurnChannelBinding`, `MaintainChannelBinding`, `GotChannelBindResponse`),
+`RefreshTurn`'s work, `SendRelay` and `GotChannelData` into the allocation, behind `IIceRelay`
+(2.2). The checks ask the relay instead of counting permissions, and `ProcessStunMessage`
+dispatches by prefix (2.3). The dead Refresh branch in `ChecklistEntry` goes. Behaviour: one
+CreatePermission per peer address per allocation, retransmitted with the same ID over UDP and
+not at all over TCP or TLS; step 1's transcripts show exactly what changes, and the PR reviews
+each changed line of them.
+
+**Step 5 – one receive path.** `OnRTPPacketReceived` unwraps Data indications too, through the
+allocation, and calls `ProcessStunMessage` with it. `t_relayingServer`, `FindRelayingServer`'s
+place in the channel and the constructor's subscription to `OnStunMessageReceived` go (2.5 keeps
+the event raised). `RTPChannel`'s own Data indication unwrap stays for `TurnClient` until
+step 9.
+
+**Step 6 – `IceGatherer`.** Host candidates, the server state machine (`CheckIceServers`,
+`CheckIceServer`, `AddCandidatesForIceServer`, `CompleteGatheringIfDone`), `RestartIceServers`,
+and the Binding to a STUN server. It raises candidates and gathering state; the channel raises
+its events from them. The ICE servers timer stays the channel's.
+
+**Step 7 – `IceRemoteCandidates`.** `AddRemoteCandidate`'s checks and queue, the previous
+generations and username fragments, end-of-candidates, `IsKnownRemoteEndPoint` and its
+snapshot, the name resolution from `UpdateChecklist`, `ResolveMdnsName`. B5: the DNS client
+becomes the instance's (or one shared, made once).
+
+**Step 8 – `IceChecklist` and `IceConnectivityChecks`.** The checklist with its lock; then the
+checks, binding requests, responses, nomination, renomination and role conflicts. The tests
+that read `_checklist`, `_checklistState`, `_localChecklistCandidate` and
+`_relayChecklistCandidates` read them through the checklist (section 4). B4: a guard so one
+checklist run is in progress at a time. If `IceConnectivityChecks` comes out over 1,000 lines,
+nomination (about 250) goes into a class of its own.
+
+**Step 9 – `TurnClient` on the allocation.** The SIP-call TURN client becomes a thin wrapper:
+`GetRelayEndPoint`, `CreatePermission` and its timers go through a `TurnClientAllocation` over
+the RTP channel. `MediaStream`'s relayed sends use it. `TurnClient`'s public API stays.
+
+## 4. Testing
+
+What there is today, in `test/unit/net/ICE` unless marked:
+
+| Area | Files (tests) |
+|---|---|
+| `RtpIceChannel` | Characterization (10, written in June for this refactor), Restart (13), Renomination (6), RestartRelay (6), GatherAllServers (5), AuthenticatedSource (4), RoleConflict (4), EndOfCandidates (3), IPv6Route (3), TcpCandidate (3), TlsReadLoop (3); integration `RtpIceChannelIntegrationTest` (14, with `MockTurnServer`) |
+| TURN end to end | integration `TurnChannelDataTest` (UDP and TCP, through the library's `TurnServer`), `TurnCredentialRejectionTest` (2) |
+| The pieces | `ChecklistEntryUnitTest` (19), `IceServerUnitTest` (33), `IceServerResolverUnitTest` (8), `IceTcpReceiverUnitTest` (11), `TurnTcpSendQueueUnitTest` (8), `RTCIceCandidateUnitTest` (47), `MdnsResolverUnitTest` (5), `IPAddressHelperUnitTest` (6) |
+| Through the peer connection | `test/unit/net/WebRTC`: IceSourceFilter (10), IceRestart (4); `test/browser/IceTests.cs` (4, in the browsers, one through `TurnServer`) |
+
+Not covered: TURNS end to end (`TurnServer` has no TLS); `RefreshTurn` and the channel refresh
+running on their timers, which take minutes (the responses to them are unit tested); and
+`TurnClient` beyond refused credentials.
+
+The tests reach into the channel: `_checklist` 17 times, `_remoteCandidates` 12,
+`_localChecklistCandidate` 5, `_relayChecklistCandidates` 4, `_checklistState` 3, the timers,
+`_iceServerResolver`, `UpdateChecklist`, `ProcessStunMessage`, `StopIceServerChecks`,
+`StartTlsReadLoop`, `ConfigureTurnTcpSocket`. Each step moves the ones for what it moves, to
+internal members of the new class, and changes the tests with them, not the other way round.
+
+- **Golden transcripts** (step 1), one per scenario. Every later step runs them; a changed
+  transcript is a reviewed change, and only steps 0 and 4 should change any.
+- **Each new class alone**: `TurnClientAllocation` against `TurnServer` and a fake transport;
+  `IceChecklist` with no sockets.
+- **Interop by hand** at steps 4 and 8: the browser examples and the softphone against Chrome
+  and Firefox, through Cloudflare's TURN over UDP, TCP and TLS, and an ICE restart on a network
+  change (Wi-Fi to mobile data).
+
+## 5. Risks
+
+- **Regressions in behaviour fixed this year.** The [appendix](#appendix-behaviours-to-keep) lists
+  them; step 1's transcripts and the existing tests need a case for each before step 2.
+- **Locks.** Eight today (1.4), some held across sends. Each class gets its own, and nothing
+  calls out of a class while holding it; that changes the order things happen in, which is where
+  a mistake would show up as a rare race rather than a failed test. Review each step's lock
+  changes on their own.
+- **Hot paths.** `Send` and `OnRTPPacketReceived` run for every packet. The seam mustn't
+  allocate per packet or take a lock; the known end point snapshot stays lock free.
+- **Timing-sensitive tests.** Renomination, role conflict and restart tests measure time; the
+  renomination one is already flaky on the macOS runners. Moving code can shift their timing; the
+  clock in step 1 is the way out.
+- **Concurrent work.** 17 commits to these files since November, and PR #2098 is open. Land
+  steps 2 to 5 quickly one after another, and rebase ICE fixes onto them rather than
+  the other way round.
+- **Subclasses outside this repository** (2.5).
+
+## 6. Open questions
+
+1. **The name.** `TurnClientAllocation`, as `TurnAllocation` is the server's. Or rename the
+   server's (public, so an API break)? Suggest `TurnClientAllocation`.
+2. **Give allocations back.** The allocations of TURN servers not in use are left to expire, and
+   `Close` leaves the one in use too, for up to 10 minutes on the server. RFC 8656 §3.2: a client
+   done with an allocation "should delete the allocation using a Refresh request with a requested
+   lifetime of zero". Suggest yes, as a PR of its own after step 4: a Refresh with LIFETIME 0 for each allocation not
+   used once ICE completes, and for all of them on `Close`, after the DTLS close and RTCP BYE that
+   `Close` leaves queued (RtpIceChannel.cs:1040–1042).
+3. **The consent check timing (I3).** Moving to RFC 7675's 4 to 6 s, randomised, moves the
+   renomination freshness (`RENOMINATION_FRESH_MS` is the period) and how soon the 8 s
+   disconnected and 16 s failed timeouts see a dead path. Suggest a change of its own after
+   step 8, with the timeouts checked against browsers'.
+4. **Channel bindings for SIP calls.** After step 9 the SIP TURN path could bind channels too,
+   as ICE does: 4 bytes of overhead a packet instead of 36. Suggest yes, as the step's behaviour
+   change.
+5. **`EndSendToTCP`.** Unused since PR #2025 and kept for subclasses. Mark it obsolete now, to
+   remove at the next major version? Suggest yes.
+
+## Appendix: behaviours to keep
+
+Fixed in this code since June 2026. Each needs a test (most have one) or a golden transcript
+before the step that moves its code. None conflicts with a standard.
+
+| PR | Behaviour |
+|---|---|
+| #2065 | A check from before a restart doesn't set the restart's state back to connected |
+| #2045 | TURN over TCP to an IPv4 server goes through NAT64 on an IPv6-only network |
+| #2039 | A timer callback stops only its own timer, never a restart's |
+| #2028 | Every STUN and TURN server is gathered from at once; the controlling agent waits up to `RELAYED_NOMINATION_WAIT_MS` for a UDP relay pair over a TCP one; a relayed check is answered through the relay it came by |
+| #2025 | RTP through a TURN server over TCP is dropped after `TURN_TCP_MAX_MEDIA_DELAY` rather than queued; relayed media goes in ChannelData once a channel is bound |
+| #2024 | A restart gathers its relay and server reflexive candidates again, keeping the allocation (Refresh to confirm, Allocate again after a 437) |
+| #2023 | Role conflicts repaired by tiebreaker; candidates from before a restart aren't paired; the checklist waits for end-of-candidates before failing |
+| #1987, #1983 | Remote candidates after end-of-candidates are ignored; new remote credentials restart ICE |
+| #1951 | Media is accepted from any end point ICE has authenticated |
+| #1947 | Binding requests without USERNAME and MESSAGE-INTEGRITY get a 400, a wrong USERNAME or integrity a 401 |
+| #2030 | The checklist snapshot shows each relay pair's permission state |
+| #2021 | A public relay refusing a permission for a peer at a private address fails the pair at debug level, not as a warning |
+| #1927 | TURNS and STUNS sockets close with the channel |
+| #1921 | The checklist snapshot for diagnostics |
+| #1900 | A known remote candidate's pair is made when its binding request arrives before `UpdateChecklist` pairs it |
+| #1862, #1860 | Remote TCP candidates keep their protocol; active TCP candidates are refused; IPv6 candidates with no route aren't paired |
+| #1843 | A controlled agent moves only to a remote-nominated pair its own check has verified |
+| #1776, #1771 | A half-closed TCP connection to a server is noticed before sending into it; the receive path tears down cleanly |
+| GHSA-6848-qmp4-652w | A relayed packet over TLS that can't be processed is dropped and the read loop goes on |
+| #1733 | The source address filter: known remote candidates only (issues 1559 and 1731), compared after IPv4-mapped IPv6 normalisation (issue 1603) |
