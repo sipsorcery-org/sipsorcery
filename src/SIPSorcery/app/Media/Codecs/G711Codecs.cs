@@ -56,17 +56,15 @@ namespace SIPSorcery.Media
         public static byte LinearToMuLawSample(short sample)
         {
             int sign = (sample >> 8) & 0x80;
-            if (sign != 0)
+            // An int, because -32768 has no positive counterpart in a short.
+            int magnitude = sign != 0 ? -sample : sample;
+            if (magnitude > cClip)
             {
-                sample = (short)-sample;
+                magnitude = cClip;
             }
-            if (sample > cClip)
-            {
-                sample = cClip;
-            }
-            sample = (short)(sample + cBias);
-            int exponent = (int)MuLawCompressTable[(sample >> 7) & 0xFF];
-            int mantissa = (sample >> (exponent + 3)) & 0x0F;
+            magnitude += cBias;
+            int exponent = (int)MuLawCompressTable[(magnitude >> 7) & 0xFF];
+            int mantissa = (magnitude >> (exponent + 3)) & 0x0F;
             int compressedByte = ~(sign | (exponent << 4) | mantissa);
 
             return (byte)compressedByte;
@@ -113,23 +111,21 @@ namespace SIPSorcery.Media
             byte compressedByte;
 
             sign = ((~sample) >> 8) & 0x80;
-            if (sign == 0)
+            // An int, because -32768 has no positive counterpart in a short.
+            int magnitude = sign == 0 ? -sample : sample;
+            if (magnitude > cClip)
             {
-                sample = (short)-sample;
+                magnitude = cClip;
             }
-            if (sample > cClip)
+            if (magnitude >= 256)
             {
-                sample = cClip;
-            }
-            if (sample >= 256)
-            {
-                exponent = (int)ALawCompressTable[(sample >> 8) & 0x7F];
-                mantissa = (sample >> (exponent + 3)) & 0x0F;
+                exponent = (int)ALawCompressTable[(magnitude >> 8) & 0x7F];
+                mantissa = (magnitude >> (exponent + 3)) & 0x0F;
                 compressedByte = (byte)((exponent << 4) | mantissa);
             }
             else
             {
-                compressedByte = (byte)(sample >> 4);
+                compressedByte = (byte)(magnitude >> 4);
             }
             compressedByte ^= (byte)(sign ^ 0x55);
             return compressedByte;
