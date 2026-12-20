@@ -250,9 +250,17 @@ namespace SIPSorcery.SIP
         /// <param name="sipRequest">The SIP request to create the response for.</param>
         /// <param name="responseCode">The response code.</param>
         /// <param name="reasonPhrase">Optional reason phrase to set on the response (needs to be short).</param>
-        /// <returns>A SIP response object.</returns>
+        /// <returns>A SIP response object. Where the request has no header, or is missing one of the From, To,
+        /// CSeq, Call-ID or Via headers, the response uses a fallback for it: the local end point the request
+        /// was received on (or the request URI) for From and To, a CSeq of 1 with the request's method, a new
+        /// Call-ID, and a Via for the end point the request came from (none if that is not known).</returns>
         public static SIPResponse GetResponse(SIPRequest sipRequest, SIPResponseStatusCodesEnum responseCode, string reasonPhrase)
         {
+            if (sipRequest == null)
+            {
+                throw new ArgumentNullException(nameof(sipRequest));
+            }
+
             try
             {
                 SIPResponse response = new SIPResponse(responseCode, reasonPhrase);
@@ -264,17 +272,20 @@ namespace SIPSorcery.SIP
                 }
 
                 SIPHeader requestHeader = sipRequest.Header;
-                SIPFromHeader from = (requestHeader == null || requestHeader.From != null) ? requestHeader.From : new SIPFromHeader(null, new SIPURI(sipRequest.URI.Scheme, sipRequest.LocalSIPEndPoint), null);
-                SIPToHeader to = (requestHeader == null || requestHeader.To != null) ? requestHeader.To : new SIPToHeader(null, new SIPURI(sipRequest.URI.Scheme, sipRequest.LocalSIPEndPoint), null);
-                int cSeq = (requestHeader == null || requestHeader.CSeq != -1) ? requestHeader.CSeq : 1;
-                string callId = (requestHeader == null || requestHeader.CallId != null) ? requestHeader.CallId : CallProperties.CreateNewCallId();
+                SIPFromHeader from = requestHeader?.From ?? new SIPFromHeader(null, GetFallbackURI(sipRequest), null);
+                SIPToHeader to = requestHeader?.To ?? new SIPToHeader(null, GetFallbackURI(sipRequest), null);
+                int cSeq = (requestHeader != null && requestHeader.CSeq != -1) ? requestHeader.CSeq : 1;
+                string callId = requestHeader?.CallId ?? CallProperties.CreateNewCallId();
 
                 response.Header = new SIPHeader(from, to, cSeq, callId);
-                response.Header.CSeqMethod = (requestHeader != null) ? requestHeader.CSeqMethod : SIPMethodsEnum.NONE;
+                response.Header.CSeqMethod = (requestHeader != null) ? requestHeader.CSeqMethod : sipRequest.Method;
 
                 if (requestHeader == null || requestHeader.Vias == null || requestHeader.Vias.Length == 0)
                 {
-                    response.Header.Vias.PushViaHeader(new SIPViaHeader(sipRequest.RemoteSIPEndPoint, CallProperties.CreateBranchId()));
+                    if (sipRequest.RemoteSIPEndPoint != null)
+                    {
+                        response.Header.Vias.PushViaHeader(new SIPViaHeader(sipRequest.RemoteSIPEndPoint, CallProperties.CreateBranchId()));
+                    }
                 }
                 else
                 {
@@ -291,6 +302,20 @@ namespace SIPSorcery.SIP
                 logger.LogError(excp, "Exception SIPResponse.GetResponse. {ErrorMessage}", excp.Message);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// The URI for a From or To header that a request is missing: the local end point the request was
+        /// received on or, for a request that was not received, the request URI.
+        /// </summary>
+        private static SIPURI GetFallbackURI(SIPRequest sipRequest)
+        {
+            if (sipRequest.LocalSIPEndPoint != null)
+            {
+                return new SIPURI(sipRequest.URI?.Scheme ?? SIPSchemesEnum.sip, sipRequest.LocalSIPEndPoint);
+            }
+
+            return sipRequest.URI?.CopyOf();
         }
 
         /// <summary>

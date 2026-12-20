@@ -803,6 +803,54 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.Equal("10.0.0.1", routeSet.PopRoute().Host);
         }
 
+        /// <summary>
+        /// A route set with no routes in it is rejected as an invalid Route header, the same as a blank
+        /// route is, rather than ending in a NullReferenceException (issue #2076). A Route or Record-Route
+        /// header has at least one route in it (RFC 3261 §25.1).
+        /// </summary>
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData(",")]
+        [InlineData(" , ")]
+        public void ParseSIPRouteSetWithoutRoutesTest(string routeSetString)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var excp = Assert.Throws<SIPValidationException>(() => SIPRouteSet.ParseSIPRouteSet(routeSetString));
+
+            Assert.Equal(SIPValidationFieldsEnum.RouteHeader, excp.SIPErrorField);
+        }
+
+        /// <summary>
+        /// An empty Route or Record-Route header in a received message is reported as an invalid route
+        /// header, not as an unknown error from a NullReferenceException (issue #2076).
+        /// </summary>
+        [Theory]
+        [InlineData("Route:")]
+        [InlineData("Record-Route:   ")]
+        public void ParseEmptyRouteHeaderTest(string routeHeader)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string[] headers =
+            {
+                "Via: SIP/2.0/UDP 127.0.0.1:5070;branch=z9hG4bK1234",
+                "From: <sip:alice@127.0.0.1>;tag=1234",
+                "To: <sip:bob@127.0.0.1>",
+                "Call-ID: 1234@127.0.0.1",
+                "CSeq: 1 OPTIONS",
+                routeHeader
+            };
+
+            var excp = Assert.Throws<SIPValidationException>(() => SIPHeader.ParseSIPHeaders(headers));
+
+            Assert.Equal(SIPValidationFieldsEnum.RouteHeader, excp.SIPErrorField);
+        }
+
         [Fact]
         public void AdjustReceivedViaHeaderTest()
         {

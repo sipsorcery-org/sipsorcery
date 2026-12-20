@@ -1060,11 +1060,24 @@ namespace SIPSorcery.SIP
             get { return m_sipRoutes.Count; }
         }
 
+        /// <summary>
+        /// Parses the value of a Route or Record-Route header, a comma separated list of routes.
+        /// </summary>
+        /// <param name="routeSet">The header value to parse.</param>
+        /// <returns>The route set, with at least one route in it.</returns>
+        /// <exception cref="SIPValidationException">Thrown if the value is null or blank, has no routes in it
+        /// (a Route or Record-Route header has at least one, RFC 3261 §25.1) or has a route that is not valid.</exception>
         public static SIPRouteSet ParseSIPRouteSet(string routeSet)
         {
             SIPRouteSet sipRouteSet = new SIPRouteSet();
 
             string[] routes = SIPParameters.GetNameAddrList(routeSet);
+
+            if (routes == null || routes.Length == 0)
+            {
+                throw new SIPValidationException(SIPValidationFieldsEnum.RouteHeader, "Cannot create a Route set from a value with no routes in it.");
+            }
+
             foreach (string route in routes)
             {
                 SIPRoute sipRoute = SIPRoute.ParseSIPRoute(route);
