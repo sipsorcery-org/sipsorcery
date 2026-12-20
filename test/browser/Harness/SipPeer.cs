@@ -9,6 +9,7 @@
 //
 // History:
 // 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+// 20 Dec 2026	Claude Code - Opus 5.5	Records track events.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -57,6 +58,7 @@ namespace SIPSorcery.BrowserTests
         private readonly Timer _mediaTimer;
         private readonly ConcurrentQueue<RTCIceCandidate?> _candidates = new ConcurrentQueue<RTCIceCandidate?>();
         private readonly ConcurrentDictionary<SDPMediaTypesEnum, int> _rtpReceived = new ConcurrentDictionary<SDPMediaTypesEnum, int>();
+        private readonly ConcurrentQueue<RTCTrackEvent> _trackEvents = new ConcurrentQueue<RTCTrackEvent>();
         private readonly ConcurrentDictionary<string, RTCDataChannel> _channels = new ConcurrentDictionary<string, RTCDataChannel>();
         private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _messages = new ConcurrentDictionary<string, ConcurrentQueue<string>>();
         private readonly ConcurrentQueue<string> _events = new ConcurrentQueue<string>();
@@ -126,6 +128,11 @@ namespace SIPSorcery.BrowserTests
                 Wire(channel);
             };
             Pc.OnRtpPacketReceived += (endPoint, kind, packet) => _rtpReceived.AddOrUpdate(kind, 1, (_, n) => n + 1);
+            Pc.ontrack += e =>
+            {
+                Log($"track {e.transceiver.kind} mid {e.transceiver.mid}");
+                _trackEvents.Enqueue(e);
+            };
 
             _mediaTimer = new Timer(SendMedia, null, 20, 20);
         }
@@ -192,6 +199,9 @@ namespace SIPSorcery.BrowserTests
         }
 
         public int RtpReceived(SDPMediaTypesEnum kind) => _rtpReceived.TryGetValue(kind, out int n) ? n : 0;
+
+        /// <summary>The track events the peer connection has raised, in order.</summary>
+        public IReadOnlyList<RTCTrackEvent> TrackEvents => _trackEvents.ToList();
 
         public IReadOnlyList<RTCIceCandidate?> TakeCandidates()
         {

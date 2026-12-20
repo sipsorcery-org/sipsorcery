@@ -9,6 +9,7 @@
 //
 // History:
 // 18 Dec 2026  Claude          Created.
+// 20 Dec 2026  Claude          Stream made public, for the track event.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -27,7 +28,8 @@ namespace SIPSorcery.Net
     /// </summary>
     /// <remarks>
     /// As specified at https://www.w3.org/TR/webrtc/#rtcrtptransceiver-interface, with only the mid and
-    /// setCodecPreferences so far, and <see cref="kind"/>, which the W3C API reads from the receiver's track.
+    /// setCodecPreferences so far, and <see cref="kind"/>, which the W3C API reads from the receiver's track. Its
+    /// <see cref="Stream"/>, the SIPSorcery stream, takes the place of the W3C sender and receiver.
     /// </remarks>
     public sealed class RTCRtpTransceiver
     {
@@ -39,9 +41,21 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// The stream the transceiver is for.
+        /// The SIPSorcery stream the transceiver is for, an <see cref="AudioStream"/> or a
+        /// <see cref="VideoStream"/>: the media the remote party sends on the transceiver's m-line is raised
+        /// by its events, such as <see cref="MediaStream.OnRtpPacketReceivedByIndex"/> and
+        /// <see cref="VideoStream.OnVideoFrameReceivedByIndex"/>, and the peer connection's events of the same
+        /// name with its <see cref="MediaStream.Index"/>. Not part of the W3C API, which has the receiver's
+        /// track instead.
         /// </summary>
-        internal MediaStream Stream { get; }
+        public MediaStream Stream { get; }
+
+        /// <summary>
+        /// Whether the remote party sends to the transceiver, as far as track events go: set once a track event
+        /// is raised for it, cleared by a description that stops it receiving. W3C WebRTC's [[FiredDirection]],
+        /// receiving or not.
+        /// </summary>
+        internal bool IsReceiveFired { get; set; }
 
         /// <summary>
         /// The media ID of the stream's m-line, once the remote description has given it one; otherwise null.

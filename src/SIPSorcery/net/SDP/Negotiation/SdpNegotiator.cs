@@ -348,8 +348,17 @@ namespace SIPSorcery.Net
                 {
                     media.OfferAgreement = new SdpOfferAgreement { OfferedFormats = remoteFormats, Agreed = agreed, MadeTrackFormats = localFormats };
                 }
-                media.LocalStatus = MediaStreamStatusEnum.Inactive;
-                media.LocalStatusBeforeAnswer = null;
+
+                // WebRTC audio and video: the transceiver a remote offer's m-line gets receives (W3C WebRTC
+                // section 4.4.1.4, "set the session description": a new transceiver is recvonly), so the answer
+                // is recvonly where the offer sends, and the remote party's media arrives without a track of the
+                // application's. SIP, and text: inactive.
+                var placeholderStatus = GetPlaceholderStatus(ours.IsWebRtc, announcement.Media);
+                var status = media.RemoteStatus == MediaStreamStatusEnum.Inactive
+                    ? MediaStreamStatusEnum.Inactive
+                    : MediaStreamStatusType.GetAnswerMediaStreamStatus(media.RemoteStatus, placeholderStatus);
+                media.LocalStatus = status;
+                media.LocalStatusBeforeAnswer = status != placeholderStatus ? placeholderStatus : (MediaStreamStatusEnum?)null;
             }
             else
             {
@@ -987,6 +996,18 @@ namespace SIPSorcery.Net
             ours = SDPAudioVideoMediaFormat.Empty;
             return false;
         }
+
+        /// <summary>
+        /// The direction of the local track setting a remote offer gives an m-line no track of the application's
+        /// was there for, before the offer narrows it. WebRTC audio and video: recvonly, as the transceiver that
+        /// W3C WebRTC section 4.4.1.4 ("set the session description") creates for it, so the remote party's media
+        /// arrives and a track the application adds can send as well. SIP, and text, which has no transceiver:
+        /// inactive.
+        /// </summary>
+        internal static MediaStreamStatusEnum GetPlaceholderStatus(bool isWebRtc, SDPMediaTypesEnum kind) =>
+            isWebRtc && (kind == SDPMediaTypesEnum.audio || kind == SDPMediaTypesEnum.video)
+                ? MediaStreamStatusEnum.RecvOnly
+                : MediaStreamStatusEnum.Inactive;
 
         /// <summary>
         /// The local track's direction after a description, narrowed from the application's: for an offer,

@@ -283,9 +283,9 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>
         /// When the offer has both audio and video but the answerer only
         /// has a local audio track, createAnswer still emits both m-lines
-        /// (the unmatched video gets an Inactive local track created by
-        /// SetRemoteDescription). The video m-line in the answer is
-        /// present but Inactive.
+        /// (the unmatched video gets a recvonly local track created by
+        /// SetRemoteDescription, as W3C WebRTC's transceiver for it). The video
+        /// m-line in the answer is present and receives.
         /// </summary>
         [Fact]
         public void AudioVideoOffer_AudioOnlyLocal_AnswerStillHasBothLines()
@@ -306,7 +306,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 SdpAssert.HasMediaLines(answerSdp, "audio", "video");
                 SdpAssert.HasDirection(SdpAssert.Audio(answerSdp), MediaStreamStatusEnum.SendRecv);
-                SdpAssert.HasDirection(SdpAssert.Video(answerSdp), MediaStreamStatusEnum.Inactive);
+                SdpAssert.HasDirection(SdpAssert.Video(answerSdp), MediaStreamStatusEnum.RecvOnly);
             }
         }
 
@@ -453,7 +453,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 Assert.Equal(SetDescriptionResultEnum.OK, pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = SdpCorpus.ChromeOffer }));
                 var answer = pc.createAnswer();
-                SdpAssert.HasDirection(SdpAssert.Video(SdpAssert.Parse(answer.sdp)), MediaStreamStatusEnum.Inactive);
+                SdpAssert.HasDirection(SdpAssert.Video(SdpAssert.Parse(answer.sdp)), MediaStreamStatusEnum.RecvOnly);
                 Assert.Equal(SetDescriptionResultEnum.OK, await pc.setLocalDescription(answer));
 
                 var video = Vp8AndH264Track();
@@ -501,7 +501,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// An audio-only peer connection answering Chrome's audio and video offer: the video m-line, which it
-        /// has no track for, is answered inactive with the offer's formats less RED and ULPFEC, and less the rtx
+        /// has no track for, is answered recvonly with the offer's formats less RED and ULPFEC, and less the rtx
         /// that retransmits RED (115, apt=114). RFC 4588 section 8.1 maps every rtx to a format of the m-line,
         /// and Chrome refuses an answer with an rtx whose apt isn't on it.
         /// </summary>
@@ -517,7 +517,7 @@ namespace SIPSorcery.Net.UnitTests
                 var video = SdpAssert.Video(SdpAssert.Parse(answerInit.sdp));
 
                 SdpAssert.IsAccepted(video);
-                SdpAssert.HasDirection(video, MediaStreamStatusEnum.Inactive);
+                SdpAssert.HasDirection(video, MediaStreamStatusEnum.RecvOnly);
                 Assert.Equal(new[] { 45, 46, 96, 97, 98, 99, 102, 103 }, video.MediaFormats.Keys.OrderBy(x => x));
                 AssertEveryRtxHasItsFormat(video);
             }

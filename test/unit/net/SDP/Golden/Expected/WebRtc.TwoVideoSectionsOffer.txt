@@ -31,10 +31,10 @@ video[0] mid 1, local SendRecv, remote SendRecv
   send: 96 VP8/90000 fb [nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
-video[1] mid 2, local Inactive, remote SendOnly
+video[1] mid 2, local RecvOnly, remote SendOnly
   agreed: 96 VP8/90000 fb [nack, nack pli]
   send: 96 VP8/90000 fb [nack, nack pli]
-  security: waiting for keys, fec: off, rtcp: none
+  security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
 standards: no conflict found
 
@@ -90,6 +90,7 @@ a=rtcp-fb:96 nack
 a=rtcp-fb:96 nack pli
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
-a=inactive
+a=recvonly
+a=ssrc:<SSRC> cname:<CNAME>
 o=: first
 standards: no conflict found

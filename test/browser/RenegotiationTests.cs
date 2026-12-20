@@ -10,6 +10,7 @@
 //
 // History:
 // 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
+// 20 Dec 2026	Claude Code - Opus 5.5	Video added by the browser alone, received without a track.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -108,6 +109,38 @@ namespace SIPSorcery.BrowserTests
             await ExpectMediaAsync(sip, "audio");
             Assert.Equal("stable", Browser.State().SignalingState);
             Assert.Equal(RTCSignalingState.stable, sip.Pc.signalingState);
+        }
+
+        /// <summary>
+        /// The browser adds video to an audio call, and SIPSorcery adds no track for it (issue 1135). Setting
+        /// the re-offer raises ontrack for the new m-line, the answer is recvonly, as the transceiver W3C
+        /// WebRTC creates for it (section 4.4.1.4), and the browser's video reaches SIPSorcery while SIPSorcery
+        /// sends none.
+        /// </summary>
+        [Theory]
+        [InlineData(Side.Browser)]
+        [InlineData(Side.Sipsorcery)]
+        public async Task VideoAddedByTheBrowserAlone(Side initial)
+        {
+            var (sip, signalling, first) = await AudioCallAsync(initial);
+            int trackEvents = sip.TrackEvents.Count;
+
+            Browser.AddVideo();
+            var second = await signalling.NegotiateAsync(Side.Browser);
+
+            AssertMLinesKept(first, second);
+            Assert.Equal(new[] { "audio", "video" }, second.AnswerView.Sections.Select(s => s.Kind));
+            Assert.False(second.AnswerView.Sections[1].Rejected, $"The answer rejected the new video:\n{second.AnswerView}");
+            Assert.Equal("recvonly", second.AnswerView.Sections[1].Direction);
+            AssertPayloadTypesStable(signalling);
+
+            var videoEvent = Assert.Single(sip.TrackEvents.Skip(trackEvents));
+            Assert.Equal(SDPMediaTypesEnum.video, videoEvent.transceiver.kind);
+            Assert.Equal(second.AnswerView.Sections[1].Mid, videoEvent.transceiver.mid);
+
+            await ExpectMediaAsync(sip, "video", toBrowser: false);
+            await ExpectNoMediaAsync(sip, "video", toBrowser: true, fromBrowser: false);
+            await ExpectMediaAsync(sip, "audio");
         }
 
         /// <summary>A data channel opened on a call that started with audio only adds an m=application line.</summary>

@@ -668,8 +668,9 @@ a=rtpmap:100 VP8/90000";
         }
 
         /// <summary>
-        /// Checks that an inactive audio track gets added if the offer contains audio and video but
-        /// the local peer connection only supports video.
+        /// Checks that a recvonly audio track gets added if the offer contains audio and video but
+        /// the local peer connection only supports video: the transceiver W3C WebRTC creates for the
+        /// audio m-line receives.
         /// </summary>
         [Fact]
         public void CheckNoAudioNegotiationUnitTest()
@@ -736,7 +737,7 @@ a=rtpmap:100 VP8/90000";
 
             logger.LogDebug("Local answer: {Answer}", answer);
 
-            Assert.Equal(MediaStreamStatusEnum.Inactive, pc.AudioStream.LocalTrack.StreamStatus);
+            Assert.Equal(MediaStreamStatusEnum.RecvOnly, pc.AudioStream.LocalTrack.StreamStatus);
             Assert.Equal(100, pc.VideoStream.LocalTrack.Capabilities.Single(x => x.Name() == "VP8").ID);
 
             pc.Close("normal");

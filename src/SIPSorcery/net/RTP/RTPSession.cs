@@ -1933,8 +1933,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Installs what a negotiation agreed for one stream: its local track's formats, RTP event IDs,
-        /// direction and destinations, its FEC, and the format it sends. A stream with no local track gets an
-        /// inactive placeholder with the formats negotiation gave it.
+        /// direction and destinations, its FEC, and the format it sends. A stream with no local track gets a
+        /// placeholder with the formats negotiation gave it (<see cref="CreatePlaceholderTrack"/>).
         /// </summary>
         /// <param name="stream">The stream the m-line is matched to. Its remote track is already set.</param>
         /// <param name="media">What negotiation agreed for the m-line.</param>
@@ -1977,8 +1977,18 @@ namespace SIPSorcery.Net
             {
                 stream.LocalTrack = CreatePlaceholderTrack(media);
             }
-            else
+
+            if (!media.CreatesLocalTrack || media.LocalStatus != MediaStreamStatusEnum.Inactive)
             {
+                // A placeholder that receives (WebRTC, recvonly) needs what a stream made for a track of the
+                // application's has, to take the remote party's media: the RTP channel, the RTCP session, and the
+                // destination and security context of the primary stream.
+                if (stream.LocalTrack.IsPlaceholder && media.LocalStatus != MediaStreamStatusEnum.Inactive && !stream.HasRtpChannel())
+                {
+                    InitIPEndPointAndSecurityContext(stream);
+                    InitMediaStream(stream);
+                }
+
                 stream.LocalTrack.Capabilities = media.LocalFormats;
 
                 // The reporting session needs the RTP clock rate to pair the NTP and RTP timestamps in its
@@ -2040,13 +2050,17 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// The inactive local track for a remote m-line no local track was there for, with the formats
-        /// negotiation gave it. A track the application adds takes its place (<see cref="AddLocalTrack"/>).
+        /// The local track for a remote m-line no local track was there for, with the formats negotiation gave
+        /// it: recvonly for WebRTC audio and video, as the transceiver W3C WebRTC creates for it, otherwise inactive
+        /// (<see cref="SdpNegotiator.GetPlaceholderStatus"/>), narrowed as the remote description leaves it. A
+        /// track the application adds takes its place (<see cref="AddLocalTrack"/>).
         /// </summary>
-        private static MediaStreamTrack CreatePlaceholderTrack(SdpMediaNegotiation media) =>
-            new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), MediaStreamStatusEnum.Inactive)
+        private MediaStreamTrack CreatePlaceholderTrack(SdpMediaNegotiation media) =>
+            new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), SdpNegotiator.GetPlaceholderStatus(NegotiatesAsWebRtc, media.Kind))
             {
-                IsPlaceholder = true
+                IsPlaceholder = true,
+                StreamStatus = media.LocalStatus,
+                StreamStatusBeforeAnswer = media.LocalStatusBeforeAnswer,
             };
 
         /// <summary>

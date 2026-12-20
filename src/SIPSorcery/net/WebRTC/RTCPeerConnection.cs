@@ -502,6 +502,26 @@ namespace SIPSorcery.Net
         public event Action onsignalingstatechange;
 
         /// <summary>
+        /// The remote party is sending a track on one of the peer connection's audio or video m-lines (W3C
+        /// WebRTC section 5.7, RTCTrackEvent): raised by setRemoteDescription, after
+        /// <see cref="onsignalingstatechange"/>, once for each transceiver the remote description has started
+        /// sending to, in the order of their m-lines.
+        /// </summary>
+        /// <remarks>
+        /// <para>A remote offer with a new m-line raises it before the answer is created: a handler can add a
+        /// track of the same kind with addTrack, which takes the transceiver and sends on that m-line as well.
+        /// Without one the answer is recvonly, and the media arrives on the transceiver's
+        /// <see cref="RTCRtpTransceiver.Stream"/>.</para>
+        /// <para>It's raised once while the remote party goes on sending, and again when it starts once more
+        /// after a remote description in which it stopped (recvonly, inactive, or the m-line rejected), or a
+        /// local answer of ours that stopped receiving (sendonly or inactive): the transceiver's
+        /// [[FiredDirection]] in W3C WebRTC section 5.1.1, "process remote tracks".
+        /// An exception from a handler is thrown from the setRemoteDescription call that raised it, once the
+        /// description has been applied, and the events after it aren't raised.</para>
+        /// </remarks>
+        public event Action<RTCTrackEvent> ontrack;
+
+        /// <summary>
         /// This Peer Connection's ICE connection state has changed.
         /// </summary>
         public event Action<RTCIceConnectionState> oniceconnectionstatechange;
@@ -996,6 +1016,11 @@ namespace SIPSorcery.Net
                     break;
             }
 
+            if (type != RTCSdpType.offer)
+            {
+                ProcessLocalAnswerTracks(description.sdp);
+            }
+
             if (signalingState != stateBefore)
             {
                 onsignalingstatechange?.Invoke();
@@ -1355,6 +1380,8 @@ namespace SIPSorcery.Net
 
             if (setResult == SetDescriptionResultEnum.OK)
             {
+                var trackEvents = ProcessRemoteTracks();
+
                 // Offers made here always have the MID header extension, and answers have it when the
                 // offer did, so it's negotiated for each m= section that has it in the remote description.
                 foreach (var audioStream in AudioStreamList)
@@ -1485,14 +1512,91 @@ namespace SIPSorcery.Net
                     _onIceCandidate?.Invoke(nonHostCand);
                 }
 
-                // Last, so that an exception starting the SCTP association for waiting data channels skips nothing.
-                if (signalingState == RTCSignalingState.stable)
+                try
                 {
-                    UpdateDataChannelsForCompletedExchange();
+                    // After the change of signalling state (W3C WebRTC section 4.4.1.4, "set the session
+                    // description").
+                    foreach (var trackEvent in trackEvents)
+                    {
+                        ontrack?.Invoke(trackEvent);
+                    }
+                }
+                finally
+                {
+                    // Last, so that an exception starting the SCTP association for waiting data channels skips
+                    // nothing, nor does one from a track event handler skip this.
+                    if (signalingState == RTCSignalingState.stable)
+                    {
+                        UpdateDataChannelsForCompletedExchange();
+                    }
                 }
             }
 
             return setResult;
+        }
+
+        /// <summary>
+        /// The transceiver for an audio or video stream. The same stream gives the same object each time.
+        /// </summary>
+        private RTCRtpTransceiver GetTransceiver(MediaStream stream) =>
+            _transceivers.GetValue(stream, x => new RTCRtpTransceiver(x));
+
+        /// <summary>
+        /// The track events a remote description that has been applied raises (W3C WebRTC section 5.1.1, "process
+        /// remote tracks"): one for each audio or video m-line the remote party sends on, that isn't rejected,
+        /// whose transceiver it wasn't already sending to. Each transceiver the description has an m-line for
+        /// records whether the remote party sends to it now ([[FiredDirection]]).
+        /// </summary>
+        private List<RTCTrackEvent> ProcessRemoteTracks()
+        {
+            var trackEvents = new List<RTCTrackEvent>();
+
+            foreach (var stream in AudioStreamList
+                .Concat<MediaStream>(VideoStreamList)
+                .Where(x => x.RemoteTrack != null)
+                .OrderBy(x => x.MediaInsertionOrder))
+            {
+                var transceiver = GetTransceiver(stream);
+                var remoteStatus = stream.RemoteTrack.StreamStatus;
+                bool receiving = !stream.RejectedInAnswer &&
+                    (remoteStatus == MediaStreamStatusEnum.SendRecv || remoteStatus == MediaStreamStatusEnum.SendOnly);
+
+                if (receiving && !transceiver.IsReceiveFired)
+                {
+                    trackEvents.Add(new RTCTrackEvent(stream.RemoteTrack, transceiver));
+                }
+
+                transceiver.IsReceiveFired = receiving;
+            }
+
+            return trackEvents;
+        }
+
+        /// <summary>
+        /// Records, for each transceiver a local answer or provisional answer has an m-line for, whether it
+        /// receives (W3C WebRTC section 4.4.1.4, "set the session description": the local answer's direction is
+        /// the transceiver's [[FiredDirection]]). One the answer has sendonly, inactive or rejected raises
+        /// <see cref="ontrack"/> again once a remote description sends to it.
+        /// </summary>
+        private void ProcessLocalAnswerTracks(SDP answer)
+        {
+            foreach (var announcement in answer.Media.Where(x => x.Media == SDPMediaTypesEnum.audio || x.Media == SDPMediaTypesEnum.video))
+            {
+                var stream = AudioStreamList
+                    .Concat<MediaStream>(VideoStreamList)
+                    .FirstOrDefault(x => x.MediaType == announcement.Media && x.MediaID != null && x.MediaID == announcement.MediaID);
+
+                if (stream == null)
+                {
+                    continue;
+                }
+
+                var status = announcement.MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv;
+                bool receiving = !SdpNegotiator.IsDeclined(announcement, answer, true) &&
+                    (status == MediaStreamStatusEnum.SendRecv || status == MediaStreamStatusEnum.RecvOnly);
+
+                GetTransceiver(stream).IsReceiveFired = receiving;
+            }
         }
 
         /// <summary>
@@ -2714,7 +2818,7 @@ namespace SIPSorcery.Net
                 .Concat<MediaStream>(VideoStreamList)
                 .Where(stream => stream.LocalTrack != null || stream.RemoteTrack != null)
                 .OrderBy(stream => stream.MediaInsertionOrder)
-                .Select(stream => _transceivers.GetValue(stream, x => new RTCRtpTransceiver(x)))
+                .Select(GetTransceiver)
                 .ToList();
         }
 
