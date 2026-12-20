@@ -62,7 +62,7 @@ namespace SIPSorcery.Net.UnitTests
             logger.BeginScope(TestHelper.GetCurrentMethodName());
 
             using (var certificate = CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback))
-            using (var server = new TlsStunServer(certificate))
+            using (var server = new TlsStunServer(certificate, logger))
             {
                 var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, IceServers(server.Port));
 
@@ -98,7 +98,7 @@ namespace SIPSorcery.Net.UnitTests
             logger.BeginScope(TestHelper.GetCurrentMethodName());
 
             using (var certificate = CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback))
-            using (var server = new TlsStunServer(certificate))
+            using (var server = new TlsStunServer(certificate, logger))
             {
                 SslPolicyErrors? errorsSeen = null;
                 string subjectSeen = null;
@@ -148,7 +148,7 @@ namespace SIPSorcery.Net.UnitTests
             logger.BeginScope(TestHelper.GetCurrentMethodName());
 
             using (var certificate = CreateCertificate(dnsName: "turn.example.com", ipAddress: null))
-            using (var server = new TlsStunServer(certificate))
+            using (var server = new TlsStunServer(certificate, logger))
             {
                 var errorsSeen = new TaskCompletionSource<SslPolicyErrors>(TaskCreationOptions.RunContinuationsAsynchronously);
                 RemoteCertificateValidationCallback refuse = (sender, cert, chain, errors) =>
@@ -208,7 +208,7 @@ namespace SIPSorcery.Net.UnitTests
             logger.BeginScope(TestHelper.GetCurrentMethodName());
 
             using (var certificate = CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback))
-            using (var server = new TlsStunServer(certificate))
+            using (var server = new TlsStunServer(certificate, logger))
             {
                 int calls = 0;
                 var pc = new RTCPeerConnection(new RTCConfiguration
@@ -302,6 +302,7 @@ namespace SIPSorcery.Net.UnitTests
 
             private readonly TcpListener _listener;
             private readonly X509Certificate2 _certificate;
+            private readonly Microsoft.Extensions.Logging.ILogger _logger;
             private readonly CancellationTokenSource _cts = new CancellationTokenSource();
             private TcpClient _client;
 
@@ -310,9 +311,10 @@ namespace SIPSorcery.Net.UnitTests
 
             public int Port { get; }
 
-            public TlsStunServer(X509Certificate2 certificate)
+            public TlsStunServer(X509Certificate2 certificate, Microsoft.Extensions.Logging.ILogger logger)
             {
                 _certificate = certificate;
+                _logger = logger;
                 _listener = new TcpListener(IPAddress.Loopback, 0);
                 _listener.Start();
                 Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -362,22 +364,33 @@ namespace SIPSorcery.Net.UnitTests
                 }
                 // A client that refuses the certificate ends the handshake, or the connection, here. Dispose
                 // ends an accept or a read that's still waiting.
-                catch (AuthenticationException)
+                catch (AuthenticationException excp)
                 {
+                    LogStopped(excp);
                 }
-                catch (IOException)
+                catch (IOException excp)
                 {
+                    LogStopped(excp);
                 }
-                catch (SocketException)
+                catch (SocketException excp)
                 {
+                    LogStopped(excp);
                 }
-                catch (ObjectDisposedException)
+                catch (ObjectDisposedException excp)
                 {
+                    LogStopped(excp);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException excp)
                 {
+                    LogStopped(excp);
                 }
             }
+
+            /// <summary>
+            /// Says in the test's output why the server stopped: an expected end, not a failure of the test.
+            /// </summary>
+            private void LogStopped(Exception excp) =>
+                _logger.LogDebug("TLS STUN server on port {Port} stopped: {ExceptionType} {Message}", Port, excp.GetType().Name, excp.Message);
 
             private async Task<byte[]> ReadExactlyAsync(Stream stream, int count)
             {
