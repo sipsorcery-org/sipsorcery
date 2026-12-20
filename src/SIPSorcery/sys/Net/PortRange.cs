@@ -16,7 +16,9 @@
 // ============================================================================
 
 using System;
+using System.Diagnostics;
 using System.Net;
+using System.Threading;
 
 namespace SIPSorcery.Sys
 {
@@ -33,11 +35,17 @@ namespace SIPSorcery.Sys
     /// </summary>
     public class PortRange
     {
+        /// <summary>
+        /// How long a range in which no free port was found is taken to be full.
+        /// </summary>
+        internal static TimeSpan ExhaustedPeriod = TimeSpan.FromSeconds(1);
+
         private readonly Random m_random;
         private readonly bool m_shuffle;
         public readonly int StartPort;
         public readonly int EndPort;
         private int m_nextPort;
+        private long m_exhaustedUntil; // Stopwatch ticks.
 
         /// <summary>
         /// Initializes a new PortRange.
@@ -90,6 +98,9 @@ namespace SIPSorcery.Sys
         /// Caller of this method should try to bind to the socket and if not successful, try again for x times
         /// before giving up.
         /// 
+        /// <see cref="NetServices"/> asks for 25 ports. If they are all in use it goes through the range itself, from the
+        /// last of them and in steps of 2, whatever order an override of this method hands the ports out in.
+        /// 
         /// This method is thread-safe
         /// </summary>
         /// <returns>port from the portrange</returns>
@@ -120,5 +131,13 @@ namespace SIPSorcery.Sys
         /// The RTP port that follows one of the range, which after the last is the first.
         /// </summary>
         internal int GetPortAfter(int port) => port + 2 > EndPort ? StartPort : port + 2;
+
+        /// <summary>
+        /// True for a short time after no free port was found in the range.
+        /// </summary>
+        internal bool IsRecentlyExhausted => Stopwatch.GetTimestamp() < Volatile.Read(ref m_exhaustedUntil);
+
+        internal void MarkExhausted() =>
+            Volatile.Write(ref m_exhaustedUntil, Stopwatch.GetTimestamp() + (long)(ExhaustedPeriod.TotalSeconds * Stopwatch.Frequency));
     }
 }
