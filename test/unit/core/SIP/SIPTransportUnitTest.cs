@@ -13,7 +13,10 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System.Diagnostics;
 using System.Net;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -293,6 +296,50 @@ dummy";
 
                 Assert.Equal(contactHost, okResponse.Header.Contact[0].ContactURI.Host);
             }
+        }
+
+        /// <summary>
+        /// A message that arrives while the receive thread is finishing the one before it is processed at once, not after
+        /// the 200 ms the thread waits for at most when nothing arrives.
+        /// </summary>
+        [Fact]
+        public void MessageArrivingAsTheQueueEmptiesIsNotDelayed()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const int MESSAGE_COUNT = 20000;
+            var dummyEP = new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Loopback, 5060);
+            byte[] message = Encoding.UTF8.GetBytes("Dropped as soon as the receive thread takes it.");
+            int received = 0;
+            int delayed = 0;
+
+            using (var transport = new SIPTransport())
+            {
+                var channel = new MockSIPChannel(dummyEP.GetIPEndPoint());
+                transport.AddSIPChannel(channel);
+                transport.SIPBadRequestInTraceEvent += (localEP, remoteEP, error, field, raw) => Interlocked.Increment(ref received);
+
+                for (int i = 0; i < MESSAGE_COUNT; i++)
+                {
+                    var stopwatch = Stopwatch.StartNew();
+                    channel.FireMessageReceived(dummyEP, dummyEP, message);
+
+                    // Spins so that the next message arrives right after this one was processed.
+                    while (Volatile.Read(ref received) <= i)
+                    {
+                        Assert.True(stopwatch.ElapsedMilliseconds < 5000, $"Message {i} was not processed.");
+                    }
+
+                    if (stopwatch.ElapsedMilliseconds > 150)
+                    {
+                        delayed++;
+                    }
+                }
+            }
+
+            // Not zero as the machine running the test can be slow.
+            logger.LogDebug("{Delayed} of {Count} messages were delayed.", delayed, MESSAGE_COUNT);
+            Assert.InRange(delayed, 0, 3);
         }
     }
 }
