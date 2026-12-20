@@ -74,20 +74,16 @@ namespace SIPSorcery.Net
             };
         }
 
+        /// <summary>
+        /// Reads the audio level a received packet carries: the V flag and the level in -dBov (RFC 6464 section 3).
+        /// Each packet gets its own <see cref="AudioLevel"/>, and the level this extension sends is left as it is.
+        /// </summary>
+        /// <param name="header">The RTP header the element came in. Not used.</param>
+        /// <param name="data">The element's data, without its ID and length.</param>
+        /// <returns>The packet's <see cref="AudioLevel"/>, or null if the data isn't the one byte an audio level takes.</returns>
         public override Object Unmarshal(RTPHeader header, byte[] data)
         {
-            try
-            {
-                if ((data == null) || (data.Length != AudioLevelExtension.RTP_HEADER_EXTENSION_SIZE))
-                {
-                    _audioLevel = new AudioLevel(data);
-                }
-            }
-            catch
-            {
-                // Nothing to do more
-            }
-            return _audioLevel;
+            return data?.Length == RTP_HEADER_EXTENSION_SIZE ? new AudioLevel(data) : null;
         }
     }
 }
