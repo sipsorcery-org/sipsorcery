@@ -166,6 +166,11 @@ namespace SIPSorcery.UnitTests
         /// </summary>
         public void RaiseTimeout(SDPMediaTypesEnum mediaType) => OnTimeout?.Invoke(mediaType);
 
+        /// <summary>
+        /// Allows tests to simulate an RTP event packet received by the media session.
+        /// </summary>
+        public void RaiseRtpEvent(RTPEvent rtpEvent, RTPHeader header) => OnRtpEvent?.Invoke(null, rtpEvent, header);
+
         public void Close(string reason)
         {
             IsClosed = true;
