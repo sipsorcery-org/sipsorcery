@@ -138,24 +138,35 @@ public class RTPSessionLossFeedbackUnitTest
     /// </summary>
     private static (UdpClient Rtp, UdpClient Rtcp) BindPortPair()
     {
-        for (int attempt = 0; ; attempt++)
+        for (int attempt = 0; attempt < 20; attempt++)
         {
             var rtp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            try
+            var rtcp = TryBindLoopback(((IPEndPoint)rtp.Client.LocalEndPoint).Port + 1);
+            if (rtcp != null)
             {
-                int port = ((IPEndPoint)rtp.Client.LocalEndPoint).Port;
-                var pair = (rtp, new UdpClient(new IPEndPoint(IPAddress.Loopback, port + 1)));
-                rtp = null; // The caller's now.
-                return pair;
+                return (rtp, rtcp);
             }
-            catch (Exception ex) when (attempt < 20 && (ex is SocketException || ex is ArgumentOutOfRangeException))
-            {
-                // The next port is taken, or past the last: try another pair.
-            }
-            finally
-            {
-                rtp?.Dispose();
-            }
+            rtp.Dispose();
+        }
+        throw new InvalidOperationException("Couldn't bind an RTP and RTCP port pair on the loopback address.");
+    }
+
+    /// <summary>
+    /// Binds a loopback port, or returns null if it's taken or past the last.
+    /// </summary>
+    private static UdpClient TryBindLoopback(int port)
+    {
+        if (port > IPEndPoint.MaxPort)
+        {
+            return null;
+        }
+        try
+        {
+            return new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+        }
+        catch (SocketException)
+        {
+            return null;
         }
     }
 

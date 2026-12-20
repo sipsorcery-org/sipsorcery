@@ -318,15 +318,10 @@ namespace SIPSorcery.Net
                 }
 
                 uint senderSsrc = RtcpSession.Ssrc;
-                if (_pliAgreed)
-                {
-                    request = new RTCPFeedback(senderSsrc, mediaSsrc, PSFBFeedbackTypesEnum.PLI);
-                }
-                else
-                {
-                    // RFC 5104 section 4.3.1.2: each new request takes the next command sequence number.
-                    request = RTCPFeedback.CreateFullIntraRequest(senderSsrc, mediaSsrc, ++_firSequenceNumber);
-                }
+                // RFC 5104 section 4.3.1.2: each new FIR takes the next command sequence number.
+                request = _pliAgreed
+                    ? new RTCPFeedback(senderSsrc, mediaSsrc, PSFBFeedbackTypesEnum.PLI)
+                    : RTCPFeedback.CreateFullIntraRequest(senderSsrc, mediaSsrc, ++_firSequenceNumber);
                 _lastKeyFrameRequestAt = now;
             }
 
