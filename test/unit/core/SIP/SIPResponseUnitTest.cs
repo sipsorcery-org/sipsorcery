@@ -323,6 +323,87 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.Contains("CSeq: 0 OPTIONS", resp.ToString());
         }
 
+        /// <summary>
+        /// A request with no header, as new SIPRequest(method, uri) makes, gets a response built from
+        /// the fallback values rather than a NullReferenceException (issue #2076). Without the end points
+        /// a received request has, the From and To fall back to the request URI and there is no Via.
+        /// </summary>
+        [Fact]
+        public void GetResponseForRequestWithoutHeaderTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var req = new SIPRequest(SIPMethodsEnum.OPTIONS, SIPURI.ParseSIPURI("sip:bob@127.0.0.1:5060"));
+            Assert.Null(req.Header);
+
+            var resp = SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.Ok, null);
+
+            logger.LogDebug("{Resp}", resp.ToString());
+
+            Assert.Equal("sip:bob@127.0.0.1:5060", resp.Header.From.FromURI.ToString());
+            Assert.Equal("sip:bob@127.0.0.1:5060", resp.Header.To.ToURI.ToString());
+            Assert.False(string.IsNullOrWhiteSpace(resp.Header.CallId));
+            Assert.Equal(1, resp.Header.CSeq);
+            Assert.Equal(SIPMethodsEnum.OPTIONS, resp.Header.CSeqMethod);
+            Assert.Equal(0, resp.Header.Vias.Length);
+            Assert.Contains("CSeq: 1 OPTIONS", resp.ToString());
+        }
+
+        /// <summary>
+        /// A received request that has lost its header gets a response whose From and To are the local
+        /// end point the request arrived on and whose Via is the end point it came from (issue #2076).
+        /// </summary>
+        [Fact]
+        public void GetResponseForReceivedRequestWithoutHeaderTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            string sipMsg =
+                $"OPTIONS sip:bob@127.0.0.1:5060 SIP/2.0{m_CRLF}Via: SIP/2.0/UDP 127.0.0.1:5070;branch=z9hG4bK1234{m_CRLF}From: <sip:alice@127.0.0.1:5070>;tag=1234{m_CRLF}To: <sip:bob@127.0.0.1:5060>{m_CRLF}Call-ID: 1234@127.0.0.1{m_CRLF}CSeq: 7 OPTIONS{m_CRLF}Content-Length: 0{m_CRLF}{m_CRLF}";
+
+            var localEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, System.Net.IPAddress.Loopback, 5060);
+            var remoteEndPoint = new SIPEndPoint(SIPProtocolsEnum.udp, System.Net.IPAddress.Loopback, 5070);
+            SIPMessageBuffer sipMessageBuffer = SIPMessageBuffer.ParseSIPMessage(Encoding.UTF8.GetBytes(sipMsg), localEndPoint, remoteEndPoint);
+            SIPRequest req = SIPRequest.ParseSIPRequest(sipMessageBuffer);
+
+            // Control: the request as it was received.
+            var controlResp = SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.Ok, null);
+            Assert.Equal("1234@127.0.0.1", controlResp.Header.CallId);
+            Assert.Equal(7, controlResp.Header.CSeq);
+
+            req.Header = null;
+
+            var resp = SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.Ok, null);
+
+            logger.LogDebug("{Resp}", resp.ToString());
+
+            Assert.Equal("127.0.0.1:5060", resp.Header.From.FromURI.Host);
+            Assert.Equal("127.0.0.1:5060", resp.Header.To.ToURI.Host);
+            Assert.False(string.IsNullOrWhiteSpace(resp.Header.CallId));
+            Assert.NotEqual("1234@127.0.0.1", resp.Header.CallId);
+            Assert.Equal(1, resp.Header.CSeq);
+            Assert.Equal(SIPMethodsEnum.OPTIONS, resp.Header.CSeqMethod);
+            Assert.Equal(1, resp.Header.Vias.Length);
+            Assert.Equal("127.0.0.1", resp.Header.Vias.TopViaHeader.Host);
+            Assert.Equal(5070, resp.Header.Vias.TopViaHeader.Port);
+        }
+
+        /// <summary>
+        /// A null request is rejected with an ArgumentNullException (issue #2076).
+        /// </summary>
+        [Fact]
+        public void GetResponseForNullRequestTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var excp = Assert.Throws<ArgumentNullException>(() => SIPResponse.GetResponse(null, SIPResponseStatusCodesEnum.Ok, null));
+
+            Assert.Equal("sipRequest", excp.ParamName);
+        }
+
         [Fact]
         public void SipResponseCopy()
         {
