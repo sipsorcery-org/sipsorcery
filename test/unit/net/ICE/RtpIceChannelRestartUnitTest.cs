@@ -16,6 +16,7 @@
 // 09 Dec 2026  Claude          Created.
 // 12 Dec 2026  Claude          A restart's checklist doesn't pair the ICE generation before it.
 // 13 Dec 2026  Claude Code - Opus 5.5  A timer callback from before a restart leaves the restart's timers alone.
+// 20 Dec 2026  Claude          Local credentials have the randomness RFC 8445 section 5.3 asks for.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -72,6 +73,34 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.False(string.IsNullOrEmpty(channel.LocalIceUser));
                 Assert.False(string.IsNullOrEmpty(channel.LocalIcePassword));
                 Assert.All(channel.Candidates, c => Assert.Equal(channel.LocalIceUser, c.usernameFragment));
+            }
+            finally
+            {
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// The local ufrag and password, before and after a restart, are letters with the randomness RFC 8445
+        /// section 5.3 asks for, each letter carrying log2(26) bits: at least 24 for the ufrag and 128 for the
+        /// password.
+        /// </summary>
+        [Fact]
+        public void LocalCredentialsHaveTheRandomnessRfc8445AsksFor()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel(controlling: false);
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    Assert.All(channel.LocalIceUser + channel.LocalIcePassword, c => Assert.InRange(c, 'A', 'Z'));
+                    Assert.True(channel.LocalIceUser.Length * Math.Log(26, 2) >= 24, $"ufrag {channel.LocalIceUser}");
+                    Assert.True(channel.LocalIcePassword.Length * Math.Log(26, 2) >= 128, $"password {channel.LocalIcePassword}");
+
+                    channel.Restart();
+                }
             }
             finally
             {

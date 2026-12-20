@@ -9,6 +9,8 @@
 // History:
 // 16 Jul 2005	Aaron Clauson	Created.
 // 10 Sep 2009  Aaron Clauson   Updated to use RNGCryptoServiceProvider in place of Random.
+// 20 Dec 2026  Claude          Random strings and Rand from RNGCryptoServiceProvider too, not a Random
+//                              seeded from the tick count: they make SDES keys and ICE passwords.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -20,7 +22,6 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace SIPSorcery.Sys
@@ -37,24 +38,43 @@ namespace SIPSorcery.Sys
         public const int AES_IV_SIZE = 16;
         private const string CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+        /// <summary>
+        /// The largest multiple of the number of letters that fits in a byte. A random byte at or above it is
+        /// discarded, so each letter is as likely as any other.
+        /// </summary>
+        private static readonly int RANDOM_STRING_BYTE_LIMIT = 256 - 256 % CHARS.Length;
+
         private static readonly ILogger logger = LogFactory.CreateLogger<Crypto>();
 
-        static int seed = Environment.TickCount;
+        /// <summary>
+        /// The source of every random value here. It's thread safe, and its values can't be predicted from
+        /// earlier ones or from the time, as a <see cref="Random"/> seeded from the tick count can.
+        /// </summary>
+        private static RNGCryptoServiceProvider m_randomProvider = new RNGCryptoServiceProvider();
 
-        static readonly ThreadLocal<Random> random =
-            new ThreadLocal<Random>(() => new Random(Interlocked.Increment(ref seed)));
-
+        /// <summary>
+        /// A random integer from 0 up to, but not including, <see cref="int.MaxValue"/>, the range of
+        /// <see cref="Random.Next()"/>. It comes from a cryptographic random number generator.
+        /// </summary>
         public static int Rand()
         {
-            return random.Value.Next();
+            return Rand(int.MaxValue);
         }
 
+        /// <summary>
+        /// A random integer from 0 up to, but not including, <paramref name="maxValue"/>, or 0 when that is 0, as
+        /// <see cref="Random.Next(int)"/> gives. It comes from a cryptographic random number generator.
+        /// </summary>
+        /// <param name="maxValue">The exclusive upper bound, 0 or more.</param>
         public static int Rand(int maxValue)
         {
-            return random.Value.Next(maxValue);
-        }
+            if (maxValue < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxValue), "The maximum value cannot be negative.");
+            }
 
-        private static RNGCryptoServiceProvider m_randomProvider = new RNGCryptoServiceProvider();
+            return maxValue <= 1 ? 0 : GetRandomInt(0, maxValue - 1);
+        }
 
         public static string SymmetricEncrypt(string key, string iv, string plainText)
         {
@@ -143,14 +163,31 @@ namespace SIPSorcery.Sys
             return Encoding.UTF8.GetBytes(value);
         }
 
+        /// <summary>
+        /// A random string of the upper case letters A to Z. The letters come from a cryptographic random number
+        /// generator, each as likely as any other, so the string can be a secret, such as an ICE password: each
+        /// letter carries log2(26), about 4.7, bits.
+        /// </summary>
+        /// <param name="length">The number of letters.</param>
         public static string GetRandomString(int length)
         {
             char[] buffer = new char[length];
+            byte[] randomBytes = new byte[length + 8];
+            int count = 0;
 
-            for (int i = 0; i < length; i++)
+            while (count < length)
             {
-                buffer[i] = CHARS[Rand(CHARS.Length)];
+                m_randomProvider.GetBytes(randomBytes);
+
+                for (int i = 0; i < randomBytes.Length && count < length; i++)
+                {
+                    if (randomBytes[i] < RANDOM_STRING_BYTE_LIMIT)
+                    {
+                        buffer[count++] = CHARS[randomBytes[i] % CHARS.Length];
+                    }
+                }
             }
+
             return new string(buffer);
         }
 

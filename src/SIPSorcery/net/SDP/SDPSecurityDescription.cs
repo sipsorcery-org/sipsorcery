@@ -210,7 +210,10 @@ namespace SIPSorcery.Net
                     }
                 }
             }
-            public KeyParameter() : this(Sys.Crypto.GetRandomString(128 / 8), Sys.Crypto.GetRandomString(112 / 8))
+            /// <summary>
+            /// A new random key and salt of the lengths AES_CM_128_HMAC_SHA1_80 takes: 128 and 112 bits.
+            /// </summary>
+            public KeyParameter() : this(GetRandomKeyMaterial(128 / 8), GetRandomKeyMaterial(112 / 8))
             {
 
             }
@@ -422,38 +425,9 @@ namespace SIPSorcery.Net
                 key = null;
                 salt = null;
 
-                int keyLength = 0;
-                int saltLength = 0;
-
-                switch (cryptoSuite)
+                if (!TryGetKeyAndSaltLengths(cryptoSuite, out int keyLength, out int saltLength))
                 {
-                    case CryptoSuites.AES_CM_128_HMAC_SHA1_32:
-                    case CryptoSuites.AES_CM_128_HMAC_SHA1_80:
-                    case CryptoSuites.F8_128_HMAC_SHA1_80:
-                    case CryptoSuites.AEAD_AES_128_GCM:
-                        keyLength = 128 / 8;
-                        saltLength = (cryptoSuite == CryptoSuites.AEAD_AES_128_GCM) ? 96 / 8 : 112 / 8;
-                        break;
-                    case CryptoSuites.AES_192_CM_HMAC_SHA1_80:
-                    case CryptoSuites.AES_192_CM_HMAC_SHA1_32:
-                    case CryptoSuites.AES_CM_192_HMAC_SHA1_80:
-                    case CryptoSuites.AES_CM_192_HMAC_SHA1_32:
-                        keyLength = 192 / 8;
-                        saltLength = 112 / 8;
-                        break;
-                    case CryptoSuites.AEAD_AES_256_GCM:
-                        keyLength = 256 / 8;
-                        saltLength = 96 / 8;
-                        break;
-                    case CryptoSuites.AES_256_CM_HMAC_SHA1_80:
-                    case CryptoSuites.AES_256_CM_HMAC_SHA1_32:
-                    case CryptoSuites.AES_CM_256_HMAC_SHA1_80:
-                    case CryptoSuites.AES_CM_256_HMAC_SHA1_32:
-                        keyLength = 256 / 8;
-                        saltLength = 112 / 8;
-                        break;
-                    default:
-                        return false;
+                    return false;
                 }
 
                 const int stackBufferLength = 64;
@@ -522,71 +496,79 @@ namespace SIPSorcery.Net
                 return true;
             }
 
+            /// <summary>
+            /// A key parameter for a crypto suite. A key or salt not given is new key material of the length the
+            /// suite takes, from a cryptographic random number generator (RFC 4568 section 6.1: each master key
+            /// and salt must be a cryptographically random number). One given is used as its ASCII bytes.
+            /// </summary>
+            /// <param name="cryptoSuite">The crypto suite.</param>
+            /// <param name="key">The master key, or null for a new random one.</param>
+            /// <param name="salt">The master salt, or null for a new random one.</param>
+            /// <returns>The key parameter, or null for a suite without a known key length.</returns>
             public static KeyParameter CreateNew(CryptoSuites cryptoSuite, string key = null, string salt = null)
+            {
+                if (!TryGetKeyAndSaltLengths(cryptoSuite, out int keyLength, out int saltLength))
+                {
+                    return null;
+                }
+
+                return new KeyParameter(
+                    string.IsNullOrWhiteSpace(key) ? GetRandomKeyMaterial(keyLength) : Encoding.ASCII.GetBytes(key),
+                    string.IsNullOrWhiteSpace(salt) ? GetRandomKeyMaterial(saltLength) : Encoding.ASCII.GetBytes(salt));
+            }
+
+            /// <summary>
+            /// The master key and salt lengths, in bytes, of a crypto suite (RFC 4568 section 6.2, RFC 6188
+            /// section 4, RFC 7714).
+            /// </summary>
+            private static bool TryGetKeyAndSaltLengths(CryptoSuites cryptoSuite, out int keyLength, out int saltLength)
             {
                 switch (cryptoSuite)
                 {
                     case CryptoSuites.AES_CM_128_HMAC_SHA1_32:
                     case CryptoSuites.AES_CM_128_HMAC_SHA1_80:
                     case CryptoSuites.F8_128_HMAC_SHA1_80:
-                        if (string.IsNullOrWhiteSpace(key))
-                        {
-                            key = Sys.Crypto.GetRandomString(128 / 8);
-                        }
-                        if (string.IsNullOrWhiteSpace(salt))
-                        {
-                            salt = Sys.Crypto.GetRandomString(112 / 8);
-                        }
-                        return new KeyParameter(key, salt);
+                        keyLength = 128 / 8;
+                        saltLength = 112 / 8;
+                        return true;
                     case CryptoSuites.AES_192_CM_HMAC_SHA1_80:
                     case CryptoSuites.AES_192_CM_HMAC_SHA1_32:
                     case CryptoSuites.AES_CM_192_HMAC_SHA1_80:
                     case CryptoSuites.AES_CM_192_HMAC_SHA1_32:
-                        if (string.IsNullOrWhiteSpace(key))
-                        {
-                            key = Sys.Crypto.GetRandomString(192 / 8);
-                        }
-                        if (string.IsNullOrWhiteSpace(salt))
-                        {
-                            salt = Sys.Crypto.GetRandomString(112 / 8);
-                        }
-                        return new KeyParameter(key, salt);
+                        keyLength = 192 / 8;
+                        saltLength = 112 / 8;
+                        return true;
                     case CryptoSuites.AEAD_AES_128_GCM:
-                        if (string.IsNullOrWhiteSpace(key))
-                        {
-                            key = Sys.Crypto.GetRandomString(128 / 8);
-                        }
-                        if (string.IsNullOrWhiteSpace(salt))
-                        {
-                            salt = Sys.Crypto.GetRandomString(96 / 8);
-                        }
-                        return new KeyParameter(key, salt);
+                        keyLength = 128 / 8;
+                        saltLength = 96 / 8;
+                        return true;
                     case CryptoSuites.AEAD_AES_256_GCM:
-                        if (string.IsNullOrWhiteSpace(key))
-                        {
-                            key = Sys.Crypto.GetRandomString(256 / 8);
-                        }
-                        if (string.IsNullOrWhiteSpace(salt))
-                        {
-                            salt = Sys.Crypto.GetRandomString(96 / 8);
-                        }
-                        return new KeyParameter(key, salt);
+                        keyLength = 256 / 8;
+                        saltLength = 96 / 8;
+                        return true;
                     case CryptoSuites.AES_256_CM_HMAC_SHA1_80:
                     case CryptoSuites.AES_256_CM_HMAC_SHA1_32:
                     case CryptoSuites.AES_CM_256_HMAC_SHA1_80:
                     case CryptoSuites.AES_CM_256_HMAC_SHA1_32:
-                        if (string.IsNullOrWhiteSpace(key))
-                        {
-                            key = Sys.Crypto.GetRandomString(256 / 8);
-                        }
-                        if (string.IsNullOrWhiteSpace(salt))
-                        {
-                            salt = Sys.Crypto.GetRandomString(112 / 8);
-                        }
-                        return new KeyParameter(key, salt);
-
+                        keyLength = 256 / 8;
+                        saltLength = 112 / 8;
+                        return true;
+                    default:
+                        keyLength = 0;
+                        saltLength = 0;
+                        return false;
                 }
-                return null;
+            }
+
+            /// <summary>
+            /// New master key or salt bytes from a cryptographic random number generator, each of the 256 byte
+            /// values as likely as any other.
+            /// </summary>
+            private static byte[] GetRandomKeyMaterial(int length)
+            {
+                var material = new byte[length];
+                Sys.Crypto.GetRandomBytes(material);
+                return material;
             }
         }
 
