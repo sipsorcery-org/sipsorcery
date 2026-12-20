@@ -63,6 +63,18 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Tests that closing a channel closes its sockets when it was never started, as for a call that is cancelled.
+        /// </summary>
+        [Fact]
+        public void CloseBeforeStartClosesSocketsUnitTest()
+        {
+            var channel = new RTPChannel(true, IPAddress.Loopback);
+            channel.Close(null);
+
+            Assert.Throws<ObjectDisposedException>(() => channel.RtpSocket.Available);
+        }
+
+        /// <summary>
         /// Tests that two RTP channels can communicate.
         /// </summary>
         [Fact]

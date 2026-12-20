@@ -240,6 +240,10 @@ public class RTPChannel : IDisposable
                 m_rtpReceiver?.Close(null);
                 m_controlReceiver?.Close(null);
 
+                // A receiver closes its socket, but a channel that was never started has none.
+                RtpSocket.Close();
+                m_controlSocket?.Close();
+
                 OnClosed?.Invoke(closeReason);
             }
             catch (Exception excp)
