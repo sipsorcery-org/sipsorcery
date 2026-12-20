@@ -14,8 +14,10 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Concentus;
 using Concentus.Enums;
 using Microsoft.Extensions.Logging;
@@ -154,24 +156,27 @@ namespace SIPSorcery.Media
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
-                return pcm.Select(x => ALawEncoder.LinearToALawSample(x)).ToArray();
+                var encoded = new byte[pcm.Length];
+                for (int i = 0; i < pcm.Length; i++)
+                {
+                    encoded[i] = ALawEncoder.LinearToALawSample(pcm[i]);
+                }
+                return encoded;
             }
             else if (format.Codec == AudioCodecsEnum.PCMU)
             {
-                return pcm.Select(x => MuLawEncoder.LinearToMuLawSample(x)).ToArray();
+                var encoded = new byte[pcm.Length];
+                for (int i = 0; i < pcm.Length; i++)
+                {
+                    encoded[i] = MuLawEncoder.LinearToMuLawSample(pcm[i]);
+                }
+                return encoded;
             }
-            else if (format.Codec == AudioCodecsEnum.L16)
+            else if (format.Codec == AudioCodecsEnum.L16 || format.Codec == AudioCodecsEnum.PCM_S16LE)
             {
-                // When netstandard2.1 can be used.
-                //return MemoryMarshal.Cast<short, byte>(pcm)
-
-                // Put on the wire in network byte order (big endian).
-                return pcm.SelectMany(x => new byte[] { (byte)(x >> 8), (byte)(x) }).ToArray();
-            }
-            else if (format.Codec == AudioCodecsEnum.PCM_S16LE)
-            {
-                // Put on the wire as little endian.
-                return pcm.SelectMany(x => new byte[] { (byte)(x), (byte)(x >> 8) }).ToArray();
+                var encoded = new byte[pcm.Length * sizeof(short)];
+                CopyLinearSamples(pcm, MemoryMarshal.Cast<byte, short>(encoded.AsSpan()), format.Codec);
+                return encoded;
             }
             else if (format.Codec == AudioCodecsEnum.OPUS)
             {
@@ -288,22 +293,29 @@ namespace SIPSorcery.Media
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
-                return encodedSample.Select(x => ALawDecoder.ALawToLinearSample(x)).ToArray();
+                var decodedPcm = new short[encodedSample.Length];
+                for (int i = 0; i < encodedSample.Length; i++)
+                {
+                    decodedPcm[i] = ALawDecoder.ALawToLinearSample(encodedSample[i]);
+                }
+                return decodedPcm;
             }
             else if (format.Codec == AudioCodecsEnum.PCMU)
             {
-                return encodedSample.Select(x => MuLawDecoder.MuLawToLinearSample(x)).ToArray();
+                var decodedPcm = new short[encodedSample.Length];
+                for (int i = 0; i < encodedSample.Length; i++)
+                {
+                    decodedPcm[i] = MuLawDecoder.MuLawToLinearSample(encodedSample[i]);
+                }
+                return decodedPcm;
             }
-            else if (format.Codec == AudioCodecsEnum.L16)
+            else if (format.Codec == AudioCodecsEnum.L16 || format.Codec == AudioCodecsEnum.PCM_S16LE)
             {
-                // Samples are on the wire as big endian.
-                return encodedSample.Where((x, i) => i % 2 == 0).Select((y, i) => (short)(encodedSample[i * 2] << 8 | encodedSample[i * 2 + 1])).ToArray();
-            }
-            else if (format.Codec == AudioCodecsEnum.PCM_S16LE)
-            {
-                // Samples are on the wire as little endian (well unlikely to be on the wire in this case but when they 
-                // arrive from somewhere like the SkypeBot SDK they will be in little endian format).
-                return encodedSample.Where((x, i) => i % 2 == 0).Select((y, i) => (short)(encodedSample[i * 2 + 1] << 8 | encodedSample[i * 2])).ToArray();
+                // The cast leaves out half a sample at the end.
+                var samples = MemoryMarshal.Cast<byte, short>(encodedSample.AsSpan());
+                var decodedPcm = new short[samples.Length];
+                CopyLinearSamples(samples, decodedPcm, format.Codec);
+                return decodedPcm;
             }
             else if (format.Codec == AudioCodecsEnum.OPUS)
             {
@@ -318,7 +330,7 @@ namespace SIPSorcery.Media
                 }
 
                 int maxSamples = OPUS_MAXIMUM_INPUT_SAMPLES_PER_CHANNEL * _opusDecoder.NumChannels;
-                float[] floatBuf = new float[maxSamples];
+                Span<float> floatBuf = stackalloc float[maxSamples];
 
                 // Decode returns the number of samples per channel.
                 int samplesPerChannel = _opusDecoder.Decode(
@@ -349,6 +361,25 @@ namespace SIPSorcery.Media
         public short[] Resample(short[] pcm, int inRate, int outRate)
         {
             return PcmResampler.Resample(pcm, inRate, outRate);
+        }
+
+        /// <summary>
+        /// Copies linear samples to or from the wire. L16 is in network byte order (big endian).
+        /// PCM_S16LE is little endian: unlikely to be on the wire, but it's what arrives from
+        /// somewhere like the SkypeBot SDK.
+        /// </summary>
+        private static void CopyLinearSamples(ReadOnlySpan<short> source, Span<short> destination, AudioCodecsEnum codec)
+        {
+            if ((codec == AudioCodecsEnum.PCM_S16LE) == BitConverter.IsLittleEndian)
+            {
+                source.CopyTo(destination);
+                return;
+            }
+
+            for (int i = 0; i < source.Length; i++)
+            {
+                destination[i] = BinaryPrimitives.ReverseEndianness(source[i]);
+            }
         }
 
         private float ClampToFloat(float value, float min, float max)
