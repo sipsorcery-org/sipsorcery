@@ -16,8 +16,10 @@
 // ============================================================================
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 
 namespace SIPSorcery.Sys
@@ -46,6 +48,12 @@ namespace SIPSorcery.Sys
         public readonly int EndPort;
         private int m_nextPort;
         private long m_exhaustedUntil; // Stopwatch ticks.
+
+        /// <summary>
+        /// The RTP sockets that channels of this process have on ports of the range. The references are weak so that a
+        /// channel that is never closed doesn't keep its port from being used once its socket is collected.
+        /// </summary>
+        private readonly Dictionary<IPEndPoint, WeakReference<Socket>> m_heldPorts = new Dictionary<IPEndPoint, WeakReference<Socket>>();
 
         /// <summary>
         /// Initializes a new PortRange.
@@ -139,5 +147,43 @@ namespace SIPSorcery.Sys
 
         internal void MarkExhausted() =>
             Volatile.Write(ref m_exhaustedUntil, Stopwatch.GetTimestamp() + (long)(ExhaustedPeriod.TotalSeconds * Stopwatch.Frequency));
+
+        /// <summary>
+        /// Records that a channel has a UDP port of the range, so that it's passed over without an attempt to bind it.
+        /// Whoever calls this has to call <see cref="Release"/> when the socket is closed.
+        /// </summary>
+        internal void Hold(Socket rtpSocket)
+        {
+            var localEndPoint = (IPEndPoint)rtpSocket.LocalEndPoint;
+            lock (m_heldPorts)
+            {
+                m_heldPorts[new IPEndPoint(localEndPoint.Address, localEndPoint.Port)] = new WeakReference<Socket>(rtpSocket);
+            }
+        }
+
+        /// <summary>
+        /// Makes the port of a closed channel available again.
+        /// </summary>
+        internal void Release(IPEndPoint localEndPoint)
+        {
+            lock (m_heldPorts)
+            {
+                m_heldPorts.Remove(localEndPoint);
+            }
+
+            // There is a free port now.
+            Volatile.Write(ref m_exhaustedUntil, 0);
+        }
+
+        /// <summary>
+        /// True if a channel has the port on this same address. The port can be free on another address.
+        /// </summary>
+        internal bool IsHeld(IPAddress address, int port)
+        {
+            lock (m_heldPorts)
+            {
+                return m_heldPorts.TryGetValue(new IPEndPoint(address, port), out var rtpSocket) && rtpSocket.TryGetTarget(out _);
+            }
+        }
     }
 }

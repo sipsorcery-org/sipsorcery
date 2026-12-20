@@ -20,8 +20,10 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Net;
 using SIPSorcery.Sys;
 using Xunit;
 
@@ -126,6 +128,100 @@ namespace SIPSorcery.UnitTests.sys.net
         // Below the ports that Linux, macOS and Windows hand out, so that other tests don't get them.
         private const int FirstTestPort = 28000;
         private const int LastTestPort = 28199;
+
+        /// <summary>
+        /// Tests that the ports of a closed channel can be used again at once, even if the range was found full just before.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ClosedChannelFreesItsPortsUnitTest(bool isStarted)
+        {
+            var portRange = new PortRange(FirstTestPort, LastTestPort);
+            var channels = new List<RTPChannel>();
+
+            try
+            {
+                Assert.Throws<ApplicationException>(() =>
+                {
+                    while (channels.Count <= portRange.RtpPortCount)
+                    {
+                        channels.Add(new RTPChannel(true, IPAddress.Loopback, 0, portRange));
+                    }
+                });
+
+                RTPChannel last = channels.Last();
+                if (isStarted)
+                {
+                    last.Start();
+                }
+                last.Close(null);
+
+                var next = new RTPChannel(true, IPAddress.Loopback, 0, portRange);
+                channels.Add(next);
+                Assert.Equal(last.RTPPort, next.RTPPort);
+            }
+            finally
+            {
+                channels.ForEach(x => x.Close(null));
+            }
+        }
+
+        /// <summary>
+        /// Tests that a port a channel has is passed over without an attempt to bind it, but only for the protocol and the
+        /// address the channel has it on.
+        /// </summary>
+        [Fact]
+        public void HeldPortIsPassedOverUnitTest()
+        {
+            var portRange = new PortRange(FirstTestPort, FirstTestPort + 1 + 2);
+            using var channel = new RTPChannel(false, IPAddress.Loopback, 0, portRange);
+
+            // With its socket closed the port could be bound, which shows that no attempt is made.
+            channel.RtpSocket.Close();
+            Assert.True(portRange.IsHeld(IPAddress.Loopback, channel.RTPPort));
+            Assert.False(portRange.IsHeld(IPAddress.Any, channel.RTPPort));
+
+            NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out Socket other, out _);
+            using (other)
+            {
+                Assert.NotEqual(channel.RTPPort, ((IPEndPoint)other.LocalEndPoint).Port);
+                Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+            }
+
+            var tcpPorts = new List<int>();
+            for (int i = 0; i < portRange.RtpPortCount; i++)
+            {
+                NetServices.CreateRtpSocket(false, ProtocolType.Tcp, IPAddress.Loopback, 0, portRange, true, true, out Socket tcpSocket, out _);
+                tcpPorts.Add(((IPEndPoint)tcpSocket.LocalEndPoint).Port);
+                tcpSocket.Close();
+            }
+            Assert.Contains(channel.RTPPort, tcpPorts);
+        }
+
+        /// <summary>
+        /// Tests that a channel that is never closed doesn't keep its port once it has been collected.
+        /// </summary>
+        [Fact]
+        public void ChannelNeverClosedLosesItsPortUnitTest()
+        {
+            var portRange = new PortRange(FirstTestPort, LastTestPort);
+            int port = CreateChannelAndForgetIt(portRange);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.False(portRange.IsHeld(IPAddress.Loopback, port));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int CreateChannelAndForgetIt(PortRange portRange)
+        {
+            var channel = new RTPChannel(false, IPAddress.Loopback, 0, portRange);
+            Assert.True(portRange.IsHeld(IPAddress.Loopback, channel.RTPPort));
+            return channel.RTPPort;
+        }
 
         private static List<Socket> OccupyRange(PortRange portRange)
         {
