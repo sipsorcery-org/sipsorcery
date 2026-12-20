@@ -1315,6 +1315,29 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
+        /// Sends a re-INVITE that offers the media session as it is now, with nothing else changed: after
+        /// <see cref="RTCPeerConnection.restartIce"/>, whose new ICE credentials and candidates the offer
+        /// carries, or after a change of network (<see cref="SIPTransport.NetworkChanged"/>), so the far
+        /// end learns the address the call's media now comes from. Its Contact is the address it's sent
+        /// from, so the far end sends the call's requests there from then on (a target refresh, RFC 3261
+        /// section 12.2). The answer is applied as any re-INVITE's is; if the far end turns it down the
+        /// call goes on as it was (section 14.1).
+        /// </summary>
+        /// <returns>True if the re-INVITE was sent. False if there's no call to send it on, or no offer
+        /// could be made or set.</returns>
+        public bool SendReInvite()
+        {
+            if (m_sipDialogue == null || MediaSession == null)
+            {
+                logger.LogWarning("No call is up, so a re-INVITE can't be sent.");
+                return false;
+            }
+
+            var sdp = MediaSession.CreateOffer(null);
+            return SendReInviteRequest(sdp);
+        }
+
+        /// <summary>
         /// Updates the stream status of the RTP session and sends the re-INVITE request.
         /// </summary>
         /// <remarks>
@@ -1857,19 +1880,22 @@ namespace SIPSorcery.SIP.App
         /// Sends a re-INVITE request to the remote call party with the supplied SDP offer, which is set as the
         /// media session's own offer once it can be sent.
         /// </summary>
-        private void SendReInviteRequest(SDP sdp)
+        private bool SendReInviteRequest(SDP sdp)
         {
             if (m_sipDialogue == null)
             {
                 logger.LogWarning("No dialog available, re-INVITE request cannot be sent.");
+                return false;
             }
             else if (sdp == null)
             {
                 logger.LogWarning("No offer could be created, re-INVITE request cannot be sent.");
+                return false;
             }
             else if (MediaSession.SetLocalDescription(SdpType.offer, sdp) is var setLocalResult && setLocalResult != SetDescriptionResultEnum.OK)
             {
                 logger.LogWarning("The re-INVITE request's offer couldn't be set, {SetLocalResult}, so it isn't sent.", setLocalResult);
+                return false;
             }
             else
             {
@@ -1883,12 +1909,12 @@ namespace SIPSorcery.SIP.App
 
                 if (m_uac != null)
                 {
-                    reinviteRequest.Header.Contact = m_uac.ServerTransaction.TransactionRequest.Header.Contact;
+                    reinviteRequest.Header.Contact = GetReInviteContact(m_uac.ServerTransaction.TransactionRequest.Header.Contact, reinviteRequest.URI.Scheme);
                     reinviteRequest.SetSendFromHints(m_uac.ServerTransaction.TransactionRequest.LocalSIPEndPoint);
                 }
                 else if (m_uas != null)
                 {
-                    reinviteRequest.Header.Contact = m_uas.ClientTransaction.TransactionFinalResponse.Header.Contact;
+                    reinviteRequest.Header.Contact = GetReInviteContact(m_uas.ClientTransaction.TransactionFinalResponse.Header.Contact, reinviteRequest.URI.Scheme);
                     reinviteRequest.SetSendFromHints(m_uas.ClientTransaction.TransactionFinalResponse.LocalSIPEndPoint);
                 }
                 else
@@ -1904,7 +1930,35 @@ namespace SIPSorcery.SIP.App
                     reinviteTransaction.UACInviteTransactionFailed += (tx, failureReason) => RetryReinviteOverUdp(tx, failureReason, udpRetry);
                 }
                 reinviteTransaction.SendInviteRequest();
+                return true;
             }
+        }
+
+        /// <summary>
+        /// The Contact for a re-INVITE: ours from the dialog's INVITE or its answer. The transport put the
+        /// address that was sent from in place of the placeholder that one had
+        /// (<see cref="SIPContactHeader.GetDefaultSIPContactHeader"/>). The re-INVITE has the placeholder
+        /// again, so the transport puts in the address it's sent from now: after a change of network a new
+        /// one, which makes the re-INVITE a target refresh (RFC 3261 section 12.2) and the far end sends
+        /// the call's requests there. A host name stays as it is, as do the user and parameters.
+        /// </summary>
+        /// <param name="dialogContact">Our Contact from the INVITE or the answer to it.</param>
+        /// <param name="scheme">The re-INVITE's scheme, for a Contact if there was none.</param>
+        private static List<SIPContactHeader> GetReInviteContact(List<SIPContactHeader> dialogContact, SIPSchemesEnum scheme)
+        {
+            var original = dialogContact?.FirstOrDefault();
+            if (original == null)
+            {
+                return new List<SIPContactHeader> { SIPContactHeader.GetDefaultSIPContactHeader(scheme) };
+            }
+
+            var contact = original.CopyOf();
+            if (contact.ContactURI != null && IPSocket.TryParseIPEndPoint(contact.ContactURI.Host, out _))
+            {
+                contact.ContactURI.Host = SIPContactHeader.GetDefaultSIPContactHeader(contact.ContactURI.Scheme).ContactURI.Host;
+            }
+
+            return new List<SIPContactHeader> { contact };
         }
 
         /// <summary>

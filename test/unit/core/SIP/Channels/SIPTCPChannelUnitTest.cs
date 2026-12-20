@@ -244,5 +244,75 @@ namespace SIPSorcery.SIP.UnitTests
                 channel.Close();
             }
         }
+
+        /// <summary>
+        /// After a change of network a connection is closed if the machine no longer has its address or, for
+        /// one the channel opened, if the machine now reaches the far end from another address or not at all.
+        /// An accepted connection whose address the machine still has is kept, as is one on the loopback or
+        /// one whose addresses can't be told.
+        /// </summary>
+        [Fact]
+        public void StaleConnectionReasonsUnitTest()
+        {
+            var wifi = IPAddress.Parse("192.168.1.20");
+            var mobile = IPAddress.Parse("10.20.30.40");
+            var server = IPAddress.Parse("203.0.113.5");
+            Func<IPAddress, IPAddress> fromMobile = _ => mobile;
+            Func<IPAddress, IPAddress> fromWifi = _ => wifi;
+            Func<IPAddress, IPAddress> noRoute = _ => null;
+
+            // The phone left the Wi-Fi network: its address has gone.
+            Assert.Contains("no longer has", SIPTCPChannel.GetStaleReason(wifi, server, true, new[] { mobile }, fromMobile));
+            Assert.Contains("no longer has", SIPTCPChannel.GetStaleReason(wifi, server, false, new[] { mobile }, fromMobile));
+
+            // The Wi-Fi address is still there but the server is now reached over mobile data.
+            Assert.Contains("now reaches", SIPTCPChannel.GetStaleReason(wifi, server, true, new[] { wifi, mobile }, fromMobile));
+            Assert.Null(SIPTCPChannel.GetStaleReason(wifi, server, false, new[] { wifi, mobile }, fromMobile));
+
+            // No route to the server at all.
+            Assert.Contains("no route", SIPTCPChannel.GetStaleReason(wifi, server, true, new[] { wifi }, noRoute));
+
+            // Nothing changed for the connection.
+            Assert.Null(SIPTCPChannel.GetStaleReason(wifi, server, true, new[] { wifi, mobile }, fromWifi));
+
+            // A dual mode socket's IPv4-mapped addresses are compared as IPv4 ones.
+            Assert.Null(SIPTCPChannel.GetStaleReason(wifi.MapToIPv6(), server.MapToIPv6(), true, new[] { wifi },
+                x => x.Equals(server) ? wifi.MapToIPv6() : null));
+
+            // The loopback, and a connection whose addresses aren't known, are left alone.
+            Assert.Null(SIPTCPChannel.GetStaleReason(IPAddress.Loopback, IPAddress.Loopback, true, new[] { mobile }, noRoute));
+            Assert.Null(SIPTCPChannel.GetStaleReason(null, server, true, new[] { mobile }, fromMobile));
+        }
+
+        /// <summary>
+        /// A change of network leaves a connection on a path the machine still has where it is.
+        /// </summary>
+        [Fact]
+        public async Task NetworkChangedKeepsGoodConnectionUnitTest()
+        {
+            // The machine's own address, rather than the loopback, so the connection is checked.
+            var address = NetServices.InternetDefaultAddress ?? IPAddress.Loopback;
+
+            var transport = new SIPTransport();
+            var channel = new SIPTCPChannel(new IPEndPoint(address, 0));
+            transport.AddSIPChannel(channel);
+            var listener = new TcpListener(address, 0);
+            listener.Start();
+
+            try
+            {
+                var remote = new SIPEndPoint(SIPProtocolsEnum.tcp, (IPEndPoint)listener.LocalEndpoint);
+                Assert.Equal(SocketError.Success, await channel.SendAsync(remote, new byte[] { 1 }, true, null));
+                Assert.True(channel.HasConnection(remote));
+
+                Assert.Equal(0, transport.NetworkChanged());
+                Assert.True(channel.HasConnection(remote));
+            }
+            finally
+            {
+                listener.Stop();
+                transport.Shutdown();
+            }
+        }
     }
 }

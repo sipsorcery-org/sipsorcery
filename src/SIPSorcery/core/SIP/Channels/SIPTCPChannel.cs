@@ -500,6 +500,7 @@ namespace SIPSorcery.SIP
 
                     var remoteSIPEndPoint = new SIPEndPoint(SIPProtocol, throughNat64 ? remoteEndPoint : clientSocket.RemoteEndPoint as IPEndPoint);
                     SIPStreamConnection sipStmConn = new SIPStreamConnection(clientSocket,SIPEncoding,SIPBodyEncoding,  remoteSIPEndPoint, SIPProtocol);
+                    sipStmConn.IsClient = true;
                     sipStmConn.SIPMessageReceived += SIPTCPMessageReceived;
 
                     var postConnectResult = await OnClientConnect(sipStmConn, serverCertificateName).ConfigureAwait(false);
@@ -783,6 +784,108 @@ namespace SIPSorcery.SIP
         {
             return protocol == SIPProtocolsEnum.tcp;
         }
+
+        /// <summary>
+        /// Closes the connections a change of network has left on a path the machine no longer has: one
+        /// whose local address has gone, and one the channel opened whose far end the machine now reaches
+        /// from another address, as a phone that's gone from Wi-Fi to mobile data does. Left in the list,
+        /// such a connection takes every send to its far end, and nothing it sends arrives, until the
+        /// operating system gives up on it minutes later. Once it's closed the next request opens a new
+        /// connection. A connection the channel accepted is kept while its address is: a machine with more
+        /// than one address is reached on any of them, whichever its own route to the far end starts from.
+        /// </summary>
+        /// <returns>How many connections it closed.</returns>
+        internal override int CloseStaleConnections()
+        {
+            var localAddresses = NetServices.LocalIPAddresses;
+            int closed = 0;
+
+            foreach (var connection in m_connections.Values.ToList())
+            {
+                IPAddress localAddress;
+                try
+                {
+                    localAddress = (connection.StreamSocket?.LocalEndPoint as IPEndPoint)?.Address;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Closed already: its receive failing takes it out of the list.
+                    continue;
+                }
+
+                string reason = GetStaleReason(localAddress, connection.RemoteSIPEndPoint?.Address, connection.IsClient,
+                    localAddresses, NetServices.GetLocalAddressForRemote);
+
+                if (reason != null && m_connections.TryRemove(connection.ConnectionID, out _))
+                {
+                    logger.LogInformation("SIP {ProtDescr} Channel closing its connection to {RemoteSIPEndPoint} after a change of network: {Reason}.",
+                        ProtDescr, connection.RemoteSIPEndPoint, reason);
+
+                    try
+                    {
+                        // As in OnSIPStreamDisconnected: the socket, not the stream, for a reset rather than a graceful close.
+                        connection.StreamSocket.Close();
+                    }
+                    catch (Exception closeExcp)
+                    {
+                        logger.LogWarning(closeExcp, "Exception closing SIP {ProtDescr} connection to {RemoteSIPEndPoint}. {ErrorMessage}",
+                            ProtDescr, connection.RemoteSIPEndPoint, closeExcp.Message);
+                    }
+
+                    closed++;
+                }
+            }
+
+            return closed;
+        }
+
+        /// <summary>
+        /// Why a connection is on a path the machine no longer has, or null if it isn't, or that can't be
+        /// told (<see cref="CloseStaleConnections"/>).
+        /// </summary>
+        /// <param name="localAddress">The connection's local address.</param>
+        /// <param name="remoteAddress">The far end's address.</param>
+        /// <param name="isClient">The channel opened the connection, rather than accepting it.</param>
+        /// <param name="localAddresses">The machine's addresses now.</param>
+        /// <param name="routeFrom">The local address the machine now reaches an address from, or null if
+        /// it has no route to it.</param>
+        internal static string GetStaleReason(IPAddress localAddress, IPAddress remoteAddress, bool isClient,
+            IEnumerable<IPAddress> localAddresses, Func<IPAddress, IPAddress> routeFrom)
+        {
+            if (localAddress == null || remoteAddress == null)
+            {
+                return null;
+            }
+
+            localAddress = Unmapped(localAddress);
+            remoteAddress = Unmapped(remoteAddress);
+
+            if (IPAddress.IsLoopback(localAddress))
+            {
+                return null;
+            }
+            else if (!(localAddresses ?? Enumerable.Empty<IPAddress>()).Any(x => x != null && Unmapped(x).Equals(localAddress)))
+            {
+                return $"the machine no longer has its address {localAddress}";
+            }
+            else if (isClient)
+            {
+                var now = routeFrom(remoteAddress);
+
+                if (now == null)
+                {
+                    return $"the machine has no route to {remoteAddress} now";
+                }
+                else if (!Unmapped(now).Equals(localAddress))
+                {
+                    return $"the machine now reaches {remoteAddress} from {Unmapped(now)}, not {localAddress}";
+                }
+            }
+
+            return null;
+        }
+
+        private static IPAddress Unmapped(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
         /// <summary>
         /// Closes the channel and any open sockets.
