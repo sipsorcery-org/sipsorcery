@@ -82,6 +82,28 @@ namespace SIPSorcery.SIP.App
         private readonly static string m_defaultFromURI = SIPConstants.SIP_DEFAULT_FROMURI;
         private readonly static string m_sdpContentType = SDP.SDP_MIME_CONTENTTYPE;
         private static char m_customHeadersSeparator = '|';                 // Must match SIPProvider.CUSTOM_HEADERS_SEPARATOR.
+
+        /// <summary>
+        /// A custom header list is split on the separator and on line breaks, so a line break
+        /// inside an entry can't carry a second header past the protected-name check.
+        /// </summary>
+        private static readonly char[] m_customHeadersSplitChars = { m_customHeadersSeparator, '\r', '\n' };
+
+        /// <summary>
+        /// Headers the user agent sets itself, which a custom header must not add a second copy of.
+        /// Long and compact (RFC 3261 7.3.3) names; CSeq and Max-Forwards have no compact form.
+        /// </summary>
+        private static readonly string[] m_protectedCustomHeaderNames =
+        {
+            SIPHeaders.SIP_HEADER_VIA, SIPHeaders.SIP_COMPACTHEADER_VIA,
+            SIPHeaders.SIP_HEADER_FROM, SIPHeaders.SIP_COMPACTHEADER_FROM,
+            SIPHeaders.SIP_HEADER_CONTACT, SIPHeaders.SIP_COMPACTHEADER_CONTACT,
+            SIPHeaders.SIP_HEADER_CSEQ,
+            SIPHeaders.SIP_HEADER_CALLID, SIPHeaders.SIP_COMPACTHEADER_CALLID,
+            SIPHeaders.SIP_HEADER_MAXFORWARDS,
+            SIPHeaders.SIP_HEADER_CONTENTLENGTH, SIPHeaders.SIP_COMPACTHEADER_CONTENTLENGTH,
+        };
+
         private const string DELAY_CALL_REGEX_PATTERN = @"dt=(?<delaytime>\d+)";
         private const string REDIRECT_MODE_REGEX_PATTERN = @"rm=(?<redirectmode>\w)";
         private const string CALL_DURATION_REGEX_PATTERN = @"cd=(?<callduration>\d+)";
@@ -522,7 +544,7 @@ namespace SIPSorcery.SIP.App
             {
                 if (!customHeaders.IsNullOrBlank())
                 {
-                    string[] customerHeadersList = customHeaders.Split(m_customHeadersSeparator);
+                    string[] customerHeadersList = customHeaders.Split(m_customHeadersSplitChars);
 
                     if (customerHeadersList != null && customerHeadersList.Length > 0)
                     {
@@ -539,18 +561,16 @@ namespace SIPSorcery.SIP.App
                             }
                             else
                             {
-                                //int colonIndex = customHeader.IndexOf(':');
-                                //string headerName = customHeader.Substring(0, colonIndex).Trim();
-                                //string headerValue = (customHeader.Length > colonIndex) ? customHeader.Substring(colonIndex + 1).Trim() : String.Empty;
-
+                                // Compare the header name, the text before the first colon, not the whole line.
                                 var trimmedCustomHeader = customHeader.AsSpan().Trim();
-                                if (trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_VIA, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_FROM, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_CONTACT, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_CSEQ, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_CALLID, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_MAXFORWARDS, StringComparison.OrdinalIgnoreCase) ||
-                                    trimmedCustomHeader.Equals(SIPHeaders.SIP_HEADER_CONTENTLENGTH, StringComparison.OrdinalIgnoreCase))
+                                var headerName = trimmedCustomHeader.Slice(0, trimmedCustomHeader.IndexOf(':')).TrimEnd();
+
+                                if (headerName.IsEmpty)
+                                {
+                                    logger.LogWarning("ParseCustomHeaders skipping custom header due to an empty header name, {CustomHeader}.", customHeader);
+                                    continue;
+                                }
+                                else if (IsProtectedCustomHeaderName(headerName))
                                 {
                                     logger.LogWarning("ParseCustomHeaders skipping custom header due to an non-permitted string in header name, {CustomHeader}.", customHeader);
                                     continue;
@@ -570,6 +590,19 @@ namespace SIPSorcery.SIP.App
             }
 
             return customHeaderList;
+        }
+
+        private static bool IsProtectedCustomHeaderName(ReadOnlySpan<char> headerName)
+        {
+            foreach (var protectedName in m_protectedCustomHeaderNames)
+            {
+                if (headerName.Equals(protectedName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public SIPCallDescriptor CopyOf()
