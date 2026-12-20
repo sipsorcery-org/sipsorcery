@@ -118,8 +118,13 @@ namespace SIPSorcery.Net
     /// </remarks>
     public class RtpIceChannel : RTPChannel
     {
-        private const int ICE_UFRAG_LENGTH = 4;
-        private const int ICE_PASSWORD_LENGTH = 24;
+        /// <summary>
+        /// The letters of a local username fragment and password. Each letter carries log2(26), about 4.7, bits, so
+        /// 6 give 28 and 28 give 131: RFC 8445 section 5.3 asks for at least 24 bits for the username fragment and
+        /// 128 for the password.
+        /// </summary>
+        private const int ICE_UFRAG_LENGTH = 6;
+        private const int ICE_PASSWORD_LENGTH = 28;
         private const int MAX_CHECKLIST_ENTRIES = 25;       // Maximum number of entries that can be added to the checklist of candidate pairs.
         private const string MDNS_TLD = ".local";           // Top Level Domain name for multicast lookups as per RFC6762.
         private const int CONNECTED_CHECK_PERIOD = 3;       // The period in seconds to send STUN connectivity checks once connected.

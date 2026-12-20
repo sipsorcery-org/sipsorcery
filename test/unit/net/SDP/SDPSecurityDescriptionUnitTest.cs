@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -198,6 +199,72 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(material.Skip(keyLength), fromString.Salt);
             Assert.Equal(fromString.Key, fromSpan.Key);
             Assert.Equal(fromString.Salt, fromSpan.Salt);
+        }
+
+        /// <summary>
+        /// A new key parameter's master key and salt are the lengths the suite takes and random bytes, as RFC 4568
+        /// section 6.1 asks: over 64 of them, bytes that aren't the letters A to Z turn up in both keys and salts
+        /// (the chance of none is under (26/256)^768), no two keys are the same, and each one reads back from its
+        /// a=crypto text.
+        /// </summary>
+        [Theory]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80, 16, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_32, 16, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.F8_128_HMAC_SHA1_80, 16, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AEAD_AES_128_GCM, 16, 12)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AEAD_AES_256_GCM, 32, 12)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_192_CM_HMAC_SHA1_80, 24, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_192_CM_HMAC_SHA1_32, 24, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_192_HMAC_SHA1_80, 24, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_192_HMAC_SHA1_32, 24, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_256_CM_HMAC_SHA1_80, 32, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_256_CM_HMAC_SHA1_32, 32, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_256_HMAC_SHA1_80, 32, 14)]
+        [InlineData(SDPSecurityDescription.CryptoSuites.AES_CM_256_HMAC_SHA1_32, 32, 14)]
+        public void KeyParameterCreateNew_NewKeyAndSaltAreRandomBytes(
+            SDPSecurityDescription.CryptoSuites suite, int keyLength, int saltLength)
+        {
+            var keys = new List<byte[]>();
+            var salts = new List<byte[]>();
+
+            for (int i = 0; i < 64; i++)
+            {
+                var keyParameter = SDPSecurityDescription.KeyParameter.CreateNew(suite);
+
+                Assert.Equal(keyLength, keyParameter.Key.Length);
+                Assert.Equal(saltLength, keyParameter.Salt.Length);
+                Assert.True(SDPSecurityDescription.KeyParameter.TryParse(keyParameter.ToString(), out var parsed, suite));
+                Assert.Equal(keyParameter.Key, parsed.Key);
+                Assert.Equal(keyParameter.Salt, parsed.Salt);
+
+                keys.Add(keyParameter.Key);
+                salts.Add(keyParameter.Salt);
+            }
+
+            Assert.Contains(keys.SelectMany(x => x), b => b < 'A' || b > 'Z');
+            Assert.Contains(salts.SelectMany(x => x), b => b < 'A' || b > 'Z');
+            Assert.Equal(keys.Count, keys.Select(Convert.ToBase64String).Distinct().Count());
+        }
+
+        /// <summary>
+        /// The parameterless key parameter has a new random key and salt of AES_CM_128_HMAC_SHA1_80's lengths, and
+        /// a key and salt given to CreateNew are still used as their ASCII bytes. A suite without a known key
+        /// length gets none.
+        /// </summary>
+        [Fact]
+        public void KeyParameterCreateNew_GivenKeyAndSaltAreUsed()
+        {
+            var fresh = new SDPSecurityDescription.KeyParameter();
+            var another = new SDPSecurityDescription.KeyParameter();
+            var given = SDPSecurityDescription.KeyParameter.CreateNew(
+                SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80, "0123456789abcdef", "0123456789abcd");
+
+            Assert.Equal(16, fresh.Key.Length);
+            Assert.Equal(14, fresh.Salt.Length);
+            Assert.NotEqual(fresh.Key, another.Key);
+            Assert.Equal(Encoding.ASCII.GetBytes("0123456789abcdef"), given.Key);
+            Assert.Equal(Encoding.ASCII.GetBytes("0123456789abcd"), given.Salt);
+            Assert.Null(SDPSecurityDescription.KeyParameter.CreateNew(SDPSecurityDescription.CryptoSuites.unknown));
         }
 
         /// <summary>
