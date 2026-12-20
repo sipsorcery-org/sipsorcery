@@ -265,6 +265,9 @@ namespace SIPSorcery.SIP
                     if (sipStmConn != null)
                     {
                         m_connections.TryRemove(sipStmConn.ConnectionID, out _);
+
+                        // The receive loop never started, so it won't dispose the receive args.
+                        sipStmConn.RecvSocketArgs?.Dispose();
                     }
 
                     CloseAcceptedSocket(clientSocket);
@@ -357,6 +360,12 @@ namespace SIPSorcery.SIP
         /// <summary>
         /// Receive event handler for the newer ReceiveAsync socket call.
         /// </summary>
+        /// <remarks>
+        /// The receive loop owns the connection's receive args and disposes them when it ends. Every way a connection
+        /// closes ends the loop: a close from the far end completes the receive with no bytes, and closing the socket
+        /// here, whether on an error, when pruning or when the channel closes, aborts the pending receive. On .NET
+        /// Framework socket args that have been used stay pinned, with their buffer and socket, until they're disposed.
+        /// </remarks>
         /// <param name="e">The socket args for the completed receive operation.</param>
         private void ProcessReceive(SocketAsyncEventArgs e)
         {
@@ -380,33 +389,44 @@ namespace SIPSorcery.SIP
                 else
                 {
                     OnSIPStreamDisconnected(streamConn, e.SocketError);
+                    e.Dispose();
                 }
             }
             catch (SocketException sockExcp)
             {
                 OnSIPStreamDisconnected(streamConn, sockExcp.SocketErrorCode);
+                e.Dispose();
             }
             catch (Exception excp)
             {
                 // There was an error processing the last message received. Remove the disconnected socket.
                 logger.LogError(excp, "Exception processing SIP {ProtDescr} stream receive on read from {RemoteEndPoint} closing connection. {ErrorMessage}", ProtDescr, e.RemoteEndPoint, excp.Message);
                 OnSIPStreamDisconnected(streamConn, SocketError.Fault);
+                e.Dispose();
             }
         }
 
         /// <summary>
         /// Send event handler for the newer SendAsync socket call.
         /// </summary>
-        /// <param name="e">The socket args for the completed send operation.</param>
+        /// <param name="e">The socket args for the completed send operation. They were made for this one send
+        /// (see <see cref="SendOnConnected"/>) and are disposed here.</param>
         private void ProcessSend(SocketAsyncEventArgs e)
         {
-            SIPStreamConnection streamConn = (SIPStreamConnection)e.UserToken;
-
-            if (e.BytesTransferred == 0 || e.SocketError != SocketError.Success)
+            try
             {
-                // There was an error processing the last message send. Remove the disconnected socket.
-                logger.LogWarning("SIP {ProtDescr} Channel Socket send to {RemoteEndPoint} failed with socket error {SocketError}, removing connection.", ProtDescr, e.RemoteEndPoint, e.SocketError);
-                OnSIPStreamDisconnected(streamConn, e.SocketError);
+                SIPStreamConnection streamConn = (SIPStreamConnection)e.UserToken;
+
+                if (e.BytesTransferred == 0 || e.SocketError != SocketError.Success)
+                {
+                    // There was an error processing the last message send. Remove the disconnected socket.
+                    logger.LogWarning("SIP {ProtDescr} Channel Socket send to {RemoteEndPoint} failed with socket error {SocketError}, removing connection.", ProtDescr, e.RemoteEndPoint, e.SocketError);
+                    OnSIPStreamDisconnected(streamConn, e.SocketError);
+                }
+            }
+            finally
+            {
+                e.Dispose();
             }
         }
 
@@ -418,6 +438,9 @@ namespace SIPSorcery.SIP
         /// <returns>If successful a connected client socket or null if not.</returns>
         internal async Task<SocketError> ConnectClientAsync(IPEndPoint dstEndPoint, byte[] buffer, string serverCertificateName)
         {
+            Socket clientSocket = null;
+            bool connectionAdded = false;
+
             try
             {
                 // The connection is known by the destination's own end point, even when it goes through
@@ -438,7 +461,7 @@ namespace SIPSorcery.SIP
 
                 logger.LogDebug("ConnectClientAsync SIP {ProtDescr} Channel local end point of {ListeningSIPEndPoint} selected for connection to {dstEndPoint}.", ProtDescr, ListeningSIPEndPoint, dstEndPoint);
 
-                Socket clientSocket = new Socket(ListeningIPAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                clientSocket = new Socket(ListeningIPAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                 clientSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 clientSocket.LingerState = new LingerOption(true, 0);
                 clientSocket.NoDelay = true;
@@ -466,32 +489,40 @@ namespace SIPSorcery.SIP
 
                 logger.LogDebug("Attempting TCP connection from {ListeningSIPEndPoint} to {dstEndPoint}.", ListeningSIPEndPoint, dstEndPoint);
 
-                // Attempt to connect.
+                // Attempt to connect. The args are only for the connect and are disposed once it completes,
+                // which a connect that timed out does when the socket is closed.
                 TaskCompletionSource<SocketError> connectTcs = new TaskCompletionSource<SocketError>(TaskCreationOptions.RunContinuationsAsynchronously);
                 connectArgs.Completed += (sender, sockArgs) =>
                 {
                     if (sockArgs.LastOperation == SocketAsyncOperation.Connect)
                     {
-                        connectTcs.SetResult(sockArgs.SocketError);
+                        connectTcs.TrySetResult(sockArgs.SocketError);
                     }
+                    sockArgs.Dispose();
                 };
                 bool willRaiseEvent = clientSocket.ConnectAsync(connectArgs);
-                if (!willRaiseEvent && connectArgs.LastOperation == SocketAsyncOperation.Connect)
+                if (!willRaiseEvent)
                 {
-                    connectTcs.SetResult(connectArgs.SocketError);
+                    if (connectArgs.LastOperation == SocketAsyncOperation.Connect)
+                    {
+                        connectTcs.TrySetResult(connectArgs.SocketError);
+                    }
+                    connectArgs.Dispose();
                 }
 
                 var timeoutTask = Task.Delay(TCP_ATTEMPT_CONNECT_TIMEOUT);
                 var connectResult = await Task.WhenAny(connectTcs.Task, timeoutTask).ConfigureAwait(false);
 
-                if (timeoutTask.IsCompleted)
+                if (connectResult != connectTcs.Task)
                 {
-                    logger.LogWarning("SIP {ProtDescr} Channel send to {dstEndPoint} failed. Attempt to create a client socket failed with {SocketError}.", ProtDescr, dstEndPoint, connectTcs.Task.Result);
+                    logger.LogWarning("SIP {ProtDescr} Channel send to {dstEndPoint} failed. Attempt to create a client socket timed out after {Timeout} ms.", ProtDescr, dstEndPoint, TCP_ATTEMPT_CONNECT_TIMEOUT);
+                    clientSocket.Close();
                     return SocketError.TimedOut;
                 }
                 else if (connectTcs.Task.Result != SocketError.Success)
                 {
                     logger.LogWarning("SIP {ProtDescr} Channel send to {DestinationEndPoint} failed. Attempt to create a client socket failed with {SocketError}.", ProtDescr, dstEndPoint, connectTcs.Task.Result);
+                    clientSocket.Close();
                     return connectTcs.Task.Result;
                 }
                 else
@@ -511,7 +542,7 @@ namespace SIPSorcery.SIP
                     }
                     else
                     {
-                        m_connections.TryAdd(sipStmConn.ConnectionID, sipStmConn);
+                        connectionAdded = m_connections.TryAdd(sipStmConn.ConnectionID, sipStmConn);
                         await SendOnConnected(sipStmConn, buffer).ConfigureAwait(false);
                     }
 
@@ -521,6 +552,13 @@ namespace SIPSorcery.SIP
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception ConnectClientAsync. {ErrorMessage}", excp.Message);
+
+                if (!connectionAdded)
+                {
+                    // Nothing else holds the socket of a connection that failed before it was added.
+                    clientSocket?.Close();
+                }
+
                 return SocketError.Fault;
             }
         }
@@ -642,12 +680,16 @@ namespace SIPSorcery.SIP
         /// <param name="buffer">The data to send.</param>
         protected virtual Task SendOnConnected(SIPStreamConnection sipStreamConn, byte[] buffer)
         {
+            // A send can start while an earlier one on the same connection is still in progress, so each send
+            // has its own args. ProcessSend disposes them once the send completes.
+            SocketAsyncEventArgs args = null;
+
             try
             {
                 lock (sipStreamConn.StreamSocket)
                 {
                     sipStreamConn.LastTransmission = DateTime.Now;
-                    var args = new SocketAsyncEventArgs();
+                    args = new SocketAsyncEventArgs();
                     args.UserToken = sipStreamConn;
                     args.SetBuffer(buffer, 0, buffer.Length);
                     args.Completed += IO_Completed;
@@ -661,8 +703,14 @@ namespace SIPSorcery.SIP
             }
             catch (SocketException sockExcp)
             {
+                args?.Dispose();
                 logger.LogWarning(sockExcp, "SocketException SIP {ProtDescr} Channel SendOnConnected {RemoteSIPEndPoint}. ErrorCode {SocketErrorCode}. {ErrorMessage}", ProtDescr, sipStreamConn.RemoteSIPEndPoint, sockExcp.SocketErrorCode, sockExcp.Message);
                 OnSIPStreamDisconnected(sipStreamConn, sockExcp.SocketErrorCode);
+                throw;
+            }
+            catch
+            {
+                args?.Dispose();
                 throw;
             }
         }
