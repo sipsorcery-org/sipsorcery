@@ -52,6 +52,10 @@ namespace SIPSorcery.BrowserTests
     /// <summary>A data channel's error event (W3C RTCErrorEvent): the message, errorDetail and sctpCauseCode.</summary>
     public sealed record BrowserChannelError(string? Message, string? Detail, int? SctpCauseCode);
 
+    /// <summary>A data channel's settings as the browser has them (W3C RTCDataChannel attributes).</summary>
+    public sealed record BrowserChannelInfo(string Label, bool Ordered, int? MaxRetransmits, int? MaxPacketLifeTime,
+        string Protocol, bool Negotiated, int? Id, string ReadyState);
+
     /// <summary>What a counted data channel has received (times in the page's milliseconds), and the states then.</summary>
     public sealed record BrowserChannelStats(long Bytes, long Messages, double? FirstAt, double? LastAt, double? ClosedAt,
         BrowserChannelError? Error, string? ReadyState, string? ConnectionState, string? SctpState);
@@ -128,9 +132,17 @@ Promise.resolve()
 
         public void StopTransceiver(string mid) => Call("stopTransceiver", mid);
 
-        public void CreateDataChannel(string label) => Call("createDataChannel", label);
+        /// <summary>Creates a data channel; the options not given keep the browser's defaults (ordered and reliable).</summary>
+        public void CreateDataChannel(string label, bool? ordered = null, int? maxRetransmits = null, int? maxPacketLifeTime = null) =>
+            Call("createDataChannel", label, new { ordered, maxRetransmits, maxPacketLifeTime });
+
+        /// <summary>The channel's settings as the browser has them.</summary>
+        public BrowserChannelInfo ChannelInfo(string label) => Call<BrowserChannelInfo>("channelInfo", label);
 
         public void Send(string label, string message) => Call("send", label, message);
+
+        /// <summary>Sends messages 0 to <paramref name="count"/> - 1 in one go, as <see cref="SctpPacketFilter.Format"/> makes them.</summary>
+        public void SendNumbered(string label, int count, int size) => Call("sendNumbered", label, count, size);
 
         public IReadOnlyList<string> Messages(string label) => Call<List<string>>("messages", label);
 

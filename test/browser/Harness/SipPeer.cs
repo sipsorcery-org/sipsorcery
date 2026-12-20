@@ -165,9 +165,9 @@ namespace SIPSorcery.BrowserTests
             return track;
         }
 
-        public async Task<RTCDataChannel> CreateDataChannelAsync(string label)
+        public async Task<RTCDataChannel> CreateDataChannelAsync(string label, RTCDataChannelInit? init = null)
         {
-            var channel = await Pc.createDataChannel(label).ConfigureAwait(false);
+            var channel = await Pc.createDataChannel(label, init).ConfigureAwait(false);
             Wire(channel);
             return channel;
         }
