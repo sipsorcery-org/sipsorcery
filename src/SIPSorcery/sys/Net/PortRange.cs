@@ -105,14 +105,20 @@ namespace SIPSorcery.Sys
                 }
                 else
                 {
-                    m_nextPort = m_nextPort + 2;
-                    if (m_nextPort > EndPort)
-                    {
-                        m_nextPort = StartPort;
-                    }
+                    m_nextPort = GetPortAfter(m_nextPort);
                 }
                 return res;
             }
         }
+
+        /// <summary>
+        /// The number of RTP ports in the range, each with the control port after it.
+        /// </summary>
+        internal int RtpPortCount => (EndPort - StartPort + 1) / 2;
+
+        /// <summary>
+        /// The RTP port that follows one of the range, which after the last is the first.
+        /// </summary>
+        internal int GetPortAfter(int port) => port + 2 > EndPort ? StartPort : port + 2;
     }
 }

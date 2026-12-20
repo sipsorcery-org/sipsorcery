@@ -32,6 +32,45 @@ namespace SIPSorcery.UnitTests.sys.net
     {
         private Microsoft.Extensions.Logging.ILogger logger = null;
 
+        /// <summary>
+        /// Tests that the only free port of a range is found, however many others are in use before it.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CreateRtpSocketOnNearlyFullRangeUnitTest(bool shuffle)
+        {
+            var portRange = new PortRange(42000, 42199, shuffle);
+            var occupied = new List<Socket>();
+
+            try
+            {
+                for (int port = portRange.StartPort; port < portRange.EndPort; port += 2)
+                {
+                    try
+                    {
+                        occupied.Add(NetServices.CreateBoundUdpSocket(port, IPAddress.Loopback));
+                    }
+                    catch (ApplicationException) { } // Already in use by another process.
+                }
+
+                // The last one free, the furthest from where a sequential range starts.
+                Socket last = occupied.Last();
+                int freePort = ((IPEndPoint)last.LocalEndPoint).Port;
+                last.Close();
+
+                NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out Socket rtpSocket, out _);
+                occupied.Add(rtpSocket);
+                Assert.Equal(freePort, ((IPEndPoint)rtpSocket.LocalEndPoint).Port);
+
+                Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+            }
+            finally
+            {
+                occupied.ForEach(x => x.Close());
+            }
+        }
+
         public PortRangeUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
             logger = SIPSorcery.UnitTests.TestLogHelper.InitTestLogger(output);
