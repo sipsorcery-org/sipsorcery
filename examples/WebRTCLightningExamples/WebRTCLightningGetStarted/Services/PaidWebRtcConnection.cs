@@ -70,6 +70,8 @@ public class PaidWebRtcConnection : IPaidWebRtcConnection, IDisposable
         pc.addTrack(track);
 
         videoBitmapSource.OnVideoSourceEncodedSample += pc.SendVideo;
+        // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+        pc.OnKeyFrameRequested += _ => videoBitmapSource.ForceKeyFrame();
         pc.OnVideoFormatsNegotiated += (formats) => videoBitmapSource.SetVideoSourceFormat(formats.First());
 
         HandlePeerConnectionStateChange(pc, videoBitmapSource);

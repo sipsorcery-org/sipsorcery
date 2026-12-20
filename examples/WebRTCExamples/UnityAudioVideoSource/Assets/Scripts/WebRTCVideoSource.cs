@@ -526,14 +526,13 @@ public class WebRTCVideoSource : MonoBehaviour
         // Video and audio are encoded on the EncodeLoop and AudioSendLoop background threads
         // and sent with pc.SendVideo and pc.SendAudio directly.
 
-        // Answer the browser's picture-loss requests (PLI) with a keyframe - without this
+        // Answer the browser's key frame requests (PLI or FIR) with a keyframe - without this
         // a single undecodable inter-frame freezes the video permanently.
-        pc.OnReceiveReport += (ep, media, report) =>
+        pc.OnKeyFrameRequested += media =>
         {
-            if (media == SDPMediaTypesEnum.video &&
-                report?.Feedback?.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.PLI)
+            if (media == SDPMediaTypesEnum.video)
             {
-                logger.LogInformation("PLI received - forcing a keyframe.");
+                logger.LogInformation("Key frame requested - forcing a keyframe.");
                 _encoder.ForceKeyFrame();
             }
         };

@@ -224,6 +224,7 @@ namespace SIPSorcery.Net
         private int m_candidatePacketCount;                 // Packets in a row received from the candidate SSRC.
         private uint m_previousPacketsSentCount = 0;    // Used to track whether we have sent any packets since the last report was sent.
         private readonly object m_sentCountsLock = new object();
+        private readonly object m_reportLock = new object();
 
         /// <summary>
         /// Event handler for sending RTCP reports.
@@ -650,6 +651,16 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <returns>An RTCP compound packet.</returns>
         public RTCPCompoundPacket GetRtcpReport()
+        {
+            // The report timer and the loss feedback the stream sends between reports (RFC 4585 section 3.1)
+            // both take a reception report sample, which moves the interval its fraction lost is measured over.
+            lock (m_reportLock)
+            {
+                return GetRtcpReportLocked();
+            }
+        }
+
+        private RTCPCompoundPacket GetRtcpReportLocked()
         {
             var ntcTime = DateTimeToNtpTimestamp(DateTime.Now);
 

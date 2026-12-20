@@ -657,6 +657,20 @@ namespace SIPSorcery.Net
         public event Action<IPEndPoint, SDPMediaTypesEnum, RTCPCompoundPacket> OnReceiveReport;
 
         /// <summary>
+        /// Fires when the remote party asks for a key frame on the first stream of a media type we send: a Picture
+        /// Loss Indication (RFC 4585 section 6.3.1), or a Full Intra Request (RFC 5104 section 4.3.1) with a new command
+        /// sequence number. The video encoder should make its next frame a key frame, for example with
+        /// <see cref="IVideoSource.ForceKeyFrame"/>. The parameter is the media type, video in practice.
+        /// </summary>
+        public event Action<SDPMediaTypesEnum> OnKeyFrameRequested;
+
+        /// <summary>
+        /// Fires as <see cref="OnKeyFrameRequested"/> does, for every stream. The parameters are the stream's index
+        /// and media type.
+        /// </summary>
+        public event Action<int, SDPMediaTypesEnum> OnKeyFrameRequestedByIndex;
+
+        /// <summary>
         /// Gets fired when an RTCP report is received (using its index). This event is for diagnostics only.
         /// </summary>
         public event Action<int, IPEndPoint, SDPMediaTypesEnum, RTCPCompoundPacket> OnReceiveReportByIndex;
@@ -808,6 +822,7 @@ namespace SIPSorcery.Net
                 mediaStream.OnRtpPacketReceivedByIndex += RaisedOnRtpPacketReceived;
                 mediaStream.OnRtpHeaderReceivedByIndex += RaisedOnRtpHeaderReceived;
                 mediaStream.OnReceiveReportByIndex += RaisedOnOnReceiveReport;
+                mediaStream.OnKeyFrameRequestedByIndex += RaiseOnKeyFrameRequested;
                 mediaStream.RtcpSession.OnReportReadyToSend += SendRtcpReport;
 
                 if (mediaStream.MediaType == SDPMediaTypesEnum.audio)
@@ -852,6 +867,7 @@ namespace SIPSorcery.Net
                 mediaStream.OnRtpEventByIndex -= RaisedOnRtpEvent;
                 mediaStream.OnRtpPacketReceivedByIndex -= RaisedOnRtpPacketReceived;
                 mediaStream.OnReceiveReportByIndex -= RaisedOnOnReceiveReport;
+                mediaStream.OnKeyFrameRequestedByIndex -= RaiseOnKeyFrameRequested;
 
                 if (mediaStream.MediaType == SDPMediaTypesEnum.audio)
                 {
@@ -933,6 +949,15 @@ namespace SIPSorcery.Net
                 OnRtpHeaderReceived?.Invoke(ipEndPoint, media, uri, value);
             }
             OnRtpHeaderReceivedByIndex?.Invoke(index, ipEndPoint, media, uri, value);
+        }
+
+        private void RaiseOnKeyFrameRequested(int index, SDPMediaTypesEnum media)
+        {
+            if (index == 0)
+            {
+                OnKeyFrameRequested?.Invoke(media);
+            }
+            OnKeyFrameRequestedByIndex?.Invoke(index, media);
         }
 
         private void RaisedOnOnReceiveReport(int index, IPEndPoint ipEndPoint, SDPMediaTypesEnum media, RTCPCompoundPacket report)
@@ -1336,6 +1361,7 @@ namespace SIPSorcery.Net
 
             stream.SetRtcpRtpClockRate(chosen.RemoteFormats);
             stream.ConfigureResendBuffer(chosen.RemoteFormats);
+            stream.ConfigureLossFeedback(chosen.RemoteFormats);
 
             // ULPFEC protects the first video codec agreed (SdpNegotiator), which the preferences can change.
             var fecEncoder = stream.FecEncoder;
@@ -1995,6 +2021,7 @@ namespace SIPSorcery.Net
                 // sender reports and to measure jitter in RTP units.
                 stream.SetRtcpRtpClockRate(media.RemoteFormats);
                 stream.ConfigureResendBuffer(media.RemoteFormats);
+                stream.ConfigureLossFeedback(media.RemoteFormats);
 
                 if (media.NegotiatedRtpEventPayloadID.HasValue)
                 {
@@ -3372,8 +3399,8 @@ namespace SIPSorcery.Net
                 {
                     // The remote peer starts sending as soon as its own handshake completes which can
                     // precede this end finishing its SRTP set up. Hold the packet rather than dropping
-                    // it, otherwise the opening key frame is very often lost and, with no NACK or key
-                    // frame request in the library, the stream never recovers.
+                    // it, otherwise the opening key frame is very often lost, and the stream waits for
+                    // a key frame request to recover, or never does if none is agreed.
                     BufferPacketUntilSecureContextReady(localPort, remoteEndPoint, buffer);
                 }
                 else if (m_hasPendingSecurePackets && QueueBehindPendingSecurePackets(localPort, remoteEndPoint, buffer))
@@ -3646,6 +3673,22 @@ namespace SIPSorcery.Net
                             localTrack.Ssrc == feedback.MediaSSRC)
                         {
                             nackedStream.ResendLostPackets(feedback);
+                        }
+                        else if (feedback.Header.PacketType == RTCPReportTypesEnum.PSFB &&
+                            feedback.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.PLI &&
+                            GetMediaStream(feedback.MediaSSRC) is { } pliStream)
+                        {
+                            pliStream.KeyFrameRequestReceived(feedback);
+                        }
+                        else if (feedback.Header.PacketType == RTCPReportTypesEnum.PSFB &&
+                            feedback.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR &&
+                            feedback.FeedbackSSRCs != null)
+                        {
+                            // A Full Intra Request names the streams it's for in its FCI (RFC 5104 section 4.3.1).
+                            foreach (var firStream in feedback.FeedbackSSRCs.Where(target => target != 0).Select(GetMediaStream).Where(stream => stream != null).Distinct())
+                            {
+                                firStream.KeyFrameRequestReceived(feedback);
+                            }
                         }
                     }
                 }
@@ -4103,6 +4146,15 @@ namespace SIPSorcery.Net
                 }
             }
         }
+
+        /// <summary>
+        /// Asks the remote party for a key frame on the first video stream, with a Picture Loss Indication or Full
+        /// Intra Request, whichever is agreed. Call it when the video decoder can't decode what it's given, for example
+        /// from a decoder's key frame required event. The stream asks by itself when packets are lost and can't be
+        /// repaired. See <see cref="MediaStream.RequestKeyFrame"/>.
+        /// </summary>
+        /// <returns>True if a request was sent.</returns>
+        public bool RequestKeyFrame() => VideoStream?.RequestKeyFrame() ?? false;
 
         /// <summary>
         /// Allows sending of RTCP feedback reports (on the primary one)

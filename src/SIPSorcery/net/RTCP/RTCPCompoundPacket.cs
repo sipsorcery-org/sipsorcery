@@ -158,6 +158,15 @@ namespace SIPSorcery.Net
             compoundBuffer.AddRange((SenderReport != null) ? SenderReport.GetBytes() : ReceiverReport.GetBytes());
             compoundBuffer.AddRange(SDesReport.GetBytes());
 
+            if (_feedbackMessages != null)
+            {
+                // RFC 4585 section 3.1: feedback goes in a compound packet after the report and the SDES.
+                foreach (var feedback in _feedbackMessages)
+                {
+                    compoundBuffer.AddRange(feedback.GetBytes());
+                }
+            }
+
             if (Bye != null)
             {
                 compoundBuffer.AddRange(Bye.GetBytes());
@@ -209,7 +218,10 @@ namespace SIPSorcery.Net
             return sb.ToString().TrimEnd('\n');
         }
 
-        private void AddFeedback(RTCPFeedback feedback)
+        /// <summary>
+        /// Adds a feedback message (RFC 4585) to the packet, after any already in it.
+        /// </summary>
+        internal void AddFeedback(RTCPFeedback feedback)
         {
             Feedback = feedback;
             (_feedbackMessages ??= new List<RTCPFeedback>()).Add(feedback);

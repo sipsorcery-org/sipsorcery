@@ -95,11 +95,13 @@ namespace Vpx.Net
         /// Number of frames between forced keyframes (the GOP length). Defaults to the
         /// <see cref="VP8Codec"/> default. A short GOP bounds how long a packet-loss-induced
         /// decode error can persist: inter frames predict from the previous frame, so until a
-        /// keyframe arrives a single lost RTP packet corrupts every subsequent frame. Because
-        /// the SIPSorcery pipeline does not currently turn a received RTCP PLI into a keyframe
-        /// request, the next scheduled keyframe is the only recovery point — so for
-        /// high-motion sources sent over a lossy/bursty path a short interval (or 1, i.e. every
-        /// frame a keyframe) is far more robust. Range [1, int.MaxValue].
+        /// keyframe arrives a single lost RTP packet corrupts every subsequent frame. A receiver
+        /// that asks for a keyframe (RTCP PLI or FIR) raises RTPSession.OnKeyFrameRequested, which
+        /// VoIPMediaSession answers with <see cref="ForceKeyFrame"/>; an application sending
+        /// through RTCPeerConnection calls it from that event. With a receiver that can't ask,
+        /// the next scheduled keyframe is the only recovery point, so for high-motion sources
+        /// sent over a lossy/bursty path a short interval (or 1, i.e. every frame a keyframe)
+        /// is far more robust. Range [1, int.MaxValue].
         /// </summary>
         public int KeyframeIntervalFrames
         {

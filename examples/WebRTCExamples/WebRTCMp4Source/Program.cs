@@ -88,6 +88,8 @@ namespace demo
             pc.addTrack(audioTrack);
 
             mediaFileSource.OnVideoSourceEncodedSample += pc.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            pc.OnKeyFrameRequested += _ => mediaFileSource.ForceKeyFrame();
             mediaFileSource.OnAudioSourceEncodedSample += pc.SendAudio;
             pc.OnVideoFormatsNegotiated += (videoFormats) => mediaFileSource.SetVideoSourceFormat(videoFormats.First());
             pc.OnAudioFormatsNegotiated += (audioFormats) => mediaFileSource.SetAudioSourceFormat(audioFormats.First());

@@ -25,7 +25,7 @@ using SIPSorcery.Sys;
 
 namespace SIPSorcery.Net
 {
-    public class MediaStream
+    public partial class MediaStream
     {
         protected internal class PendingPackages
         {
@@ -208,6 +208,12 @@ namespace SIPSorcery.Net
         {
             lock (_fecReceiveLock)
             {
+                if (FecEncoder == null && FecDecoder == null && _fecReceiveBuffer != null && WantsReceiveBuffer)
+                {
+                    // FEC was already off, and the buffer holding frames for generic NACK is left alone.
+                    return;
+                }
+
                 _fecReceiveBuffer?.Dispose();
                 _fecReceiveBuffer = null;
                 _fecReceiveSsrc = null;
@@ -218,21 +224,71 @@ namespace SIPSorcery.Net
                     FecEncoder = null;
                     FecDecoder = null;
                 }
+                if (WantsReceiveBuffer)
+                {
+                    _fecReceiveBuffer = CreateFecReceiveBuffer();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether received video goes through the receive buffer, to be held until what's missing is repaired: by
+        /// ULPFEC, or by the sender sending it again after a generic NACK.
+        /// </summary>
+        private bool WantsReceiveBuffer => MediaType == SDPMediaTypesEnum.video && !IsClosed && (FecDecoder != null || _nackAgreed);
+
+        /// <summary>
+        /// Creates or removes the receive buffer to match what's agreed, and keeps its wait up to date.
+        /// </summary>
+        private void UpdateReceiveBuffer()
+        {
+            RtpFecReceiveBuffer keep = null;
+            lock (_fecReceiveLock)
+            {
+                if (WantsReceiveBuffer)
+                {
+                    if (_fecReceiveBuffer == null)
+                    {
+                        _fecReceiveSsrc = null;
+                        ResetFecFraming();
+                        _fecReceiveBuffer = CreateFecReceiveBuffer();
+                    }
+                    else
+                    {
+                        keep = _fecReceiveBuffer;
+                    }
+                }
+                else if (_fecReceiveBuffer != null)
+                {
+                    _fecReceiveBuffer.Dispose();
+                    _fecReceiveBuffer = null;
+                    _fecReceiveSsrc = null;
+                    ResetFecFraming();
+                }
+            }
+
+            if (keep != null)
+            {
+                // Outside the lock: a shorter wait can deliver frames, and so call the application.
+                _appliedReceiveWait = ReceiveRepairWait;
+                keep.SetRepairWait(_appliedReceiveWait);
             }
         }
 
         private RtpFecReceiveBuffer CreateFecReceiveBuffer()
         {
             RtpFecReceiveBuffer receiver = null;
-            receiver = new RtpFecReceiveBuffer(_explicitReceiveWait ?? FecConfig.MaxReceiveRepairWait,
+            _appliedReceiveWait = ReceiveRepairWait;
+            receiver = new RtpFecReceiveBuffer(_appliedReceiveWait,
                 (packet, framingSequence) =>
                 {
                     Action deliver = null;
+                    SDPAudioVideoMediaFormat? format = null;
                     lock (_fecReceiveLock)
                     {
                         if (!IsClosed && ReferenceEquals(_fecReceiveBuffer, receiver))
                         {
-                            var format = LocalTrack?.GetFormatForPayloadID(packet.Header.PayloadType);
+                            format = LocalTrack?.GetFormatForPayloadID(packet.Header.PayloadType);
                             if (format.HasValue && format.Value.IsVideoMediaCodec)
                             {
                                 if (RemoteTrack != null) RemoteTrack.LastRemoteSeqNum = packet.Header.SequenceNumber;
@@ -242,8 +298,12 @@ namespace SIPSorcery.Net
                     }
                     // Preparing framing state is fenced against reset; application callbacks
                     // run outside the receive lock and cannot populate a replacement framer.
-                    if (!IsClosed && ReferenceEquals(_fecReceiveBuffer, receiver)) deliver?.Invoke();
-                }, _fecReceiveClock, _fecReceiveTimerFactory, IsFecFrameStart);
+                    if (deliver != null && !IsClosed && ReferenceEquals(_fecReceiveBuffer, receiver))
+                    {
+                        deliver();
+                        NoteDeliveredMedia(packet, format.Value);
+                    }
+                }, _fecReceiveClock, _fecReceiveTimerFactory, IsFecFrameStart, OnReceivedMediaLost);
             return receiver;
         }
 
@@ -262,7 +322,7 @@ namespace SIPSorcery.Net
                 // Replace the coordinator so an arrival already decoded before this reset cannot
                 // re-enter the new source's window after releasing _fecReceiveLock.
                 _fecReceiveBuffer?.Dispose();
-                _fecReceiveBuffer = FecDecoder != null && !IsClosed ? CreateFecReceiveBuffer() : null;
+                _fecReceiveBuffer = WantsReceiveBuffer ? CreateFecReceiveBuffer() : null;
                 _fecReceiveSsrc = null;
                 ResetFecFraming();
             }
@@ -273,6 +333,19 @@ namespace SIPSorcery.Net
         protected virtual Action PrepareFecRtpPacket(IPEndPoint remoteEndPoint, RTPPacket packet,
             SDPAudioVideoMediaFormat format, ushort framingSequence)
             => () => ProcessRtpPacket(remoteEndPoint, packet, format);
+
+        /// <summary>
+        /// Whether <see cref="IsFecFrameStart"/> can tell where the codec's frames start.
+        /// </summary>
+        private static bool HasFrameStartDetection(SDPAudioVideoMediaFormat format)
+        {
+            string codec = format.Name();
+            return format.IsH264 || format.isH265 ||
+                codec.Equals("VP8", StringComparison.OrdinalIgnoreCase) ||
+                codec.Equals("VP9", StringComparison.OrdinalIgnoreCase) ||
+                codec.Equals("AV1", StringComparison.OrdinalIgnoreCase) ||
+                codec.Equals("JPEG", StringComparison.OrdinalIgnoreCase);
+        }
 
         private bool IsFecFrameStart(RTPPacket packet)
         {
@@ -408,6 +481,11 @@ namespace SIPSorcery.Net
 
                 FecEncoder?.Reset();
                 ResetFecReceiveState();
+
+                if (_isClosed)
+                {
+                    StopLossFeedback();
+                }
 
                 OnIsClosedStateChanged?.Invoke(_isClosed);
             }
@@ -638,6 +716,7 @@ namespace SIPSorcery.Net
             if (dropPacketTimeout < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(dropPacketTimeout));
             RTPReorderBuffer = new RTPReorderBuffer(dropPacketTimeout);
             _explicitReceiveWait = dropPacketTimeout;
+            _appliedReceiveWait = dropPacketTimeout;
             _fecReceiveBuffer?.SetRepairWait(dropPacketTimeout);
         }
 
@@ -645,7 +724,8 @@ namespace SIPSorcery.Net
         {
             RTPReorderBuffer = null;
             _explicitReceiveWait = null;
-            _fecReceiveBuffer?.SetRepairWait(FecConfig.MaxReceiveRepairWait);
+            _appliedReceiveWait = ReceiveRepairWait;
+            _fecReceiveBuffer?.SetRepairWait(_appliedReceiveWait);
         }
 
         public bool UseBuffer()
@@ -1627,14 +1707,31 @@ namespace SIPSorcery.Net
                 return;
             }
 
+            // Every packet from the remote party's source takes a sequence number, media, repair or padding alike, so
+            // all of them show which are missing.
+            RecordPacketForLossFeedback(rtpPacket.Header);
+
             var format = LocalTrack?.GetFormatForPayloadID(rtpPacket.Header.PayloadType);
             bool isVideo = MediaType == SDPMediaTypesEnum.video;
             bool isRed = isVideo && (rtpPacket.Header.PayloadType == FecDecoder?.RedPayloadType || format?.IsRed == true);
             bool isUlpfec = isVideo && (rtpPacket.Header.PayloadType == FecDecoder?.UlpfecPayloadType || format?.IsUlpfec == true);
+            bool isPaddingOnly = rtpPacket.Header.PaddingFlag == 1 && rtpPacket.GetPayloadLength() == 0;
 
-            if (isVideo && FecDecoder != null && (isRed || isUlpfec || format?.IsVideoMediaCodec == true))
+            if (isVideo && _fecReceiveBuffer != null &&
+                (FecDecoder != null
+                    ? isRed || isUlpfec || isPaddingOnly || format?.IsVideoMediaCodec == true
+                    // Held for generic NACK alone: frames whose start can be told, so the buffer knows when they're whole,
+                    // and the packets between them that hold places in the sequence.
+                    : isRed || isUlpfec || isPaddingOnly || (format?.IsVideoMediaCodec == true && HasFrameStartDetection(format.Value))))
             {
                 ReceiveWithFec(remoteEndPoint, rtpPacket, isRed, isUlpfec);
+                return;
+            }
+
+            if (isPaddingOnly)
+            {
+                // RFC 3550 section 5.1: all padding, as senders use to probe bandwidth. There's nothing to play.
+                RtcpSession?.RecordRtpPacketReceived(rtpPacket);
                 return;
             }
 
@@ -1677,97 +1774,140 @@ namespace SIPSorcery.Net
             var protectedSequences = new List<ushort>();
             bool repairOnly = isUlpfec;
             RtpFecReceiveBuffer receiver;
+            List<RTPPacket> recoveredMedia = null;
             lock (_fecReceiveLock)
             {
                 receiver = _fecReceiveBuffer;
-                if (IsClosed || receiver == null || FecDecoder == null) return;
+                // Without ULPFEC the buffer is only holding frames for packets that generic NACK asked for again.
+                var decoder = FecDecoder;
+                if (IsClosed || receiver == null) return;
                 bool sourceChanged = _fecReceiveSsrc.HasValue && _fecReceiveSsrc.Value != wirePacket.Header.SyncSource;
 
                 // RTCP observes network arrivals, never reconstructed packets or transformed headers.
                 if (!sourceChanged) RtcpSession?.RecordRtpPacketReceived(wirePacket);
-                var repairs = new List<RTPPacket>();
-                RTPPacket primaryMedia = null;
-                if (isRed)
+
+                // A packet that's all padding (RFC 3550 section 5.1), or a repair packet with no ULPFEC to repair with,
+                // holds a place in the active source's sequence, between frames, and is never delivered. Neither can
+                // select a new source.
+                bool placeOnly = wirePacket.GetPayloadLength() == 0 || (isUlpfec && decoder == null);
+                if (placeOnly)
                 {
-                    if (!RtpRedPayload.TryDecode(wirePacket.GetPayloadBytes(), out var redundant, out var primary)) return;
-                    foreach (var block in redundant)
-                    {
-                        if (block.PayloadType == FecDecoder.UlpfecPayloadType)
-                        {
-                            repairs.Add(CreateRedBlockPacket(wirePacket.Header, block));
-                        }
-                    }
-                    repairOnly = primary.PayloadType == FecDecoder.UlpfecPayloadType;
-                    if (repairOnly)
-                    {
-                        repairs.Add(CreateRedBlockPacket(wirePacket.Header, primary));
-                    }
-                    else if (LocalTrack?.GetFormatForPayloadID(primary.PayloadType)?.IsVideoMediaCodec == true)
-                    {
-                        primaryMedia = CreateRedBlockPacket(wirePacket.Header, primary);
-                    }
-                }
-                else if (isUlpfec)
-                {
-                    repairs.Add(wirePacket);
+                    if (sourceChanged || !_fecReceiveSsrc.HasValue) return;
+                    repairOnly = true;
                 }
                 else
                 {
-                    primaryMedia = wirePacket;
-                }
-
-                if (sourceChanged)
-                {
-                    // A primary from an admitted peer selects the next source. Foreign
-                    // repairs and malformed/unknown RED cannot retire the active source.
-                    if (primaryMedia == null || primaryMedia.GetPayloadLength() == 0) return;
-                    uint previousSsrc = _fecReceiveSsrc.Value;
-                    ResetFecReceiveState();
-                    receiver = _fecReceiveBuffer;
-                    if (RemoteTrack != null)
+                    var repairs = new List<RTPPacket>();
+                    RTPPacket primaryMedia = null;
+                    if (isRed)
                     {
-                        RemoteTrack.Ssrc = wirePacket.Header.SyncSource;
-                        RemoteTrack.LastRemoteSeqNum = wirePacket.Header.SequenceNumber;
+                        if (!RtpRedPayload.TryDecode(wirePacket.GetPayloadBytes(), out var redundant, out var primary)) return;
+                        foreach (var block in redundant)
+                        {
+                            if (block.PayloadType == decoder?.UlpfecPayloadType)
+                            {
+                                repairs.Add(CreateRedBlockPacket(wirePacket.Header, block));
+                            }
+                        }
+                        repairOnly = primary.PayloadType == decoder?.UlpfecPayloadType;
+                        if (repairOnly)
+                        {
+                            repairs.Add(CreateRedBlockPacket(wirePacket.Header, primary));
+                        }
+                        else if (LocalTrack?.GetFormatForPayloadID(primary.PayloadType)?.IsVideoMediaCodec == true)
+                        {
+                            primaryMedia = CreateRedBlockPacket(wirePacket.Header, primary);
+                        }
                     }
-                    RtcpSession?.RemoveReceptionReport(previousSsrc);
-                    RtcpSession?.RecordRtpPacketReceived(wirePacket);
-                    logger.LogInformation("Video receive SSRC changed from {PreviousSsrc} to {NewSsrc}; reset FEC receive state.",
-                        previousSsrc, wirePacket.Header.SyncSource);
-                }
+                    else if (isUlpfec)
+                    {
+                        repairs.Add(wirePacket);
+                    }
+                    else
+                    {
+                        primaryMedia = wirePacket;
+                    }
 
-                if (primaryMedia != null)
-                {
-                    if (FecDecoder.TryAddReceivedMedia(primaryMedia, out var recovered)) media.Add(primaryMedia);
-                    AddRecoveredMedia(media, recovered);
+                    if (sourceChanged)
+                    {
+                        // A primary from an admitted peer selects the next source. Foreign
+                        // repairs and malformed/unknown RED cannot retire the active source.
+                        if (primaryMedia == null || primaryMedia.GetPayloadLength() == 0) return;
+                        uint previousSsrc = _fecReceiveSsrc.Value;
+                        ResetFecReceiveState();
+                        receiver = _fecReceiveBuffer;
+                        if (RemoteTrack != null)
+                        {
+                            RemoteTrack.Ssrc = wirePacket.Header.SyncSource;
+                            RemoteTrack.LastRemoteSeqNum = wirePacket.Header.SequenceNumber;
+                        }
+                        RtcpSession?.RemoveReceptionReport(previousSsrc);
+                        RtcpSession?.RecordRtpPacketReceived(wirePacket);
+                        logger.LogInformation("Video receive SSRC changed from {PreviousSsrc} to {NewSsrc}; reset FEC receive state.",
+                            previousSsrc, wirePacket.Header.SyncSource);
+                    }
+
+                    if (primaryMedia != null)
+                    {
+                        if (decoder == null)
+                        {
+                            media.Add(primaryMedia);
+                        }
+                        else
+                        {
+                            if (decoder.TryAddReceivedMedia(primaryMedia, out var recovered)) media.Add(primaryMedia);
+                            AddRecoveredMedia(media, recovered, ref recoveredMedia);
+                        }
+                    }
+                    foreach (var repair in repairs)
+                    {
+                        // Repairs are only taken with a decoder to use them.
+                        if (decoder == null || !RtpUlpfecDecoder.TryParseFecPayload(repair.GetPayloadBytes(), out var info)) continue;
+                        // A piggybacked repair may cover its primary media at the same wire
+                        // sequence. A repair-only packet cannot protect itself or future media.
+                        if (info.ProtectedSequenceNumbers.Any(sequence =>
+                            unchecked((short)(sequence - wirePacket.Header.SequenceNumber)) > 0 ||
+                            (sequence == wirePacket.Header.SequenceNumber && primaryMedia == null))) continue;
+                        if (!decoder.TryAddReceivedFec(repair, out var recovered)) continue;
+                        protectedSequences.AddRange(info.ProtectedSequenceNumbers);
+                        AddRecoveredMedia(media, recovered, ref recoveredMedia);
+                    }
+                    // Malformed repair-only packets cannot establish sequence positions or startup coverage.
+                    if (repairOnly && protectedSequences.Count == 0) return;
+                    if (primaryMedia == null && protectedSequences.Count == 0)
+                    {
+                        // Without ULPFEC, a RED packet with no media in it holds its place in the active source's sequence.
+                        if (decoder != null || sourceChanged || !_fecReceiveSsrc.HasValue) return;
+                        repairOnly = true;
+                    }
+                    else
+                    {
+                        _fecReceiveSsrc = wirePacket.Header.SyncSource;
+                        _fecRemoteEndPoint = remoteEndPoint;
+                    }
                 }
-                foreach (var repair in repairs)
-                {
-                    if (!RtpUlpfecDecoder.TryParseFecPayload(repair.GetPayloadBytes(), out var info)) continue;
-                    // A piggybacked repair may cover its primary media at the same wire
-                    // sequence. A repair-only packet cannot protect itself or future media.
-                    if (info.ProtectedSequenceNumbers.Any(sequence =>
-                        unchecked((short)(sequence - wirePacket.Header.SequenceNumber)) > 0 ||
-                        (sequence == wirePacket.Header.SequenceNumber && primaryMedia == null))) continue;
-                    if (!FecDecoder.TryAddReceivedFec(repair, out var recovered)) continue;
-                    protectedSequences.AddRange(info.ProtectedSequenceNumbers);
-                    AddRecoveredMedia(media, recovered);
-                }
-                // Malformed repair-only packets cannot establish sequence positions or startup coverage.
-                if (repairOnly && protectedSequences.Count == 0) return;
-                if (primaryMedia == null && protectedSequences.Count == 0) return;
-                _fecReceiveSsrc = wirePacket.Header.SyncSource;
-                _fecRemoteEndPoint = remoteEndPoint;
             }
+
+            if (recoveredMedia != null)
+            {
+                // A packet ULPFEC recovered needn't be asked for again.
+                foreach (var recovered in recoveredMedia)
+                {
+                    RecordPacketForLossFeedback(recovered.Header);
+                }
+            }
+
             // The coordinator serializes timer/transport delivery and invokes consumers outside its state lock.
             receiver.AddBatch(media, wirePacket.Header.SequenceNumber, repairOnly, protectedSequences);
         }
 
-        private void AddRecoveredMedia(List<RTPPacket> media, List<RTPPacket> recovered)
+        private void AddRecoveredMedia(List<RTPPacket> media, List<RTPPacket> recovered, ref List<RTPPacket> recoveredMedia)
         {
             foreach (var packet in recovered)
             {
                 FecMetrics.RecordPacketRecovered();
                 media.Add(packet);
+                (recoveredMedia ??= new List<RTPPacket>()).Add(packet);
             }
         }
 
@@ -1825,6 +1965,8 @@ namespace SIPSorcery.Net
                 }
                 ProcessRtpPacket(remoteEndPoint, packet, format);
             }
+
+            NoteDeliveredMedia(packet, format);
         }
 
         /// <summary>

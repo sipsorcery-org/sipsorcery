@@ -29,6 +29,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -138,6 +139,12 @@ namespace SIPSorcery.Net
         private const int NACK_FCI_ENTRY_LENGTH = 4;
         private const int NACK_BITMASK_BIT_COUNT = 16;
 
+        /// <summary>
+        /// The FCI entries, packet ID and bitmask, of a generic NACK made by <see cref="CreateGenericNack"/>.
+        /// Null for any other report, which serialises <see cref="PID"/> and <see cref="BLP"/> as its one entry.
+        /// </summary>
+        private (ushort Pid, ushort Blp)[] m_nackEntries;
+
 
         public RTCPFeedback(uint senderSsrc, uint mediaSsrc, RTCPFeedbackTypesEnum feedbackMessageType, ushort sequenceNo, ushort bitMask)
         {
@@ -191,6 +198,49 @@ namespace SIPSorcery.Net
                 FirSequenceNumbers = new[] { sequenceNumber },
                 SENDER_PAYLOAD_SIZE = 8 + FIR_FCI_ENTRY_LENGTH
             };
+        }
+
+        /// <summary>
+        /// Creates a generic NACK (RFC 4585 section 6.2.1) reporting the given RTP packets lost. Each FCI
+        /// entry names one lost packet and, in its bitmask, which of the 16 packets after it are lost too, so
+        /// the sequence numbers are packed into as few entries as they fit in.
+        /// </summary>
+        /// <param name="senderSsrc">The SSRC of the party sending the NACK.</param>
+        /// <param name="mediaSsrc">The SSRC of the media source the packets were lost from.</param>
+        /// <param name="lostSequenceNumbers">The sequence numbers of the lost packets, oldest first. There must
+        /// be at least one.</param>
+        public static RTCPFeedback CreateGenericNack(uint senderSsrc, uint mediaSsrc, IReadOnlyList<ushort> lostSequenceNumbers)
+        {
+            if (lostSequenceNumbers == null || lostSequenceNumbers.Count == 0)
+            {
+                throw new ArgumentException("A generic NACK must report at least one lost packet.", nameof(lostSequenceNumbers));
+            }
+
+            var entries = new List<(ushort Pid, ushort Blp)>();
+            foreach (ushort sequenceNumber in lostSequenceNumbers)
+            {
+                if (entries.Count > 0)
+                {
+                    var last = entries[entries.Count - 1];
+                    int offset = (ushort)(sequenceNumber - last.Pid);
+                    if (offset == 0)
+                    {
+                        continue;
+                    }
+                    else if (offset <= NACK_BITMASK_BIT_COUNT)
+                    {
+                        entries[entries.Count - 1] = (last.Pid, (ushort)(last.Blp | (1 << (offset - 1))));
+                        continue;
+                    }
+                }
+                entries.Add((sequenceNumber, 0));
+            }
+
+            var nack = new RTCPFeedback(senderSsrc, mediaSsrc, RTCPFeedbackTypesEnum.NACK, entries[0].Pid, entries[0].Blp);
+            nack.m_nackEntries = entries.ToArray();
+            nack.SENDER_PAYLOAD_SIZE = 8 + entries.Count * NACK_FCI_ENTRY_LENGTH;
+            nack.LostSequenceNumbers = lostSequenceNumbers.Distinct().ToArray();
+            return nack;
         }
 
         /// <summary>
@@ -347,6 +397,14 @@ namespace SIPSorcery.Net
             {
                 case var h when h.PacketType == RTCPReportTypesEnum.RTPFB && h.FeedbackMessageType == RTCPFeedbackTypesEnum.RTCP_SR_REQ:
                     // PLI feedback reports do no have any additional parameters.
+                    break;
+                case var h when h.PacketType == RTCPReportTypesEnum.RTPFB && m_nackEntries != null:
+                    for (int i = 0; i < m_nackEntries.Length && payloadIndex + 8 + (i + 1) * NACK_FCI_ENTRY_LENGTH <= buffer.Length; i++)
+                    {
+                        int entryIndex = payloadIndex + 8 + i * NACK_FCI_ENTRY_LENGTH;
+                        BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(entryIndex), m_nackEntries[i].Pid);
+                        BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(entryIndex + 2), m_nackEntries[i].Blp);
+                    }
                     break;
                 case var h when h.PacketType == RTCPReportTypesEnum.RTPFB:
                     BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(payloadIndex + 8), PID);

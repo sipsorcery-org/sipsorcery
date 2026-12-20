@@ -324,7 +324,8 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Empty(delivered);
             Assert.InRange(buffer.BufferedPacketCount, 0, RtpFecReceiveBuffer.MAX_BUFFERED_MEDIA);
-            buffer.AddBatch(new[] { Packet(140, 6000, start: true, marker: true) }, 140, false);
+            ushort next = (ushort)(RtpFecReceiveBuffer.MAX_BUFFERED_MEDIA + 12);
+            buffer.AddBatch(new[] { Packet(next, 6000, start: true, marker: true) }, next, false);
             Assert.Single(delivered);
         }
 
@@ -364,6 +365,96 @@ namespace SIPSorcery.Net.UnitTests
             }
 
             Assert.Equal(new ushort[] { 100, 101, 102 }, sequences);
+        }
+
+        private static RtpFecReceiveBuffer LossReportingBuffer(FecTestClock clock, List<(RTPPacket Packet, ushort Framing)> delivered, List<int> lost)
+            => new RtpFecReceiveBuffer(TimeSpan.FromMilliseconds(20), (packet, framing) => delivered.Add((packet, framing)),
+                () => clock.Now, clock.CreateTimer, IsStart, lost.Add);
+
+        /// <summary>
+        /// A packet that's all padding holds its place in the sequence between two frames, so the next frame goes
+        /// straight through, numbered for the depacketiser as if the padding wasn't there.
+        /// </summary>
+        [Fact]
+        public void PaddingBetweenFramesDoesNotHoldTheNextFrame()
+        {
+            var clock = new FecTestClock();
+            var delivered = new List<(RTPPacket Packet, ushort Framing)>();
+            var lost = new List<int>();
+            using var buffer = LossReportingBuffer(clock, delivered, lost);
+
+            buffer.AddBatch(new[] { Packet(100, 3000, start: true), Packet(101, 3000, marker: true) }, 101, false);
+            buffer.AddBatch(null, 102, true);
+            buffer.AddBatch(new[] { Packet(103, 6000, start: true, marker: true) }, 103, false);
+
+            Assert.Equal(new ushort[] { 100, 101, 103 }, delivered.Select(item => item.Packet.Header.SequenceNumber));
+            Assert.Equal(new ushort[] { 100, 101, 102 }, delivered.Select(item => item.Framing));
+            Assert.Empty(lost);
+        }
+
+        /// <summary>
+        /// A frame with every packet from its own start to its marker is delivered once the wait for what's missing
+        /// before it runs out, and the loss is reported: what's missing may have been a whole frame.
+        /// </summary>
+        [Fact]
+        public void FrameWholeFromItsStartIsDeliveredAfterTheWaitAndTheLossReported()
+        {
+            var clock = new FecTestClock();
+            var delivered = new List<(RTPPacket Packet, ushort Framing)>();
+            var lost = new List<int>();
+            using var buffer = LossReportingBuffer(clock, delivered, lost);
+
+            buffer.AddBatch(new[] { Packet(100, 3000, start: true), Packet(101, 3000, marker: true) }, 101, false);
+            buffer.AddBatch(new[] { Packet(103, 6000, start: true), Packet(104, 6000, marker: true) }, 104, false);
+            Assert.Equal(2, delivered.Count);
+
+            clock.Advance(19);
+            Assert.Equal(2, delivered.Count);
+            clock.Advance(1);
+            Assert.Equal(new ushort[] { 100, 101, 103, 104 }, delivered.Select(item => item.Packet.Header.SequenceNumber));
+            Assert.Equal(1, Assert.Single(lost));
+
+            buffer.AddBatch(new[] { Packet(105, 9000, start: true, marker: true) }, 105, false);
+            Assert.Equal(5, delivered.Count);
+        }
+
+        /// <summary>
+        /// A frame missing one of its own packets is dropped once the wait runs out, the loss is reported, and the
+        /// next whole frame goes through.
+        /// </summary>
+        [Fact]
+        public void FrameMissingItsOwnPacketIsDroppedAndTheLossReported()
+        {
+            var clock = new FecTestClock();
+            var delivered = new List<(RTPPacket Packet, ushort Framing)>();
+            var lost = new List<int>();
+            using var buffer = LossReportingBuffer(clock, delivered, lost);
+
+            buffer.AddBatch(new[] { Packet(100, 3000, start: true), Packet(102, 3000, marker: true) }, 102, false);
+            clock.Advance(20);
+            Assert.Empty(delivered);
+            Assert.Equal(1, Assert.Single(lost));
+
+            buffer.AddBatch(new[] { Packet(103, 6000, start: true, marker: true) }, 103, false);
+            Assert.Equal(103, Assert.Single(delivered).Packet.Header.SequenceNumber);
+        }
+
+        /// <summary>
+        /// A new frame with the timestamp of a frame already delivered is delivered too. A late copy of the
+        /// delivered frame's packet isn't.
+        /// </summary>
+        [Fact]
+        public void NewFrameWithADeliveredFramesTimestampIsDelivered()
+        {
+            var clock = new FecTestClock();
+            var delivered = new List<(RTPPacket Packet, ushort Framing)>();
+            using var buffer = Buffer(clock, delivered);
+
+            buffer.AddBatch(new[] { Packet(100, 3000, start: true, marker: true) }, 100, false);
+            buffer.AddBatch(new[] { Packet(100, 3000, start: true, marker: true) }, 100, false);
+            buffer.AddBatch(new[] { Packet(101, 3000, start: true, marker: true) }, 101, false);
+
+            Assert.Equal(new ushort[] { 100, 101 }, delivered.Select(item => item.Packet.Header.SequenceNumber));
         }
     }
 }

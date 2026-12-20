@@ -492,6 +492,8 @@ namespace SIPSorcery.SoftPhone
                 pc.OnVideoFormatsNegotiated += (formats) => videoEndPoint.SetVideoSinkFormat(formats.First());
                 pc.OnVideoFormatsNegotiated += (formats) => videoEndPoint.SetVideoSourceFormat(formats.First());
                 videoEndPoint.OnVideoSourceEncodedSample += pc.SendVideo;
+                // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+                pc.OnKeyFrameRequested += _ => videoEndPoint.ForceKeyFrame();
                 pc.OnVideoFrameReceived += videoEndPoint.GotVideoFrame;
                 videoEndPoint.OnVideoSinkDecodedSample += (byte[] sample, uint width, uint height, int stride, VideoPixelFormatsEnum pixelFormat) =>
                     OnRemoteVideo?.Invoke(sample, width, height, stride, pixelFormat);
