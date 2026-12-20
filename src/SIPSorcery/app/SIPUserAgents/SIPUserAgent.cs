@@ -1936,26 +1936,39 @@ namespace SIPSorcery.SIP.App
         /// <param name="sipRequest">The SIP request.</param>
         private async Task SIPTransportRequestReceived(SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, SIPRequest sipRequest)
         {
-            if (m_sipDialogue != null)
+            if (m_sipDialogue != null && IsForDialogue(m_sipDialogue, sipRequest))
             {
-                if (sipRequest.Header.From != null &&
-                    sipRequest.Header.From.FromTag != null &&
-                    sipRequest.Header.To != null &&
-                    sipRequest.Header.To.ToTag != null &&
-                    sipRequest.Header.CallId == m_sipDialogue.CallId)
+                try
                 {
-                    try
-                    {
-                        await DialogRequestReceivedAsync(sipRequest).ConfigureAwait(false);
-                    }
-                    catch (Exception excp)
-                    {
-                        // There no point bubbling this exception up. The next class up is the transport layer and
-                        // it doesn't know what to do if a request can't be dealt with.
-                        logger.LogError(excp, "Exception SIPUserAgent.SIPTransportRequestReceived. {ErrorMessage}", excp.Message);
-                    }
+                    await DialogRequestReceivedAsync(sipRequest).ConfigureAwait(false);
                 }
-                else if (sipRequest.Method == SIPMethodsEnum.INVITE && !string.IsNullOrWhiteSpace(sipRequest.Header.Replaces))
+                catch (Exception excp)
+                {
+                    // There no point bubbling this exception up. The next class up is the transport layer and
+                    // it doesn't know what to do if a request can't be dealt with.
+                    logger.LogError(excp, "Exception SIPUserAgent.SIPTransportRequestReceived. {ErrorMessage}", excp.Message);
+                }
+            }
+            else if (m_sipDialogue != null && sipRequest.Header.CallId == m_sipDialogue.CallId && sipRequest.Header.To?.ToTag != null)
+            {
+                // A request within a dialog, it has a To tag (RFC 3261 section 12.2), with the call's Call-ID but
+                // other tags, so a different dialog: one a forking proxy set up with another phone that answered the
+                // same INVITE, say, whose BYE must not end this call. A user agent that doesn't recreate the dialog
+                // answers it with 481 (RFC 3261 section 12.2.2). With an exclusive transport this agent is the only
+                // one that could have the dialog. When the transport is shared another agent may have it, two ends
+                // of a call in one process for instance, so it's left for that one.
+                if (m_isTransportExclusive && !_isClosed)
+                {
+                    RejectNoDialogueRequest(sipRequest);
+                }
+                else
+                {
+                    logger.LogDebug("{Method} request for Call-ID {CallID} ignored, its tags aren't this user agent's dialog's.", sipRequest.Method, sipRequest.Header.CallId);
+                }
+            }
+            else if (m_sipDialogue != null)
+            {
+                if (sipRequest.Method == SIPMethodsEnum.INVITE && !string.IsNullOrWhiteSpace(sipRequest.Header.Replaces))
                 {
                     // This is a special case of receiving an INVITE request that is part of an attended
                     // transfer. Check whether the Replaces header targets this dialog BEFORE creating a
@@ -2043,6 +2056,52 @@ namespace SIPSorcery.SIP.App
             var uas = new UASInviteTransaction(m_transport, inviteRequest, m_outboundProxy);
             var noDialogResponse = SIPResponse.GetResponse(inviteRequest, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null);
             uas.SendFinalResponse(noDialogResponse);
+        }
+
+        /// <summary>
+        /// Checks whether a request is within a dialog: it carries the dialog's Call-ID, the remote
+        /// party's tag in its From header and ours in its To header (RFC 3261 section 12.2.2). Tags are
+        /// compared exactly, the way the transaction layer matches ACKs and PRACKs.
+        /// </summary>
+        /// <param name="dialogue">The dialog to match the request against.</param>
+        /// <param name="sipRequest">The request to match.</param>
+        /// <returns>True if the request is within the dialog.</returns>
+        private static bool IsForDialogue(SIPDialogue dialogue, SIPRequest sipRequest) =>
+            sipRequest.Header.CallId == dialogue.CallId &&
+            sipRequest.Header.From?.FromTag != null &&
+            sipRequest.Header.From.FromTag == dialogue.RemoteTag &&
+            sipRequest.Header.To?.ToTag != null &&
+            sipRequest.Header.To.ToTag == dialogue.LocalTag;
+
+        /// <summary>
+        /// Rejects a request within a dialog this user agent doesn't have with 481 Call/Transaction
+        /// Does Not Exist, the response RFC 3261 section 12.2.2 gives for a dialog that isn't recreated.
+        /// An ACK gets no response, so it's dropped. Only used when this user agent has exclusive use
+        /// of the transport.
+        /// </summary>
+        /// <param name="sipRequest">The request that matched no dialog.</param>
+        private void RejectNoDialogueRequest(SIPRequest sipRequest)
+        {
+            if (sipRequest.Method == SIPMethodsEnum.ACK)
+            {
+                logger.LogDebug("ACK for Call-ID {CallID} ignored, its tags aren't the dialog's.", sipRequest.Header.CallId);
+                return;
+            }
+
+            logger.LogDebug("{Method} request for Call-ID {CallID} rejected, its tags aren't the dialog's.", sipRequest.Method, sipRequest.Header.CallId);
+
+            var noDialogResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null);
+
+            if (sipRequest.Method == SIPMethodsEnum.INVITE)
+            {
+                var uas = new UASInviteTransaction(m_transport, sipRequest, m_outboundProxy);
+                uas.SendFinalResponse(noDialogResponse);
+            }
+            else
+            {
+                var nonInviteTx = new SIPNonInviteTransaction(m_transport, sipRequest, m_outboundProxy);
+                nonInviteTx.SendResponse(noDialogResponse);
+            }
         }
 
         /// <summary>

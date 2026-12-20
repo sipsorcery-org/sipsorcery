@@ -140,8 +140,23 @@ namespace SIPSorcery.SIP.App
         /// <param name="sipRequest">The SIP request.</param>
         private async Task GotNotificationRequest(SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, SIPRequest sipRequest)
         {
-            if (sipRequest.Method == SIPMethodsEnum.NOTIFY && sipRequest.Header.CallId == m_subscribeCallID &&
-                 SIPEventPackageType.Parse(sipRequest.Header.Event) == m_sipEventPackage && sipRequest.Body != null)
+            if (sipRequest.Method != SIPMethodsEnum.NOTIFY || sipRequest.Header.CallId != m_subscribeCallID)
+            {
+                return;
+            }
+
+            if (sipRequest.Header.To?.ToTag != m_subscriptionFromTag)
+            {
+                // A NOTIFY is for our subscription only if its To tag is the From tag of our SUBSCRIBE (RFC 6665
+                // section 4.4.1). Its From tag isn't checked: each notifier a forked SUBSCRIBE reached has its own
+                // (section 4.1.4). The Call-ID is ours, so no other subscriber on the transport can have this one,
+                // and a NOTIFY that matches no subscription gets 481 (section 4.1.3).
+                logger.LogWarning("SIPNotifierClient NOTIFY for subscription Call-ID {CallID} rejected, its To tag {ToTag} isn't the subscription's.", m_subscribeCallID, sipRequest.Header.To?.ToTag);
+
+                SIPResponse noSubscriptionResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, null);
+                await m_sipTransport.SendResponseAsync(noSubscriptionResponse).ConfigureAwait(false);
+            }
+            else if (SIPEventPackageType.Parse(sipRequest.Header.Event) == m_sipEventPackage && sipRequest.Body != null)
             {
                 logger.LogDebug("SIPNotifierClient GotNotificationRequest for {Method} {URI} {CSeq}.", sipRequest.Method, sipRequest.URI, sipRequest.Header.CSeq);
 
