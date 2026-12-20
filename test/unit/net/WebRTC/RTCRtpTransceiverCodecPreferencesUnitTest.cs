@@ -10,6 +10,7 @@
 //
 // History:
 // 18 Dec 2026  Claude          Created.
+// 20 Dec 2026  Claude          An H.264 preference takes the offer's formats of its own profile (issue #675).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -34,6 +35,10 @@ namespace SIPSorcery.Net.UnitTests
         private static readonly VideoFormat VP8 = new VideoFormat(VideoCodecsEnum.VP8, 96);
         private static readonly VideoFormat VP9 = new VideoFormat(VideoCodecsEnum.VP9, 98, parameters: "profile-id=0");
         private static readonly VideoFormat H264 = new VideoFormat(VideoCodecsEnum.H264, 100, parameters: H264_FMTP);
+        private static readonly VideoFormat H264_BASELINE = new VideoFormat(VideoCodecsEnum.H264, 102,
+            parameters: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f");
+        private static readonly VideoFormat H264_HIGH = new VideoFormat(VideoCodecsEnum.H264, 112,
+            parameters: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f");
 
         private readonly Microsoft.Extensions.Logging.ILogger logger = null;
 
@@ -486,6 +491,124 @@ namespace SIPSorcery.Net.UnitTests
             answerer.close();
         }
 
+        /// <summary>
+        /// Issue #675: an answerer whose only H.264 format is Constrained Baseline (<see cref="H264"/>, 100) gets an
+        /// offer of Baseline (102), Constrained Baseline (100) and High (112), as Chrome's. Baseline and Constrained
+        /// Baseline cover each other, so without preferences both are agreed (RFC 9429 section 5.3.1 answers with
+        /// every offered format we support). Preferring its format, the answer has only the offer's Constrained
+        /// Baseline format: a preference takes the formats of its own profile where the offer has any, as libwebrtc
+        /// does, and that's what each side sends.
+        /// </summary>
+        [Fact]
+        public async Task H264PreferenceAnswersWithOnlyItsOwnProfile()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreatePeerConnection(withAudio: false, VP8, H264_BASELINE, H264, H264_HIGH);
+            var withoutPreferences = CreatePeerConnection(withAudio: false, H264);
+            var answerer = CreatePeerConnection(withAudio: false, H264);
+            answerer.getTransceivers().Single().setCodecPreferences(new[] { new RTCRtpCodec(H264) });
+
+            var offer = offerer.createOffer();
+            await offerer.setLocalDescription(offer);
+            Assert.Equal(new[] { 96, 102, 100, 112 }, VideoPayloadIds(offer.sdp));
+
+            Assert.Equal(SetDescriptionResultEnum.OK, withoutPreferences.setRemoteDescription(offer));
+            Assert.Equal(new[] { 102, 100 }, VideoPayloadIds(withoutPreferences.createAnswer().sdp));
+
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            Assert.Equal(100, answerer.VideoStream.GetSendingFormat().ID);
+
+            var answer = answerer.createAnswer();
+            Assert.Equal(new[] { 100 }, VideoPayloadIds(answer.sdp));
+            await answerer.setLocalDescription(answer);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+            Assert.Equal(100, offerer.VideoStream.GetSendingFormat().ID);
+            Assert.Equal(H264_FMTP, offerer.VideoStream.GetSendingFormat().Fmtp);
+
+            offerer.close();
+            withoutPreferences.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// The same as <see cref="H264PreferenceAnswersWithOnlyItsOwnProfile"/> with the preference set after the
+        /// offer: the offer agreed Baseline and Constrained Baseline, Baseline first as the offer has it, and the answer
+        /// createAnswer chooses has only Constrained Baseline, sent once it's set.
+        /// </summary>
+        [Fact]
+        public async Task H264PreferenceSetAfterTheOfferAnswersWithOnlyItsOwnProfile()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreatePeerConnection(withAudio: false, VP8, H264_BASELINE, H264, H264_HIGH);
+            var answerer = CreatePeerConnection(withAudio: false, H264);
+
+            var offer = offerer.createOffer();
+            await offerer.setLocalDescription(offer);
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            Assert.Equal(102, answerer.VideoStream.GetSendingFormat().ID);
+
+            answerer.getTransceivers().Single().setCodecPreferences(new[] { new RTCRtpCodec(H264) });
+
+            var answer = answerer.createAnswer();
+            Assert.Equal(new[] { 100 }, VideoPayloadIds(answer.sdp));
+            await answerer.setLocalDescription(answer);
+            Assert.Equal(100, answerer.VideoStream.GetSendingFormat().ID);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
+            Assert.Equal(100, offerer.VideoStream.GetSendingFormat().ID);
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// An offer with H.264 only in Baseline, as SIP phones often make, to an answerer preferring Constrained
+        /// Baseline: with none of its own profile to take, the preference takes the Baseline format it covers, so the
+        /// video isn't rejected.
+        /// </summary>
+        [Fact]
+        public async Task H264PreferenceTakesTheProfileItCoversWithoutItsOwn()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var offerer = CreatePeerConnection(withAudio: false, H264_BASELINE);
+            var answerer = CreatePeerConnection(withAudio: false, H264);
+            answerer.getTransceivers().Single().setCodecPreferences(new[] { new RTCRtpCodec(H264) });
+
+            await Exchange(offerer, answerer);
+
+            Assert.Equal(102, answerer.VideoStream.GetSendingFormat().ID);
+            Assert.Equal(102, offerer.VideoStream.GetSendingFormat().ID);
+
+            offerer.close();
+            answerer.close();
+        }
+
+        /// <summary>
+        /// Our offer, from a track with Baseline and Constrained Baseline, has both without preferences and only
+        /// Constrained Baseline when that's the one preferred.
+        /// </summary>
+        [Fact]
+        public void H264PreferenceOffersOnlyItsOwnProfile()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var pc = CreatePeerConnection(withAudio: false, H264_BASELINE, H264);
+            Assert.Equal(new[] { 102, 100 }, VideoPayloadIds(pc.createOffer().sdp));
+
+            pc.getTransceivers().Single().setCodecPreferences(new[] { new RTCRtpCodec(H264) });
+            Assert.Equal(new[] { 100 }, VideoPayloadIds(pc.createOffer().sdp));
+
+            pc.close();
+        }
+
         private static async Task<string> Exchange(RTCPeerConnection offerer, RTCPeerConnection answerer)
         {
             var offer = offerer.createOffer();
@@ -498,6 +621,10 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         private static string[] VideoOfferCodecs(RTCPeerConnection pc) => VideoCodecs(pc.createOffer().sdp);
+
+        private static int[] VideoPayloadIds(string sdp) =>
+            SDP.ParseSDPDescription(sdp).Media.Single(x => x.Media == SDPMediaTypesEnum.video)
+                .MediaFormats.Values.Where(x => x.IsVideoMediaCodec).Select(x => x.ID).ToArray();
 
         private static string[] VideoCodecs(string sdp) =>
             SDP.ParseSDPDescription(sdp).Media.Single(x => x.Media == SDPMediaTypesEnum.video)

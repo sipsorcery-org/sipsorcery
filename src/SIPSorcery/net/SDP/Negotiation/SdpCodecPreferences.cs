@@ -10,6 +10,8 @@
 //
 // History:
 // 18 Dec 2026  Claude          Created.
+// 20 Dec 2026  Claude          A preference chooses the formats of its own configuration where there are any
+//                              (issue #675).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -27,6 +29,14 @@ namespace SIPSorcery.Net
     /// the application's order. They choose and order the media codecs. The formats that aren't codecs (RED,
     /// ULPFEC, FlexFEC, rtx, telephone-event and comfort noise) follow their own settings, and an rtx goes with
     /// the codec it retransmits.
+    /// <para>
+    /// A preference chooses the formats with its own configuration (<see cref="SdpFmtpConfiguration.IsSameConfiguration"/>)
+    /// where there are any, and otherwise all those it covers. That only differs for H.264, where Baseline and
+    /// Constrained Baseline cover each other: a preference for Constrained Baseline takes only an offer's
+    /// Constrained Baseline formats from an offer with both, as libwebrtc, which tells the two profiles apart,
+    /// does, so an application can answer with one H.264 format (issue #675), and still takes Baseline from an
+    /// offer without Constrained Baseline, as SIP phones often make.
+    /// </para>
     /// </summary>
     internal static class SdpCodecPreferences
     {
@@ -102,10 +112,11 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Applies preferences to the formats of an offer or answer: the codecs a preference covers, in the
-        /// preferences' order, then the formats preferences don't choose in the order they had, less an rtx
-        /// whose codec was left out (RFC 9429 sections 5.2.1 and 5.3.1). Codecs a preference doesn't cover are
-        /// left out, and the result can have none. Without preferences the formats are returned as they are.
+        /// Applies preferences to the formats of an offer or answer: the codecs a preference chooses
+        /// (<see cref="Choose"/>), in the preferences' order, then the formats preferences don't choose in the
+        /// order they had, less an rtx whose codec was left out (RFC 9429 sections 5.2.1 and 5.3.1). Codecs no
+        /// preference chooses are left out, and the result can have none. Without preferences the formats are
+        /// returned as they are.
         /// </summary>
         /// <param name="formats">The formats of the offer or answer, or what a remote description agreed.</param>
         /// <param name="preferences">The preferences, or null for none.</param>
@@ -116,11 +127,11 @@ namespace SIPSorcery.Net
                 return formats;
             }
 
-            var chosen = preferences.Where(IsChosenByPreferences).ToList();
+            var choices = preferences.Where(IsChosenByPreferences).Select(preference => Choose(preference, formats)).ToList();
 
             var codecs = formats
-                .Select((format, index) => (format, index, rank: chosen.FindIndex(preference => Covers(preference, format))))
-                .Where(x => IsChosenByPreferences(x.format) && x.rank >= 0)
+                .Select((format, index) => (format, index, rank: choices.FindIndex(choice => choice.Contains(index))))
+                .Where(x => x.rank >= 0)
                 .OrderBy(x => x.rank)
                 .ThenBy(x => x.index)
                 .Select(x => x.format);
@@ -172,6 +183,24 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The codecs among the formats that a preference chooses, by index: those it covers with its own media
+        /// format configuration if there are any, otherwise all those it covers. Its configuration is as our
+        /// offers have it, so an H.264 one without packetization-mode is in mode 1
+        /// (<see cref="SdpFmtpConfiguration.WithOurPacketizationMode"/>).
+        /// </summary>
+        private static HashSet<int> Choose(SDPAudioVideoMediaFormat preference, List<SDPAudioVideoMediaFormat> formats)
+        {
+            var covered = Enumerable.Range(0, formats.Count)
+                .Where(index => IsChosenByPreferences(formats[index]) && Covers(preference, formats[index]))
+                .ToList();
+
+            var configured = SdpFmtpConfiguration.WithOurPacketizationMode(preference);
+            var same = covered.Where(index => SdpFmtpConfiguration.IsSameConfiguration(configured, formats[index])).ToList();
+
+            return new HashSet<int>(same.Count > 0 ? same : covered);
+        }
+
+        /// <summary>
         /// The same payload type, rtpmap and fmtp.
         /// </summary>
         public static bool IsSameFormat(SDPAudioVideoMediaFormat a, SDPAudioVideoMediaFormat b) =>
@@ -183,8 +212,8 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Whether a preference, one of our supported formats, covers a format: the same codec and, for H.264,
         /// H.265 and VP9, a configuration it covers. That's the rule negotiation agrees formats by
-        /// (<see cref="SDPAudioVideoMediaFormat.GetCompatibleFormats"/>), so a preference keeps the formats its
-        /// supported format agreed. Payload types aren't compared: an agreed format has the offer's.
+        /// (<see cref="SDPAudioVideoMediaFormat.GetCompatibleFormats"/>), so a preference chooses among the
+        /// formats its supported format agreed. Payload types aren't compared: an agreed format has the offer's.
         /// </summary>
         private static bool Covers(SDPAudioVideoMediaFormat preference, SDPAudioVideoMediaFormat format) =>
             SDPAudioVideoMediaFormat.AreMatch(format, preference) && SdpFmtpConfiguration.Covers(preference, format);

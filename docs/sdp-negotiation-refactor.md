@@ -935,6 +935,12 @@ Two deviations: preferences set after the offer that leave none of its codecs gi
 and a warning, since the offer was applied accepting the line, and a codec the preferences in force when the
 offer was set left out can't come back in that answer. A remote answer's formats now keep the answer's order
 (S19), so we send its first.
+A preference takes the formats of its own media format configuration where there are any, and otherwise
+those its format covers (issue #675). That only matters for H.264, where Baseline and Constrained Baseline cover
+each other: a preference for Constrained Baseline takes only an offer's Constrained Baseline formats from an
+offer with both, as libwebrtc, which tells the profiles apart, does, so an application can answer with exactly
+one H.264 format; from an offer with only Baseline it still takes that. Without preferences an answer still has
+every offered format we support (RFC 9429 section 5.3.1).
 
 Also since (the browser interop tests, `test/browser`): an offer gave a local track any exchange left
 inactive its default direction, including one the application had set inactive with
