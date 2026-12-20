@@ -12,9 +12,11 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -81,6 +83,24 @@ namespace SIPSorcery.SIP.UnitTests
             protected override Task<SocketError> OnClientConnect(SIPStreamConnection streamConnection, string certificateName)
             {
                 OutboundSocket = streamConnection.StreamSocket;
+                return base.OnClientConnect(streamConnection, certificateName);
+            }
+        }
+
+        /// <summary>
+        /// A TCP channel that keeps weak references to the socket and receive buffer of each connection it opens.
+        /// </summary>
+        private class WeakRefTestTCPChannel : SIPTCPChannel
+        {
+            public ConcurrentQueue<WeakReference> ConnectionRefs { get; } = new ConcurrentQueue<WeakReference>();
+
+            public WeakRefTestTCPChannel() : base(new IPEndPoint(IPAddress.Loopback, 0))
+            { }
+
+            protected override Task<SocketError> OnClientConnect(SIPStreamConnection streamConnection, string certificateName)
+            {
+                ConnectionRefs.Enqueue(new WeakReference(streamConnection.StreamSocket));
+                ConnectionRefs.Enqueue(new WeakReference(streamConnection.RecvSocketArgs.Buffer));
                 return base.OnClientConnect(streamConnection, certificateName);
             }
         }
@@ -313,6 +333,83 @@ namespace SIPSorcery.SIP.UnitTests
                 listener.Stop();
                 transport.Shutdown();
             }
+        }
+        /// <summary>
+        /// Issue 856: once a connection has closed, nothing the channel used for it is kept alive, not the buffers
+        /// it sent, its receive buffer or its socket. On .NET Framework socket args that have been used stay pinned,
+        /// with their buffer and socket, until they're disposed, so every send and every closed connection leaked.
+        /// Newer .NET collects undisposed socket args anyway, so only a .NET Framework run can catch a regression.
+        /// </summary>
+        [Fact]
+        public async Task ClosedConnectionIsCollectedUnitTest()
+        {
+            const int SEND_COUNT = 10;
+            const int SEND_LENGTH = 1000;
+
+            var channel = new WeakRefTestTCPChannel();
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+
+            try
+            {
+                var remote = new SIPEndPoint(SIPProtocolsEnum.tcp, (IPEndPoint)listener.LocalEndpoint);
+
+                // The far end reads everything sent and then closes the connection.
+                var serverTask = Task.Run(async () =>
+                {
+                    using (var client = await listener.AcceptTcpClientAsync())
+                    {
+                        var stream = client.GetStream();
+                        var buffer = new byte[4096];
+                        int total = 0;
+                        int read;
+                        while (total < SEND_COUNT * SEND_LENGTH && (read = await stream.ReadAsync(buffer, 0, buffer.Length)) > 0)
+                        {
+                            total += read;
+                        }
+                    }
+                });
+
+                var refs = new List<WeakReference>();
+                for (int i = 0; i < SEND_COUNT; i++)
+                {
+                    Assert.Equal(SocketError.Success, await SendNewBufferAsync(channel, remote, SEND_LENGTH, refs));
+                }
+
+                Assert.Same(serverTask, await Task.WhenAny(serverTask, Task.Delay(5000)));
+                Assert.True(await WaitForAsync(() => !channel.HasConnection(remote), 5000));
+
+                refs.AddRange(channel.ConnectionRefs);
+                Assert.Equal(SEND_COUNT + 2, refs.Count);
+
+                // The channel lets go of the receive args just after it drops the connection, and a send completion
+                // can still be running, so collect until everything has gone or the wait runs out.
+                bool collected = await WaitForAsync(() =>
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    return refs.All(x => !x.IsAlive);
+                }, 5000);
+
+                Assert.True(collected, $"{refs.Count(x => x.IsAlive)} of the {refs.Count} send buffers, socket and receive buffer were still alive.");
+            }
+            finally
+            {
+                listener.Stop();
+                channel.Close();
+            }
+        }
+
+        /// <summary>
+        /// Sends a new buffer, keeping only a weak reference to it. Not inlined so no local of the test holds the buffer.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Task<SocketError> SendNewBufferAsync(SIPTCPChannel channel, SIPEndPoint remote, int length, List<WeakReference> refs)
+        {
+            var buffer = new byte[length];
+            refs.Add(new WeakReference(buffer));
+            return channel.SendAsync(remote, buffer, true, null);
         }
     }
 }
