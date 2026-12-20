@@ -521,7 +521,7 @@ namespace SIPSorcery.Media.G729Codec
                 /* computes num for lambda_max+1 - phi/F_UP_PST */
                 num = 0.0f;
                 for (n = 0; n < L_SUBFR; n++)
-                    num += ptr_sig_in[n] * y_up[ptr_y_up + n];
+                    num += ptr_sig_in[ptr_sig_in_offset + n] * y_up[ptr_y_up + n];
                 if (num < 0.0f) num = 0.0f;
                 numsq = num * num;
 
@@ -543,7 +543,7 @@ namespace SIPSorcery.Media.G729Codec
                 ptr_y_up++;
                 num = 0.0f;
                 for (n = 0; n < L_SUBFR; n++)
-                    num += ptr_sig_in[n] * y_up[ptr_y_up + n];
+                    num += ptr_sig_in[ptr_sig_in_offset + n] * y_up[ptr_y_up + n];
                 if (num < 0.0f) num = 0.0f;
                 numsq = num * num;
 
