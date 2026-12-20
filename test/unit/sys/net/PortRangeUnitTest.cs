@@ -32,6 +32,128 @@ namespace SIPSorcery.UnitTests.sys.net
     {
         private Microsoft.Extensions.Logging.ILogger logger = null;
 
+        /// <summary>
+        /// Tests that the only free port of a range is found, however many others are in use before it.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CreateRtpSocketOnNearlyFullRangeUnitTest(bool shuffle)
+        {
+            // With this seed the first 25 ports of the shuffled range don't include the last one.
+            var portRange = new PortRange(FirstTestPort, LastTestPort, shuffle, randomSeed: 1);
+            var occupied = OccupyRange(portRange);
+
+            try
+            {
+                int freePort = FreeLastPort(occupied);
+
+                NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out Socket rtpSocket, out _);
+                occupied.Add(rtpSocket);
+                Assert.Equal(freePort, ((IPEndPoint)rtpSocket.LocalEndPoint).Port);
+
+                Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+            }
+            finally
+            {
+                occupied.ForEach(x => x.Close());
+            }
+        }
+
+        /// <summary>
+        /// Tests that a range found full isn't gone through again by the next calls, until the period is over.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void CreateRtpSocketAfterRangeExhaustedUnitTest(bool isWithinPeriod)
+        {
+            var portRange = new PortRange(FirstTestPort, LastTestPort);
+            var occupied = OccupyRange(portRange);
+            var period = PortRange.ExhaustedPeriod;
+
+            try
+            {
+                PortRange.ExhaustedPeriod = isWithinPeriod ? TimeSpan.FromMinutes(10) : TimeSpan.Zero;
+                Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+                Assert.Equal(isWithinPeriod, portRange.IsRecentlyExhausted);
+
+                int freePort = FreeLastPort(occupied);
+
+                if (isWithinPeriod)
+                {
+                    Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+                }
+                else
+                {
+                    NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out Socket rtpSocket, out _);
+                    occupied.Add(rtpSocket);
+                    Assert.Equal(freePort, ((IPEndPoint)rtpSocket.LocalEndPoint).Port);
+                }
+            }
+            finally
+            {
+                PortRange.ExhaustedPeriod = period;
+                occupied.ForEach(x => x.Close());
+            }
+        }
+
+        /// <summary>
+        /// Tests that going through a range stops at the time limit.
+        /// </summary>
+        [Fact]
+        public void CreateRtpSocketStopsAtTimeLimitUnitTest()
+        {
+            var portRange = new PortRange(FirstTestPort, LastTestPort);
+            var occupied = OccupyRange(portRange);
+            var limit = NetServices.MaxPortRangeWalk;
+
+            try
+            {
+                FreeLastPort(occupied);
+                NetServices.MaxPortRangeWalk = TimeSpan.Zero;
+
+                Assert.Throws<ApplicationException>(() => NetServices.CreateRtpSocket(false, IPAddress.Loopback, 0, portRange, out _, out _));
+                Assert.True(portRange.IsRecentlyExhausted);
+            }
+            finally
+            {
+                NetServices.MaxPortRangeWalk = limit;
+                occupied.ForEach(x => x.Close());
+            }
+        }
+
+        // Below the ports that Linux, macOS and Windows hand out, so that other tests don't get them.
+        private const int FirstTestPort = 28000;
+        private const int LastTestPort = 28199;
+
+        private static List<Socket> OccupyRange(PortRange portRange)
+        {
+            var occupied = new List<Socket>();
+
+            for (int port = portRange.StartPort; port < portRange.EndPort; port += 2)
+            {
+                try
+                {
+                    occupied.Add(NetServices.CreateBoundUdpSocket(port, IPAddress.Loopback));
+                }
+                catch (ApplicationException) { } // Already in use by another process.
+            }
+
+            return occupied;
+        }
+
+        /// <summary>
+        /// Frees the last port, the furthest from where a sequential range starts.
+        /// </summary>
+        private static int FreeLastPort(List<Socket> occupied)
+        {
+            Socket last = occupied.Last();
+            int port = ((IPEndPoint)last.LocalEndPoint).Port;
+            last.Close();
+            return port;
+        }
+
         public PortRangeUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
             logger = SIPSorcery.UnitTests.TestLogHelper.InitTestLogger(output);

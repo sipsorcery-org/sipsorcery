@@ -18,6 +18,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -70,6 +71,11 @@ namespace SIPSorcery.Sys
         /// The maximum number of re-attempts that will be made when trying to bind a UDP socket.
         /// </summary>
         private const int MAXIMUM_UDP_PORT_BIND_ATTEMPTS = 25;
+
+        /// <summary>
+        /// The longest time to spend going through a port range for a free port, once the ports it handed out were all in use.
+        /// </summary>
+        internal static TimeSpan MaxPortRangeWalk = TimeSpan.FromMilliseconds(250);
 
         /// <summary>
         /// The longest random pause before retrying an OS-assigned RTP and control socket pair that failed to bind.
@@ -302,6 +308,11 @@ namespace SIPSorcery.Sys
         /// <param name="useDualMode">If true then IPv6 sockets will be created as dual mode IPv4/IPv6 on supporting systems.</param>
         /// <returns>A bound socket if successful or throws an ApplicationException if unable to bind.</returns>
         public static Socket CreateBoundSocket(int port, IPAddress bindAddress, ProtocolType protocolType, bool requireEvenPort = false, bool useDualMode = true)
+            => CreateBoundSocket(port, bindAddress, protocolType, requireEvenPort, useDualMode, LogLevel.Warning);
+
+        /// <param name="portInUseLevel">The level to log a port that is in use at: an application that asked for that port has
+        /// to know, but a port range is full of them.</param>
+        private static Socket CreateBoundSocket(int port, IPAddress bindAddress, ProtocolType protocolType, bool requireEvenPort, bool useDualMode, LogLevel portInUseLevel)
         {
             if (requireEvenPort && port != 0 && port % 2 != 0)
             {
@@ -367,14 +378,14 @@ namespace SIPSorcery.Sys
                     if (sockExcp.SocketErrorCode == SocketError.AddressAlreadyInUse)
                     {
                         // Try again if the port is already in use.
-                        logger.LogWarning("Address already in use exception attempting to bind socket, attempt {BindAttempts}.", bindAttempts);
+                        logger.Log(portInUseLevel, "Address already in use exception attempting to bind socket, attempt {BindAttempts}.", bindAttempts);
                         success = false;
                     }
                     else if (sockExcp.SocketErrorCode == SocketError.AccessDenied)
                     {
                         // This exception seems to be interchangeable with address already in use. Perhaps a race condition with another process
                         // attempting to bind at the same time.
-                        logger.LogWarning("Access denied exception attempting to bind socket, attempt {BindAttempts}.", bindAttempts);
+                        logger.Log(portInUseLevel, "Access denied exception attempting to bind socket, attempt {BindAttempts}.", bindAttempts);
                         success = false;
                     }
                     else
@@ -513,7 +524,8 @@ namespace SIPSorcery.Sys
         /// <param name="bindPort">Optional. If 0 the choice of port will be left up to the Operating System. If specified
         /// a single attempt will be made to bind on the port.</param>
         /// <param name="portRange">Optional. If non-null the choice of port will be left up to the PortRange. Multiple ports will be
-        /// tried before giving up. The parameter bindPort is ignored.</param>
+        /// tried before giving up: all those in the range, unless that takes too long or the range was found full a moment ago.
+        /// The parameter bindPort is ignored.</param>
         /// <param name="requireEvenPort"></param>
         /// <param name="useDualMode"></param>
         /// <param name="rtpSocket">An output parameter that will contain the allocated RTP socket.</param>
@@ -542,9 +554,26 @@ namespace SIPSorcery.Sys
             rtpSocket = null;
             controlSocket = null;
             int bindAttempts = 0;
+            int maxBindAttempts = MAXIMUM_UDP_PORT_BIND_ATTEMPTS + (portRange?.RtpPortCount ?? 0);
+            LogLevel portInUseLevel = portRange == null ? LogLevel.Warning : LogLevel.Debug;
+            Stopwatch walkTimer = null;
+            bool isKnownFull = false;
 
-            while (bindAttempts < MAXIMUM_UDP_PORT_BIND_ATTEMPTS)
+            while (bindAttempts < maxBindAttempts)
             {
+                if (bindAttempts >= MAXIMUM_UDP_PORT_BIND_ATTEMPTS)
+                {
+                    // The ports the range handed out are all in use. Go through it once, so that a call only fails if there
+                    // really is no port left. A large range that is full takes long to go through, so there is a time limit
+                    // and all the callers stop once one of them has found it full.
+                    walkTimer ??= Stopwatch.StartNew();
+                    isKnownFull = portRange.IsRecentlyExhausted;
+                    if (isKnownFull || walkTimer.Elapsed >= MaxPortRangeWalk)
+                    {
+                        break;
+                    }
+                }
+
                 // Windows hands out ephemeral ports from a sequential, system-wide counter, so the control port this
                 // caller needs (RTP port + 1) is the next port the OS gives to anyone else binding on port 0. Without
                 // this lock, callers creating RTP sockets at the same moment can keep taking each other's control
@@ -555,9 +584,9 @@ namespace SIPSorcery.Sys
                     {
                         if (portRange != null)
                         {
-                            bindPort = portRange.GetNextPort();
+                            bindPort = walkTimer == null ? portRange.GetNextPort() : portRange.GetPortAfter(bindPort);
                         }
-                        rtpSocket = CreateBoundSocket(bindPort, bindAddress, protocolType, requireEvenPort, useDualMode);
+                        rtpSocket = CreateBoundSocket(bindPort, bindAddress, protocolType, requireEvenPort, useDualMode, portInUseLevel);
                         rtpSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
                         rtpSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
 
@@ -573,7 +602,7 @@ namespace SIPSorcery.Sys
                             {
                                 // This bind is being attempted on a specific port and can therefore legitimately fail if the port is already in use.
                                 // Certain expected failure are caught and the attempt to bind two consecutive port will be re-attempted.
-                                controlSocket = CreateBoundSocket(controlPort, bindAddress, protocolType);
+                                controlSocket = CreateBoundSocket(controlPort, bindAddress, protocolType, false, true, portInUseLevel);
                                 controlSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
                                 controlSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
                             }
@@ -596,9 +625,16 @@ namespace SIPSorcery.Sys
                     rtpSocket = null;
                     controlSocket = null;
 
+                    if (portRange != null)
+                    {
+                        // Expected while other calls are using ports of the range.
+                        logger.LogDebug("CreateRtpSocket port {BindPort} of the range is in use, bind attempt {BindAttempts}.", bindPort, bindAttempts);
+                        continue;
+                    }
+
                     logger.LogWarning("CreateRtpSocket failed to create and bind RTP socket(s) on {bindEP}, bind attempt {bindAttempts}.", bindEP, bindAttempts);
 
-                    if (portRange == null && bindAttempts < MAXIMUM_UDP_PORT_BIND_ATTEMPTS)
+                    if (bindAttempts < maxBindAttempts)
                     {
                         // The lock doesn't cover another process allocating RTP ports at the same moment. It draws from
                         // the same counter and, retrying at the same pace, can keep taking this caller's control port.
@@ -634,6 +670,14 @@ namespace SIPSorcery.Sys
             }
             else
             {
+                // Not if another caller has just reported it, or a steady flow of calls would keep the range marked as full.
+                if (portRange != null && !isKnownFull)
+                {
+                    portRange.MarkExhausted();
+                    logger.LogWarning("No free RTP port in range [{StartPort},{EndPort}] on {BindAddress}, {PortsTried} of {PortCount} tried.",
+                        portRange.StartPort, portRange.EndPort, bindAddress, bindAttempts - MAXIMUM_UDP_PORT_BIND_ATTEMPTS, portRange.RtpPortCount);
+                }
+
                 throw new ApplicationException($"Failed to create and bind RTP socket using bind address {bindAddress}:{bindPort}(portRange=[{portRange?.StartPort},{portRange?.EndPort}],useDualMode={useDualMode},requireEvenPort={requireEvenPort},createControlSocket={createControlSocket},protocolType={protocolType}).");
             }
         }
