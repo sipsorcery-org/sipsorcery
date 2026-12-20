@@ -41,28 +41,35 @@ One ASP.NET process (`Program.cs`):
 
 ## Models
 
-Put VRM (0.x or 1.0), GLB or glTF files in a `Models` folder in the project folder (it's kept
-out of git), or point `AVATAR_MODELS_DIR` at yours. Every model under the folder is found,
-whatever subfolder it's in, and a `female` or `male` folder on its path sets its voice:
+The `models` folder in the project folder comes with two, ready to use:
+
+- `female/Business-Female-04.vrm`: a realistic business woman, Business Female 04 from
+  Microsoft's [Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) avatar library (MIT
+  licence), as converted to VRM 0.x by [Shapeweld](https://shapeweld.com/free-vrm-models/rocketbox-business-female-04).
+  It's the one shown first.
+- `male/Seed-san.vrm`: the anime-style VRM 1.0 sample from the
+  [VRM specification repository](https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san)
+  (VRM Public License 1.0).
+
+Add your own VRM (0.x or 1.0), GLB or glTF files there, or point `AVATAR_MODELS_DIR` at a folder
+of yours. Every model under the folder is found, whatever subfolder it's in, and a `female` or
+`male` folder on its path sets its voice:
 
 ```
-Models/
+models/
   Alice.vrm             # no gender folder: a female voice
   female/Bella.vrm      # a female voice
   male/Bob.vrm          # a male voice
   vrma/Clapping.vrma    # an action any VRM can play
 ```
 
-A good free start is **Seed-san**, the VRM 1.0 sample from the
-[VRM specification repository](https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san)
-(VRM Public License 1.0), or a model exported from **VRoid Studio**. Microsoft's
-[Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) avatars (MIT licence) converted to
-VRM 0.x load as they are, for a realistic look. The mouth moves through the model's vowel
+Models exported from **VRoid Studio** work, as do the other Rocketbox avatars converted to VRM
+0.x, which load as they are. The mouth moves through the model's vowel
 expressions (VRM's `aa`, `ih`, `ou`, `ee`, `oh`) or, failing those, its morph targets of those
 names or the VRoid and VRChat ones, and textures must be PNG or baseline JPEG; the Avatars
 package's README has the details.
 
-**Actions** are VRM Animation (`.vrma`) clips, from `Models/vrma` or `AVATAR_VRMA_DIR`. They're
+**Actions** are VRM Animation (`.vrma`) clips, from `models/vrma` or `AVATAR_VRMA_DIR`. They're
 retargeted onto any VRM; a plain glTF has none.
 
 ## Speech and LLM models
@@ -124,7 +131,7 @@ Each option is a command line flag (after `--` with `dotnet run`) or an environm
 
 | Flag | Environment variable | Meaning |
 |---|---|---|
-| `--models <dir>` | `AVATAR_MODELS_DIR` | Where the models are. `Models` in the project folder by default. |
+| `--models <dir>` | `AVATAR_MODELS_DIR` | Where the models are. `models` in the project folder by default. |
 | `--actions <dir>` | `AVATAR_VRMA_DIR` | The `.vrma` clips. A `vrma` folder in the models folder by default. |
 | `--avatar <name>` | `AVATAR_MODEL` | The model to start with, by file name. The first by name otherwise. |
 | `--gender <male\|female>` | `AVATAR_GENDER` | A voice gender, whatever the avatar. |

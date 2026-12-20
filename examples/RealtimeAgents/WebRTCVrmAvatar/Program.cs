@@ -117,7 +117,7 @@ class Program
         _stunUrl = Env("STUN_URL");
 
         // The models, and the actions next to them.
-        var modelsFolder = Path.GetFullPath(Arg(args, "--models", "AVATAR_MODELS_DIR") ?? "Models");
+        var modelsFolder = Path.GetFullPath(Arg(args, "--models", "AVATAR_MODELS_DIR") ?? "models");
         var actionsFolder = Arg(args, "--actions", "AVATAR_VRMA_DIR");
         if (actionsFolder == null && Directory.Exists(Path.Combine(modelsFolder, "vrma")))
         {

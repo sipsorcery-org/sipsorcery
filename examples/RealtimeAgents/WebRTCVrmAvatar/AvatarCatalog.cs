@@ -28,7 +28,7 @@ namespace WebRTCVrmAvatar;
 /// <summary>
 /// The avatar models under a folder, found anywhere beneath it. A <c>female</c> or
 /// <c>male</c> folder on a model's path sets its voice gender, so
-/// <c>Models/female/Alice.vrm</c> speaks with a female voice.
+/// <c>models/female/Alice.vrm</c> speaks with a female voice.
 /// </summary>
 public sealed class AvatarCatalog
 {
