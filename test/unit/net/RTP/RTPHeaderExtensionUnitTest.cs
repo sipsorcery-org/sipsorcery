@@ -62,10 +62,34 @@ namespace SIPSorcery.UnitTests.Net
             Assert.Equal(0x20, bytesMarshalled[0]); // 2 for Extension ID and 0 for Length (AudioLevelExtension.RTP_HEADER_EXTENSION_SIZE - 1)
             Assert.Equal(Convert.ToByte("01010000", 2), bytesMarshalled[1]);
 
-            // Unmarshal
-            var audioLevelFromBytes = (AudioLevelExtension.AudioLevel)extension.Unmarshal(null, new byte[] { bytesMarshalled[1] });
+            // Unmarshal with another extension, as a remote track has, so the level can only come from the bytes.
+            var receiving = new AudioLevelExtension(extensionId);
+            var audioLevelFromBytes = (AudioLevelExtension.AudioLevel)receiving.Unmarshal(null, new byte[] { bytesMarshalled[1] });
             Assert.Equal(audioLevel.Voice, audioLevelFromBytes.Voice);
             Assert.Equal(audioLevel.Level, audioLevelFromBytes.Level);
+
+            var loudVoice = (AudioLevelExtension.AudioLevel)receiving.Unmarshal(null, new byte[] { 0x80 | 3 });
+            Assert.True(loudVoice.Voice);
+            Assert.Equal(3, loudVoice.Level);
+
+            // Each packet gets its own level, and reading one doesn't change the level an extension sends.
+            Assert.Equal(80, audioLevelFromBytes.Level);
+            Assert.Equal(bytesMarshalled, extension.Marshal());
+            extension.Unmarshal(null, new byte[] { 0x80 | 3 });
+            Assert.Equal(bytesMarshalled, extension.Marshal());
+        }
+
+        [Fact]
+        public void RTPHeaderExtensionAudioLevelWrongLengthIsNull()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var extension = new AudioLevelExtension(2);
+
+            Assert.Null(extension.Unmarshal(null, null));
+            Assert.Null(extension.Unmarshal(null, new byte[0]));
+            Assert.Null(extension.Unmarshal(null, new byte[] { 0x80, 0x01 }));
         }
 
         [Fact]

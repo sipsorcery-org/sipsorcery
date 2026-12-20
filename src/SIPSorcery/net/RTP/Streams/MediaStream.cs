@@ -1699,12 +1699,18 @@ namespace SIPSorcery.Net
                 {
                     LogIfWrongSeqNumber($"{MediaType}", hdr, RemoteTrack);
                 }
-                ProcessHeaderExtensions(hdr, remoteEndPoint);
             }
 
             if (!EnsureBufferUnprotected(buffer, hdr, out rtpPacket))
             {
                 return;
+            }
+
+            // Header extensions are read once the packet has passed SRTP authentication, so a forged packet can't
+            // raise them (an audio level, say, to show someone talking).
+            if (RemoteTrack != null)
+            {
+                ProcessHeaderExtensions(rtpPacket.Header, remoteEndPoint);
             }
 
             // Every packet from the remote party's source takes a sequence number, media, repair or padding alike, so
@@ -2347,7 +2353,12 @@ namespace SIPSorcery.Net
                 if (RemoteTrack?.HeaderExtensions?.TryGetValue(rtpHeaderExtensionData.Id, out RTPHeaderExtension rtpHeaderExtension) == true)
                 {
                     var value = rtpHeaderExtension.Unmarshal(header, rtpHeaderExtensionData.Data);
-                    OnRtpHeaderReceivedByIndex?.Invoke(Index, remoteEndPoint, MediaType, rtpHeaderExtension.Uri, value);
+
+                    // An element that can't be read, such as one of the wrong length, has no value to raise.
+                    if (value != null)
+                    {
+                        OnRtpHeaderReceivedByIndex?.Invoke(Index, remoteEndPoint, MediaType, rtpHeaderExtension.Uri, value);
+                    }
                 }
             });
         }
