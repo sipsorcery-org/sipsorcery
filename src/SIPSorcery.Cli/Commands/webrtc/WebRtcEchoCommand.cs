@@ -168,6 +168,7 @@ public sealed class WebRtcEchoCommand : CommandBase
         var tokenOption = CloudflareTurn.CreateTokenOption();
         var ttlOption = CloudflareTurn.CreateTtlOption();
         var transportOption = CloudflareTurn.CreateTransportOption();
+        var insecureOption = IceServerTls.CreateInsecureOption();
 
         var command = new Command("echo", "Run a WebRTC echo test against an echo server: verify the data channel round trips (webrtccmdline --echoclient) " +
             "and, with --send-audio/--send-video, that media is echoed back.");
@@ -183,6 +184,7 @@ public sealed class WebRtcEchoCommand : CommandBase
         command.Options.Add(tokenOption);
         command.Options.Add(ttlOption);
         command.Options.Add(transportOption);
+        command.Options.Add(insecureOption);
         AddCommonOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => RunAsync(
@@ -198,6 +200,7 @@ public sealed class WebRtcEchoCommand : CommandBase
             parseResult.GetValue(tokenOption),
             parseResult.GetValue(ttlOption),
             parseResult.GetValue(transportOption)!,
+            parseResult.GetValue(insecureOption),
             parseResult.GetValue(TimeoutOption),
             parseResult.GetValue(JsonOption),
             parseResult.GetValue(VerboseOption),
@@ -208,7 +211,7 @@ public sealed class WebRtcEchoCommand : CommandBase
 
     private static async Task<int> RunAsync(string url, string? stun, bool relayOnly, bool noAudio, bool noData,
         bool sendAudio, bool sendVideo, int mediaSeconds,
-        string? turnKeyId, string? turnToken, int turnTtl, string turnTransport,
+        string? turnKeyId, string? turnToken, int turnTtl, string turnTransport, bool insecure,
         int timeoutSeconds, bool asJson, bool verbose, CancellationToken ct)
     {
         using var loggerFactory = InitLogging(verbose);
@@ -242,7 +245,8 @@ public sealed class WebRtcEchoCommand : CommandBase
         var config = new RTCConfiguration
         {
             iceServers = new List<RTCIceServer>(),
-            X_GatherTimeoutMs = timeoutSeconds * 1000
+            X_GatherTimeoutMs = timeoutSeconds * 1000,
+            X_IceServerCertificateValidation = IceServerTls.CertificateValidation(insecure)
         };
         if (!string.IsNullOrWhiteSpace(stun))
         {
