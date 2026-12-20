@@ -150,9 +150,7 @@ namespace SIPSorcery.Media
                     _g729Encoder = new G729Encoder();
                 }
 
-                byte[] pcmBytes = new byte[pcm.Length * sizeof(short)];
-                Buffer.BlockCopy(pcm, 0, pcmBytes, 0, pcmBytes.Length);
-                return _g729Encoder.Process(pcmBytes);
+                return _g729Encoder.Process(MemoryMarshal.AsBytes(pcm.AsSpan()));
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
@@ -287,10 +285,7 @@ namespace SIPSorcery.Media
                     _g729Decoder = new G729Decoder();
                 }
 
-                byte[] decodedBytes = _g729Decoder.Process(encodedSample);
-                short[] decodedPcm = new short[decodedBytes.Length / sizeof(short)];
-                Buffer.BlockCopy(decodedBytes, 0, decodedPcm, 0, decodedBytes.Length);
-                return decodedPcm;
+                return _g729Decoder.Decode(encodedSample);
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {

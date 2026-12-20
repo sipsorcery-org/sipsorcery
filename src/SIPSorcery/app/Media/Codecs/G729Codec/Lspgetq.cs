@@ -22,6 +22,8 @@
 /**
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class Lspgetq
@@ -73,7 +75,7 @@ namespace SIPSorcery.Media.G729Codec
             int code2,
             float[][ /* M */] fg,
             float[][ /* M */] freq_prev,
-            float[] lspq,
+            Span<float> lspq,
             float[] fg_sum
         )
         {
@@ -83,7 +85,7 @@ namespace SIPSorcery.Media.G729Codec
             var NC = Ld8k.NC;
 
             int j;
-            var buf = new float[M];
+            Span<float> buf = stackalloc float[M];
 
             for (j = 0; j < NC; j++)
                 buf[j] = lspcb1[code0][j] + lspcb2[code1][j];
@@ -110,7 +112,7 @@ namespace SIPSorcery.Media.G729Codec
  */
 
         public static void lsp_expand_1(
-            float[] buf, /* */
+            Span<float> buf, /* */
             float gap
         )
         {
@@ -139,7 +141,7 @@ namespace SIPSorcery.Media.G729Codec
  */
 
         public static void lsp_expand_2(
-            float[] buf,
+            Span<float> buf,
             float gap
         )
         {
@@ -168,7 +170,7 @@ namespace SIPSorcery.Media.G729Codec
  */
 
         public static void lsp_expand_1_2(
-            float[] buf,
+            Span<float> buf,
             float gap
         )
         {
@@ -203,8 +205,8 @@ namespace SIPSorcery.Media.G729Codec
  * @param fg_sum        (i) Q15 : present MA prediction coef.
  */
         private static void lsp_prev_compose(
-            float[] lsp_ele,
-            float[] lsp,
+            ReadOnlySpan<float> lsp_ele,
+            Span<float> lsp,
             float[][ /* M */] fg,
             float[][ /* M */] freq_prev,
             float[] fg_sum
@@ -233,8 +235,8 @@ namespace SIPSorcery.Media.G729Codec
  */
 
         public static void lsp_prev_extract(
-            float[ /* M */] lsp,
-            float[ /* M */] lsp_ele,
+            ReadOnlySpan<float /* M */> lsp,
+            Span<float /* M */> lsp_ele,
             float[ /* MA_NP */][ /* M */] fg,
             float[ /* MA_NP */][ /* M */] freq_prev,
             float[ /* M */] fg_sum_inv
@@ -263,7 +265,7 @@ namespace SIPSorcery.Media.G729Codec
  */
 
         public static void lsp_prev_update(
-            float[ /* M */] lsp_ele,
+            ReadOnlySpan<float /* M */> lsp_ele,
             float[ /* MA_NP */][ /* M */] freq_prev
         )
         {
@@ -275,7 +277,7 @@ namespace SIPSorcery.Media.G729Codec
             for (k = MA_NP - 1; k > 0; k--)
                 Util.copy(freq_prev[k - 1], freq_prev[k], M);
 
-            Util.copy(lsp_ele, freq_prev[0], M);
+            lsp_ele.Slice(0, M).CopyTo(freq_prev[0]);
         }
 
         /**
@@ -284,7 +286,7 @@ namespace SIPSorcery.Media.G729Codec
  * @param buf in/out: LSP parameters
  */
         private static void lsp_stability(
-            float[] buf
+            Span<float> buf
         )
         {
             var GAP3 = Ld8k.GAP3;

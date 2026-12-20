@@ -61,7 +61,7 @@ namespace SIPSorcery.Media.G729Codec
  * @param a_offset  input: predictor coeffs a offset.
  */
         private static void lsp_az(
-            float[] lsp,
+            ReadOnlySpan<float> lsp,
             float[] a,
             int a_offset
         )
@@ -69,7 +69,7 @@ namespace SIPSorcery.Media.G729Codec
             var M = Ld8k.M;
             var NC = Ld8k.NC;
 
-            float[] f1 = new float[NC + 1], f2 = new float[NC + 1];
+            Span<float> f1 = stackalloc float[NC + 1], f2 = stackalloc float[NC + 1];
             int i, j;
 
             get_lsp_pol(lsp, 0, f1);
@@ -97,9 +97,9 @@ namespace SIPSorcery.Media.G729Codec
  * @param f             output: the coefficients of F1 or F2
  */
         private static void get_lsp_pol(
-            float[] lsp,
+            ReadOnlySpan<float> lsp,
             int lsp_offset,
-            float[] f
+            Span<float> f
         )
         {
             var NC = Ld8k.NC;
@@ -146,7 +146,7 @@ namespace SIPSorcery.Media.G729Codec
  * @param m     input: length
  */
         private static void lsp_lsf(
-            float[] lsp,
+            ReadOnlySpan<float> lsp,
             float[] lsf,
             int m
         )
@@ -206,7 +206,7 @@ namespace SIPSorcery.Media.G729Codec
             var M = Ld8k.M;
 
             int i;
-            var lsp = new float[M];
+            Span<float> lsp = stackalloc float[M];
 
             for (i = 0; i < M; i++)
                 lsp[i] = lsp_old[i] * 0.5f + lsp_new[i] * 0.5f;
@@ -235,7 +235,7 @@ namespace SIPSorcery.Media.G729Codec
             var M = Ld8k.M;
 
             int i;
-            var lsp = new float[M];
+            Span<float> lsp = stackalloc float[M];
 
             for (i = 0; i < M; i++)
                 lsp[i] = lsp_old[i] * 0.5f + lsp_new[i] * 0.5f;

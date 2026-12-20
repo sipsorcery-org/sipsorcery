@@ -43,13 +43,18 @@ Sherbrooke.  All rights reserved.
  */
 
 using System;
-using System.IO;
 using SIPSorcery.Media.G729Codec;
 
 namespace SIPSorcery.Media
 {
     public class G729Decoder : Ld8k
     {
+        private static readonly int PACKET_BYTES = L_FRAME / 8;
+
+        /**
+         * Serial stream
+         */
+        private readonly short[] serial = new short[SERIAL_SIZE];
 
         /**
          * Synthesis parameters + BFI
@@ -124,7 +129,7 @@ namespace SIPSorcery.Media
          * @param floats
          * @param shorts
          */
-        private static void floats2shorts(float[] floats, short[] shorts)
+        private static void floats2shorts(float[] floats, Span<short> shorts)
         {
             for (var i = 0; i < floats.Length; i++)
             {
@@ -161,7 +166,7 @@ namespace SIPSorcery.Media
          * @param serial    input : serial array encoded in bits_ld8k
          * @param sp16      output : speech short array
          */
-        private void ProcessPacket(short[] serial, short[] sp16)
+        private void ProcessPacket(short[] serial, Span<short> sp16)
         {
             Bits.bits2prm_ld8k(serial, 2, parm, 1);
 
@@ -219,27 +224,29 @@ namespace SIPSorcery.Media
          */
         public byte[] Process(byte[] source)
         {
-            var serial = new short[SERIAL_SIZE]; /* Serial stream              */
-            var sp16 = new short[L_FRAME]; /* Buffer to write 16 bits speech */
-            var speech = new byte[L_FRAME * 2];
-            var output = new MemoryStream();
+            var speech = Decode(source);
+            var output = new byte[speech.Length * sizeof(short)];
+            Buffer.BlockCopy(speech, 0, output, 0, output.Length);
+            return output;
+        }
+
+        internal short[] Decode(byte[] source)
+        {
+            var speech = new short[source.Length / PACKET_BYTES * L_FRAME];
+            var written = 0;
 
             /*-----------------------------------------------------------------*
              *            Loop for each "L_FRAME" speech data                  *
              *-----------------------------------------------------------------*/
 
-            var frame = 0;
             try
             {
                 // Iterate over each frame 
-                int i;
-                for (i = 0; i <= source.Length - L_FRAME / 8 /* must have a complete frame left */; i += L_FRAME / 8)
+                for (var i = 0; i <= source.Length - PACKET_BYTES /* must have a complete frame left */; i += PACKET_BYTES)
                 {
-                    frame++;
                     depacketize(source, i, serial);
-                    ProcessPacket(serial, sp16);
-                    Buffer.BlockCopy(sp16, 0, speech, 0, speech.Length);
-                    output.Write(speech, 0, speech.Length);
+                    ProcessPacket(serial, speech.AsSpan(written, L_FRAME));
+                    written += L_FRAME;
                 }
             }
             catch (Exception)
@@ -247,7 +254,7 @@ namespace SIPSorcery.Media
                 // No logging as we could get huge log files if any issues arises decoding
             }
 
-            return output.ToArray();
+            return written == speech.Length ? speech : speech.AsSpan(0, written).ToArray();
         }
     }
 }

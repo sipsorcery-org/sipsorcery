@@ -106,6 +106,15 @@ namespace SIPSorcery.Media.G729Codec
  */
         private readonly float[] res2 = new float[SIZ_RES2];
 
+        /* What post() works on, kept here so as not to allocate it for each subframe */
+        private readonly float[] apond1 = new float[MP1]; /* s.t. denominator coeff.      */
+        private readonly float[] sig_ltp = new float[L_SUBFRP1]; /* H0 output signal             */
+        private readonly float[] y_up = new float[SIZ_Y_UP];
+        private readonly float[] h = new float[LONG_H_ST];
+        private readonly IntReference _ltpdel = new IntReference(), _phase = new IntReference(), _off_yup = new IntReference();
+        private readonly FloatReference _num_gltp = new FloatReference(), _den_gltp = new FloatReference();
+        private readonly FloatReference _num2_gltp = new FloatReference(), _den2_gltp = new FloatReference();
+
         /* Static pointers */
         private int res2_ptr;
 
@@ -163,8 +172,6 @@ namespace SIPSorcery.Media.G729Codec
         {
             int vo; /* output: voicing decision 0 = uv,  > 0 delay */
 
-            var apond1 = new float[MP1]; /* s.t. denominator coeff.      */
-            var sig_ltp = new float[L_SUBFRP1]; /* H0 output signal             */
             int sig_ltp_ptr;
             float parcor0;
 
@@ -226,17 +233,11 @@ namespace SIPSorcery.Media.G729Codec
             float num_gltp, den_gltp;
             float num2_gltp, den2_gltp;
             float gain_plt;
-            var y_up = new float[SIZ_Y_UP];
             float[] ptr_y_up;
             int ptr_y_up_offset;
             int off_yup;
 
             /* Sub optimal delay search */
-            var _ltpdel = new IntReference();
-            var _phase = new IntReference();
-            var _num_gltp = new FloatReference();
-            var _den_gltp = new FloatReference();
-            var _off_yup = new IntReference();
             search_del(
                 t0,
                 ptr_sig_in,
@@ -271,8 +272,6 @@ namespace SIPSorcery.Media.G729Codec
                 else
                 {
                     /* Filtering with long filter */
-                    var _num2_gltp = new FloatReference();
-                    var _den2_gltp = new FloatReference();
                     compute_ltp_l(
                         ptr_sig_in,
                         ptr_sig_in_offset,
@@ -352,10 +351,9 @@ namespace SIPSorcery.Media.G729Codec
             int ptr_h;
 
             /* Variables and local arrays */
-            float[] tab_den0 = new float[F_UP_PST - 1], tab_den1 = new float[F_UP_PST - 1];
+            Span<float> tab_den0 = stackalloc float[F_UP_PST - 1], tab_den1 = stackalloc float[F_UP_PST - 1];
             int ptr_den0, ptr_den1;
             int ptr_sig_past, ptr_sig_past0;
-            int ptr1;
 
             int i, n, ioff, i_max;
             float ener, num, numsq, den0, den1;
@@ -446,14 +444,8 @@ namespace SIPSorcery.Media.G729Codec
                 /* and lambda_max - phi/F_UP_PST                            */
                 ptr_sig_past = ptr_sig_past0;
                 /* computes y_up[n] */
-                for (n = 0; n <= L_SUBFR; n++)
-                {
-                    ptr1 = ptr_sig_past++;
-                    temp0 = 0.0f;
-                    for (i = 0; i < LH2_S; i++)
-                        temp0 += tab_hup_s[ptr_h + i] * ptr_sig_in[ptr1 - i];
-                    y_up[ptr_y_up + n] = temp0;
-                }
+                CorFunc.sums_of_products(
+                    tab_hup_s.AsSpan(ptr_h, LH2_S), ptr_sig_in, ptr_sig_past, -1, y_up.AsSpan(ptr_y_up, L_SUBFRP1));
 
                 /* recursive computation of den0 (lambda_max+1) and den1 (lambda_max) */
 
@@ -664,27 +656,15 @@ namespace SIPSorcery.Media.G729Codec
             int ptr_h;
 
             /* Local variables */
-            int i;
             int ptr2;
-            float temp;
 
             /* Filtering with long filter */
             ptr_h = (phase - 1) * LH2_L;
             ptr2 = s_in_offset - ltpdel + LH_UP_L;
 
             /* Compute y_up */
-            for (int n = y_up_offset, toIndex = y_up_offset + L_SUBFR; n < toIndex; n++)
-            {
-                temp = 0.0f;
-                for (i = 0; i < LH2_L; i++)
-                {
-                    temp += tab_hup_l[ptr_h + i] * s_in[ptr2];
-                    ptr2--;
-                }
-
-                y_up[n] = temp;
-                ptr2 += LH2_L_P1;
-            }
+            CorFunc.sums_of_products(
+                tab_hup_l.AsSpan(ptr_h, LH2_L), s_in, ptr2, -1, y_up.AsSpan(y_up_offset, L_SUBFR));
 
             var _num = 0.0f;
             /* Compute num */
@@ -743,7 +723,6 @@ namespace SIPSorcery.Media.G729Codec
             int sig_ltp_ptr_offset
         )
         {
-            var h = new float[LONG_H_ST];
             float parcor0; /* output: 1st parcor calcul. on composed filter */
             float g0, temp;
 

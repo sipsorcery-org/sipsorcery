@@ -100,7 +100,7 @@ namespace SIPSorcery.Media.G729Codec
             var M = Ld8k.M;
 
             int i;
-            float[] lsf = new float[M], lsf_q = new float[M]; /* domain 0.0<= lsf <PI */
+            Span<float> lsf = stackalloc float[M], lsf_q = stackalloc float[M]; /* domain 0.0<= lsf <PI */
 
             /* Convert LSPs to LSFs */
 
@@ -137,8 +137,8 @@ namespace SIPSorcery.Media.G729Codec
  * @param code          output: codes of the selected LSP
  */
         private void lsp_qua_cs(
-            float[] flsp_in,
-            float[] lspq_out,
+            ReadOnlySpan<float> flsp_in,
+            Span<float> lspq_out,
             int[] code
         )
         {
@@ -149,7 +149,7 @@ namespace SIPSorcery.Media.G729Codec
             var lspcb1 = TabLd8k.lspcb1;
             var lspcb2 = TabLd8k.lspcb2;
 
-            var wegt = new float[M]; /* weight coef. */
+            Span<float> wegt = stackalloc float[M]; /* weight coef. */
 
             get_wegt(flsp_in, wegt);
 
@@ -180,9 +180,9 @@ namespace SIPSorcery.Media.G729Codec
  * @param code_ana       output:codes of the selected LSP
  */
         private void relspwed(
-            float[] lsp,
-            float[] wegt,
-            float[] lspq,
+            ReadOnlySpan<float> lsp,
+            ReadOnlySpan<float> wegt,
+            Span<float> lspq,
             float[][ /* M */] lspcb1,
             float[][ /* M */] lspcb2,
             float[ /* MODE */][ /* MA_NP */][ /* M */] fg,
@@ -202,12 +202,12 @@ namespace SIPSorcery.Media.G729Codec
 
             int mode, j;
             int index, mode_index;
-            var cand = new int[MODE];
+            Span<int> cand = stackalloc int[MODE];
             int cand_cur;
-            int[] tindex1 = new int[MODE], tindex2 = new int[MODE];
-            var tdist = new float[MODE];
-            var rbuf = new float[M];
-            var buf = new float[M];
+            Span<int> tindex1 = stackalloc int[MODE], tindex2 = stackalloc int[MODE];
+            Span<float> tdist = stackalloc float[MODE];
+            Span<float> rbuf = stackalloc float[M];
+            Span<float> buf = stackalloc float[M];
 
             for (mode = 0; mode < MODE; mode++)
             {
@@ -271,7 +271,7 @@ namespace SIPSorcery.Media.G729Codec
  * @return          selected code
  */
         private int lsp_pre_select(
-            float[] rbuf,
+            ReadOnlySpan<float> rbuf,
             float[][ /* M */] lspcb1
         )
         {
@@ -315,9 +315,9 @@ namespace SIPSorcery.Media.G729Codec
  * @return          selected codebook index
  */
         private int lsp_select_1(
-            float[] rbuf,
+            ReadOnlySpan<float> rbuf,
             float[] lspcb1,
-            float[] wegt,
+            ReadOnlySpan<float> wegt,
             float[][ /* M */] lspcb2
         )
         {
@@ -327,7 +327,7 @@ namespace SIPSorcery.Media.G729Codec
             var NC1 = Ld8k.NC1;
 
             int j, k1;
-            var buf = new float[M];
+            Span<float> buf = stackalloc float[M];
             float dist, dmin, tmp;
 
             for (j = 0; j < NC; j++)
@@ -365,9 +365,9 @@ namespace SIPSorcery.Media.G729Codec
  * @return          selected codebook index
  */
         private int lsp_select_2(
-            float[] rbuf,
+            ReadOnlySpan<float> rbuf,
             float[] lspcb1,
-            float[] wegt,
+            ReadOnlySpan<float> wegt,
             float[][ /* M */] lspcb2
         )
         {
@@ -377,7 +377,7 @@ namespace SIPSorcery.Media.G729Codec
             var NC1 = Ld8k.NC1;
 
             int j, k1;
-            var buf = new float[M];
+            Span<float> buf = stackalloc float[M];
             float dist, dmin, tmp;
 
             for (j = NC; j < M; j++)
@@ -414,9 +414,9 @@ namespace SIPSorcery.Media.G729Codec
  * @return          distortion
  */
         private float lsp_get_tdist(
-            float[] wegt,
-            float[] buf,
-            float[] rbuf,
+            ReadOnlySpan<float> wegt,
+            ReadOnlySpan<float> buf,
+            ReadOnlySpan<float> rbuf,
             float[] fg_sum
         )
         {
@@ -442,7 +442,7 @@ namespace SIPSorcery.Media.G729Codec
  * @return          the selected mode
  */
         private int lsp_last_select(
-            float[] tdist
+            ReadOnlySpan<float> tdist
         )
         {
             var mode_index = 0; /*output: the selected mode  */
@@ -457,8 +457,8 @@ namespace SIPSorcery.Media.G729Codec
  * @param wegt      output: M weighting coefficients
  */
         private void get_wegt(
-            float[] flsp,
-            float[] wegt
+            ReadOnlySpan<float> flsp,
+            Span<float> wegt
         )
         {
             var CONST12 = Ld8k.CONST12;

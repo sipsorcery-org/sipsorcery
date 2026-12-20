@@ -24,6 +24,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class AcelpCo
@@ -83,8 +85,8 @@ namespace SIPSorcery.Media.G729Codec
             var L_SUBFR = Ld8k.L_SUBFR;
 
             int i, index;
-            var dn = new float[L_SUBFR];
-            var rr = new float[DIM_RR];
+            Span<float> dn = stackalloc float[L_SUBFR];
+            Span<float> rr = stackalloc float[DIM_RR];
 
             /*----------------------------------------------------------------*
     * Include fixed-gain pitch contribution into impulse resp. h[]    *
@@ -128,7 +130,7 @@ namespace SIPSorcery.Media.G729Codec
  */
         private void cor_h(
             float[] h,
-            float[] rr
+            Span<float> rr
         )
         {
             var MSIZE = Ld8k.MSIZE;
@@ -499,8 +501,8 @@ namespace SIPSorcery.Media.G729Codec
  * @return          pulse positions
  */
         private int d4i40_17(
-            float[] dn,
-            float[] rr,
+            Span<float> dn,
+            Span<float> rr,
             float[] h,
             float[] cod,
             float[] y,
@@ -532,7 +534,7 @@ namespace SIPSorcery.Media.G729Codec
             float ps0, ps1, ps2, ps3, alp0, alp1, alp2, alp3;
             float ps3c, psc, alpha;
             float average, max0, max1, max2, thres;
-            var p_sign = new float[L_SUBFR];
+            Span<float> p_sign = stackalloc float[L_SUBFR];
 
             int rri0i0, rri1i1, rri2i2, rri3i3, rri4i4;
             int rri0i1, rri0i2, rri0i3, rri0i4;

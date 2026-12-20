@@ -24,6 +24,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class Filter
@@ -67,20 +69,15 @@ namespace SIPSorcery.Media.G729Codec
             float[] x,
             int x_offset,
             float[] h,
-            float[] y,
+            Span<float> y,
             int l
         )
         {
-            float temp;
-            int i, n;
+            /* zeros followed by h[] */
+            Span<float> h_b = stackalloc float[2 * l];
+            h.AsSpan(0, l).CopyTo(h_b.Slice(l));
 
-            for (n = 0; n < l; n++)
-            {
-                temp = 0.0f;
-                for (i = 0; i <= n; i++)
-                    temp += x[x_offset + i] * h[n - i];
-                y[n] = temp;
-            }
+            CorFunc.sums_of_products(x.AsSpan(x_offset, l), h_b, l, -1, y.Slice(0, l));
         }
 
         /**
@@ -117,7 +114,7 @@ namespace SIPSorcery.Media.G729Codec
             int i, j;
 
             /* This is usually done by memory allocation (l+m) */
-            var yy_b = new float[L_SUBFR + M];
+            Span<float> yy_b = stackalloc float[L_SUBFR + M];
             float s;
             int yy, py, pa;
             /* Copy mem[] to yy[] */
@@ -168,15 +165,7 @@ namespace SIPSorcery.Media.G729Codec
         {
             var M = Ld8k.M;
 
-            float s;
-            int i, j;
-
-            for (i = 0; i < l; i++)
-            {
-                s = x[x_offset + i];
-                for (j = 1; j <= M; j++) s += a[a_offset + j] * x[x_offset + i - j];
-                y[y_offset + i] = s;
-            }
+            CorFunc.sums_of_products(a.AsSpan(a_offset, M + 1), x, x_offset, -1, y.AsSpan(y_offset, l));
         }
     }
 }

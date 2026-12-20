@@ -22,6 +22,8 @@
 /**
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class QuaGain
@@ -107,7 +109,7 @@ namespace SIPSorcery.Media.G729Codec
             int cand1, cand2;
             float gcode0;
             float dist, dist_min, g_pitch, g_code;
-            var best_gain = new float[2];
+            Span<float> best_gain = stackalloc float[2];
             float tmp;
 
             /*---------------------------------------------------*
@@ -130,11 +132,7 @@ namespace SIPSorcery.Media.G729Codec
    *   - presearch for gain codebook -            *
    *----------------------------------------------*/
 
-            var cand1Ref = new IntReference();
-            var cand2Ref = new IntReference();
-            gbk_presel(best_gain, cand1Ref, cand2Ref, gcode0);
-            cand1 = cand1Ref.value;
-            cand2 = cand2Ref.value;
+            gbk_presel(best_gain, out cand1, out cand2, gcode0);
 
             /*-- selection --*/
             dist_min = FLT_MAX_G729;
@@ -199,9 +197,9 @@ namespace SIPSorcery.Media.G729Codec
  * @param gcode0        input : presearch for gain codebook
  */
         private void gbk_presel(
-            float[] best_gain,
-            IntReference cand1,
-            IntReference cand2,
+            ReadOnlySpan<float> best_gain,
+            out int cand1,
+            out int cand2,
             float gcode0
         )
         {
@@ -214,7 +212,7 @@ namespace SIPSorcery.Media.G729Codec
             var thr1 = TabLd8k.thr1;
             var thr2 = TabLd8k.thr2;
 
-            int _cand1 = cand1.value, _cand2 = cand2.value;
+            int _cand1, _cand2;
 
             float x, y;
 
@@ -263,8 +261,8 @@ namespace SIPSorcery.Media.G729Codec
                 while (_cand2 < NCODE2 - NCAN2);
             }
 
-            cand1.value = _cand1;
-            cand2.value = _cand2;
+            cand1 = _cand1;
+            cand2 = _cand2;
         }
     }
 }
