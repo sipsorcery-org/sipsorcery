@@ -9,7 +9,7 @@ namespace SIPSorcery.SIP.App.UnitTests
     [Trait("Category", "unit")]
     public class SIPCallDescriptorUnitTest
     {
-        private Microsoft.Extensions.Logging.ILogger logger = null;
+        private readonly Microsoft.Extensions.Logging.ILogger logger;
 
         public SIPCallDescriptorUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
