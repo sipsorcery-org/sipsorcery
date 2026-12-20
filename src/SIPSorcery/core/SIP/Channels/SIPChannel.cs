@@ -308,6 +308,15 @@ namespace SIPSorcery.SIP
         }
 
         /// <summary>
+        /// After a change of network (<see cref="SIPTransport.NetworkChanged"/>): closes the channel's
+        /// connections that are on a path the machine has left, so the next request opens a new one
+        /// rather than going into a connection nothing comes out of. A channel without connections, as
+        /// UDP is, has none to close.
+        /// </summary>
+        /// <returns>How many connections it closed.</returns>
+        internal virtual int CloseStaleConnections() => 0;
+
+        /// <summary>
         /// Closes the SIP channel. Closing stops the SIP channel from receiving or sending and typically
         /// should only be done at the same time the parent SIP transport layer is shutdown.
         /// </summary>

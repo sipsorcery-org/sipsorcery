@@ -168,6 +168,14 @@ public sealed class Phone : IDisposable
         internal string? CallerUri, CallerName;
         /// <summary>Its WebRTC session asks STUN or TURN servers for candidates (see <see cref="CandidatesAsync"/>).</summary>
         internal bool IceServers;
+        /// <summary>
+        /// An ICE restart of its WebRTC session is under way (<see cref="RestartIceAsync"/>), after a change
+        /// of network or a media connection that failed: until ICE connects again, or <see cref="IceRestartTimer"/>
+        /// runs out. Under the phone's lock.
+        /// </summary>
+        internal bool IceRestarting;
+        /// <summary>Ends the call if the ICE restart hasn't connected, and no media's arriving, in <see cref="IceRestartWaitMs"/>.</summary>
+        internal System.Threading.Timer? IceRestartTimer;
 
         // ---- Connection tests (PathTest.cs, docs/bandwidth-test.md) ----
         /// <summary>
@@ -205,6 +213,18 @@ public sealed class Phone : IDisposable
     /// on, and the SDP goes with what's been found.
     /// </summary>
     private const int CandidatesWaitMs = 4000;
+    /// <summary>How long a change of network is given to settle: it comes as a few reports, close together.</summary>
+    private const int NetworkSettleMs = 1500;
+    /// <summary>
+    /// How long a call's re-INVITE for a change of network waits after the REGISTERs go: a TCP or TLS
+    /// account's REGISTER opens the new connection to the server, which the re-INVITE then goes on.
+    /// </summary>
+    private const int ReofferDelayMs = 1000;
+    /// <summary>
+    /// How long an ICE restart has to connect again. A call with no media arriving by then is hung up,
+    /// as one whose media connection failed was before there were restarts.
+    /// </summary>
+    private const int IceRestartWaitMs = 15000;
     /// <summary>The most lines of a plugin's transcript kept on a call.</summary>
     private const int AgentLinesKept = 20;
 
@@ -626,6 +646,12 @@ public sealed class Phone : IDisposable
         _transport.SIPResponseInTraceEvent += (l, r, resp) => { Log?.Invoke($"<- {r} {resp.ShortDescription}"); Trace?.Invoke($"<- {r}\n{resp}"); RecordSip(StreamLog.From(resp, false)); RecordWire(l, r, resp, false); };
         _transport.SIPResponseOutTraceEvent += (l, r, resp) => { Log?.Invoke($"-> {r} {resp.ShortDescription}"); Trace?.Invoke($"-> {r}\n{resp}"); RecordSip(StreamLog.From(resp, true)); RecordWire(l, r, resp, true); };
         _streamsTick = new System.Threading.Timer(_ => { try { StreamsTick(); } catch (Exception ex) { Log?.Invoke($"streams tick failed: {ex.Message}"); } }, null, 1000, 1000);
+        _networkTimer = new System.Threading.Timer(_ => ApplyNetworkChange(), null, Timeout.Infinite, Timeout.Infinite);
+        _networkAddresses = DefaultAddresses();
+        // The desktop's change of network. The iPhone's runtime doesn't report one (its host calls
+        // NetworkChanged from the Network framework's path monitor instead), and some runtimes throw.
+        try { System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged; _watchingAddresses = true; }
+        catch (Exception) { }
     }
 
     /// <summary>Set when the configured SIP port was taken and another one was used instead.</summary>
@@ -801,6 +827,199 @@ public sealed class Phone : IDisposable
                 if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, why);
         }
         Changed?.Invoke();
+    }
+
+    // ---- A change of network: Wi-Fi to mobile data, say ----
+
+    private readonly System.Threading.Timer _networkTimer;
+    private readonly object _networkLock = new();
+    private string? _networkWhy;
+    private bool _watchingAddresses;
+    /// <summary>The addresses this device reached the internet from when the network last changed (or at the start).</summary>
+    private (IPAddress? V4, IPAddress? V6) _networkAddresses;
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => NetworkChanged("the network's addresses changed");
+
+    private static (IPAddress? V4, IPAddress? V6) DefaultAddresses() =>
+        (SIPSorcery.Sys.NetServices.InternetDefaultAddress, SIPSorcery.Sys.NetServices.InternetDefaultIPv6Address);
+
+    private static string Describe((IPAddress? V4, IPAddress? V6) addresses) =>
+        addresses.V4 == null && addresses.V6 == null ? "no address" : string.Join(" and ", new[] { addresses.V4, addresses.V6 }.Where(a => a != null));
+
+    /// <summary>
+    /// The device's network changed: the iPhone's path monitor says so, or the desktop's addresses
+    /// changed. A change comes as a few reports close together, so this waits
+    /// <see cref="NetworkSettleMs"/> after the last before <see cref="ApplyNetworkChange"/>.
+    /// </summary>
+    public void NetworkChanged(string why)
+    {
+        lock (_networkLock)
+        {
+            _networkWhy = why;
+            try { _networkTimer.Change(NetworkSettleMs, Timeout.Infinite); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    /// <summary>
+    /// After a change of network: the library forgets the addresses it had worked out and closes TCP
+    /// and TLS connections left on the old network (SIPTransport.NetworkChanged). If this device now
+    /// reaches the internet from another address, every account that registers registers again, so
+    /// the server has the new one, and each call tells the far end: a WebRTC call restarts ICE, and
+    /// a plain RTP call sends a re-INVITE with its new address. Either way the re-INVITE's Contact is
+    /// the new address, so the far end's requests in the call (its BYE) come there.
+    /// </summary>
+    private void ApplyNetworkChange()
+    {
+        string why;
+        lock (_networkLock) why = _networkWhy ?? "the network changed";
+        try
+        {
+            var before = _networkAddresses;
+            int closed = _transport.NetworkChanged();
+            var now = DefaultAddresses();
+            _networkAddresses = now;
+            string closedNote = closed > 0 ? $"; closed {closed} SIP connection{(closed == 1 ? "" : "s")} on the old network" : "";
+            if (closed == 0 && Equals(before.V4, now.V4) && Equals(before.V6, now.V6))
+            {
+                Log?.Invoke($"network: {why}; this device's addresses are as they were ({Describe(now)})");
+                return;
+            }
+            Log?.Invoke($"network: {why}: now {Describe(now)}, was {Describe(before)}{closedNote}");
+            DirectAddress = $"sip:{Ep(new IPEndPoint(now.V4 ?? IPAddress.Loopback, _sipPort))}";
+            // While SIP's closed (the iPhone in the background) it registers on the way back.
+            if (ChannelsSuspended)
+            {
+                Changed?.Invoke();
+                return;
+            }
+            lock (_accounts)
+            {
+                foreach (var reg in _accounts.Values)
+                    if (reg.Account.Enabled && reg.Account.Register) StartRegistration(reg, "the network changed");
+            }
+            foreach (var c in Calls.Where(c => c.State == CallState.Connected)) _ = ReofferAsync(c, why);
+            Changed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"network: dealing with the change failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Tells a call's far end about this device's new address after a change of network: a WebRTC
+    /// call restarts ICE (<see cref="RestartIceAsync"/>), a plain RTP call sends a re-INVITE whose SDP
+    /// and Contact have the new address. After <see cref="ReofferDelayMs"/>, and after any hold,
+    /// video or text re-INVITE that's out, one re-INVITE at a time (RFC 3261 section 14.1).
+    /// </summary>
+    private async Task ReofferAsync(Call c, string why)
+    {
+        try
+        {
+            await Task.Delay(ReofferDelayMs);
+            for (int i = 0; i < 20 && (c.HoldTimer != null || c.AddVideoTimer != null || c.AddTextTimer != null); i++) await Task.Delay(500);
+            RTPSession? rtp;
+            SIPUserAgent? ua;
+            lock (_lock)
+            {
+                if (c.State != CallState.Connected) return;
+                rtp = c.Rtp;
+                ua = c.Ua;
+            }
+            if (rtp == null || ua == null) return;
+            if (rtp is RTCPeerConnection pc)
+            {
+                await RestartIceAsync(c, pc, why);
+                return;
+            }
+            Log?.Invoke($"call {c.Id}: re-INVITE with this device's new address ({why})");
+            c.Streams.AddEvent("sip", "re-INVITE · new address", "warn");
+            StreamsChangedSoon(c);
+            if (!ua.SendReInvite()) Log?.Invoke($"call {c.Id}: the re-INVITE couldn't be sent");
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"call {c.Id}: telling them the new address failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Restarts ICE on a WebRTC call (RFC 8445 section 9): new credentials and candidates, gathered
+    /// from this device's network now (with the STUN and TURN servers', up to
+    /// <see cref="CandidatesWaitMs"/>, as SIP has no trickle ICE), offered in a re-INVITE. Media goes on
+    /// over the pair in use until the restart's checks find another. After a change of network, or when
+    /// the media connection failed (the far end's network changed, say). If it hasn't connected in
+    /// <see cref="IceRestartWaitMs"/> and no media's arriving, the call ends, as it would have without it.
+    /// </summary>
+    private async Task RestartIceAsync(Call c, RTCPeerConnection pc, string why)
+    {
+        SIPUserAgent? ua;
+        lock (_lock)
+        {
+            if (c.IceRestarting || c.Rtp != pc || c.State != CallState.Connected || c.Ua == null) return;
+            c.IceRestarting = true;
+        }
+        Log?.Invoke($"call {c.Id}: ICE: restarting ({why})");
+        c.Streams.AddEvent("ice", $"restart · {why}", "warn");
+        StreamsChangedSoon(c);
+        try
+        {
+            pc.restartIce();
+            await CandidatesAsync(c, pc, "ICE restart's offer");
+            lock (_lock)
+            {
+                ua = c.Rtp == pc && c.State == CallState.Connected ? c.Ua : null;
+                // The call ended, or has another session (a transfer), while the candidates came.
+                if (ua == null) c.IceRestarting = false;
+            }
+            if (ua == null) return;
+            if (!ua.SendReInvite()) Log?.Invoke($"call {c.Id}: ICE: the restart's re-INVITE couldn't be sent");
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"call {c.Id}: ICE: the restart failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        var old = Interlocked.Exchange(ref c.IceRestartTimer, new System.Threading.Timer(_ => IceRestartTimedOut(c, pc), null, IceRestartWaitMs, Timeout.Infinite));
+        old?.Dispose();
+    }
+
+    /// <summary>The restart's checks found a pair: ICE is connected again.</summary>
+    private void IceRestartDone(Call c, RTCPeerConnection pc)
+    {
+        lock (_lock)
+        {
+            if (!c.IceRestarting || c.Rtp != pc) return;
+            c.IceRestarting = false;
+        }
+        Interlocked.Exchange(ref c.IceRestartTimer, null)?.Dispose();
+        Log?.Invoke($"call {c.Id}: ICE: restarted, and connected again");
+        c.Streams.AddEvent("ice", "restarted · connected again", "ok");
+        StreamsChangedSoon(c);
+    }
+
+    /// <summary>
+    /// The ICE restart hasn't connected in <see cref="IceRestartWaitMs"/>. Media still arriving (the far
+    /// end turned the restart down, and the old pair still works) leaves the call be; otherwise it ends.
+    /// </summary>
+    private void IceRestartTimedOut(Call c, RTCPeerConnection pc)
+    {
+        Interlocked.Exchange(ref c.IceRestartTimer, null)?.Dispose();
+        bool hearing = c.LastRx.Values.Any(t => (DateTime.Now - t).TotalMilliseconds < 3000);
+        lock (_lock)
+        {
+            if (!c.IceRestarting || c.Rtp != pc || c.State != CallState.Connected) return;
+            c.IceRestarting = false;
+        }
+        if (hearing || pc.iceConnectionState == RTCIceConnectionState.connected)
+        {
+            Log?.Invoke($"call {c.Id}: ICE: the restart didn't connect in {IceRestartWaitMs / 1000} s, but media's still arriving");
+            return;
+        }
+        Log?.Invoke($"call {c.Id}: ICE: the restart didn't connect in {IceRestartWaitMs / 1000} s, and no media's arriving: hanging up");
+        c.TimedOut = "Media connection failed";
+        c.Ua?.Hangup();
+        End(c, "Media connection failed");
     }
 
     // ---- Push (the iPhone): RFC 8599 parameters on each registration's Contact ----
@@ -2232,7 +2451,16 @@ public sealed class Phone : IDisposable
             LogIceAndDtls(c, pc);
             pc.onconnectionstatechange += state =>
             {
-                if (state == RTCPeerConnectionState.failed && c.Rtp == pc) { c.TimedOut = "Media connection failed"; c.Ua?.Hangup(); End(c, "Media connection failed"); }
+                // The media connection failed: no answers to ICE's checks for a while. A connected
+                // call restarts ICE, as the far end's network may have changed (this end's own change
+                // restarts it straight away), and ends only if that doesn't get media going again.
+                if (state == RTCPeerConnectionState.failed && c.Rtp == pc)
+                {
+                    bool restart;
+                    lock (_lock) restart = !c.IceRestarting && c.State == CallState.Connected && c.Ua != null;
+                    if (restart) _ = RestartIceAsync(c, pc, "the media connection failed");
+                    else { c.TimedOut = "Media connection failed"; c.Ua?.Hangup(); End(c, "Media connection failed"); }
+                }
                 // The far end closed its media without a BYE: a browser phone's page reloaded or
                 // closed, say (DTLS close_notify, with no BYE sent). The call would otherwise stay
                 // up with no media. But the media closes on every hang up too, ours and theirs (the
@@ -2325,6 +2553,7 @@ public sealed class Phone : IDisposable
         pc.oniceconnectionstatechange += s =>
         {
             if (c.Rtp != pc) return;
+            if (s == RTCIceConnectionState.connected) IceRestartDone(c, pc);
             var line = s switch
             {
                 RTCIceConnectionState.checking => $"checking, with {Kinds()} of ours; we're {(ice.IsController ? "controlling" : "controlled")}",
@@ -3322,6 +3551,8 @@ public sealed class Phone : IDisposable
             Interlocked.Exchange(ref c.AddTextTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.HoldTimer, null)?.Dispose();
             Interlocked.Exchange(ref c.PluginTimer, null)?.Dispose();
+            Interlocked.Exchange(ref c.IceRestartTimer, null)?.Dispose();
+            c.IceRestarting = false;
             // A test still running stops, with what this end has (it says the call ended).
             c.PathRun?.Dispose();
             // A plugin on the call: its audio stops, and it's told the call's over, and why.
@@ -3394,6 +3625,8 @@ public sealed class Phone : IDisposable
     public void Dispose()
     {
         _streamsTick?.Dispose();
+        if (_watchingAddresses) System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        lock (_networkLock) _networkTimer.Dispose();
         foreach (var c in Calls.Where(c => c.State == CallState.Connected)) c.Ua?.Hangup();
         lock (_accounts) foreach (var reg in _accounts.Values) StopRegistration(reg);
         Thread.Sleep(300);

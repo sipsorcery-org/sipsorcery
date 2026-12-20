@@ -163,9 +163,19 @@ namespace SIPSorcery.Sys
             }
         }
 
-        private static void OnNetworkAddressChanged(object sender, EventArgs e)
+        private static void OnNetworkAddressChanged(object sender, EventArgs e) => NetworkChanged();
+
+        /// <summary>
+        /// Forgets the local addresses worked out before: this machine's addresses, the ones it reaches
+        /// the internet from, and the one it uses for each destination. They're worked out again when
+        /// next asked for. Done by itself when the runtime reports a change of network address
+        /// (<see cref="NetworkChange.NetworkAddressChanged"/>). An application calls it where the runtime
+        /// doesn't report one but it learns of one another way: on iOS, from the Network framework's
+        /// path monitor. Otherwise the address a SIP header or an SDP offer is given, and an ICE agent's
+        /// host candidates, can be those of a network the machine has left.
+        /// </summary>
+        public static void NetworkChanged()
         {
-            // Clear cached addresses if the state of the local network interfaces change.
             m_localAddressTable.Clear();
             _localIPAddresses = null;
             _internetDefaultAddress = null;

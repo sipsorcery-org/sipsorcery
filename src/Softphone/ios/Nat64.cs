@@ -70,6 +70,13 @@ public static class Nat64Network
     /// <summary>The translator, once <see cref="Start"/> has run.</summary>
     public static Nat64Translator? Translator => _translator;
 
+    /// <summary>
+    /// The network changed, to one that reaches the internet: why, for the log. Raised for each such
+    /// path after the first, even one described as the last was (one Wi-Fi network for another); the
+    /// phone works out whether its addresses changed (<see cref="Phone.NetworkChanged"/>).
+    /// </summary>
+    public static event Action<string>? PathChanged;
+
     /// <summary>Sets the library's translator and SIP's DNS, and starts watching for network changes.</summary>
     public static void Start()
     {
@@ -100,9 +107,8 @@ public static class Nat64Network
             .Where(path.UsesInterfaceType).Select(k => k.ToString().ToLowerInvariant()));
         string described = $"{path.Status.ToString().ToLowerInvariant()}, {(kinds.Length > 0 ? kinds : "no interface")}, " +
             $"IPv4 {(path.HasIPV4 ? "yes" : "no")}, IPv6 {(path.HasIPV6 ? "yes" : "no")}, DNS {(path.HasDns ? "yes" : "no")}";
-        if (described == _lastPath) return;
-
         bool first = _lastPath == null;
+        bool same = described == _lastPath;
         _lastPath = described;
         if (first)
         {
@@ -110,9 +116,16 @@ public static class Nat64Network
             return;
         }
 
-        AppLog.Write($"network: changed to {described}{(path.HasIPV6 && !path.HasIPV4 ? " (IPv6 only: IPv4 through NAT64)" : "")}");
-        _translator?.Reset();
-        UseNameServers("the network changed");
+        if (!same)
+        {
+            AppLog.Write($"network: changed to {described}{(path.HasIPV6 && !path.HasIPV4 ? " (IPv6 only: IPv4 through NAT64)" : "")}");
+            _translator?.Reset();
+            UseNameServers("the network changed");
+        }
+
+        // SIP and the calls move to the new network once it reaches the internet.
+        if (path.Status == NWPathStatus.Satisfied)
+            PathChanged?.Invoke(same ? "the network changed" : $"the network changed to {(kinds.Length > 0 ? kinds : "no interface")}");
     }
 
     /// <summary>

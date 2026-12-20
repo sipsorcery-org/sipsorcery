@@ -61,6 +61,9 @@ public sealed class IosHost : PageHost
         UIApplication.Notifications.ObserveWillResignActive((_, _) => { _foreground = false; OnFocusChanged(); });
         // A call that ends in the background (hung up from the lock screen) lets SIP close.
         Phone.Changed += () => DispatchQueue.MainQueue.DispatchAsync(SuspendWhenIdle);
+        // A change of network (Wi-Fi to mobile data, say): the registrations and calls move to it.
+        // The runtime doesn't report one on iOS; the Network framework's path monitor does.
+        Nat64Network.PathChanged += Phone.NetworkChanged;
     }
 
     // ---- Suspension ----

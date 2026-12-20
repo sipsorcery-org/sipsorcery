@@ -73,6 +73,11 @@ namespace SIPSorcery.SIP
         public DateTime LastTransmission;
 
         /// <summary>
+        /// The channel opened the connection, to send to the far end, rather than accepting it.
+        /// </summary>
+        internal bool IsClient { get; set; }
+
+        /// <summary>
         /// The current start position of unprocessed data in the receive buffer.
         /// </summary>
         public int RecvStartPosn { get; private set; }

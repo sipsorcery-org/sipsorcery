@@ -309,6 +309,33 @@ namespace SIPSorcery.SIP
         }
 
         /// <summary>
+        /// For the application to call when the machine's network changes: a phone going from Wi-Fi to
+        /// mobile data, say, or a VPN coming up. The local addresses worked out before are forgotten
+        /// (<see cref="NetServices.NetworkChanged"/>), so the next request's Via and Contact, and the next
+        /// SDP, have the address the machine sends from now. TCP and TLS connections left on a path the
+        /// machine no longer has are closed, so the next request opens a new one rather than going into a
+        /// connection nothing comes out of. A UDP channel listening on all addresses needs nothing.
+        /// </summary>
+        /// <remarks>
+        /// This changes nothing at the far ends. Until the application registers again, a registrar still
+        /// has the old address, and until a call's re-INVITE (<see cref="App.SIPUserAgent.SendReInvite"/>)
+        /// the far end sends the call's requests and media there.
+        /// </remarks>
+        /// <returns>How many connections it closed.</returns>
+        public int NetworkChanged()
+        {
+            NetServices.NetworkChanged();
+
+            int closed = 0;
+            foreach (var channel in m_sipChannels.Values)
+            {
+                closed += channel.CloseStaleConnections();
+            }
+
+            return closed;
+        }
+
+        /// <summary>
         /// Shuts down the SIP transport layer by closing all SIP channels and stopping long running tasks.
         /// </summary>
         public void Shutdown()

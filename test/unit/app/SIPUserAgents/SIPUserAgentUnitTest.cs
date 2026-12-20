@@ -314,5 +314,113 @@ namespace SIPSorcery.SIP.App.UnitTests
                 transport.Shutdown();
             }
         }
+
+        /// <summary>
+        /// A re-INVITE sent after a change of network has the address it goes from now in its Contact, not the one
+        /// the INVITE went from: it's a target refresh (RFC 3261 section 12.2), so the far end sends the call's
+        /// requests to the new address. The Contact keeps the INVITE's user.
+        /// </summary>
+        [Fact]
+        public async Task ReInviteAfterNetworkChangeHasTheNewContact()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const string audioAnswer =
+                "v=0\r\n" +
+                "o=- 3000 1 IN IP4 192.0.2.10\r\n" +
+                "s=-\r\n" +
+                "c=IN IP4 192.0.2.10\r\n" +
+                "t=0 0\r\n" +
+                "m=audio 49170 RTP/AVP 0\r\n" +
+                "a=rtpmap:0 PCMU/8000\r\n" +
+                "a=sendrecv\r\n";
+
+            var transport = new SIPTransport();
+            var channel = new MovingSIPChannel(SIPProtocolsEnum.udp, 15072) { LocalAddress = IPAddress.Parse("192.0.2.1") };
+            transport.AddSIPChannel(channel);
+
+            var farEnd = new SIPEndPoint(SIPProtocolsEnum.udp, IPAddress.Parse("192.0.2.10"), 5060);
+            var mediaSession = new RtpSessionBuilder().WithAudioTrack().Build();
+
+            try
+            {
+                using var userAgent = new SIPUserAgent(transport, null);
+
+                var descriptor = new SIPCallDescriptor("alice", null, "sip:bob@192.0.2.10", "sip:alice@example.com",
+                    "sip:bob@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null);
+                await userAgent.InitiateCallAsync(descriptor, mediaSession);
+
+                var (_, invite) = channel.WaitForRequest(SIPMethodsEnum.INVITE);
+                Assert.NotNull(invite);
+                Assert.Equal("192.0.2.1:15072", invite.Header.Contact[0].ContactURI.Host);
+
+                var ok = SIPResponse.GetResponse(invite, SIPResponseStatusCodesEnum.Ok, null);
+                ok.Header.To.ToTag = CallProperties.CreateNewTag();
+                ok.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI("sip:bob@192.0.2.10:5060")) };
+                ok.Header.ContentType = SDP.SDP_MIME_CONTENTTYPE;
+                ok.Body = audioAnswer;
+                channel.Receive(farEnd, ok.ToString());
+
+                for (int i = 0; i < 100 && !userAgent.IsCallActive; i++)
+                {
+                    await Task.Delay(50);
+                }
+                Assert.True(userAgent.IsCallActive, "The call wasn't answered.");
+
+                // The phone moves to another network.
+                channel.LocalAddress = IPAddress.Parse("198.51.100.7");
+                Assert.True(userAgent.SendReInvite());
+
+                var (reInviteDestination, reInvite) = channel.WaitForRequest(SIPMethodsEnum.INVITE, r => r.Header.CSeq > invite.Header.CSeq);
+                Assert.NotNull(reInvite);
+                Assert.Equal(farEnd, reInviteDestination);
+                Assert.Equal("198.51.100.7:15072", reInvite.Header.Contact[0].ContactURI.Host);
+                Assert.Equal("alice", reInvite.Header.Contact[0].ContactURI.User);
+                Assert.Equal("198.51.100.7", reInvite.Header.Vias.TopViaHeader.Host);
+                Assert.NotNull(reInvite.Body);
+            }
+            finally
+            {
+                mediaSession.Close(null);
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// With no call there's nothing to send a re-INVITE on.
+        /// </summary>
+        [Fact]
+        public void SendReInviteWithoutACallIsNotSent()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new SIPTransport();
+
+            try
+            {
+                using var userAgent = new SIPUserAgent(transport, null);
+                Assert.False(userAgent.SendReInvite());
+            }
+            finally
+            {
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// A recording channel whose local address a test can change, as a phone's does when it moves from one
+        /// network to another.
+        /// </summary>
+        private class MovingSIPChannel : RecordingSIPChannel
+        {
+            public MovingSIPChannel(SIPProtocolsEnum protocol, int port) : base(protocol, port)
+            { }
+
+            /// <summary>The address the channel sends from now.</summary>
+            public IPAddress LocalAddress { get; set; }
+
+            internal override SIPEndPoint GetLocalSIPEndPointForDestination(SIPEndPoint dstEndPoint) =>
+                new SIPEndPoint(SIPProtocol, LocalAddress, Port, ID, null);
+        }
     }
 }
