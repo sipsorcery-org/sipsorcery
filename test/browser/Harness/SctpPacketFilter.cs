@@ -222,14 +222,12 @@ namespace SIPSorcery.BrowserTests
                     return false;
                 }
 
+                // Only the first packet with any part of a chosen message is dropped: a retransmission goes
+                // through. Every chosen message in the packet is marked, hence |= rather than ||.
                 bool drop = false;
-                foreach (var chunk in chunks)
+                foreach (int number in chunks.Select(c => c.Number).Where(dropMessage))
                 {
-                    // Only the first packet with any part of the message: a retransmission goes through.
-                    if (dropMessage(chunk.Number) && _droppedOnce.Add(chunk.Number))
-                    {
-                        drop = true;
-                    }
+                    drop |= _droppedOnce.Add(number);
                 }
 
                 if (drop)
