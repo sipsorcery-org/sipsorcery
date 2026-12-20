@@ -82,6 +82,9 @@ sipsorcery ice gather --key-id <key-id> --token <api-token> --relay-only   # Clo
 sipsorcery turn allocate turn:turn.example.com:3478 -u user -p pass
 sipsorcery turn allocate "turn:turn.example.com:3478?transport=tcp" -u user -p pass
 sipsorcery turn allocate turns:turn.example.com:5349 -u user -p pass -t 12
+# A turns: or stuns: server's certificate has to be valid for its host name and chain to a trusted
+# root. --insecure (turn allocate, ice gather, webrtc echo) accepts any, for a self signed test server.
+sipsorcery turn allocate turns:127.0.0.1:5349 -u user -p pass --insecure
 # Or check Cloudflare TURN: omit the url and pass (or set CLOUDFLARE_TURN_KEY_ID/CLOUDFLARE_API_TOKEN)
 # the key ID and token; short lived credentials are fetched and that relay is allocated.
 sipsorcery turn allocate --key-id <key-id> --token <api-token>

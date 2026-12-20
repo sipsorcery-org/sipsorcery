@@ -22,6 +22,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using SIPSorcery.Sys;
@@ -412,6 +413,16 @@ namespace SIPSorcery.Net
         /// Timeout for gathering local IP addresses
         /// </summary>
         public int X_GatherTimeoutMs = 30000;
+
+        /// <summary>
+        /// Optional. Checks the certificate of a STUN or TURN server reached over TLS, a stuns: or
+        /// turns: URL in <see cref="iceServers"/>. Left null, a certificate is accepted only if it is
+        /// valid for the host name in the URL and chains to a root this machine trusts
+        /// (<see cref="SslPolicyErrors.None"/>), as RFC 8489 Section 6.2.2 requires. Set it to accept
+        /// a test server's self signed certificate, or to pin the certificate a server is expected to
+        /// present.
+        /// </summary>
+        public RemoteCertificateValidationCallback X_IceServerCertificateValidation;
     }
 
     /// <summary>

@@ -75,6 +75,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -254,6 +255,10 @@ namespace SIPSorcery.Net
         // connectivity checks + TURN permission refreshes + framed SCTP data)
         // race. We also use this to make the lazy handshake atomic.
         private ConcurrentDictionary<STUNUri, SemaphoreSlim> _tlsWriteLocks = new ConcurrentDictionary<STUNUri, SemaphoreSlim>();
+
+        // The application's check of a TURNS/STUNS server's certificate, or null for the default one,
+        // IsIceServerCertificateValid.
+        private readonly RemoteCertificateValidationCallback _iceServerCertificateValidation;
 
         /// <summary>
         /// The send side of each TCP or TLS connection to a TURN or STUN server, made on the first send.
@@ -614,8 +619,44 @@ namespace SIPSorcery.Net
             bool includeAllInterfaceAddresses = false,
             int bindPort = 0,
             PortRange rtpPortRange = null) :
+            this(bindAddress, component, iceServers, policy, includeAllInterfaceAddresses, bindPort, rtpPortRange, null)
+        { }
+
+        /// <summary>
+        /// Creates a new instance of an RTP ICE channel to provide RTP channel functions
+        /// with ICE connectivity checks, with the application's own check of the certificate
+        /// of a STUN or TURN server reached over TLS.
+        /// </summary>
+        /// <param name="bindAddress"> Optional. If this is not set then the default is to
+        /// bind to the IPv6 wildcard address in dual mode to the IPv4 wildcard address if
+        /// IPv6 is not available.</param>
+        /// <param name="component">The component (RTP or RTCP) the channel is being used for. Note
+        /// for cases where RTP and RTCP are multiplexed the component is set to RTP.</param>
+        /// <param name="iceServers">A list of STUN or TURN servers that can be used by this ICE agent.</param>
+        /// <param name="policy">Determines which ICE candidates can be used in this RTP ICE Channel.</param>
+        /// <param name="includeAllInterfaceAddresses">If set to true then IP addresses from ALL local
+        /// interfaces will be used for host ICE candidates. If false host candidates are restricted to
+        /// the single interface that the OS routing table matches to the destination address or the
+        /// Internet facing interface if the destination is not known.</param>
+        /// <param name="bindPort">The port to bind to, or 0 for any.</param>
+        /// <param name="rtpPortRange">Optional. The range of ports to bind to.</param>
+        /// <param name="iceServerCertificateValidation">Checks the certificate of a STUN or TURN server
+        /// reached over TLS, a stuns: or turns: URL. Null for the default check, which accepts a
+        /// certificate only if it is valid for the host name in the URL and chains to a root this
+        /// machine trusts. Give one to accept a test server's self signed certificate, or to pin the
+        /// certificate a server is expected to present.</param>
+        public RtpIceChannel(
+            IPAddress bindAddress,
+            RTCIceComponent component,
+            List<RTCIceServer> iceServers,
+            RTCIceTransportPolicy policy,
+            bool includeAllInterfaceAddresses,
+            int bindPort,
+            PortRange rtpPortRange,
+            RemoteCertificateValidationCallback iceServerCertificateValidation) :
             base(false, bindAddress, bindPort, rtpPortRange)
         {
+            _iceServerCertificateValidation = iceServerCertificateValidation;
             _bindAddress = bindAddress;
             Component = component;
             _iceServers = iceServers != null ? new List<RTCIceServer>(iceServers) : null;
@@ -4062,9 +4103,15 @@ namespace SIPSorcery.Net
                                     sendSocket.Connect(dstEndPoint);
                                 }
 
-                                // Wrap in SslStream. Validation is left permissive here; tighten if needed.
-                                sslStream = new SslStream(new NetworkStream(sendSocket, false), false,
-                                    (sender, cert, chain, errors) => true, null);
+                                // The server has to prove it's the one in the URI: a client of STUN or TURN over
+                                // TLS must verify the server's identity (RFC 8489 Section 6.2.2). Unless the
+                                // application checks the certificate itself, it has to be valid for the URI's host
+                                // name, which AuthenticateAsClient is given, and chain to a trusted root.
+                                var uri = iceServer._uri;
+                                var certificateValidation = _iceServerCertificateValidation ??
+                                    ((sender, certificate, chain, errors) => IsIceServerCertificateValid(uri, certificate, errors));
+
+                                sslStream = new SslStream(new NetworkStream(sendSocket, false), false, certificateValidation, null);
 
                                 try
                                 {
@@ -4080,6 +4127,7 @@ namespace SIPSorcery.Net
                                 catch (Exception tlsEx)
                                 {
                                     logger.LogError(tlsEx, "TLS handshake failed for {Uri}: {Message}", iceServer._uri, tlsEx.Message);
+                                    sslStream.Dispose();
                                     return SocketError.SocketError;
                                 }
                             }
@@ -4226,6 +4274,30 @@ namespace SIPSorcery.Net
                     writeLock.Release();
                 }
             }
+        }
+
+        /// <summary>
+        /// The default check of the certificate a STUN or TURN server presents over TLS: it has to be
+        /// valid for the host name in the server's URI and chain to a root this machine trusts. Anything
+        /// less is refused, as RFC 8489 Section 6.2.2 requires of a client of STUN over TLS, and the
+        /// connection isn't used.
+        /// </summary>
+        /// <param name="uri">The server's URI, for the log.</param>
+        /// <param name="certificate">The certificate the server presented, for the log.</param>
+        /// <param name="errors">What the TLS stack found wrong with the certificate.</param>
+        /// <returns>True if the certificate has no errors.</returns>
+        internal static bool IsIceServerCertificateValid(STUNUri uri, X509Certificate certificate, SslPolicyErrors errors)
+        {
+            if (errors == SslPolicyErrors.None)
+            {
+                return true;
+            }
+
+            logger.LogWarning("The certificate {Subject} presented by ICE server {Uri} was refused: {SslPolicyErrors}. " +
+                "An application that trusts it can accept it with RTCConfiguration.X_IceServerCertificateValidation.",
+                certificate?.Subject, uri, errors);
+
+            return false;
         }
 
         /// <summary>

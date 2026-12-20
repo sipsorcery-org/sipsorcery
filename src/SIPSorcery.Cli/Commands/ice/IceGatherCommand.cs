@@ -79,6 +79,7 @@ public sealed class IceGatherCommand : CommandBase
         var tokenOption = CloudflareTurn.CreateTokenOption();
         var ttlOption = CloudflareTurn.CreateTtlOption();
         var transportOption = CloudflareTurn.CreateTransportOption();
+        var insecureOption = IceServerTls.CreateInsecureOption();
 
         var command = new Command("gather", "Gather ICE candidates and report them. Fails if a requested STUN/TURN server produces no candidate.");
         command.Options.Add(stunOption);
@@ -88,6 +89,7 @@ public sealed class IceGatherCommand : CommandBase
         command.Options.Add(tokenOption);
         command.Options.Add(ttlOption);
         command.Options.Add(transportOption);
+        command.Options.Add(insecureOption);
         AddCommonOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => RunAsync(
@@ -98,6 +100,7 @@ public sealed class IceGatherCommand : CommandBase
             parseResult.GetValue(tokenOption),
             parseResult.GetValue(ttlOption),
             parseResult.GetValue(transportOption)!,
+            parseResult.GetValue(insecureOption),
             parseResult.GetValue(TimeoutOption),
             parseResult.GetValue(JsonOption),
             parseResult.GetValue(VerboseOption),
@@ -107,7 +110,7 @@ public sealed class IceGatherCommand : CommandBase
     }
 
     private static async Task<int> RunAsync(string[] stunServers, string[] turnServers, bool relayOnly,
-        string? turnKeyId, string? turnToken, int turnTtl, string turnTransport,
+        string? turnKeyId, string? turnToken, int turnTtl, string turnTransport, bool insecure,
         int timeoutSeconds, bool asJson, bool verbose, CancellationToken ct)
     {
         using var loggerFactory = InitLogging(verbose);
@@ -189,7 +192,10 @@ public sealed class IceGatherCommand : CommandBase
             RTCIceComponent.rtp,
             iceServers.Count > 0 ? iceServers : null,
             relayOnly ? RTCIceTransportPolicy.relay : RTCIceTransportPolicy.all,
-            includeAllInterfaceAddresses: true);
+            includeAllInterfaceAddresses: true,
+            bindPort: 0,
+            rtpPortRange: null,
+            iceServerCertificateValidation: IceServerTls.CertificateValidation(insecure));
 
         try
         {
