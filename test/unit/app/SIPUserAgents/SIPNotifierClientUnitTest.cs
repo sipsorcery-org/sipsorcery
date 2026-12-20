@@ -16,6 +16,7 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -68,6 +69,25 @@ namespace SIPSorcery.SIP.App.UnitTests
             channel.FireMessageReceived(localEP, remoteEP, Encoding.UTF8.GetBytes(message));
         }
 
+        /// <summary>
+        /// Waits for the SUBSCRIBE the client sends when it starts.
+        /// </summary>
+        private static async Task<SIPRequest> WaitForSubscribeAsync(RecordingMockSIPChannel channel)
+        {
+            for (int i = 0; i < 50; i++)
+            {
+                var subscribeMessage = channel.AllSentMessages.FirstOrDefault(x => x.StartsWith("SUBSCRIBE"));
+                if (subscribeMessage != null)
+                {
+                    return SIPRequest.ParseSIPRequest(subscribeMessage);
+                }
+
+                await Task.Delay(100);
+            }
+
+            throw new TimeoutException("The client didn't send a SUBSCRIBE.");
+        }
+
         private static async Task<SIPResponse> WaitForNotifyResponseAsync(RecordingMockSIPChannel channel, int cseq)
         {
             for (int i = 0; i < 50; i++)
@@ -116,20 +136,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             {
                 client.Start();
 
-                for (int i = 0; i < 50 && subscribe == null; i++)
-                {
-                    var subscribeMessage = channel.AllSentMessages.FirstOrDefault(x => x.StartsWith("SUBSCRIBE"));
-                    if (subscribeMessage != null)
-                    {
-                        subscribe = SIPRequest.ParseSIPRequest(subscribeMessage);
-                    }
-                    else
-                    {
-                        await Task.Delay(100);
-                    }
-                }
-
-                Assert.NotNull(subscribe);
+                subscribe = await WaitForSubscribeAsync(channel);
 
                 var otherTagNotify = CreateNotifyRequest(subscribe, CallProperties.CreateNewTag(), 1, channelEndPoint);
                 InjectMessage(channel, channelEndPoint, otherTagNotify.ToString());
