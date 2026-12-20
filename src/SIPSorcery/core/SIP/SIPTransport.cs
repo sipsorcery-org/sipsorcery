@@ -913,18 +913,17 @@ namespace SIPSorcery.SIP
             {
                 while (!m_closed)
                 {
-                    while (m_inMessageQueue.Count > 0)
+                    // Reset before the queue is emptied, not after: a message that arrived in between would lose its
+                    // signal and wait for the next message or the timeout.
+                    m_inMessageArrived.Reset();
+
+                    while (m_inMessageQueue.TryDequeue(out var incomingMessage))
                     {
-                        m_inMessageQueue.TryDequeue(out var incomingMessage);
-                        if (incomingMessage != null)
-                        {
-                            SIPMessageReceived(incomingMessage.LocalSIPChannel, incomingMessage.LocalEndPoint, incomingMessage.RemoteEndPoint, incomingMessage.Buffer).Wait();
-                        }
+                        SIPMessageReceived(incomingMessage.LocalSIPChannel, incomingMessage.LocalEndPoint, incomingMessage.RemoteEndPoint, incomingMessage.Buffer).Wait();
                     }
 
                     if (!m_closed)
                     {
-                        m_inMessageArrived.Reset();
                         m_inMessageArrived.WaitOne(MAX_QUEUEWAIT_PERIOD);
                     }
                 }
