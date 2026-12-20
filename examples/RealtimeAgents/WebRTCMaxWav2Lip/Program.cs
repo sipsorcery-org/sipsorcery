@@ -330,16 +330,8 @@ class Program
         }
         var call = new LiveCall(pc, stream, renderer, session);
 
-        // A browser that joins late or loses packets asks for a key frame.
-        pc.OnReceiveReport += (_, _, report) =>
-        {
-            if (report.FeedbackMessages?.Any(f => f.Header.PacketType == RTCPReportTypesEnum.PSFB &&
-                    (f.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.PLI ||
-                     f.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR)) == true)
-            {
-                renderer.ForceKeyFrame();
-            }
-        };
+        // A browser that joins late, or loses packets it can't get again, asks for a key frame (PLI or FIR).
+        pc.OnKeyFrameRequested += _ => renderer.ForceKeyFrame();
 
         pc.onconnectionstatechange += async (state) =>
         {

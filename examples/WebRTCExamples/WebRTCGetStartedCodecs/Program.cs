@@ -271,16 +271,11 @@ class Program
         };
         pc.OnAudioFormatsNegotiated += (formats) => audioSource.SetAudioSourceFormat(formats.First());
 
-        // A browser that joins late or loses data asks for a key frame with an RTCP PLI (or FIR).
-        pc.OnReceiveReport += (ep, media, report) =>
+        // A browser that joins late, or loses packets it can't get again, asks for a key frame with an RTCP PLI or FIR.
+        pc.OnKeyFrameRequested += _ =>
         {
-            if (report.FeedbackMessages.Any(f => f.Header.PacketType == RTCPReportTypesEnum.PSFB &&
-                    (f.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.PLI ||
-                     f.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR)))
-            {
-                _logger.LogDebug("The browser asked for a key frame.");
-                testPattern.ForceKeyFrame();
-            }
+            _logger.LogDebug("The browser asked for a key frame.");
+            testPattern.ForceKeyFrame();
         };
 
         pc.onsignalingstatechange += () =>

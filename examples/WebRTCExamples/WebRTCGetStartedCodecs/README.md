@@ -63,5 +63,6 @@ puts its choice in the web socket's query string, `/ws?codec=H264&library=h264.n
 For each connection, `VideoTestPatternSource` passes the frames to that library's
 `IVideoEncoder` and raises the encoded frames, which go straight to
 `RTCPeerConnection.SendVideo`. When the browser asks for a key frame with an
-RTCP PLI or FIR, the example calls `ForceKeyFrame`. vp9.net, h264.net and av1.net
+RTCP PLI or FIR, the peer connection raises `OnKeyFrameRequested` and the example
+calls `ForceKeyFrame`. vp9.net, h264.net and av1.net
 also send one every two seconds.
