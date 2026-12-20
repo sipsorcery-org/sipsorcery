@@ -22,6 +22,11 @@
 			
             pc.onicecandidate = evt => evt.candidate && ws.send(JSON.stringify(evt.candidate));
 
+            // The video codec can only be switched while the call is up.
+            pc.onconnectionstatechange = () => {
+                document.getElementById("switchCodecBtn").disabled = pc.connectionState !== "connected";
+            };
+
 			pc.onclose= () => {
 			   console.log("pc close");
 			};
@@ -55,6 +60,8 @@
 
         async function closePeer() {
             clearInterval(statsTimer);
+            // Closing the peer connection locally doesn't fire onconnectionstatechange.
+            document.getElementById("switchCodecBtn").disabled = true;
             await pc?.close();
             await ws?.close();
         };
@@ -64,22 +71,29 @@
             ws.send(JSON.stringify(pc.localDescription));
         };
 
-        // Shows the video codec and frames the browser is decoding.
+        // Shows the video and audio codecs the browser is decoding.
         async function showStats() {
             if (!pc) {
                 return;
             }
 
             const stats = await pc.getStats();
-            let text = "";
+            let videoText = "";
+            let audioText = "";
             stats.forEach(report => {
                 if (report.type === "inbound-rtp" && report.kind === "video") {
                     const codec = stats.get(report.codecId)?.mimeType ?? "";
                     const size = report.frameWidth ? `${report.frameWidth}x${report.frameHeight}` : "";
-                    text = `${codec} ${size} ${Math.round(report.framesPerSecond ?? 0)} fps, ${report.framesDecoded ?? 0} frames decoded`;
+                    videoText = `${codec} ${size} ${Math.round(report.framesPerSecond ?? 0)} fps, ${report.framesDecoded ?? 0} frames decoded`;
+                }
+                else if (report.type === "inbound-rtp" && report.kind === "audio") {
+                    const codec = stats.get(report.codecId);
+                    const channels = codec?.channels ? ` ${codec.channels} ch` : "";
+                    audioText = `${codec?.mimeType ?? ""} ${codec?.clockRate ?? ""} Hz${channels}, ${report.packetsReceived ?? 0} packets received`;
                 }
             });
-            document.getElementById("stats").textContent = text;
+            document.getElementById("stats").textContent = videoText;
+            document.getElementById("audioStats").textContent = audioText;
         }
 
     </script>
@@ -88,10 +102,11 @@
 
     <video controls autoplay="autoplay" id="videoCtl" width="640" height="480"></video>
     <div id="stats"></div>
+    <div id="audioStats"></div>
     <div>
         <input type="text" id="websockurl" size="40" />
         <button type="button" class="btn btn-success" onclick="start();">Start</button>
-        <button type="button" class="btn btn-success" onclick="switchCodec();">Switch Codec</button>
+        <button type="button" class="btn btn-success" id="switchCodecBtn" onclick="switchCodec();" disabled>Switch Video Codec</button>
         <button type="button" class="btn btn-success" onclick="closePeer();">Close</button>
     </div>
 
