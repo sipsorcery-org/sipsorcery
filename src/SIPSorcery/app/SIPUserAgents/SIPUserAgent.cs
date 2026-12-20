@@ -239,12 +239,41 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// True if we've put the remote party on hold.
         /// </summary>
-        public bool IsOnLocalHold { get; private set; }
+        public bool IsOnLocalHold
+        {
+            get;
+            private set
+            {
+                RestartNoActivityTimeout(wasOnHold: field && !value);
+                field = value;
+            }
+        }
 
         /// <summary>
         /// True if the remote party has put us on hold.
         /// </summary>
-        public bool IsOnRemoteHold { get; private set; }
+        public bool IsOnRemoteHold
+        {
+            get;
+            private set
+            {
+                RestartNoActivityTimeout(wasOnHold: field && !value);
+                field = value;
+            }
+        }
+
+        /// <summary>
+        /// A party on hold may send nothing, and <see cref="MediaSessionTimedOut"/> ignores that. Once the hold ends it
+        /// counts again, from then on.
+        /// </summary>
+        private void RestartNoActivityTimeout(bool wasOnHold)
+        {
+            if (wasOnHold && MediaSession is RTPSession rtpSession)
+            {
+                rtpSession.AudioStream?.RtcpSession?.RestartNoActivityTimeout();
+                rtpSession.VideoStream?.RtcpSession?.RestartNoActivityTimeout();
+            }
+        }
 
         /// <summary>
         /// Once either the client or server call is answered this will hold the SIP

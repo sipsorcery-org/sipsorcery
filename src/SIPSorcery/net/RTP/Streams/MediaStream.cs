@@ -1659,6 +1659,10 @@ namespace SIPSorcery.Net
             }
             if (!format.HasValue || format.Value.IsEmpty())
             {
+                // Still a sign of life: some gateways send nothing but comfort noise (payload type 13) that was never
+                // negotiated while the caller is silent, and the call must not time out then.
+                RtcpSession?.RecordRtpPacketReceived(rtpPacket);
+
                 logger.LogWarning("Received RTP packet with unknown payload type {PayloadType} for {MediaType} stream from {RemoteEndPoint}.",
                     rtpPacket.Header.PayloadType, MediaType, remoteEndPoint);
                 return;

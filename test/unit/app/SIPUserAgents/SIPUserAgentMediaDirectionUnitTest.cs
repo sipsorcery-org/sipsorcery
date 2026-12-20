@@ -329,12 +329,19 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Assert.True(agent.IsOnRemoteHold);
                 Assert.Equal(1, putOnHold);
 
+                // Silence from the far end is ignored during the hold, and counts from the start again after it.
+                var rtcpSession = mediaSession.AudioStream.RtcpSession;
+                rtcpSession.CheckNoActivityTimeout(TimeSpan.FromSeconds(31));
+                Assert.True(rtcpSession.IsTimedOut);
+                Assert.True(agent.IsCallActive);
+
                 SDP resumeAnswer = await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2));
                 AssertDirection(resumeAnswer, MediaStreamStatusEnum.SendRecv);
                 Assert.False(agent.IsOnRemoteHold);
                 Assert.Equal(1, tookOffHold);
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.AudioStream.LocalTrack.StreamStatus);
                 Assert.Equal(MediaStreamStatusEnum.SendRecv, mediaSession.VideoStream.LocalTrack.StreamStatus);
+                Assert.False(rtcpSession.IsTimedOut);
             }
             finally
             {
