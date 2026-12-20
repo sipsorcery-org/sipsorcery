@@ -43,9 +43,11 @@ pc.OnVideoFrameReceived += videoSink.GotVideoFrame;
 pc.OnVideoFormatsNegotiated += formats => videoSink.SetVideoSinkFormat(formats.First());
 ```
 
-Handle `OnKeyFrameRequired` by sending the sender an RTCP PLI. The decoder
-raises it when it starts mid-stream or data is lost, and browsers send a key
-frame only when asked. The
+Handle `OnKeyFrameRequired` by calling `pc.RequestKeyFrame()`, which sends the
+sender an RTCP PLI or FIR, whichever it agreed. The decoder raises it when it
+starts mid-stream or data is lost, and browsers send a key frame only when
+asked. The peer connection asks by itself when packets are lost and the sender
+doesn't send them again. The
 [`WebRTCClientCodecs`](https://github.com/sipsorcery-org/sipsorcery/tree/master/examples/WebRTCExamples/WebRTCClientCodecs)
 example does all of this when its page picks h264.net.
 
@@ -88,9 +90,9 @@ the count also starts a new stream. `FrameSkip = false`
 stops the rate control dropping frames, so every frame is encoded and the
 bitrate can run over instead. The SDP offers `profile-level-id=42e01f`.
 
-SIPSorcery doesn't answer a receiver's key frame request on its own: call
-`ForceKeyFrame` when `RTCPeerConnection.OnReceiveReport` brings an RTCP PLI or
-FIR. The
+When the receiver asks for a key frame with an RTCP PLI or FIR,
+`RTCPeerConnection` raises `OnKeyFrameRequested`: call `ForceKeyFrame` from it.
+`VoIPMediaSession` does this for its own video source. The
 [`WebRTCGetStartedCodecs`](https://github.com/sipsorcery-org/sipsorcery/tree/master/examples/WebRTCExamples/WebRTCGetStartedCodecs)
 example does all of this when H264 from h264.net is picked on its page.
 

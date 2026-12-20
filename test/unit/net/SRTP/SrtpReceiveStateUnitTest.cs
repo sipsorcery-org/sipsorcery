@@ -134,6 +134,57 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(SrtpContext.ERROR_REPLAY_CHECK_FAILED, UnprotectRtp(receiverRtp, packet));
         }
 
+        /// <summary>
+        /// A packet sent again after a generic NACK (RFC 4585) arrives a round trip after the packets that followed
+        /// it. The replay window takes packets up to 1023 behind the newest (RFC 3711 section 3.3.2 sets 64 as the
+        /// least), once each, across its 64-bit words and the jumps that shift them.
+        /// </summary>
+        [Theory]
+        [InlineData(CM)]
+        [InlineData(GCM)]
+        public void ReplayWindow_TakesPacketsUpTo1023Late_OnceEach(string profileName)
+        {
+            var sender = CreateContext(SrtpContextType.RTP, profileName, 0x10);
+            var receiver = CreateContext(SrtpContextType.RTP, profileName, 0x10);
+            const uint ssrc = 0x1234abcdu;
+            var packets = new byte[4000][];
+            for (int seq = 0; seq < packets.Length; seq++)
+            {
+                packets[seq] = ProtectRtp(sender, ssrc, (ushort)seq);
+            }
+
+            int[] heldBack = { 150, 176, 177, 640, 1135, 1136 };
+            for (int seq = 0; seq < 1200; seq++)
+            {
+                if (Array.IndexOf(heldBack, seq) < 0)
+                {
+                    Assert.Equal(0, UnprotectRtp(receiver, packets[seq]));
+                }
+            }
+
+            // The newest is 1199.
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[150]));   // 1049 behind.
+            Assert.Equal(0, UnprotectRtp(receiver, packets[176]));      // 1023 behind.
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[176]));
+            Assert.Equal(0, UnprotectRtp(receiver, packets[177]));
+            Assert.Equal(0, UnprotectRtp(receiver, packets[640]));
+            Assert.Equal(0, UnprotectRtp(receiver, packets[1136]));     // 63 behind, the end of the first word.
+            Assert.Equal(0, UnprotectRtp(receiver, packets[1135]));     // 64 behind, the start of the second.
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[1135]));
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[640]));
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[1000]));
+
+            // A jump of whole words, then one past the window that clears it.
+            Assert.Equal(0, UnprotectRtp(receiver, packets[1327]));
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[1199]));
+            Assert.Equal(0, UnprotectRtp(receiver, packets[1200]));
+            Assert.Equal(0, UnprotectRtp(receiver, packets[3000]));
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[1327]));  // 1673 behind.
+            Assert.Equal(0, UnprotectRtp(receiver, packets[2100]));     // 900 behind, never received.
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[2100]));
+            Assert.NotEqual(0, UnprotectRtp(receiver, packets[3000]));
+        }
+
         // ---- helpers ----
 
         private static SrtpContext CreateContext(SrtpContextType type, string profileName, byte keySeed)

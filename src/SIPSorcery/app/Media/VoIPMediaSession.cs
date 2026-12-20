@@ -136,6 +136,7 @@ namespace SIPSorcery.Media
                 base.addTrack(videoTrack);
                 SendEncodedVideoFrom(Media.VideoSource);
                 Media.VideoSource.OnVideoSourceError += VideoSource_OnVideoSourceError;
+                base.OnKeyFrameRequested += KeyFrameRequested;
 
                 if (config.TestPatternSource != null)
                 {
@@ -188,6 +189,31 @@ namespace SIPSorcery.Media
             else
             {
                 videoSource.OnVideoSourceEncodedSample += base.SendVideo;
+            }
+        }
+
+        /// <summary>
+        /// The remote party asked for a key frame (a Picture Loss Indication or Full Intra Request): the video sources
+        /// make their next frame one. Only the source sending at the time, the capture device's or, on hold or after it
+        /// failed, the test pattern's, has a next frame.
+        /// </summary>
+        private void KeyFrameRequested(SDPMediaTypesEnum mediaType)
+        {
+            if (mediaType != SDPMediaTypesEnum.video)
+            {
+                return;
+            }
+
+            foreach (var videoSource in new IVideoSource[] { Media.VideoSource, _videoTestPatternSource })
+            {
+                try
+                {
+                    videoSource?.ForceKeyFrame();
+                }
+                catch (NotImplementedException)
+                {
+                    // A source that can't make key frames on demand: the decoder waits for its next one.
+                }
             }
         }
 
@@ -345,6 +371,7 @@ namespace SIPSorcery.Media
 
                 if (Media.VideoSource != null)
                 {
+                    base.OnKeyFrameRequested -= KeyFrameRequested;
                     await Media.VideoSource.CloseVideo().ConfigureAwait(false);
                 }
 

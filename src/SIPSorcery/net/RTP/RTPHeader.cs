@@ -116,7 +116,10 @@ public class RTPHeader
         if (PaddingFlag == 1)
         {
             PaddingCount = packet[packet.Length - 1];
-            if (PaddingCount < PayloadSize)//Prevent some protocol attacks 
+            // RFC 3550 section 5.1: the count includes the count octet itself, so a packet that is all padding,
+            // as senders use to probe bandwidth, has a count equal to the payload and no payload. A count larger
+            // than the payload is invalid and left alone.
+            if (PaddingCount <= PayloadSize)
             {
                 PayloadSize -= PaddingCount;
             }
@@ -322,7 +325,8 @@ public class RTPHeader
         {
             // ReSharper disable once UseIndexFromEndExpression
             header.PaddingCount = buffer[buffer.Length - 1];
-            if (header.PaddingCount < header.PayloadSize)//Prevent some protocol attacks 
+            // RFC 3550 section 5.1, see the constructor: a padding-only packet has no payload.
+            if (header.PaddingCount <= header.PayloadSize)
             {
                 header.PayloadSize -= header.PaddingCount;
             }

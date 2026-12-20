@@ -49,9 +49,19 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
     internal class SsrcSrtpContext
     {
-        public const int REPLAY_WINDOW_SIZE = 64; // Minumum is 64 according to the RFC, our current implmentation is using a bit mask, so it won't allow more than 64.
+        /// <summary>
+        /// The packets behind the highest index received that are still accepted, once each (RFC 3711 section 3.3.2,
+        /// at least 64). As libwebrtc's, it is 1024: a packet the sender sends again after a generic NACK (RFC 4585)
+        /// arrives a round trip after its successors, which at video rates is far more than 64 packets.
+        /// </summary>
+        public const int REPLAY_WINDOW_SIZE = 1024;
 
-        public ulong Bitmap { get; private set; } = 0;
+        private const int REPLAY_WINDOW_WORDS = REPLAY_WINDOW_SIZE / 64;
+
+        /// <summary>
+        /// Bit d is set once the packet with index S_l - d has been received.
+        /// </summary>
+        private readonly ulong[] _replayWindow = new ulong[REPLAY_WINDOW_WORDS];
         public bool LastSeqSet { get; private set; } = false;
 
         /// <summary>
@@ -90,7 +100,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                 return false; /* too old or wrapped */
             }
 
-            if ((Bitmap & ((ulong)1 << diff)) == ((ulong)1 << diff))
+            if (IsReplayWindowMarked(diff))
             {
                 return false; /* already seen */
             }
@@ -111,7 +121,8 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             {
                 // The first packet to authenticate starts the window, whatever its index.
                 S_l = sequenceNumber;
-                Bitmap = 1;
+                Array.Clear(_replayWindow, 0, REPLAY_WINDOW_WORDS);
+                MarkReplayWindow(0);
                 S_l_set = true;
                 return;
             }
@@ -122,13 +133,13 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                 var diff = (int)(sequenceNumber - S_l);
                 if (diff < REPLAY_WINDOW_SIZE)
                 {
-                    Bitmap = Bitmap << diff;
-                    Bitmap |= 1; /* set bit for this packet */
+                    ShiftReplayWindow(diff);
                 }
                 else
                 {
-                    Bitmap = 1; /* This packet has a "way larger" index */
+                    Array.Clear(_replayWindow, 0, REPLAY_WINDOW_WORDS); /* This packet has a "way larger" index */
                 }
+                MarkReplayWindow(0); /* set bit for this packet */
                 S_l = sequenceNumber;
                 S_l_set = true;
                 return;
@@ -137,9 +148,37 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             var d = (int)(S_l - sequenceNumber);
             if (d < REPLAY_WINDOW_SIZE)
             {
-                Bitmap |= ((ulong)1 << d); /* mark as seen */
+                MarkReplayWindow(d); /* mark as seen */
             }
             S_l_set = true;
+        }
+
+        private bool IsReplayWindowMarked(int distance) => (_replayWindow[distance >> 6] & (1UL << (distance & 63))) != 0;
+
+        private void MarkReplayWindow(int distance) => _replayWindow[distance >> 6] |= 1UL << (distance & 63);
+
+        /// <summary>
+        /// Moves every mark <paramref name="distance"/> further behind the highest index, for a new highest index
+        /// that far ahead. Marks that fall out of the window are dropped.
+        /// </summary>
+        private void ShiftReplayWindow(int distance)
+        {
+            int words = distance >> 6;
+            int bits = distance & 63;
+            for (int i = REPLAY_WINDOW_WORDS - 1; i >= 0; i--)
+            {
+                int source = i - words;
+                ulong shifted = 0;
+                if (source >= 0)
+                {
+                    shifted = _replayWindow[source] << bits;
+                    if (bits != 0 && source > 0)
+                    {
+                        shifted |= _replayWindow[source - 1] >> (64 - bits);
+                    }
+                }
+                _replayWindow[i] = shifted;
+            }
         }
 
         /// <summary>

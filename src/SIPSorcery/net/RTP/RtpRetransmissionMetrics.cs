@@ -2,7 +2,7 @@
 // Filename: RtpRetransmissionMetrics.cs
 //
 // Description: Counters for generic NACKs (RFC 4585) received for a stream and
-// the packets sent again because of them.
+// the packets sent again because of them, and for the key frame requests received.
 //
 // Author(s):
 // SIPSorcery contributors
@@ -16,10 +16,12 @@ using System.Threading;
 namespace SIPSorcery.Net;
 
 /// <summary>
-/// Counters for the generic NACKs (RFC 4585) received for a stream and the packets sent again because of them.
+/// Counters for the generic NACKs (RFC 4585) received for a stream and the packets sent again because of them, and
+/// for the key frame requests (PLI, RFC 4585, or FIR, RFC 5104) received.
 /// </summary>
 public class RtpRetransmissionMetrics
 {
+    private long _keyFrameRequestsReceived;
     private long _nacksReceived;
     private long _retransmissionsRequested;
     private long _packetsRetransmitted;
@@ -63,6 +65,13 @@ public class RtpRetransmissionMetrics
     /// </summary>
     public long RetransmissionsOverBudget => Interlocked.Read(ref _retransmissionsOverBudget);
 
+    /// <summary>
+    /// Picture Loss Indications, and Full Intra Requests with a new command sequence number, received for the stream.
+    /// </summary>
+    public long KeyFrameRequestsReceived => Interlocked.Read(ref _keyFrameRequestsReceived);
+
+    internal void RecordKeyFrameRequest() => Interlocked.Increment(ref _keyFrameRequestsReceived);
+
     internal void RecordNack(int retransmissionsRequested)
     {
         Interlocked.Increment(ref _nacksReceived);
@@ -84,5 +93,5 @@ public class RtpRetransmissionMetrics
     public override string ToString() =>
         $"Nacks: {NacksReceived}, Requested: {RetransmissionsRequested}, Retransmitted: {PacketsRetransmitted}, " +
         $"RetransmittedWireBytes: {WireBytesRetransmitted}, NotKept: {PacketsNotKept}, Suppressed: {RetransmissionsSuppressed}, " +
-        $"OverBudget: {RetransmissionsOverBudget}";
+        $"OverBudget: {RetransmissionsOverBudget}, KeyFrameRequests: {KeyFrameRequestsReceived}";
 }

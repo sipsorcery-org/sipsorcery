@@ -1,6 +1,7 @@
 //-----------------------------------------------------------------------------
 // Filename: RtpFecReceiveBuffer.cs
-// Description: Bounded, frame-aware ordering of original and recovered video RTP.
+// Description: Bounded, frame-aware ordering of original, recovered (ULPFEC)
+// and resent (generic NACK) video RTP.
 // License: BSD 3-Clause, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
@@ -15,12 +16,17 @@ using SIPSorcery.Sys;
 namespace SIPSorcery.Net
 {
     /// <summary>
-    /// Holds video frames until media gaps have been repaired. Repair-only RTP sequence
+    /// Holds video frames until media gaps have been repaired, by ULPFEC or by the sender sending
+    /// the missing packets again after a generic NACK. Repair-only and padding-only RTP sequence
     /// numbers participate in ordering but are never delivered as video packets.
     /// </summary>
     internal sealed class RtpFecReceiveBuffer : IDisposable
     {
-        internal const int MAX_BUFFERED_MEDIA = 128;
+        /// <summary>
+        /// The most media packets held. As libwebrtc's packet buffer, it is enough for the largest key
+        /// frames: a frame with more packets than this can never be delivered.
+        /// </summary>
+        internal const int MAX_BUFFERED_MEDIA = 2048;
         private const int MAX_REPAIR_SLOTS = 256;
         private static readonly ILogger logger = LogFactory.CreateLogger<RtpFecReceiveBuffer>();
 
@@ -30,6 +36,7 @@ namespace SIPSorcery.Net
             internal readonly SortedDictionary<long, RTPPacket> Media = new SortedDictionary<long, RTPPacket>();
             internal long? Start;
             internal bool HasStart;
+            internal long? CodecStart;
             internal long? Marker;
             internal long LastUpdated;
             internal long? GapStarted;
@@ -52,6 +59,8 @@ namespace SIPSorcery.Net
         private readonly Func<long> _getMilliseconds;
         private readonly IRtpFecReceiveTimer _timer;
         private readonly Func<RTPPacket, bool> _isFrameStart;
+        private readonly Action<int> _onMediaLost;
+        private int _lossesToReport;
         private TimeSpan _repairWait;
         private long? _timerDeadline;
         private long? _newestSequence;
@@ -64,11 +73,15 @@ namespace SIPSorcery.Net
         private bool _dispatching;
         private bool _disposed;
 
+        /// <param name="onMediaLost">Called, outside the buffer's lock, with how many frames were given up or
+        /// delivered with media missing before them since it was last called: the decoder will need a key frame.</param>
         internal RtpFecReceiveBuffer(TimeSpan repairWait, Action<RTPPacket, ushort> deliver,
             Func<long> getMilliseconds = null,
             Func<Action, IRtpFecReceiveTimer> timerFactory = null,
-            Func<RTPPacket, bool> isFrameStart = null)
+            Func<RTPPacket, bool> isFrameStart = null,
+            Action<int> onMediaLost = null)
         {
+            _onMediaLost = onMediaLost;
             ValidateWait(repairWait);
             _repairWait = repairWait;
             _deliver = deliver ?? throw new ArgumentNullException(nameof(deliver));
@@ -107,9 +120,16 @@ namespace SIPSorcery.Net
                 {
                     foreach (var packet in media)
                     {
-                        if (packet == null || _finishedTimestamps.Contains(packet.Header.Timestamp)) { continue; }
+                        if (packet == null) { continue; }
                         long sequence = Extend(packet.Header.SequenceNumber);
                         if (_committedSequence.HasValue && sequence <= _committedSequence.Value) { continue; }
+                        if (_finishedTimestamps.Contains(packet.Header.Timestamp))
+                        {
+                            // A late packet of a frame already finished, unless it starts a new frame that has the
+                            // same timestamp: RTP doesn't stop a sender stamping two frames alike.
+                            if (_isFrameStart?.Invoke(packet) != true) { continue; }
+                            _finishedTimestamps.Remove(packet.Header.Timestamp);
+                        }
                         if (!_frames.TryGetValue(packet.Header.Timestamp, out var frame))
                         {
                             frame = new Frame { Timestamp = packet.Header.Timestamp, LastUpdated = now };
@@ -122,6 +142,7 @@ namespace SIPSorcery.Net
                         if (_isFrameStart?.Invoke(packet) == true)
                         {
                             frame.Start = !frame.Start.HasValue ? sequence : Math.Min(frame.Start.Value, sequence);
+                            frame.CodecStart = !frame.CodecStart.HasValue ? sequence : Math.Min(frame.CodecStart.Value, sequence);
                             frame.HasStart = true;
                         }
                         if (packet.Header.MarkerBit == 1)
@@ -158,6 +179,7 @@ namespace SIPSorcery.Net
                 while (_mediaCount + _deliveryCount > MAX_BUFFERED_MEDIA && _frames.Count > 0)
                 {
                     Finish(OldestFrame(), false);
+                    _lossesToReport++;
                     Process(now);
                 }
                 while (_repairSlots.Count > MAX_REPAIR_SLOTS) { _repairSlots.Remove(_repairSlots.Min); }
@@ -165,6 +187,7 @@ namespace SIPSorcery.Net
                 dispatch = TakeDispatchOwnership();
             }
             if (dispatch) { Dispatch(); }
+            ReportLosses();
         }
 
         internal void SetRepairWait(TimeSpan repairWait)
@@ -181,6 +204,7 @@ namespace SIPSorcery.Net
                 dispatch = TakeDispatchOwnership();
             }
             if (dispatch) { Dispatch(); }
+            ReportLosses();
         }
 
         private static void ValidateWait(TimeSpan repairWait)
@@ -206,6 +230,7 @@ namespace SIPSorcery.Net
                 if (frame.Media.Count > MAX_BUFFERED_MEDIA)
                 {
                     Finish(frame, false);
+                    _lossesToReport++;
                     continue;
                 }
                 long start = !_needsFrameStart && _committedSequence.HasValue ? _committedSequence.Value + 1 : frame.FirstSequence;
@@ -215,22 +240,10 @@ namespace SIPSorcery.Net
                 if (frame.Marker.HasValue)
                 {
                     // The bounded media window also bounds a plausible sequence span.
-                    if (frame.Marker.Value - start > MAX_BUFFERED_MEDIA + MAX_REPAIR_SLOTS)
+                    if (frame.Marker.Value - start > MAX_SEQUENCE_SPAN || !IsContiguous(frame, start, frame.Marker.Value))
                     {
                         complete = false;
                         gap = true;
-                    }
-                    else
-                    {
-                        for (long sequence = start; sequence <= frame.Marker.Value; sequence++)
-                        {
-                            if (!frame.Media.ContainsKey(sequence) && !_repairSlots.Contains(sequence))
-                            {
-                                complete = false;
-                                gap = true;
-                                break;
-                            }
-                        }
                     }
                 }
                 if (complete)
@@ -242,11 +255,32 @@ namespace SIPSorcery.Net
                 long deadline = Deadline(frame);
                 if (now >= deadline)
                 {
-                    Finish(frame, false);
+                    // A frame whole from its own first packet to its last is still decodable: what's missing
+                    // before it is padding, a repair packet, or a whole frame. Only the last breaks the decoder,
+                    // but delivering it is no worse than dropping it then, and is right for the others.
+                    bool wholeFromItsStart = frame.Marker.HasValue && frame.CodecStart.HasValue &&
+                        frame.Marker.Value - frame.CodecStart.Value <= MAX_SEQUENCE_SPAN &&
+                        IsContiguous(frame, frame.CodecStart.Value, frame.Marker.Value);
+                    Finish(frame, wholeFromItsStart);
+                    _lossesToReport++;
                     continue;
                 }
                 break;
             }
+        }
+
+        private const long MAX_SEQUENCE_SPAN = MAX_BUFFERED_MEDIA + MAX_REPAIR_SLOTS;
+
+        private bool IsContiguous(Frame frame, long first, long last)
+        {
+            for (long sequence = first; sequence <= last; sequence++)
+            {
+                if (!frame.Media.ContainsKey(sequence) && !_repairSlots.Contains(sequence))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private long WaitMilliseconds => (long)Math.Ceiling(_repairWait.TotalMilliseconds);
@@ -260,10 +294,21 @@ namespace SIPSorcery.Net
             if (deliver)
             {
                 var batch = new Delivery { Generation = _generation };
-                foreach (var media in frame.Media)
+                using (var slots = _repairSlots.GetEnumerator())
                 {
-                    long repairs = _retiredRepairSlots + _repairSlots.Count(sequence => sequence < media.Key);
-                    batch.Packets.Add((media.Value, unchecked((ushort)(media.Key - repairs))));
+                    // Both are in sequence order, so the slots before each packet are counted in one pass.
+                    long slotsBefore = 0;
+                    bool hasSlot = slots.MoveNext();
+                    foreach (var media in frame.Media)
+                    {
+                        while (hasSlot && slots.Current < media.Key)
+                        {
+                            slotsBefore++;
+                            hasSlot = slots.MoveNext();
+                        }
+                        long repairs = _retiredRepairSlots + slotsBefore;
+                        batch.Packets.Add((media.Value, unchecked((ushort)(media.Key - repairs))));
+                    }
                 }
                 // A slow application cannot grow the queued callback backlog indefinitely.
                 while (_deliveryCount + batch.Packets.Count > MAX_BUFFERED_MEDIA && _deliveries.Count > 0)
@@ -313,6 +358,26 @@ namespace SIPSorcery.Net
                 dispatch = TakeDispatchOwnership();
             }
             if (dispatch) { Dispatch(); }
+            ReportLosses();
+        }
+
+        /// <summary>
+        /// Tells the owner about the frames lost since it was last told, outside the lock so it can send feedback.
+        /// </summary>
+        private void ReportLosses()
+        {
+            int losses;
+            lock (_lock)
+            {
+                losses = _lossesToReport;
+                _lossesToReport = 0;
+                if (_disposed) { return; }
+            }
+            if (losses > 0 && _onMediaLost != null)
+            {
+                try { _onMediaLost(losses); }
+                catch (Exception ex) { logger.LogWarning(ex, "Exception reporting lost video frames."); }
+            }
         }
 
         private bool TakeDispatchOwnership()
@@ -366,6 +431,7 @@ namespace SIPSorcery.Net
             _retiredRepairSlots = 0;
             _mediaCount = 0;
             _deliveryCount = 0;
+            _lossesToReport = 0;
             _needsFrameStart = true;
         }
 
