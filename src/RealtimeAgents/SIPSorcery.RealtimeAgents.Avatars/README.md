@@ -60,20 +60,28 @@ somewhere other than a call.
 
 - **glTF 2.0** (`.gltf`, `.glb`) and **VRM** 0.x and 1.0 (`.vrm`). VRM 0.x models face away
   from the camera and are turned round automatically; `faceAway` overrides that.
-- **The mouth** moves through morph targets named for the five vowel visemes: VRM's `aa`,
-  `ih`, `ou`, `ee` and `oh`, and the common VRoid (`Fcl_MTH_A`), VRChat (`vrc.v_aa`) and
-  other names for them. `GlbAvatarModel.LipSyncMorphs` lists what was found. A model with
-  none still renders, with a still mouth.
-- **The eyes** blink through the morphs with "blink" in their name, or else an eye-close
-  one, if there are any.
-- **Textures** must be PNG, as VRM's are. A JPEG, WebP or KTX2 texture is skipped with a
-  warning and its material drawn in its base colour. The PNG decoder is this package's own,
-  so there's no image library to license.
+- **The mouth** moves through a VRM's `aa`, `ih`, `ou`, `ee` and `oh` expressions (VRM 0.x's
+  `a`, `i`, `u`, `e` and `o` blend shape groups), which say which morph targets make each
+  vowel. A model without them is matched by morph-target name: those five, and the common
+  VRoid (`Fcl_MTH_A`), VRChat (`vrc.v_aa`) and other names for them.
+  `GlbAvatarModel.LipSyncMorphs` lists what was found. A model with none still renders, with
+  a still mouth.
+- **The eyes** blink through a VRM's `blink` expression (or `blinkLeft` and `blinkRight`),
+  else the morphs with "blink" in their name, or else an eye-close one, if there are any.
+- **The face shot** is framed on what the mouth and the blink move, so a model whose whole
+  body is one mesh, as an FBX export often is, still shows its head.
+- **Textures** are PNG or baseline JPEG. A progressive JPEG, WebP or KTX2 texture is skipped
+  with a warning and its material drawn in its base colour. Both decoders are this package's
+  own, so there's no image library to license.
+- **Node matrices**, which FBX exports write, are read as translation, rotation and scale.
+- **Transparency**: alpha-masked cutouts are cut out, and blended materials are drawn over
+  what's behind them, after everything opaque, farthest triangle first. That suits eyelashes,
+  eye shadow and glasses; where two see-through surfaces cross, the wrong one can show in front.
 - **Actions** need a VRM model: clips are retargeted onto its humanoid bone map. A plain
   glTF loads with no actions.
 - **Not drawn**: MToon and other VRM shading (it's plain lit shading with nearest-neighbour
-  texturing), spring bones (hair and clothes don't swing), and blended transparency, which is
-  drawn opaque (alpha-masked cutouts are drawn).
+  texturing), spring bones (hair and clothes don't swing), and expressions' material binds
+  (expressions move morph targets only).
 
 ### Performance
 

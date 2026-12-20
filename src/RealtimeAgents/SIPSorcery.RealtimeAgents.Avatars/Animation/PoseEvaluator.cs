@@ -41,7 +41,12 @@ internal sealed class PoseEvaluator
     private readonly Matrix4x4[] _skinMats;
 
     // Maps render primitives back to their source skinned primitives (same order).
-    private readonly List<(SkinnedMesh mesh, SkinnedPrimitive src, Primitive dst)> _map = new();
+    private readonly List<(int meshIndex, SkinnedPrimitive src, Primitive dst)> _map = new();
+
+    // Each mesh's morph weights this frame, and the morphs among them that aren't zero.
+    private readonly float[][] _morphWeights;
+    private readonly int[][] _activeMorphs;
+    private readonly int[] _activeCounts;
 
     public PoseEvaluator(SkinnedModel model)
     {
@@ -52,6 +57,15 @@ internal sealed class PoseEvaluator
         foreach (var m in model.Meshes)
             if (m.Skin is { } s) maxJoints = Math.Max(maxJoints, s.JointCount);
         _skinMats = new Matrix4x4[Math.Max(1, maxJoints)];
+        _morphWeights = new float[model.Meshes.Count][];
+        _activeMorphs = new int[model.Meshes.Count][];
+        _activeCounts = new int[model.Meshes.Count];
+        for (int i = 0; i < model.Meshes.Count; i++)
+        {
+            int count = model.Meshes[i].MorphTargetNames.Length;
+            _morphWeights[i] = new float[count];
+            _activeMorphs[i] = new int[count];
+        }
         BuildRenderModel();
     }
 
@@ -62,8 +76,9 @@ internal sealed class PoseEvaluator
 
     private void BuildRenderModel()
     {
-        foreach (var mesh in _model.Meshes)
+        for (int meshIndex = 0; meshIndex < _model.Meshes.Count; meshIndex++)
         {
+            var mesh = _model.Meshes[meshIndex];
             var rMesh = new Mesh { Name = mesh.Name };
             foreach (var src in mesh.Primitives)
             {
@@ -76,7 +91,7 @@ internal sealed class PoseEvaluator
                     Material = src.Material,
                 };
                 rMesh.Primitives.Add(dst);
-                _map.Add((mesh, src, dst));
+                _map.Add((meshIndex, src, dst));
             }
             _render.Meshes.Add(rMesh);
         }
@@ -85,16 +100,18 @@ internal sealed class PoseEvaluator
     public AvatarModel Evaluate(Pose pose)
     {
         ComputeGlobals(pose);
+        ResolveMorphWeights(pose);
 
         _render.BoundsMin = new Vector3(float.MaxValue);
         _render.BoundsMax = new Vector3(float.MinValue);
 
-        foreach (var (mesh, src, dst) in _map)
+        foreach (var (meshIndex, src, dst) in _map)
         {
+            var mesh = _model.Meshes[meshIndex];
             if (src.IsSkinned && mesh.Skin is { } skin)
-                EvaluateSkinned(mesh, skin, src, dst, pose);
+                EvaluateSkinned(meshIndex, skin, src, dst, pose);
             else
-                EvaluateRigid(mesh, src, dst, pose);
+                EvaluateRigid(meshIndex, src, dst, pose);
         }
 
         return _render;
@@ -125,7 +142,7 @@ internal sealed class PoseEvaluator
         return global;
     }
 
-    private void EvaluateSkinned(SkinnedMesh mesh, Skin skin, SkinnedPrimitive src, Primitive dst, Pose pose)
+    private void EvaluateSkinned(int meshIndex, Skin skin, SkinnedPrimitive src, Primitive dst, Pose pose)
     {
         // Precompute skinning matrices: invBind * globalJoint (row-vector convention).
         int jc = skin.JointCount;
@@ -133,8 +150,8 @@ internal sealed class PoseEvaluator
         for (int j = 0; j < jc; j++)
             skinMats[j] = skin.InverseBind[j] * _global[skin.JointNodeIndices[j]];
 
-        // Resolve this mesh's active morph weights once.
-        var morphWeights = ResolveMorphWeights(mesh, pose);
+        var weightsByMorph = _morphWeights[meshIndex];
+        var active = _activeMorphs[meshIndex].AsSpan(0, _activeCounts[meshIndex]);
 
         var joints = src.JointIndices!;
         var weights = src.Weights!;
@@ -145,7 +162,7 @@ internal sealed class PoseEvaluator
         {
             Vector3 p = basePos[v];
             Vector3 n = baseNrm[v];
-            ApplyMorphs(src, morphWeights, v, ref p, ref n);
+            ApplyMorphs(src, weightsByMorph, active, v, ref p, ref n);
 
             int b = v * 4;
             Vector3 sp = Vector3.Zero;
@@ -166,16 +183,17 @@ internal sealed class PoseEvaluator
         }
     }
 
-    private void EvaluateRigid(SkinnedMesh mesh, SkinnedPrimitive src, Primitive dst, Pose pose)
+    private void EvaluateRigid(int meshIndex, SkinnedPrimitive src, Primitive dst, Pose pose)
     {
-        Matrix4x4 world = _global[mesh.NodeIndex] * pose.ModelTransform;
-        var morphWeights = ResolveMorphWeights(mesh, pose);
+        Matrix4x4 world = _global[_model.Meshes[meshIndex].NodeIndex] * pose.ModelTransform;
+        var weightsByMorph = _morphWeights[meshIndex];
+        var active = _activeMorphs[meshIndex].AsSpan(0, _activeCounts[meshIndex]);
 
         for (int v = 0; v < src.VertexCount; v++)
         {
             Vector3 p = src.BasePositions[v];
             Vector3 n = src.BaseNormals[v];
-            ApplyMorphs(src, morphWeights, v, ref p, ref n);
+            ApplyMorphs(src, weightsByMorph, active, v, ref p, ref n);
 
             var wp = Vector3.Transform(p, world);
             dst.Positions[v] = wp;
@@ -184,28 +202,58 @@ internal sealed class PoseEvaluator
         }
     }
 
-    private static void ApplyMorphs(SkinnedPrimitive src, (int idx, float w)[] morphWeights, int v, ref Vector3 p, ref Vector3 n)
+    private static void ApplyMorphs(SkinnedPrimitive src, float[] weights, ReadOnlySpan<int> active, int v, ref Vector3 p, ref Vector3 n)
     {
-        foreach (var (idx, w) in morphWeights)
+        foreach (int idx in active)
         {
+            if (idx >= src.Morphs.Length) continue;   // A primitive with fewer targets than its mesh.
             var mt = src.Morphs[idx];
+            float w = weights[idx];
             p += mt.PositionDeltas[v] * w;
             if (mt.NormalDeltas is { } nd) n += nd[v] * w;
         }
     }
 
-    // Resolve active (non-zero) morph weights for a mesh into index/weight pairs.
-    private (int idx, float w)[] ResolveMorphWeights(SkinnedMesh mesh, Pose pose)
+    // Each mesh's morph weights for the pose: those set by name, plus each expression's
+    // weight times its binds' (VRM clamps the sum to 0..1). Only the non-zero ones are
+    // kept active, so a frame with a closed mouth and open eyes applies none.
+    private void ResolveMorphWeights(Pose pose)
     {
-        if (pose.MorphWeights.Count == 0 || mesh.MorphTargetNames.Length == 0)
-            return Array.Empty<(int, float)>();
-
-        var list = new List<(int, float)>();
-        for (int i = 0; i < mesh.MorphTargetNames.Length; i++)
+        for (int m = 0; m < _model.Meshes.Count; m++)
         {
-            if (pose.MorphWeights.TryGetValue(mesh.MorphTargetNames[i], out float w) && w != 0f)
-                list.Add((i, w));
+            var weights = _morphWeights[m];
+            Array.Clear(weights);
+            if (pose.MorphWeights.Count > 0)
+            {
+                var names = _model.Meshes[m].MorphTargetNames;
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (pose.MorphWeights.TryGetValue(names[i], out float w))
+                        weights[i] = w;
+                }
+            }
         }
-        return list.Count == 0 ? Array.Empty<(int, float)>() : list.ToArray();
+
+        foreach (var (name, weight) in pose.ExpressionWeights)
+        {
+            if (weight == 0f || !_model.Expressions.TryGetValue(name, out var expression)) continue;
+            float w = expression.IsBinary ? (weight > 0.5f ? 1f : 0f) : weight;
+            foreach (var bind in expression.Binds)
+                _morphWeights[bind.Mesh][bind.Morph] += w * bind.Weight;
+        }
+
+        for (int m = 0; m < _model.Meshes.Count; m++)
+        {
+            var weights = _morphWeights[m];
+            var active = _activeMorphs[m];
+            int count = 0;
+            for (int i = 0; i < weights.Length; i++)
+            {
+                if (weights[i] == 0f) continue;
+                weights[i] = Math.Clamp(weights[i], 0f, 1f);
+                active[count++] = i;
+            }
+            _activeCounts[m] = count;
+        }
     }
 }

@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Numerics;
+using System.Text.Json;
 using SIPSorcery.RealtimeAgents.Avatars.Animation;
 using SIPSorcery.RealtimeAgents.Avatars.Scene;
 using SharpGLTF.Schema2;
@@ -33,8 +34,8 @@ namespace SIPSorcery.RealtimeAgents.Avatars.Loading;
 
 /// <summary>
 /// Loads a glTF/GLB/VRM file into a <see cref="SkinnedModel"/> (skeleton, skin
-/// bindings, morph targets). VRM is glTF 2.0 under the hood; VRM-specific blocks
-/// (expression presets, springbones) are parsed in later phases.
+/// bindings, morph targets, and for a VRM its humanoid bones and expressions).
+/// VRM is glTF 2.0 under the hood; spring bones aren't read.
 /// </summary>
 internal static class GltfLoader
 {
@@ -50,7 +51,7 @@ internal static class GltfLoader
         var root = ModelRoot.Load(path, settings);
         var textureCache = new Dictionary<int, Texture?>();
 
-        var nodes = BuildNodes(root);
+        var nodes = BuildNodes(root, warn);
         var meshes = new List<SceneMesh>();
 
         foreach (var node in root.LogicalNodes)
@@ -64,6 +65,7 @@ internal static class GltfLoader
             {
                 Name = node.Mesh.Name ?? node.Name ?? "mesh",
                 NodeIndex = node.LogicalIndex,
+                GltfMeshIndex = node.Mesh.LogicalIndex,
                 Skin = skin,
                 MorphTargetNames = morphNames,
             };
@@ -122,7 +124,15 @@ internal static class GltfLoader
             if (mesh.Primitives.Count > 0) meshes.Add(mesh);
         }
 
-        return new SkinnedModel { Nodes = nodes, Meshes = meshes };
+        // The VRM blocks SharpGLTF doesn't model: read from the JSON itself.
+        using var json = JsonDocument.Parse(VrmHumanoid.ReadJsonChunk(path));
+        return new SkinnedModel
+        {
+            Nodes = nodes,
+            Meshes = meshes,
+            HumanoidBones = VrmHumanoid.Parse(json.RootElement),
+            Expressions = VrmExpressions.Parse(json.RootElement, meshes),
+        };
     }
 
     /// <summary>Convenience: load and evaluate at the rest (bind) pose.</summary>
@@ -132,22 +142,44 @@ internal static class GltfLoader
         return new PoseEvaluator(model).Evaluate(new Pose());
     }
 
-    private static SceneNode[] BuildNodes(ModelRoot root)
+    private static SceneNode[] BuildNodes(ModelRoot root, Action<string>? warn)
     {
         var nodes = new SceneNode[root.LogicalNodes.Count];
         foreach (var n in root.LogicalNodes)
         {
-            var xf = n.LocalTransform;
+            string name = n.Name ?? $"node{n.LogicalIndex}";
+            var (translation, rotation, scale) = Decompose(n.LocalTransform, name, warn);
             nodes[n.LogicalIndex] = new SceneNode
             {
                 Parent = n.VisualParent?.LogicalIndex ?? -1,
-                Name = n.Name ?? $"node{n.LogicalIndex}",
-                Translation = xf.Translation,
-                Rotation = xf.Rotation,
-                Scale = xf.Scale,
+                Name = name,
+                Translation = translation,
+                Rotation = rotation,
+                Scale = scale,
             };
         }
         return nodes;
+    }
+
+    // A node's transform as translation, rotation and scale. A node may give a matrix
+    // instead (an FBX export often does). SharpGLTF refuses one that isn't a rotation
+    // and scale, such as a shear; one it lets through that still won't decompose here
+    // keeps only its translation.
+    private static (Vector3 Translation, Quaternion Rotation, Vector3 Scale) Decompose(
+        SharpGLTF.Transforms.AffineTransform transform, string name, Action<string>? warn)
+    {
+        if (transform.IsSRT)
+        {
+            return (transform.Translation, transform.Rotation, transform.Scale);
+        }
+
+        var matrix = transform.Matrix;
+        if (Matrix4x4.Decompose(matrix, out var scale, out var rotation, out var translation))
+        {
+            return (translation, Quaternion.Normalize(rotation), scale);
+        }
+        warn?.Invoke($"Node {name} has a matrix that isn't a rotation and scale; only its translation is used.");
+        return (matrix.Translation, Quaternion.Identity, Vector3.One);
     }
 
     private static SceneSkin BuildSkin(SharpGLTF.Schema2.Skin gltfSkin)
@@ -226,23 +258,31 @@ internal static class GltfLoader
         var names = new string[count];
         for (int i = 0; i < count; i++) names[i] = $"morph{i}";
 
-        // glTF stores morph names in mesh.extras.targetNames (optional).
-        try
+        // glTF stores morph names in mesh.extras.targetNames (optional); UniVRM's VRM
+        // 0.x exporter puts them on each primitive instead.
+        if (!ReadTargetNames(mesh.Extras, names) && mesh.Primitives.Count > 0)
         {
-            if (mesh.Extras is System.Text.Json.Nodes.JsonObject obj &&
-                obj.TryGetPropertyValue("targetNames", out var node) &&
-                node is System.Text.Json.Nodes.JsonArray arr)
+            ReadTargetNames(mesh.Primitives[0].Extras, names);
+        }
+        return names;
+    }
+
+    private static bool ReadTargetNames(System.Text.Json.Nodes.JsonNode? extras, string[] names)
+    {
+        if (extras is not System.Text.Json.Nodes.JsonObject obj ||
+            !obj.TryGetPropertyValue("targetNames", out var node) ||
+            node is not System.Text.Json.Nodes.JsonArray arr)
+        {
+            return false;
+        }
+        for (int i = 0; i < names.Length && i < arr.Count; i++)
+        {
+            if (arr[i] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var s) && !string.IsNullOrEmpty(s))
             {
-                for (int i = 0; i < count && i < arr.Count; i++)
-                {
-                    var s = arr[i]?.GetValue<string>();
-                    if (!string.IsNullOrEmpty(s)) names[i] = s;
-                }
+                names[i] = s;
             }
         }
-        catch { /* names stay as morphN */ }
-
-        return names;
+        return true;
     }
 
     private static SceneMaterial BuildMaterial(
@@ -267,6 +307,9 @@ internal static class GltfLoader
 
         float? cutoff = gltfMat.Alpha == AlphaMode.MASK ? gltfMat.AlphaCutoff : null;
 
+        // Blending only does anything to a material that can be see-through.
+        bool blend = gltfMat.Alpha == AlphaMode.BLEND && (baseColor.W < 1f || tex is { HasTransparency: true });
+
         return new SceneMaterial
         {
             Name = gltfMat.Name ?? "material",
@@ -274,12 +317,13 @@ internal static class GltfLoader
             BaseColorTexture = tex,
             DoubleSided = gltfMat.DoubleSided,
             AlphaCutoff = cutoff,
+            Blend = blend,
         };
     }
 
-    // Decodes a texture into plain RGBA bytes. Only PNG is read (VRM textures are PNG);
-    // a JPEG, WebP or KTX2 texture, or one that won't decode, leaves the material
-    // its base colour.
+    // Decodes a texture into plain RGBA bytes. PNG and baseline JPEG are read; a
+    // progressive JPEG, WebP or KTX2 texture, or one that won't decode, leaves the
+    // material its base colour.
     private static Texture? DecodeImage(SharpGLTF.Schema2.Image gltfImage, Dictionary<int, Texture?> cache, Action<string>? warn)
     {
         int key = gltfImage.LogicalIndex;
@@ -292,15 +336,15 @@ internal static class GltfLoader
         {
             warn?.Invoke($"Texture {name} has no data; drawing its material untextured.");
         }
-        else if (!PngDecoder.IsPng(bytes.Span))
+        else if (!PngDecoder.IsPng(bytes.Span) && !JpegDecoder.IsJpeg(bytes.Span))
         {
-            warn?.Invoke($"Texture {name} isn't a PNG ({gltfImage.Content.MimeType}); only PNG textures are drawn, so its material is untextured.");
+            warn?.Invoke($"Texture {name} isn't a PNG or JPEG ({gltfImage.Content.MimeType}); drawing its material untextured.");
         }
         else
         {
             try
             {
-                decoded = PngDecoder.Decode(bytes.Span);
+                decoded = PngDecoder.IsPng(bytes.Span) ? PngDecoder.Decode(bytes.Span) : JpegDecoder.Decode(bytes.Span);
             }
             catch (InvalidDataException excp)
             {

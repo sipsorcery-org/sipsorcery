@@ -36,10 +36,11 @@ namespace SIPSorcery.RealtimeAgents.Avatars;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The mouth is driven through morph targets named for the five vowel visemes
-/// (VRM's <c>aa</c>, <c>ih</c>, <c>ou</c>, <c>ee</c>, <c>oh</c>, and the common
-/// VRoid and VRChat names for them); the eyes blink through a morph named for a
-/// blink. A model with neither still renders, with a still face.
+/// The mouth is driven through a VRM's five vowel expressions (<c>aa</c>,
+/// <c>ih</c>, <c>ou</c>, <c>ee</c>, <c>oh</c>, or VRM 0.x's <c>a</c> to <c>o</c>),
+/// else through morph targets of those names or the common VRoid and VRChat names
+/// for them; the eyes blink through the VRM blink expression, else a morph named
+/// for a blink. A model with neither still renders, with a still face.
 /// </para>
 /// <para>
 /// Actions need a VRM model, whose humanoid bone map the clips are retargeted
@@ -77,8 +78,9 @@ public sealed class GlbAvatarModel
     public int TriangleCount { get; }
 
     /// <summary>
-    /// The morph targets the voice moves, one per vowel viseme the model has. Empty
-    /// when the model has none of the names looked for, and so can't lip sync.
+    /// What the voice moves, one per vowel viseme the model has: the VRM expressions
+    /// (<c>aa</c>, <c>ih</c>, …) where it has them, else the morph targets found by
+    /// name. Empty when the model has neither, and so can't lip sync.
     /// </summary>
     public IReadOnlyList<string> LipSyncMorphs { get; }
 
@@ -126,7 +128,7 @@ public sealed class GlbAvatarModel
         var relaxed = RestPoseBuilder.RelaxArms(skinned, pose);
         var restPose = new Dictionary<int, NodeTransform>(pose.NodeOverrides);
 
-        var actions = LoadActions(skinned, modelPath, actionsDirectory, facesAway, logger);
+        var actions = LoadActions(skinned, actionsDirectory, facesAway, logger);
 
         var model = new GlbAvatarModel(Path.GetFileNameWithoutExtension(modelPath), skinned, facesAway, restPose, actions);
 
@@ -158,7 +160,6 @@ public sealed class GlbAvatarModel
     // one per clip serves every renderer.
     private static Dictionary<string, VrmaPlayer> LoadActions(
         SkinnedModel skinned,
-        string modelPath,
         string? actionsDirectory,
         bool facesAway,
         ILogger logger)
@@ -174,7 +175,7 @@ public sealed class GlbAvatarModel
             return actions;
         }
 
-        var bones = VrmHumanoid.Parse(modelPath);
+        var bones = skinned.HumanoidBones;
         if (bones.Count == 0)
         {
             logger.LogWarning("The avatar model has no VRM humanoid bone map to retarget actions onto; it has no actions.");

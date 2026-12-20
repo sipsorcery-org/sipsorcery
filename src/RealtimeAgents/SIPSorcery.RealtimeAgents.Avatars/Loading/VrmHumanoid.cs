@@ -34,12 +34,16 @@ internal static class VrmHumanoid
     /// <summary>Maps VRM humanoid bone name → node index. Empty if the file has no humanoid map.</summary>
     public static Dictionary<string, int> Parse(string path)
     {
-        var json = ReadJsonChunk(path);
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
+        using var doc = JsonDocument.Parse(ReadJsonChunk(path));
+        return Parse(doc.RootElement);
+    }
+
+    /// <summary>Maps VRM humanoid bone name → node index, from the glTF JSON. Empty if it has no humanoid map.</summary>
+    public static Dictionary<string, int> Parse(JsonElement root)
+    {
         var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        if (!root.TryGetProperty("extensions", out var ext)) return map;
+        if (!root.TryGetProperty("extensions", out var ext) || ext.ValueKind != JsonValueKind.Object) return map;
 
         // VRM 1.0 and VRM Animation share the same { humanBones: { bone: { node } } } shape.
         foreach (var extName in new[] { "VRMC_vrm", "VRMC_vrm_animation" })
@@ -85,8 +89,8 @@ internal static class VrmHumanoid
             !ext.TryGetProperty("VRMC_vrm", out _);
     }
 
-    // Returns the glTF JSON: the JSON chunk of a GLB, or the whole file for a .gltf.
-    private static byte[] ReadJsonChunk(string path)
+    /// <summary>Returns the glTF JSON: the JSON chunk of a GLB, or the whole file for a .gltf.</summary>
+    internal static byte[] ReadJsonChunk(string path)
     {
         var bytes = File.ReadAllBytes(path);
         // GLB magic "glTF" = 0x46546C67 little-endian.

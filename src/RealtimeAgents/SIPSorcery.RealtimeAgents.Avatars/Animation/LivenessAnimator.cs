@@ -25,8 +25,9 @@ namespace SIPSorcery.RealtimeAgents.Avatars.Animation;
 
 /// <summary>
 /// Adds procedural "liveness" to any model so it never looks frozen: periodic
-/// eye blinks (via blink morph targets) and a gentle breathing sway on the
-/// spine/chest/neck/head bones. Purely synthetic, so it works on models that
+/// eye blinks (the VRM blink expression, else blink morph targets) and a gentle
+/// breathing sway on the hips/spine/chest/neck/head bones (the VRM humanoid's,
+/// else found by name). Purely synthetic, so it works on models that
 /// ship no idle animation of their own. Writes into a <see cref="Pose"/> each
 /// frame on top of whatever lip-sync has set (different morphs/bones, no conflict).
 /// </summary>
@@ -35,6 +36,7 @@ internal sealed class LivenessAnimator
     private readonly SkinnedModel _model;
     private readonly int _spine, _chest, _neck, _head, _hips;
     private readonly string[] _blinkMorphs;
+    private readonly bool _blinkExpressions;
 
     private readonly Random _rng = new();
     private double _nextBlink = double.NaN;
@@ -59,15 +61,29 @@ internal sealed class LivenessAnimator
             if (mesh.Skin is { } skin)
                 foreach (var j in skin.JointNodeIndices) joints.Add(j);
 
-        _hips = FindBone(joints, "hips", "hip");
-        _spine = FindBone(joints, "spine");
-        _chest = FindBone(joints, "upperchest", "upper_chest", "chest");
-        _neck = FindBone(joints, "neck");
-        _head = FindBone(joints, "head");
-        _blinkMorphs = ResolveBlinkMorphs(model);
+        _hips = FindBone(joints, "hips", "hips", "hip", "pelvis");
+        _spine = FindBone(joints, "spine", "spine");
+        _chest = FindBone(joints, "upperChest", "upperchest", "upper_chest") is int upper and >= 0
+            ? upper
+            : FindBone(joints, "chest", "chest");
+        _neck = FindBone(joints, "neck", "neck");
+        _head = FindBone(joints, "head", "head");
+
+        _blinkMorphs = ResolveBlinkExpressions(model);
+        _blinkExpressions = _blinkMorphs.Length > 0;
+        if (!_blinkExpressions)
+        {
+            _blinkMorphs = ResolveBlinkMorphs(model);
+        }
+        DrivenMorphs = _blinkExpressions
+            ? _blinkMorphs.SelectMany(e => model.Expressions[e].Binds).Select(b => (b.Mesh, b.Morph)).Distinct().ToArray()
+            : LipSync.VisemeMapper.MorphsNamed(model, _blinkMorphs);
     }
 
     public bool HasBlink => _blinkMorphs.Length > 0;
+
+    /// <summary>The morph targets a blink moves, as (mesh index, morph index).</summary>
+    public IReadOnlyList<(int Mesh, int Morph)> DrivenMorphs { get; }
 
     /// <summary>Updates blink + sway for absolute <paramref name="time"/> (seconds).</summary>
     public void Update(Pose pose, double time)
@@ -99,8 +115,9 @@ internal sealed class LivenessAnimator
                 else blink = p < 0.4 ? (float)(p / 0.4) : (float)(1.0 - (p - 0.4) / 0.6);
             }
         }
+        var weights = _blinkExpressions ? pose.ExpressionWeights : pose.MorphWeights;
         foreach (var m in _blinkMorphs)
-            pose.MorphWeights[m] = Math.Clamp(blink, 0f, 1f);
+            weights[m] = Math.Clamp(blink, 0f, 1f);
     }
 
     // Applies a small additive rotation (degrees) to a bone on top of its bind pose.
@@ -120,13 +137,27 @@ internal sealed class LivenessAnimator
         };
     }
 
-    private int FindBone(HashSet<int> joints, params string[] substrings)
+    // The VRM humanoid's bone, else the first joint whose name contains one of the substrings.
+    private int FindBone(HashSet<int> joints, string humanoidBone, params string[] substrings)
     {
+        if (_model.HumanoidBones.TryGetValue(humanoidBone, out int bone) && bone >= 0 && bone < _model.Nodes.Length)
+            return bone;
         foreach (var sub in substrings)
             for (int i = 0; i < _model.Nodes.Length; i++)
                 if (joints.Contains(i) && _model.Nodes[i].Name.Contains(sub, StringComparison.OrdinalIgnoreCase))
                     return i;
         return -1;
+    }
+
+    // The blink expression, else the two eyes' own; none if the model has neither.
+    private static string[] ResolveBlinkExpressions(SkinnedModel model)
+    {
+        if (model.Expressions.TryGetValue("blink", out var both) && both.Binds.Length > 0)
+            return new[] { both.Name };
+        return new[] { "blinkLeft", "blinkRight" }
+            .Where(n => model.Expressions.TryGetValue(n, out var eye) && eye.Binds.Length > 0)
+            .Select(n => model.Expressions[n].Name)
+            .ToArray();
     }
 
     private static string[] ResolveBlinkMorphs(SkinnedModel model)
