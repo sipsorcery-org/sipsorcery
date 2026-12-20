@@ -327,5 +327,23 @@ namespace SIPSorcery.Media.UnitTests
             Assert.Contains(before, packet => GetPacketBandwidthHz(packet) > 8000);
             Assert.All(after, packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, 8000));
         }
+
+        /// <summary>
+        /// L16 is big endian on the wire, PCM_S16LE little endian. Half a sample at the end is left out.
+        /// </summary>
+        [Fact]
+        public void LinearSamplesAreInTheByteOrderOfTheirFormatUnitTest()
+        {
+            var bigEndian = new AudioFormat(AudioCodecsEnum.L16, 117, 16000);
+            var littleEndian = new AudioFormat(AudioCodecsEnum.PCM_S16LE, 118, 16000);
+            var encoder = new AudioEncoder();
+            short[] pcm = { 0x0102, -2, short.MinValue };
+
+            Assert.Equal(new byte[] { 0x01, 0x02, 0xff, 0xfe, 0x80, 0x00 }, encoder.EncodeAudio(pcm, bigEndian));
+            Assert.Equal(new byte[] { 0x02, 0x01, 0xfe, 0xff, 0x00, 0x80 }, encoder.EncodeAudio(pcm, littleEndian));
+            Assert.Equal(pcm, encoder.DecodeAudio(encoder.EncodeAudio(pcm, bigEndian), bigEndian));
+            Assert.Equal(pcm, encoder.DecodeAudio(encoder.EncodeAudio(pcm, littleEndian), littleEndian));
+            Assert.Equal(pcm.Take(2), encoder.DecodeAudio(encoder.EncodeAudio(pcm, bigEndian).Take(5).ToArray(), bigEndian));
+        }
     }
 }
