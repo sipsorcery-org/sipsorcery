@@ -1861,7 +1861,8 @@ namespace SIPSorcery.Net
                     }
                     foreach (var repair in repairs)
                     {
-                        if (!RtpUlpfecDecoder.TryParseFecPayload(repair.GetPayloadBytes(), out var info)) continue;
+                        // Repairs are only taken with a decoder to use them.
+                        if (decoder == null || !RtpUlpfecDecoder.TryParseFecPayload(repair.GetPayloadBytes(), out var info)) continue;
                         // A piggybacked repair may cover its primary media at the same wire
                         // sequence. A repair-only packet cannot protect itself or future media.
                         if (info.ProtectedSequenceNumbers.Any(sequence =>

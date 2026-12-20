@@ -375,8 +375,9 @@ namespace SIPSorcery.Net
             }
             if (losses > 0 && _onMediaLost != null)
             {
+                // As for delivery: this can run on the timer's thread, where an exception would end the process.
                 try { _onMediaLost(losses); }
-                catch (Exception ex) { logger.LogWarning(ex, "Exception reporting lost video frames."); }
+                catch (Exception ex) { logger.LogError(ex, "Exception reporting lost video frames. {ErrorMessage}", ex.Message); }
             }
         }
 

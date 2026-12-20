@@ -413,7 +413,9 @@ namespace SIPSorcery.Net
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Exception sending RTCP feedback on {MediaType} stream.", MediaType);
+                // Sending raises OnSendReport to the application, and this runs on the NACK timer's thread, where an
+                // exception would end the process. As for the RTCP report timer's reports, it's logged.
+                logger.LogError(ex, "Exception sending RTCP feedback on {MediaType} stream. {ErrorMessage}", MediaType, ex.Message);
                 return false;
             }
         }

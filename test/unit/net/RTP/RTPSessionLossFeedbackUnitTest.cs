@@ -141,14 +141,20 @@ public class RTPSessionLossFeedbackUnitTest
         for (int attempt = 0; ; attempt++)
         {
             var rtp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            int port = ((IPEndPoint)rtp.Client.LocalEndPoint).Port;
             try
             {
-                return (rtp, new UdpClient(new IPEndPoint(IPAddress.Loopback, port + 1)));
+                int port = ((IPEndPoint)rtp.Client.LocalEndPoint).Port;
+                var pair = (rtp, new UdpClient(new IPEndPoint(IPAddress.Loopback, port + 1)));
+                rtp = null; // The caller's now.
+                return pair;
             }
             catch (Exception ex) when (attempt < 20 && (ex is SocketException || ex is ArgumentOutOfRangeException))
             {
-                rtp.Dispose();
+                // The next port is taken, or past the last: try another pair.
+            }
+            finally
+            {
+                rtp?.Dispose();
             }
         }
     }
@@ -380,45 +386,37 @@ public class RTPSessionLossFeedbackUnitTest
     {
         using var remote = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         int port = ((IPEndPoint)remote.Client.LocalEndPoint).Port;
-        var session = new RTPSession(false, false, false);
-        try
-        {
-            session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
-            session.CreateAndSetOffer(IPAddress.Loopback);
-            Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer,
-                SDP.ParseSDPDescription(RemoteDescription(port, "recvonly", "nack", "nack pli", "ccm fir"))));
+        using var session = new RTPSession(false, false, false);
+        session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
+        session.CreateAndSetOffer(IPAddress.Loopback);
+        Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.answer,
+            SDP.ParseSDPDescription(RemoteDescription(port, "recvonly", "nack", "nack pli", "ccm fir"))));
 
-            var requested = new List<SDPMediaTypesEnum>();
-            var requestedByIndex = new List<int>();
-            session.OnKeyFrameRequested += requested.Add;
-            session.OnKeyFrameRequestedByIndex += (index, media) => requestedByIndex.Add(index);
-            await session.Start();
+        var requested = new List<SDPMediaTypesEnum>();
+        var requestedByIndex = new List<int>();
+        session.OnKeyFrameRequested += requested.Add;
+        session.OnKeyFrameRequestedByIndex += (index, media) => requestedByIndex.Add(index);
+        await session.Start();
 
-            uint local = session.VideoLocalTrack.Ssrc;
-            void ReceiveRtcp(byte[] rtcp) => OnReceiveRtcp.Invoke(session, [0, new IPEndPoint(IPAddress.Loopback, port), rtcp]);
+        uint local = session.VideoLocalTrack.Ssrc;
+        void ReceiveRtcp(byte[] rtcp) => OnReceiveRtcp.Invoke(session, [0, new IPEndPoint(IPAddress.Loopback, port), rtcp]);
 
-            ReceiveRtcp(new RTCPFeedback(REMOTE_SSRC, local, PSFBFeedbackTypesEnum.PLI).GetBytes());
-            ReceiveRtcp(new RTCPFeedback(REMOTE_SSRC, local + 1, PSFBFeedbackTypesEnum.PLI).GetBytes());
+        ReceiveRtcp(new RTCPFeedback(REMOTE_SSRC, local, PSFBFeedbackTypesEnum.PLI).GetBytes());
+        ReceiveRtcp(new RTCPFeedback(REMOTE_SSRC, local + 1, PSFBFeedbackTypesEnum.PLI).GetBytes());
 
-            var compound = new RTCPCompoundPacket(new RTCPReceiverReport(REMOTE_SSRC, new List<ReceptionReportSample>()),
-                new RTCPSDesReport(REMOTE_SSRC, "remote"));
-            compound.AddFeedback(new RTCPFeedback(REMOTE_SSRC, local, PSFBFeedbackTypesEnum.PLI));
-            ReceiveRtcp(compound.GetBytes());
+        var compound = new RTCPCompoundPacket(new RTCPReceiverReport(REMOTE_SSRC, new List<ReceptionReportSample>()),
+            new RTCPSDesReport(REMOTE_SSRC, "remote"));
+        compound.AddFeedback(new RTCPFeedback(REMOTE_SSRC, local, PSFBFeedbackTypesEnum.PLI));
+        ReceiveRtcp(compound.GetBytes());
 
-            ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 7).GetBytes());
-            ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 7).GetBytes());
-            ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 8).GetBytes());
-            ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local + 1, 9).GetBytes());
+        ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 7).GetBytes());
+        ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 7).GetBytes());
+        ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local, 8).GetBytes());
+        ReceiveRtcp(RTCPFeedback.CreateFullIntraRequest(REMOTE_SSRC, local + 1, 9).GetBytes());
 
-            Assert.Equal(Enumerable.Repeat(SDPMediaTypesEnum.video, 4), requested);
-            Assert.Equal(Enumerable.Repeat(0, 4), requestedByIndex);
-            Assert.Equal(4, session.VideoStream.RetransmissionMetrics.KeyFrameRequestsReceived);
-        }
-        finally
-        {
-            session.Close("test done");
-            session.Dispose();
-        }
+        Assert.Equal(Enumerable.Repeat(SDPMediaTypesEnum.video, 4), requested);
+        Assert.Equal(Enumerable.Repeat(0, 4), requestedByIndex);
+        Assert.Equal(4, session.VideoStream.RetransmissionMetrics.KeyFrameRequestsReceived);
     }
 
     /// <summary>
@@ -468,37 +466,27 @@ public class RTPSessionLossFeedbackUnitTest
     public async Task VoIPMediaSessionMakesAKeyFrameWhenAskedForOne()
     {
         var source = new KeyFrameCountingVideoSource();
-        var sender = new VoIPMediaSession(new MediaEndPoints { VideoSource = source }, IPAddress.Loopback);
-        var receiver = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback)
+        using var sender = new VoIPMediaSession(new MediaEndPoints { VideoSource = source }, IPAddress.Loopback);
+        using var receiver = new RtpSessionBuilder().WithBindAddress(IPAddress.Loopback)
             .WithVideoTrack(VP8_PAYLOAD_TYPE, "VP8", 90000, MediaStreamStatusEnum.RecvOnly).Build();
         int framesReceived = 0;
         receiver.OnVideoFrameReceived += (remote, timestamp, frame, format) => framesReceived++;
 
-        try
-        {
-            Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, sender.CreateAndSetOffer(IPAddress.Loopback)));
-            Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, receiver.CreateAndSetAnswer(IPAddress.Loopback)));
-            await sender.Start();
-            await receiver.Start();
+        Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, sender.CreateAndSetOffer(IPAddress.Loopback)));
+        Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, receiver.CreateAndSetAnswer(IPAddress.Loopback)));
+        await sender.Start();
+        await receiver.Start();
 
-            // The receiver learns the sender's SSRC from its first frame.
-            source.RaiseEncodedSample(3000, new byte[] { 0x00, 0x01, 0x02 });
-            await WaitFor(() => framesReceived > 0);
-            Assert.Equal(1, framesReceived);
+        // The receiver learns the sender's SSRC from its first frame.
+        source.RaiseEncodedSample(3000, new byte[] { 0x00, 0x01, 0x02 });
+        await WaitFor(() => framesReceived > 0);
+        Assert.Equal(1, framesReceived);
 
-            Assert.True(receiver.RequestKeyFrame());
-            await WaitFor(() => source.KeyFramesForced > 0);
+        Assert.True(receiver.RequestKeyFrame());
+        await WaitFor(() => source.KeyFramesForced > 0);
 
-            Assert.Equal(1, source.KeyFramesForced);
-            Assert.Equal(1, sender.VideoStream.RetransmissionMetrics.KeyFrameRequestsReceived);
-        }
-        finally
-        {
-            sender.Close("test done");
-            receiver.Close("test done");
-            sender.Dispose();
-            receiver.Dispose();
-        }
+        Assert.Equal(1, source.KeyFramesForced);
+        Assert.Equal(1, sender.VideoStream.RetransmissionMetrics.KeyFrameRequestsReceived);
     }
 
     /// <summary>
@@ -579,64 +567,54 @@ public class RTPSessionLossFeedbackUnitTest
     public async Task EveryFrameArrivesOverALossyPath()
     {
         RtpSessionConfig Config() => new RtpSessionConfig { IsMediaMultiplexed = false, IsRtcpMultiplexed = true, BindAddress = IPAddress.Loopback };
-        var sender = new RTPSession(Config());
-        var receiver = new RTPSession(Config());
+        using var sender = new RTPSession(Config());
+        using var receiver = new RTPSession(Config());
         // Frames of 2,500 bytes are three packets each: drop the middle of the second frame and the end of the fourth.
         using var relay = new LossyRelay(FIRST_SEQUENCE_NUMBER + 4, FIRST_SEQUENCE_NUMBER + 11);
         var received = new ConcurrentQueue<byte[]>();
         receiver.OnVideoFrameReceived += (remote, timestamp, frame, format) => received.Enqueue(frame);
 
-        try
+        sender.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
+        receiver.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.RecvOnly));
+        sender.VideoLocalTrack.SeqNum = FIRST_SEQUENCE_NUMBER;
+
+        var offer = sender.CreateAndSetOffer(IPAddress.Loopback);
+        relay.Sender = new IPEndPoint(IPAddress.Loopback, offer.Media[0].Port);
+        var offerViaRelay = SDP.ParseSDPDescription(offer.ToString());
+        offerViaRelay.Media[0].Port = relay.ReceiverFacingPort;
+        Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, offerViaRelay));
+
+        var answer = receiver.CreateAndSetAnswer(IPAddress.Loopback);
+        relay.Receiver = new IPEndPoint(IPAddress.Loopback, answer.Media[0].Port);
+        var answerViaRelay = SDP.ParseSDPDescription(answer.ToString());
+        answerViaRelay.Media[0].Port = relay.SenderFacingPort;
+        Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, answerViaRelay));
+
+        Assert.True(receiver.VideoStream.IsNackAgreed);
+        relay.Start();
+        await sender.Start();
+        await receiver.Start();
+
+        var random = new Random(7);
+        var frames = new List<byte[]>();
+        for (int i = 0; i < 10; i++)
         {
-            sender.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
-            receiver.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.RecvOnly));
-            sender.VideoLocalTrack.SeqNum = FIRST_SEQUENCE_NUMBER;
-
-            var offer = sender.CreateAndSetOffer(IPAddress.Loopback);
-            relay.Sender = new IPEndPoint(IPAddress.Loopback, offer.Media[0].Port);
-            var offerViaRelay = SDP.ParseSDPDescription(offer.ToString());
-            offerViaRelay.Media[0].Port = relay.ReceiverFacingPort;
-            Assert.Equal(SetDescriptionResultEnum.OK, receiver.SetRemoteDescription(SdpType.offer, offerViaRelay));
-
-            var answer = receiver.CreateAndSetAnswer(IPAddress.Loopback);
-            relay.Receiver = new IPEndPoint(IPAddress.Loopback, answer.Media[0].Port);
-            var answerViaRelay = SDP.ParseSDPDescription(answer.ToString());
-            answerViaRelay.Media[0].Port = relay.SenderFacingPort;
-            Assert.Equal(SetDescriptionResultEnum.OK, sender.SetRemoteDescription(SdpType.answer, answerViaRelay));
-
-            Assert.True(receiver.VideoStream.IsNackAgreed);
-            relay.Start();
-            await sender.Start();
-            await receiver.Start();
-
-            var random = new Random(7);
-            var frames = new List<byte[]>();
-            for (int i = 0; i < 10; i++)
-            {
-                var frame = new byte[2500];
-                random.NextBytes(frame);
-                frames.Add(frame);
-                sender.SendVideo(3000, frame);
-                await Task.Delay(30);
-            }
-
-            await WaitFor(() => received.Count >= frames.Count);
-
-            Assert.Equal(2, relay.Dropped);
-            Assert.Equal(frames, received);
-            var metrics = receiver.VideoStream.ReceiveFeedbackMetrics;
-            Assert.True(metrics.NacksSent >= 1, metrics.ToString());
-            Assert.Equal(2, metrics.PacketsRecovered);
-            Assert.Equal(0, metrics.FramesLost);
-            Assert.Equal(0, metrics.KeyFrameRequestsSent);
-            Assert.True(sender.VideoStream.RetransmissionMetrics.PacketsRetransmitted >= 2);
+            var frame = new byte[2500];
+            random.NextBytes(frame);
+            frames.Add(frame);
+            sender.SendVideo(3000, frame);
+            await Task.Delay(30);
         }
-        finally
-        {
-            sender.Close("test done");
-            receiver.Close("test done");
-            sender.Dispose();
-            receiver.Dispose();
-        }
+
+        await WaitFor(() => received.Count >= frames.Count);
+
+        Assert.Equal(2, relay.Dropped);
+        Assert.Equal(frames, received);
+        var metrics = receiver.VideoStream.ReceiveFeedbackMetrics;
+        Assert.True(metrics.NacksSent >= 1, metrics.ToString());
+        Assert.Equal(2, metrics.PacketsRecovered);
+        Assert.Equal(0, metrics.FramesLost);
+        Assert.Equal(0, metrics.KeyFrameRequestsSent);
+        Assert.True(sender.VideoStream.RetransmissionMetrics.PacketsRetransmitted >= 2);
     }
 }
