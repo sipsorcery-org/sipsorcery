@@ -202,9 +202,29 @@ const h = (() => {
       return true;
     },
 
-    createDataChannel(label) {
-      wireChannel(requirePc().createDataChannel(label));
+    // options is an RTCDataChannelInit; members that are null are left out, as WebIDL would
+    // otherwise read a null maxRetransmits or maxPacketLifeTime as 0.
+    createDataChannel(label, options) {
+      const init = {};
+      for (const [key, value] of Object.entries(options || {})) {
+        if (value !== null && value !== undefined) {
+          init[key] = value;
+        }
+      }
+      wireChannel(requirePc().createDataChannel(label, init));
       return label;
+    },
+
+    // The channel's settings as the browser has them (W3C RTCDataChannel attributes).
+    channelInfo(label) {
+      const dc = channels.get(label);
+      if (!dc) {
+        throw new Error(`No data channel ${label}.`);
+      }
+      return {
+        label: dc.label, ordered: dc.ordered, maxRetransmits: dc.maxRetransmits, maxPacketLifeTime: dc.maxPacketLifeTime,
+        protocol: dc.protocol, negotiated: dc.negotiated, id: dc.id, readyState: dc.readyState
+      };
     },
 
     send(label, text) {
@@ -213,6 +233,19 @@ const h = (() => {
         throw new Error(`No data channel ${label}.`);
       }
       dc.send(text);
+      return true;
+    },
+
+    // Sends messages 0 to count - 1 in one go, each "m" and its number in five digits padded with
+    // dots to size characters (SctpPacketFilter.Format on the test's side).
+    sendNumbered(label, count, size) {
+      const dc = channels.get(label);
+      if (!dc) {
+        throw new Error(`No data channel ${label}.`);
+      }
+      for (let i = 0; i < count; i++) {
+        dc.send(('m' + String(i).padStart(5, '0')).padEnd(size, '.'));
+      }
       return true;
     },
 
