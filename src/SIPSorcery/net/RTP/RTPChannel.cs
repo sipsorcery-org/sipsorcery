@@ -42,6 +42,7 @@ public class RTPChannel : IDisposable
     private static readonly ILogger logger = LogFactory.CreateLogger<RTPChannel>();
     protected UdpReceiver m_rtpReceiver;
     private Socket m_controlSocket;
+    private readonly PortRange m_portRange;
     protected UdpReceiver m_controlReceiver;
     private bool m_rtpReceiverStarted = false;
     private bool m_controlReceiverStarted = false;
@@ -171,6 +172,9 @@ public class RTPChannel : IDisposable
         RTPPort = RTPLocalEndPoint.Port;
         ControlLocalEndPoint = (m_controlSocket != null) ? m_controlSocket.LocalEndPoint as IPEndPoint : null;
         ControlPort = (m_controlSocket != null) ? ControlLocalEndPoint.Port : 0;
+
+        m_portRange = rtpPortRange;
+        m_portRange?.Hold(RtpSocket);
     }
 
     /// <summary>
@@ -243,6 +247,7 @@ public class RTPChannel : IDisposable
                 // A receiver closes its socket, but a channel that was never started has none.
                 RtpSocket.Close();
                 m_controlSocket?.Close();
+                m_portRange?.Release(RTPLocalEndPoint);
 
                 OnClosed?.Invoke(closeReason);
             }
