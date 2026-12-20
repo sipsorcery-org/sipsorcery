@@ -35,6 +35,12 @@ internal sealed class Pose
     /// <summary>Morph-target weights by target name (0..1), applied to any mesh with a matching target.</summary>
     public Dictionary<string, float> MorphWeights { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// VRM expression weights (0..1) by expression name, as <see cref="Scene.SkinnedModel.Expressions"/>
+    /// names them. Each moves the morph targets it binds, added to any <see cref="MorphWeights"/>.
+    /// </summary>
+    public Dictionary<string, float> ExpressionWeights { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Applied to all geometry after skinning (e.g. root rotation to face the camera).</summary>
     public Matrix4x4 ModelTransform { get; set; } = Matrix4x4.Identity;
 

@@ -40,6 +40,23 @@ internal sealed class Texture
     /// <summary>RGBA8, row-major, top-left origin.</summary>
     public byte[] Rgba { get; }
 
+    private bool? _hasTransparency;
+
+    /// <summary>True if any texel's alpha is below opaque.</summary>
+    public bool HasTransparency => _hasTransparency ??= FindTransparency();
+
+    private bool FindTransparency()
+    {
+        for (int o = 3; o < Rgba.Length; o += 4)
+        {
+            if (Rgba[o] != 255)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Nearest-neighbour sample with wrapping, as 0..1 RGBA.</summary>
     public Vector4 SampleNearest(Vector2 uv)
     {

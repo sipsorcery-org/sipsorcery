@@ -25,8 +25,12 @@ namespace SIPSorcery.RealtimeAgents.Avatars.Rendering;
 
 /// <summary>
 /// A CPU triangle rasterizer with a z-buffer, perspective-correct interpolation,
-/// simple directional + ambient lambert shading, nearest-neighbour texturing and
-/// alpha-mask cutout. No GPU, no native dependencies.
+/// simple directional + ambient lambert shading, nearest-neighbour texturing,
+/// alpha-mask cutout and alpha blending. No GPU, no native dependencies.
+///
+/// Blended (see-through) triangles are drawn after everything opaque, farthest
+/// first, over what's already drawn, and leave the depth buffer as it was, so
+/// what's behind them still shows through.
 ///
 /// Rasterization is parallelized by splitting the framebuffer into horizontal
 /// row-bands: triangles are projected once, then each band (on its own core)
@@ -50,6 +54,12 @@ internal sealed class SoftwareRasterizer
     private PreparedTri[] _tris = new PreparedTri[1024];
     private int _triCount;
     private readonly List<Material> _materials = new();
+
+    // The blended triangles of a frame, binned last, farthest first: each one's index
+    // and its sort key (its depth, negated so ascending order is far to near).
+    private int[] _blendTris = new int[256];
+    private float[] _blendKeys = new float[256];
+    private int _blendCount;
 
     // Per-band bins of triangle indices, so each band only visits triangles that overlap it.
     private List<int>[] _bands = Array.Empty<List<int>>();
@@ -101,6 +111,7 @@ internal sealed class SoftwareRasterizer
     private void Prepare(AvatarModel model, Matrix4x4 viewProj, Framebuffer fb)
     {
         _triCount = 0;
+        _blendCount = 0;
         _materials.Clear();
         LastCulled = 0;
 
@@ -112,6 +123,18 @@ internal sealed class SoftwareRasterizer
                 bool cull = BackfaceCull && !prim.Material.DoubleSided;
                 PreparePrimitive(prim, matId, cull, viewProj, fb);
             }
+
+        // The blended triangles go in each band's bin after all the opaque ones, far to near.
+        Array.Sort(_blendKeys, _blendTris, 0, _blendCount);
+        for (int i = 0; i < _blendCount; i++)
+            Bin(_blendTris[i]);
+    }
+
+    // Adds a triangle to every band its vertical extent overlaps.
+    private void Bin(int ti)
+    {
+        int b0 = _tris[ti].MinY / BandRows, b1 = _tris[ti].MaxY / BandRows;
+        for (int b = b0; b <= b1; b++) _bands[b].Add(ti);
     }
 
     private void PreparePrimitive(Primitive prim, int matId, bool cull, Matrix4x4 viewProj, Framebuffer fb)
@@ -121,6 +144,7 @@ internal sealed class SoftwareRasterizer
         var uv = prim.TexCoords;
         var idx = prim.Indices;
         bool hasUv = uv is not null;
+        bool blend = prim.Material.Blend;
 
         for (int t = 0; t + 2 < idx.Length; t += 3)
         {
@@ -169,9 +193,18 @@ internal sealed class SoftwareRasterizer
                 MinX = minX, MinY = minY, MaxX = maxX, MaxY = maxY,
             };
 
-            // Bin into every band this triangle's vertical extent overlaps.
-            int b0 = minY / BandRows, b1 = maxY / BandRows;
-            for (int b = b0; b <= b1; b++) _bands[b].Add(ti);
+            if (!blend)
+            {
+                Bin(ti);
+                continue;
+            }
+            if (_blendCount >= _blendTris.Length)
+            {
+                Array.Resize(ref _blendTris, _blendTris.Length * 2);
+                Array.Resize(ref _blendKeys, _blendKeys.Length * 2);
+            }
+            _blendTris[_blendCount] = ti;
+            _blendKeys[_blendCount++] = -(s0.Z + s1.Z + s2.Z);
         }
     }
 
@@ -193,6 +226,7 @@ internal sealed class SoftwareRasterizer
             var tex = mat.BaseColorTexture;
             var baseFactor = mat.BaseColorFactor;
             float? cutoff = mat.AlphaCutoff;
+            bool blend = mat.Blend;
 
             int y0 = Math.Max(rowStart, tr.MinY);
             int y1 = Math.Min(rowEnd - 1, tr.MaxY);
@@ -233,12 +267,25 @@ internal sealed class SoftwareRasterizer
                     }
                     if (cutoff is { } cut && color.W < cut) continue;
 
+                    float alpha = blend ? Math.Clamp(color.W, 0f, 1f) : 1f;
+                    if (alpha <= 0f) continue;
+
                     Vector3 n = Vector3.Normalize(pw0 * tr.N0 + pw1 * tr.N1 + pw2 * tr.N2);
                     float ndl = MathF.Abs(Vector3.Dot(n, -LightDir));
                     float lit = Ambient + DiffuseStrength * Math.Clamp(ndl, 0f, 1f);
 
-                    fb.Depth[pi] = depth;
                     int co = pi * 4;
+                    if (blend)
+                    {
+                        // Over what's drawn: the depth stays the opaque surface's.
+                        float keep = (1f - alpha) / 255f;
+                        fb.Color[co + 0] = ToByte(color.Z * lit * alpha + fb.Color[co + 0] * keep);
+                        fb.Color[co + 1] = ToByte(color.Y * lit * alpha + fb.Color[co + 1] * keep);
+                        fb.Color[co + 2] = ToByte(color.X * lit * alpha + fb.Color[co + 2] * keep);
+                        continue;
+                    }
+
+                    fb.Depth[pi] = depth;
                     fb.Color[co + 0] = ToByte(color.Z * lit); // B
                     fb.Color[co + 1] = ToByte(color.Y * lit); // G
                     fb.Color[co + 2] = ToByte(color.X * lit); // R

@@ -55,9 +55,12 @@ Models/
 
 A good free start is **Seed-san**, the VRM 1.0 sample from the
 [VRM specification repository](https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san)
-(VRM Public License 1.0), or a model exported from **VRoid Studio**. The mouth moves through the
-model's vowel morph targets (VRM's `aa`, `ih`, `ou`, `ee`, `oh`, or the VRoid and VRChat names
-for them) and textures must be PNG; the Avatars package's README has the details.
+(VRM Public License 1.0), or a model exported from **VRoid Studio**. Microsoft's
+[Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) avatars (MIT licence) converted to
+VRM 0.x load as they are, for a realistic look. The mouth moves through the model's vowel
+expressions (VRM's `aa`, `ih`, `ou`, `ee`, `oh`) or, failing those, its morph targets of those
+names or the VRoid and VRChat ones, and textures must be PNG or baseline JPEG; the Avatars
+package's README has the details.
 
 **Actions** are VRM Animation (`.vrma`) clips, from `Models/vrma` or `AVATAR_VRMA_DIR`. They're
 retargeted onto any VRM; a plain glTF has none.

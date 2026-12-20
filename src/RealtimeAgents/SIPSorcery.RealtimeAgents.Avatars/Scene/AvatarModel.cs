@@ -67,6 +67,8 @@ internal sealed class Material
     public Vector4 BaseColorFactor { get; init; } = Vector4.One;
     public Texture? BaseColorTexture { get; init; }
     public bool DoubleSided { get; init; }
-    /// <summary>Alpha cutoff for MASK mode; null means blend/opaque.</summary>
+    /// <summary>Alpha cutoff for MASK mode; null for an opaque or blended material.</summary>
     public float? AlphaCutoff { get; init; }
+    /// <summary>BLEND mode: drawn over what's behind it by its alpha, after everything opaque.</summary>
+    public bool Blend { get; init; }
 }

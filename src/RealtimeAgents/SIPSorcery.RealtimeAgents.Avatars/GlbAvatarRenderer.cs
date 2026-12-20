@@ -392,10 +392,12 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
             }
             RestorePose();
 
-            // Both shots are framed on the rest pose: the face (the centre of the mesh
-            // with the morph targets) for talking, the whole body for actions.
+            // Both shots are framed on the rest pose: the face (what the mouth and eyes
+            // move) for talking, the whole body for actions.
             var rest = Evaluator.Evaluate(Pose);
-            FaceCamera = FrameFace(skinned, rest, aspect);
+            var faceMorphs = new List<(int Mesh, int Morph)>(Visemes.DrivenMorphs);
+            faceMorphs.AddRange(Liveness.DrivenMorphs);
+            FaceCamera = FrameFace(skinned, rest, aspect, faceMorphs);
             BodyCamera = Camera.FrameModel(rest, aspect);
         }
 
@@ -422,10 +424,17 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
             }
         }
 
-        // Frames the face, the centre of the mesh carrying the morph targets, or the
-        // whole model when there's no such mesh.
-        private static Camera FrameFace(SkinnedModel skinned, AvatarModel posed, float aspect)
+        // Frames the face: the centre of the primitives the mouth and blink morphs move.
+        // Where those are the whole body (one primitive for everything), the centre of
+        // the vertices they move instead. With no such morphs, the centre of the first
+        // mesh with morph targets, or the whole model when there's none.
+        private static Camera FrameFace(SkinnedModel skinned, AvatarModel posed, float aspect, IReadOnlyList<(int Mesh, int Morph)> faceMorphs)
         {
+            if (FaceBounds(skinned, posed, faceMorphs) is { } target)
+            {
+                return Camera.FrameFace(posed, aspect, headHeight: HEAD_HEIGHT, targetOverride: target);
+            }
+
             int face = skinned.Meshes.FindIndex(m => m.MorphTargetNames.Length > 0);
             if (face < 0)
             {
@@ -443,6 +452,69 @@ public sealed class GlbAvatarRenderer : AvatarRendererBase
                 }
             }
             return Camera.FrameFace(posed, aspect, headHeight: HEAD_HEIGHT, targetOverride: (min + max) * 0.5f);
+        }
+
+        // The centre of the face, from what the face morphs move: null if they move nothing.
+        private static Vector3? FaceBounds(SkinnedModel skinned, AvatarModel posed, IReadOnlyList<(int Mesh, int Morph)> faceMorphs)
+        {
+            // How far each primitive's vertices move: a primitive moving less than a
+            // thousandth of the most any moves (a body sharing the face's mesh, whose
+            // deltas are rounding) isn't part of the face.
+            var moved = new Dictionary<(int Mesh, int Primitive), float>();
+            float most = 0f;
+            foreach (var (m, morph) in faceMorphs)
+            {
+                var primitives = skinned.Meshes[m].Primitives;
+                for (int p = 0; p < primitives.Count; p++)
+                {
+                    if (morph >= primitives[p].Morphs.Length) continue;
+                    float largest = 0f;
+                    foreach (var delta in primitives[p].Morphs[morph].PositionDeltas)
+                        largest = MathF.Max(largest, delta.LengthSquared());
+                    moved[(m, p)] = MathF.Max(moved.GetValueOrDefault((m, p)), largest);
+                    most = MathF.Max(most, largest);
+                }
+            }
+            if (most <= 0f) return null;
+
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            foreach (var ((m, p), largest) in moved)
+            {
+                if (largest < most * 1e-6f) continue;   // Squared lengths: a thousandth.
+                foreach (var position in posed.Meshes[m].Primitives[p].Positions)
+                {
+                    min = Vector3.Min(min, position);
+                    max = Vector3.Max(max, position);
+                }
+            }
+            if (max.Y - min.Y <= 3f * HEAD_HEIGHT)
+            {
+                return (min + max) * 0.5f;
+            }
+
+            // The face is part of a primitive much bigger than a head: centre on the
+            // vertices that move, at the depth of the model's centre.
+            min = new Vector3(float.MaxValue);
+            max = new Vector3(float.MinValue);
+            foreach (var (m, morph) in faceMorphs)
+            {
+                var primitives = skinned.Meshes[m].Primitives;
+                for (int p = 0; p < primitives.Count; p++)
+                {
+                    if (morph >= primitives[p].Morphs.Length) continue;
+                    var deltas = primitives[p].Morphs[morph].PositionDeltas;
+                    var positions = posed.Meshes[m].Primitives[p].Positions;
+                    for (int v = 0; v < deltas.Length && v < positions.Length; v++)
+                    {
+                        if (deltas[v].LengthSquared() < most * 1e-6f) continue;
+                        min = Vector3.Min(min, positions[v]);
+                        max = Vector3.Max(max, positions[v]);
+                    }
+                }
+            }
+            var centre = (min + max) * 0.5f;
+            return new Vector3(centre.X, centre.Y, posed.BoundsCenter.Z);
         }
     }
 }

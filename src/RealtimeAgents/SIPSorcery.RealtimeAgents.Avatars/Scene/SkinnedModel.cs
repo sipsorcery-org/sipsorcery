@@ -36,6 +36,16 @@ internal sealed class SkinnedModel
 
     public required List<SkinnedMesh> Meshes { get; init; }
 
+    /// <summary>
+    /// The VRM expressions (blendshape groups), by their VRM 1.0 name (<c>aa</c>,
+    /// <c>blink</c>, <c>happy</c>, …; a VRM 0.x preset is given its 1.0 name). Empty for
+    /// a plain glTF.
+    /// </summary>
+    public IReadOnlyDictionary<string, Expression> Expressions { get; init; } = new Dictionary<string, Expression>();
+
+    /// <summary>The VRM humanoid bones (<c>hips</c>, <c>head</c>, …) to node indices. Empty for a plain glTF.</summary>
+    public IReadOnlyDictionary<string, int> HumanoidBones { get; init; } = new Dictionary<string, int>();
+
     /// <summary>Computes every node's bind (rest) global matrix by composing the hierarchy.</summary>
     public Matrix4x4[] ComputeBindGlobals()
     {
@@ -91,6 +101,8 @@ internal sealed class SkinnedMesh
     public string Name { get; init; } = "";
     /// <summary>Node this mesh is attached to (for rigid transform of non-skinned prims).</summary>
     public int NodeIndex { get; init; }
+    /// <summary>The glTF mesh it was made from, which VRM 0.x expressions refer to.</summary>
+    public int GltfMeshIndex { get; init; }
     /// <summary>Skin shared by the mesh's skinned primitives, or null if rigid.</summary>
     public Skin? Skin { get; init; }
     /// <summary>Names of this mesh's morph targets, index-aligned with primitive morph arrays.</summary>
@@ -123,3 +135,19 @@ internal sealed class MorphTarget
     public required Vector3[] PositionDeltas { get; init; }
     public Vector3[]? NormalDeltas { get; init; }
 }
+
+/// <summary>
+/// A VRM expression: the morph targets it moves, and how far each goes at full weight.
+/// </summary>
+internal sealed class Expression
+{
+    public required string Name { get; init; }
+
+    /// <summary>All or nothing: a weight over a half is full, any other none.</summary>
+    public bool IsBinary { get; init; }
+
+    public required MorphBind[] Binds { get; init; }
+}
+
+/// <summary>A morph target an expression moves: an index into <see cref="SkinnedModel.Meshes"/>, one into that mesh's morph targets, and its weight at the expression's full weight.</summary>
+internal readonly record struct MorphBind(int Mesh, int Morph, float Weight);
