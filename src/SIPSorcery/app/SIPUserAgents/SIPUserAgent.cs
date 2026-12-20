@@ -129,7 +129,7 @@ namespace SIPSorcery.SIP.App
         /// Used to keep track of received RTP events. An RTP event will typically span
         /// multiple packets but the application only needs to get informed once per event.
         /// </summary>
-        private uint _rtpEventSsrc;
+        private readonly DtmfToneDetector _dtmfToneDetector = new DtmfToneDetector();
 
         /// <summary>
         /// When a blind and attended transfer is in progress the original call will be placed
@@ -2824,28 +2824,9 @@ namespace SIPSorcery.SIP.App
 
             if (OnDtmfTone != null)
             {
-                if (_rtpEventSsrc == 0)
+                if (_dtmfToneDetector.IsNewTone(rtpEvent, rtpHeader))
                 {
-                    if (rtpEvent.EndOfEvent && rtpHeader.MarkerBit == 1)
-                    {
-                        // Full event is contained in a single RTP packet.
-                        //logger.LogDebug("RTP event {RtpEventID}.", rtpEvent.EventID);
-
-                        OnDtmfTone.Invoke(rtpEvent.EventID, rtpEvent.Duration);
-                    }
-                    else if (!rtpEvent.EndOfEvent)
-                    {
-                        //logger.LogDebug("RTP event {RtpEventID}.", rtpEvent.EventID);
-                        _rtpEventSsrc = rtpHeader.SyncSource;
-
-                        OnDtmfTone.Invoke(rtpEvent.EventID, rtpEvent.Duration);
-                    }
-                }
-
-                if (_rtpEventSsrc != 0 && rtpEvent.EndOfEvent)
-                {
-                    //_logger.LogDebug("RTP end of event {RtpEventID}.", rtpEvent.EventID);
-                    _rtpEventSsrc = 0;
+                    OnDtmfTone.Invoke(rtpEvent.EventID, rtpEvent.Duration);
                 }
             }
         }
