@@ -277,7 +277,8 @@ namespace SIPSorcery.Media
                 short[] decodedPcm = new short[encodedSample.Length * 2];
                 int decodedSampleCount = g722Decoder.Decode(g722DecoderState, decodedPcm, encodedSample, encodedSample.Length);
 
-                return decodedPcm.AsSpan(0, decodedSampleCount).ToArray();
+                // At 64 kbit/s each byte is two samples, so the array is full.
+                return decodedSampleCount == decodedPcm.Length ? decodedPcm : decodedPcm.AsSpan(0, decodedSampleCount).ToArray();
             }
             if (format.Codec == AudioCodecsEnum.G729)
             {

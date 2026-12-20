@@ -27,55 +27,51 @@ namespace SIPSorcery.Media
         /// <summary>
         /// hard limits to 16 bit samples
         /// </summary>
-        static short Saturate(int amp)
+        static int Saturate(int amp)
         {
-            short amp16;
-
-            // Hopefully this is optimised for the common case - not clipping
-            amp16 = (short)amp;
-            if (amp == amp16)
-            {
-                return amp16;
-            }
-
-            if (amp > Int16.MaxValue)
-            {
-                return Int16.MaxValue;
-            }
-
-            return Int16.MinValue;
+            return amp > Int16.MaxValue ? Int16.MaxValue : amp < Int16.MinValue ? Int16.MinValue : amp;
         }
 
-        static void Block4(G722CodecState s, int band, int d)
+        /// <summary>
+        /// -value when the mask is -1, value when it's 0. The signs it's used for are as good as
+        /// random, so a branch would be mispredicted half the time.
+        /// </summary>
+        static int NegateIf(int value, int mask)
+        {
+            return (value ^ mask) - mask;
+        }
+
+        static void Block4(Band band, int d)
         {
             int wd1;
             int wd2;
             int wd3;
             int i;
+            int[] a = band.a;
+            int[] p = band.p;
+            int[] r = band.r;
+            int a1 = a[1];
+            int a2 = a[2];
 
             // Block 4, RECONS
-            s.Band[band].d[0] = d;
-            s.Band[band].r[0] = Saturate(s.Band[band].s + d);
+            int r0 = Saturate(band.s + d);
 
             // Block 4, PARREC
-            s.Band[band].p[0] = Saturate(s.Band[band].sz + d);
+            int p0 = Saturate(band.sz + d);
 
             // Block 4, UPPOL2
-            for (i = 0; i < 3; i++)
-            {
-                s.Band[band].sg[i] = s.Band[band].p[i] >> 15;
-            }
-            wd1 = Saturate(s.Band[band].a[1] << 2);
+            int sameSign = ~(p0 ^ p[1]) >> 31;
+            wd1 = Saturate(a1 << 2);
 
-            wd2 = (s.Band[band].sg[0] == s.Band[band].sg[1]) ? -wd1 : wd1;
+            wd2 = NegateIf(wd1, sameSign);
             if (wd2 > 32767)
             {
                 wd2 = 32767;
             }
 
-            wd3 = (s.Band[band].sg[0] == s.Band[band].sg[2]) ? 128 : -128;
+            wd3 = NegateIf(128, (p0 ^ p[2]) >> 31);
             wd3 += (wd2 >> 7);
-            wd3 += (s.Band[band].a[2] * 32512) >> 15;
+            wd3 += (a2 * 32512) >> 15;
             if (wd3 > 12288)
             {
                 wd3 = 12288;
@@ -85,68 +81,57 @@ namespace SIPSorcery.Media
                 wd3 = -12288;
             }
 
-            s.Band[band].ap[2] = wd3;
+            a2 = wd3;
 
             // Block 4, UPPOL1
-            s.Band[band].sg[0] = s.Band[band].p[0] >> 15;
-            s.Band[band].sg[1] = s.Band[band].p[1] >> 15;
-            wd1 = (s.Band[band].sg[0] == s.Band[band].sg[1]) ? 192 : -192;
-            wd2 = (s.Band[band].a[1] * 32640) >> 15;
+            wd1 = NegateIf(192, ~sameSign);
+            wd2 = (a1 * 32640) >> 15;
 
-            s.Band[band].ap[1] = Saturate(wd1 + wd2);
-            wd3 = Saturate(15360 - s.Band[band].ap[2]);
-            if (s.Band[band].ap[1] > wd3)
+            a1 = Saturate(wd1 + wd2);
+            wd3 = Saturate(15360 - a2);
+            if (a1 > wd3)
             {
-                s.Band[band].ap[1] = wd3;
+                a1 = wd3;
             }
-            else if (s.Band[band].ap[1] < -wd3)
+            else if (a1 < -wd3)
             {
-                s.Band[band].ap[1] = -wd3;
+                a1 = -wd3;
             }
 
-            // Block 4, UPZERO
+            // Block 4, UPZERO, DELAYA and FILTEZ in one pass: each tap's coefficient is updated
+            // from the difference it had, the differences move up one place, the taps are summed.
             wd1 = (d == 0) ? 0 : 128;
-            s.Band[band].sg[0] = d >> 15;
-            for (i = 1; i < 7; i++)
+            int newer = d;
+            int sz = 0;
+            Span<int> ds = band.d.AsSpan(1, 6);
+            Span<int> bs = band.b.AsSpan(1, 6);
+            for (i = 0; i < ds.Length && i < bs.Length; i++)
             {
-                s.Band[band].sg[i] = s.Band[band].d[i] >> 15;
-                wd2 = (s.Band[band].sg[i] == s.Band[band].sg[0]) ? wd1 : -wd1;
-                wd3 = (s.Band[band].b[i] * 32640) >> 15;
-                s.Band[band].bp[i] = Saturate(wd2 + wd3);
-            }
-
-            // Block 4, DELAYA
-            for (i = 6; i > 0; i--)
-            {
-                s.Band[band].d[i] = s.Band[band].d[i - 1];
-                s.Band[band].b[i] = s.Band[band].bp[i];
-            }
-
-            for (i = 2; i > 0; i--)
-            {
-                s.Band[band].r[i] = s.Band[band].r[i - 1];
-                s.Band[band].p[i] = s.Band[band].p[i - 1];
-                s.Band[band].a[i] = s.Band[band].ap[i];
+                int older = ds[i];
+                wd2 = NegateIf(wd1, (older ^ d) >> 31);
+                wd3 = Saturate(wd2 + ((bs[i] * 32640) >> 15));
+                bs[i] = wd3;
+                ds[i] = newer;
+                sz += (wd3 * Saturate(newer + newer)) >> 15;
+                newer = older;
             }
 
             // Block 4, FILTEP
-            wd1 = Saturate(s.Band[band].r[1] + s.Band[band].r[1]);
-            wd1 = (s.Band[band].a[1] * wd1) >> 15;
-            wd2 = Saturate(s.Band[band].r[2] + s.Band[band].r[2]);
-            wd2 = (s.Band[band].a[2] * wd2) >> 15;
-            s.Band[band].sp = Saturate(wd1 + wd2);
+            wd1 = (a1 * Saturate(r0 + r0)) >> 15;
+            wd2 = (a2 * Saturate(r[1] + r[1])) >> 15;
+            band.sp = Saturate(wd1 + wd2);
+            band.sz = Saturate(sz);
 
-            // Block 4, FILTEZ
-            s.Band[band].sz = 0;
-            for (i = 6; i > 0; i--)
-            {
-                wd1 = Saturate(s.Band[band].d[i] + s.Band[band].d[i]);
-                s.Band[band].sz += (s.Band[band].b[i] * wd1) >> 15;
-            }
-            s.Band[band].sz = Saturate(s.Band[band].sz);
+            // Block 4, DELAYA
+            r[2] = r[1];
+            r[1] = r0;
+            p[2] = p[1];
+            p[1] = p0;
+            a[1] = a1;
+            a[2] = a2;
 
             // Block 4, PREDIC
-            s.Band[band].s = Saturate(s.Band[band].sp + s.Band[band].sz);
+            band.s = Saturate(band.sp + band.sz);
         }
 
         static readonly int[] wl = { -60, -30, 58, 172, 334, 538, 1198, 3042 };
@@ -158,12 +143,68 @@ namespace SIPSorcery.Media
         static readonly int[] qm4 = { 0, -20456, -12896, -8968, -6288, -4240, -2584, -1200, 20456, 12896, 8968, 6288, 4240, 2584, 1200, 0 };
         static readonly int[] qm5 = { -280, -280, -23352, -17560, -14120, -11664, -9752, -8184, -6864, -5712, -4696, -3784, -2960, -2208, -1520, -880, 23352, 17560, 14120, 11664, 9752, 8184, 6864, 5712, 4696, 3784, 2960, 2208, 1520, 880, 280, -280 };
         static readonly int[] qm6 = { -136, -136, -136, -136, -24808, -21904, -19008, -16704, -14984, -13512, -12280, -11192, -10232, -9360, -8576, -7856, -7192, -6576, -6000, -5456, -4944, -4464, -4008, -3576, -3168, -2776, -2400, -2032, -1688, -1360, -1040, -728, 24808, 21904, 19008, 16704, 14984, 13512, 12280, 11192, 10232, 9360, 8576, 7856, 7192, 6576, 6000, 5456, 4944, 4464, 4008, 3576, 3168, 2776, 2400, 2032, 1688, 1360, 1040, 728, 432, 136, -432, -136 };
-        static readonly int[] qmf_coeffs = { 3, -11, 12, 32, -210, 951, 3876, -805, 362, -156, 53, -11, };
+        // The coefficients of the even taps, in order, between those of the odd taps, which are the same in reverse.
+        static readonly int[] qmf_coeffs = { 3, -11, -11, 53, 12, -156, 32, 362, -210, -805, 951, 3876, 3876, 951, -805, -210, 362, 32, -156, 12, 53, -11, -11, 3 };
         static readonly int[] q6 = { 0, 35, 72, 110, 150, 190, 233, 276, 323, 370, 422, 473, 530, 587, 650, 714, 786, 858, 940, 1023, 1121, 1219, 1339, 1458, 1612, 1765, 1980, 2195, 2557, 2919, 0, 0 };
-        static readonly int[] iln = { 0, 63, 62, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 0 };
-        static readonly int[] ilp = { 0, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 0 };
-        static readonly int[] ihn = { 0, 1, 0 };
-        static readonly int[] ihp = { 0, 3, 2 };
+
+        // The codes of the low band's positive differences, then those of the negative ones.
+        static readonly int[] il =
+        {
+            0, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 0,
+            0, 63, 62, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 0
+        };
+
+        /// <summary>
+        /// The last samples through the quadrature mirror filter. The window slides along a longer
+        /// buffer, so that they need moving back only when it gets to the end.
+        /// </summary>
+        private ref struct QmfWindow
+        {
+            public const int BUFFER_LENGTH = 256;
+            private const int TAPS = 24;
+
+            private readonly int[] _history;
+            private readonly Span<int> _buffer;
+            private int _start;
+
+            public QmfWindow(int[] history, Span<int> buffer)
+            {
+                _history = history;
+                _buffer = buffer;
+                _start = 0;
+                history.AsSpan(0, TAPS).CopyTo(buffer);
+            }
+
+            /// <summary>
+            /// Takes in two samples and gets the filter's sums over the even and over the odd taps.
+            /// </summary>
+            public void Filter(int sample1, int sample2, out int sumEven, out int sumOdd)
+            {
+                if (_start + 2 + TAPS > _buffer.Length)
+                {
+                    _buffer.Slice(_start, TAPS).CopyTo(_buffer);
+                    _start = 0;
+                }
+                _start += 2;
+
+                Span<int> x = _buffer.Slice(_start, TAPS);
+                x[TAPS - 2] = sample1;
+                x[TAPS - 1] = sample2;
+
+                sumEven = 0;
+                sumOdd = 0;
+                for (int i = 0; i < TAPS; i += 2)
+                {
+                    sumEven += x[i] * qmf_coeffs[i];
+                    sumOdd += x[i + 1] * qmf_coeffs[i + 1];
+                }
+            }
+
+            public void Save()
+            {
+                _buffer.Slice(_start, TAPS).CopyTo(_history);
+            }
+        }
 
         /// <summary>
         /// Decodes a buffer of G722
@@ -187,8 +228,10 @@ namespace SIPSorcery.Media
             int wd3;
             int code;
             int outlen;
-            int i;
             int j;
+            Band low = state.Band[0];
+            Band high = state.Band[1];
+            var qmf = new QmfWindow(state.QmfSignalHistory, stackalloc int[QmfWindow.BUFFER_LENGTH]);
 
             outlen = 0;
             rhigh = 0;
@@ -234,10 +277,10 @@ namespace SIPSorcery.Media
                 }
 
                 // Block 5L, LOW BAND INVQBL
-                wd2 = (state.Band[0].det * wd2) >> 15;
+                wd2 = (low.det * wd2) >> 15;
 
                 // Block 5L, RECONS
-                rlow = state.Band[0].s + wd2;
+                rlow = low.s + wd2;
 
                 // Block 6L, LIMIT
                 if (rlow > 16383)
@@ -251,11 +294,11 @@ namespace SIPSorcery.Media
 
                 // Block 2L, INVQAL
                 wd2 = qm4[wd1];
-                dlowt = (state.Band[0].det * wd2) >> 15;
+                dlowt = (low.det * wd2) >> 15;
 
                 // Block 3L, LOGSCL
                 wd2 = rl42[wd1];
-                wd1 = (state.Band[0].nb * 127) >> 7;
+                wd1 = (low.nb * 127) >> 7;
                 wd1 += wl[wd2];
                 if (wd1 < 0)
                 {
@@ -266,24 +309,24 @@ namespace SIPSorcery.Media
                     wd1 = 18432;
                 }
 
-                state.Band[0].nb = wd1;
+                low.nb = wd1;
 
                 // Block 3L, SCALEL
-                wd1 = (state.Band[0].nb >> 6) & 31;
-                wd2 = 8 - (state.Band[0].nb >> 11);
+                wd1 = (low.nb >> 6) & 31;
+                wd2 = 8 - (low.nb >> 11);
                 wd3 = (wd2 < 0) ? (ilb[wd1] << -wd2) : (ilb[wd1] >> wd2);
-                state.Band[0].det = wd3 << 2;
+                low.det = wd3 << 2;
 
-                Block4(state, 0, dlowt);
+                Block4(low, dlowt);
 
                 if (!state.EncodeFrom8000Hz)
                 {
                     // Block 2H, INVQAH
                     wd2 = qm2[ihigh];
-                    dhigh = (state.Band[1].det * wd2) >> 15;
+                    dhigh = (high.det * wd2) >> 15;
 
                     // Block 5H, RECONS
-                    rhigh = dhigh + state.Band[1].s;
+                    rhigh = dhigh + high.s;
 
                     // Block 6H, LIMIT
                     if (rhigh > 16383)
@@ -297,7 +340,7 @@ namespace SIPSorcery.Media
 
                     // Block 2H, INVQAH
                     wd2 = rh2[ihigh];
-                    wd1 = (state.Band[1].nb * 127) >> 7;
+                    wd1 = (high.nb * 127) >> 7;
                     wd1 += wh[wd2];
                     if (wd1 < 0)
                     {
@@ -308,15 +351,15 @@ namespace SIPSorcery.Media
                         wd1 = 22528;
                     }
 
-                    state.Band[1].nb = wd1;
+                    high.nb = wd1;
 
                     // Block 3H, SCALEH
-                    wd1 = (state.Band[1].nb >> 6) & 31;
-                    wd2 = 10 - (state.Band[1].nb >> 11);
+                    wd1 = (high.nb >> 6) & 31;
+                    wd2 = 10 - (high.nb >> 11);
                     wd3 = (wd2 < 0) ? (ilb[wd1] << -wd2) : (ilb[wd1] >> wd2);
-                    state.Band[1].det = wd3 << 2;
+                    high.det = wd3 << 2;
 
-                    Block4(state, 1, dhigh);
+                    Block4(high, dhigh);
                 }
 
                 if (state.ItuTestMode)
@@ -333,25 +376,13 @@ namespace SIPSorcery.Media
                     else
                     {
                         // Apply the receive QMF
-                        for (i = 0; i < 22; i++)
-                        {
-                            state.QmfSignalHistory[i] = state.QmfSignalHistory[i + 2];
-                        }
-                        state.QmfSignalHistory[22] = rlow + rhigh;
-                        state.QmfSignalHistory[23] = rlow - rhigh;
-
-                        xout1 = 0;
-                        xout2 = 0;
-                        for (i = 0; i < 12; i++)
-                        {
-                            xout2 += state.QmfSignalHistory[2 * i] * qmf_coeffs[i];
-                            xout1 += state.QmfSignalHistory[2 * i + 1] * qmf_coeffs[11 - i];
-                        }
+                        qmf.Filter(rlow + rhigh, rlow - rhigh, out xout2, out xout1);
                         outputBuffer[outlen++] = (short)(xout1 >> 11);
                         outputBuffer[outlen++] = (short)(xout2 >> 11);
                     }
                 }
             }
+            qmf.Save();
             return outlen;
         }
 
@@ -376,7 +407,6 @@ namespace SIPSorcery.Media
             int ih2;
             int wd3;
             int eh;
-            int mih;
             int i;
             int j;
             // Low and high band PCM from the QMF
@@ -389,6 +419,9 @@ namespace SIPSorcery.Media
             int ihigh;
             int ilow;
             int code;
+            Band low = state.Band[0];
+            Band high = state.Band[1];
+            var qmf = new QmfWindow(state.QmfSignalHistory, stackalloc int[QmfWindow.BUFFER_LENGTH]);
 
             g722_bytes = 0;
             xhigh = 0;
@@ -408,75 +441,57 @@ namespace SIPSorcery.Media
                     else
                     {
                         // Apply the transmit QMF
-                        // Shuffle the buffer down
-                        for (i = 0; i < 22; i++)
-                        {
-                            state.QmfSignalHistory[i] = state.QmfSignalHistory[i + 2];
-                        }
-                        state.QmfSignalHistory[22] = inputBuffer[j++];
-                        if (j < inputBufferCount)
-                        {
-                            state.QmfSignalHistory[23] = inputBuffer[j++];
-                        }
-                        else
-                        {
-                            //Duplicate the last sample - fix odd shorts issue
-                            state.QmfSignalHistory[23] = state.QmfSignalHistory[22];
-                        }
+                        int sample1 = inputBuffer[j++];
+                        //Duplicate the last sample - fix odd shorts issue
+                        int sample2 = j < inputBufferCount ? inputBuffer[j++] : sample1;
 
                         // Discard every other QMF output
-                        sumeven = 0;
-                        sumodd = 0;
-                        for (i = 0; i < 12; i++)
-                        {
-                            sumodd += state.QmfSignalHistory[2 * i] * qmf_coeffs[i];
-                            sumeven += state.QmfSignalHistory[2 * i + 1] * qmf_coeffs[11 - i];
-                        }
+                        qmf.Filter(sample1, sample2, out sumodd, out sumeven);
                         xlow = (sumeven + sumodd) >> 14;
                         xhigh = (sumeven - sumodd) >> 14;
                     }
                 }
                 // Block 1L, SUBTRA
-                el = Saturate(xlow - state.Band[0].s);
+                el = Saturate(xlow - low.s);
 
                 // Block 1L, QUANTL
-                wd = (el >= 0) ? el : -(el + 1);
+                wd = el ^ (el >> 31);
 
                 for (i = 1; i < 30; i++)
                 {
-                    wd1 = (q6[i] * state.Band[0].det) >> 12;
+                    wd1 = (q6[i] * low.det) >> 12;
                     if (wd < wd1)
                     {
                         break;
                     }
                 }
-                ilow = (el < 0) ? iln[i] : ilp[i];
+                ilow = il[((el >> 31) & 32) + i];
 
                 // Block 2L, INVQAL
                 ril = ilow >> 2;
                 wd2 = qm4[ril];
-                dlow = (state.Band[0].det * wd2) >> 15;
+                dlow = (low.det * wd2) >> 15;
 
                 // Block 3L, LOGSCL
                 il4 = rl42[ril];
-                wd = (state.Band[0].nb * 127) >> 7;
-                state.Band[0].nb = wd + wl[il4];
-                if (state.Band[0].nb < 0)
+                wd = (low.nb * 127) >> 7;
+                low.nb = wd + wl[il4];
+                if (low.nb < 0)
                 {
-                    state.Band[0].nb = 0;
+                    low.nb = 0;
                 }
-                else if (state.Band[0].nb > 18432)
+                else if (low.nb > 18432)
                 {
-                    state.Band[0].nb = 18432;
+                    low.nb = 18432;
                 }
 
                 // Block 3L, SCALEL
-                wd1 = (state.Band[0].nb >> 6) & 31;
-                wd2 = 8 - (state.Band[0].nb >> 11);
+                wd1 = (low.nb >> 6) & 31;
+                wd2 = 8 - (low.nb >> 11);
                 wd3 = (wd2 < 0) ? (ilb[wd1] << -wd2) : (ilb[wd1] >> wd2);
-                state.Band[0].det = wd3 << 2;
+                low.det = wd3 << 2;
 
-                Block4(state, 0, dlow);
+                Block4(low, dlow);
 
                 if (state.EncodeFrom8000Hz)
                 {
@@ -486,38 +501,37 @@ namespace SIPSorcery.Media
                 else
                 {
                     // Block 1H, SUBTRA
-                    eh = Saturate(xhigh - state.Band[1].s);
+                    eh = Saturate(xhigh - high.s);
 
                     // Block 1H, QUANTH
-                    wd = (eh >= 0) ? eh : -(eh + 1);
-                    wd1 = (564 * state.Band[1].det) >> 12;
-                    mih = (wd >= wd1) ? 2 : 1;
-                    ihigh = (eh < 0) ? ihn[mih] : ihp[mih];
+                    wd = eh ^ (eh >> 31);
+                    wd1 = (564 * high.det) >> 12;
+                    ihigh = (~(eh >> 31) & 2) | ((wd - wd1) >> 31 & 1);
 
                     // Block 2H, INVQAH
                     wd2 = qm2[ihigh];
-                    dhigh = (state.Band[1].det * wd2) >> 15;
+                    dhigh = (high.det * wd2) >> 15;
 
                     // Block 3H, LOGSCH
                     ih2 = rh2[ihigh];
-                    wd = (state.Band[1].nb * 127) >> 7;
-                    state.Band[1].nb = wd + wh[ih2];
-                    if (state.Band[1].nb < 0)
+                    wd = (high.nb * 127) >> 7;
+                    high.nb = wd + wh[ih2];
+                    if (high.nb < 0)
                     {
-                        state.Band[1].nb = 0;
+                        high.nb = 0;
                     }
-                    else if (state.Band[1].nb > 22528)
+                    else if (high.nb > 22528)
                     {
-                        state.Band[1].nb = 22528;
+                        high.nb = 22528;
                     }
 
                     // Block 3H, SCALEH
-                    wd1 = (state.Band[1].nb >> 6) & 31;
-                    wd2 = 10 - (state.Band[1].nb >> 11);
+                    wd1 = (high.nb >> 6) & 31;
+                    wd2 = 10 - (high.nb >> 11);
                     wd3 = (wd2 < 0) ? (ilb[wd1] << -wd2) : (ilb[wd1] >> wd2);
-                    state.Band[1].det = wd3 << 2;
+                    high.det = wd3 << 2;
 
-                    Block4(state, 1, dhigh);
+                    Block4(high, dhigh);
                     code = ((ihigh << 6) | ilow) >> (8 - state.BitsPerSample);
                 }
 
@@ -538,6 +552,7 @@ namespace SIPSorcery.Media
                     outputBuffer[g722_bytes++] = (byte)code;
                 }
             }
+            qmf.Save();
             return g722_bytes;
         }
     }
