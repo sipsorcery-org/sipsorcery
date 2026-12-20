@@ -27,6 +27,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
@@ -42,7 +43,7 @@ namespace SIPSorcery.Net.UnitTests
     {
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
-        private Microsoft.Extensions.Logging.ILogger logger = null;
+        private readonly Microsoft.Extensions.Logging.ILogger logger;
 
         public RtpIceChannelTlsCertificateUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
@@ -260,9 +261,12 @@ namespace SIPSorcery.Net.UnitTests
         /// </summary>
         private static X509Certificate2 CreateCertificate(string dnsName, IPAddress ipAddress)
         {
+            string commonName = dnsName ?? ipAddress?.ToString() ??
+                throw new ArgumentException("A certificate needs a host name, an IP address, or both.");
+
             using (var key = RSA.Create(2048))
             {
-                var request = new CertificateRequest($"CN={dnsName ?? ipAddress.ToString()}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                var request = new CertificateRequest($"CN={commonName}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
                 var subjectAlternativeName = new SubjectAlternativeNameBuilder();
                 if (dnsName != null)
@@ -356,9 +360,22 @@ namespace SIPSorcery.Net.UnitTests
                         await ReadExactlyAsync(ssl, 1).ConfigureAwait(false);
                     }
                 }
-                catch (Exception)
+                // A client that refuses the certificate ends the handshake, or the connection, here. Dispose
+                // ends an accept or a read that's still waiting.
+                catch (AuthenticationException)
                 {
-                    // A client that refuses the certificate ends the handshake, or the connection, here.
+                }
+                catch (IOException)
+                {
+                }
+                catch (SocketException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
                 }
             }
 
