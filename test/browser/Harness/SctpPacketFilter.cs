@@ -33,7 +33,9 @@ namespace SIPSorcery.BrowserTests
     /// it. Every message with a chunk in a dropped packet is recorded: a sender may split messages
     /// across packets to fill them (Chrome does), so a dropped packet can also hold the end of the
     /// message before the chosen one. The FORWARD TSN chunks (RFC 3758 section 3.2) going each way
-    /// are counted.
+    /// are counted. The filter also records which incoming messages reached SIPSorcery's SCTP whole
+    /// and which outgoing ones SIPSorcery gave up, so that a test can tell a message lost on the way
+    /// from one SIPSorcery failed to deliver.
     /// </summary>
     /// <remarks>
     /// Only SIPSorcery's side can be filtered: dropping outgoing packets tests SIPSorcery's sender
@@ -73,6 +75,18 @@ namespace SIPSorcery.BrowserTests
         /// </summary>
         private readonly Dictionary<uint, int> _outgoingTsns = new Dictionary<uint, int>();
         private readonly Dictionary<uint, int> _incomingTsns = new Dictionary<uint, int>();
+
+        /// <summary>The flags of each incoming DATA chunk the filter let through to SIPSorcery's SCTP, by TSN.</summary>
+        private readonly Dictionary<uint, byte> _passedIncoming = new Dictionary<uint, byte>();
+
+        /// <summary>The TSN of each incoming message's first chunk.</summary>
+        private readonly Dictionary<int, uint> _incomingFirst = new Dictionary<int, uint>();
+
+        /// <summary>The TSN of each outgoing message's last chunk.</summary>
+        private readonly Dictionary<int, uint> _outgoingLast = new Dictionary<int, uint>();
+
+        /// <summary>The furthest new cumulative TSN in a FORWARD TSN SIPSorcery has sent.</summary>
+        private uint? _forwardCumulativeOut;
 
         private int _receiving;
         private long _forwardTsnOut;
@@ -121,6 +135,49 @@ namespace SIPSorcery.BrowserTests
             }
         }
 
+        /// <summary>
+        /// Whether every chunk of an incoming message was handed up to SIPSorcery's SCTP: its first and each one
+        /// after it, up to its last. One that wasn't was dropped by the filter or lost on the way.
+        /// </summary>
+        public bool ReachedSctpWhole(int number)
+        {
+            lock (_lock)
+            {
+                if (!_incomingFirst.TryGetValue(number, out uint tsn))
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < 1024; i++, tsn++)
+                {
+                    if (!_passedIncoming.TryGetValue(tsn, out byte flags))
+                    {
+                        return false;
+                    }
+                    if ((flags & FLAG_ENDING) != 0)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Whether SIPSorcery gave up an outgoing message: a FORWARD TSN it sent took the peer's cumulative TSN past
+        /// the message's last chunk (RFC 3758 section 3.5).
+        /// </summary>
+        public bool GivenUpBySipsorcery(int number)
+        {
+            lock (_lock)
+            {
+                return _outgoingLast.TryGetValue(number, out uint last) && _forwardCumulativeOut is uint forward && AtOrBefore(last, forward);
+            }
+        }
+
+        /// <summary>TSN comparison in serial number arithmetic (RFC 1982), as TSNs wrap.</summary>
+        private static bool AtOrBefore(uint tsn, uint other) => (int)unchecked(tsn - other) <= 0;
+
         private SctpPacketFilter(DatagramTransport inner, bool dropOutgoing)
         {
             _inner = inner;
@@ -163,6 +220,7 @@ namespace SIPSorcery.BrowserTests
             {
                 var tsns = outgoing ? _outgoingTsns : _incomingTsns;
                 var chunks = new List<(uint Tsn, int Number, byte Flags)>();
+                var data = new List<(uint Tsn, byte Flags)>();
                 int offset = COMMON_HEADER_LENGTH;
 
                 while (offset + 4 <= packet.Length)
@@ -177,6 +235,14 @@ namespace SIPSorcery.BrowserTests
                     if (type == CHUNK_FORWARD_TSN && outgoing)
                     {
                         Interlocked.Increment(ref _forwardTsnOut);
+                        if (length >= 8)
+                        {
+                            uint cumulative = ReadUInt32(packet, offset + 4);
+                            if (_forwardCumulativeOut is not uint forward || AtOrBefore(forward, cumulative))
+                            {
+                                _forwardCumulativeOut = cumulative;
+                            }
+                        }
                     }
                     else if (type == CHUNK_FORWARD_TSN)
                     {
@@ -205,10 +271,19 @@ namespace SIPSorcery.BrowserTests
                             number = previous;
                         }
 
+                        data.Add((tsn, flags));
                         if (number is int n)
                         {
                             tsns[tsn] = n;
                             chunks.Add((tsn, n, flags));
+                            if (!outgoing && (flags & FLAG_BEGINNING) != 0)
+                            {
+                                _incomingFirst.TryAdd(n, tsn);
+                            }
+                            if (outgoing && (flags & FLAG_ENDING) != 0)
+                            {
+                                _outgoingLast[n] = tsn;
+                            }
                         }
                     }
 
@@ -216,18 +291,24 @@ namespace SIPSorcery.BrowserTests
                     offset += (length + 3) & ~3;
                 }
 
-                var dropMessage = DropMessage;
-                if (outgoing != DropOutgoing || dropMessage == null || chunks.Count == 0)
-                {
-                    return false;
-                }
-
                 // Only the first packet with any part of a chosen message is dropped: a retransmission goes
                 // through. Every chosen message in the packet is marked, hence |= rather than ||.
                 bool drop = false;
-                foreach (int number in chunks.Select(c => c.Number).Where(dropMessage))
+                var dropMessage = DropMessage;
+                if (outgoing == DropOutgoing && dropMessage != null)
                 {
-                    drop |= _droppedOnce.Add(number);
+                    foreach (int number in chunks.Select(c => c.Number).Where(dropMessage))
+                    {
+                        drop |= _droppedOnce.Add(number);
+                    }
+                }
+
+                if (!outgoing && !drop)
+                {
+                    foreach (var chunk in data)
+                    {
+                        _passedIncoming[chunk.Tsn] = chunk.Flags;
+                    }
                 }
 
                 if (drop)
