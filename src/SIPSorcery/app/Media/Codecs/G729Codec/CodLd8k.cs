@@ -208,6 +208,41 @@ namespace SIPSorcery.Media.G729Codec
             taming.init_exc_err();
         }
 
+        /* What coder_ld8k() works on, kept here so as not to allocate it for each frame */
+
+        /* LPC coefficients */
+        private readonly float[] r = new float[MP1]; /* Autocorrelations low and hi          */
+        private readonly float[] A_t = new float[MP1 * 2]; /* A(z) unquantized for the 2 subframes */
+        private readonly float[] Aq_t = new float[MP1 * 2]; /* A(z)   quantized for the 2 subframes */
+        private readonly float[] Ap1 = new float[MP1]; /* A(z) with spectral expansion         */
+        private readonly float[] Ap2 = new float[MP1]; /* A(z) with spectral expansion         */
+
+        /* LSP coefficients */
+        private readonly float[] lsp_new = new float[M], lsp_new_q = new float[M]; /* LSPs at 2th subframe                 */
+        private readonly float[] lsf_int = new float[M]; /* Interpolated LSF 1st subframe.       */
+        private readonly float[] lsf_new = new float[M];
+
+        /* Variable added for adaptive gamma1 and gamma2 of the PWF */
+        private readonly float[] rc = new float[M]; /* Reflection coefficients */
+        private readonly float[] gamma1 = new float[2]; /* Gamma1 for 1st and 2nd subframes */
+        private readonly float[] gamma2 = new float[2]; /* Gamma2 for 1st and 2nd subframes */
+
+        /* Other vectors */
+        private readonly float[] synth = new float[L_FRAME]; /* Buffer for synthesis speech        */
+        private readonly float[] h1 = new float[L_SUBFR]; /* Impulse response h1[]              */
+        private readonly float[] xn = new float[L_SUBFR]; /* Target vector for pitch search     */
+        private readonly float[] xn2 = new float[L_SUBFR]; /* Target vector for codebook search  */
+        private readonly float[] code = new float[L_SUBFR]; /* Fixed codebook excitation          */
+        private readonly float[] y1 = new float[L_SUBFR]; /* Filtered adaptive excitation       */
+        private readonly float[] y2 = new float[L_SUBFR]; /* Filtered fixed codebook excitation */
+        private readonly float[] g_coeff = new float[5]; /* Correlations between xn, y1, & y2:
+                                  <y1,y1>, <xn,y1>, <y2,y2>, <xn,y2>,<y1,y2>*/
+
+        /* Scalars passed by reference */
+        private readonly IntReference iRef = new IntReference();
+        private readonly IntReference t0_min = new IntReference(), t0_max = new IntReference(), t0_frac = new IntReference();
+        private readonly FloatReference _gain_pit = new FloatReference(), _gain_code = new FloatReference();
+
         /**
  * Encoder routine ( speech data should be in new_speech ).
  *
@@ -219,45 +254,15 @@ namespace SIPSorcery.Media.G729Codec
         )
         {
             /* LPC coefficients */
-            var r = new float[MP1]; /* Autocorrelations low and hi          */
-            var A_t = new float[MP1 * 2]; /* A(z) unquantized for the 2 subframes */
-            var Aq_t = new float[MP1 * 2]; /* A(z)   quantized for the 2 subframes */
-            var Ap1 = new float[MP1]; /* A(z) with spectral expansion         */
-            var Ap2 = new float[MP1]; /* A(z) with spectral expansion         */
             float[] A, Aq; /* Pointer on A_t and Aq_t              */
             int A_offset, Aq_offset;
-
-            /* LSP coefficients */
-            float[] lsp_new = new float[M], lsp_new_q = new float[M]; /* LSPs at 2th subframe                 */
-            var lsf_int = new float[M]; /* Interpolated LSF 1st subframe.       */
-            var lsf_new = new float[M];
-
-            /* Variable added for adaptive gamma1 and gamma2 of the PWF */
-
-            var rc = new float[M]; /* Reflection coefficients */
-            var gamma1 = new float[2]; /* Gamma1 for 1st and 2nd subframes */
-            var gamma2 = new float[2]; /* Gamma2 for 1st and 2nd subframes */
-
-            /* Other vectors */
-            var synth = new float[L_FRAME]; /* Buffer for synthesis speech        */
-            var h1 = new float[L_SUBFR]; /* Impulse response h1[]              */
-            var xn = new float[L_SUBFR]; /* Target vector for pitch search     */
-            var xn2 = new float[L_SUBFR]; /* Target vector for codebook search  */
-            var code = new float[L_SUBFR]; /* Fixed codebook excitation          */
-            var y1 = new float[L_SUBFR]; /* Filtered adaptive excitation       */
-            var y2 = new float[L_SUBFR]; /* Filtered fixed codebook excitation */
-            var g_coeff = new float[5]; /* Correlations between xn, y1, & y2:
-                                  <y1,y1>, <xn,y1>, <y2,y2>, <xn,y2>,<y1,y2>*/
 
             /* Scalars */
 
             int i, j, i_gamma, i_subfr;
-            var iRef = new IntReference();
             int T_op, t0;
-            IntReference t0_min = new IntReference(), t0_max = new IntReference(), t0_frac = new IntReference();
             int index, taming;
             float gain_pit, gain_code = 0.0f;
-            FloatReference _gain_pit = new FloatReference(), _gain_code = new FloatReference();
 
             var ana_offset = 0;
 

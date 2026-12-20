@@ -91,13 +91,9 @@ namespace SIPSorcery.Media.G729Codec
     *  Third section:  lag delay = 39 to 20                              *
     *--------------------------------------------------------------------*/
 
-            var maxRef = new FloatReference();
-            p_max1 = lag_max(signal, signal_offset, l_frame, pit_max, 80, maxRef);
-            max1 = maxRef.value;
-            p_max2 = lag_max(signal, signal_offset, l_frame, 79, 40, maxRef);
-            max2 = maxRef.value;
-            p_max3 = lag_max(signal, signal_offset, l_frame, 39, pit_min, maxRef);
-            max3 = maxRef.value;
+            p_max1 = lag_max(signal, signal_offset, l_frame, pit_max, 80, out max1);
+            p_max2 = lag_max(signal, signal_offset, l_frame, 79, 40, out max2);
+            p_max3 = lag_max(signal, signal_offset, l_frame, 39, pit_min, out max3);
 
             /*--------------------------------------------------------------------*
     * Compare the 3 sections maxima, and favor small lag.                *
@@ -132,27 +128,25 @@ namespace SIPSorcery.Media.G729Codec
             int l_frame,
             int lagmax,
             int lagmin,
-            FloatReference cor_max
+            out float cor_max
         )
         {
             var FLT_MIN_G729 = Ld8k.FLT_MIN_G729;
 
-            int i, j;
-            int p, p1;
+            int i;
+            int p;
             float max, t0;
             var p_max = 0;
+
+            /* the correlations at all the lags, from lagmax down */
+            Span<float> cor = stackalloc float[lagmax - lagmin + 1];
+            CorFunc.sums_of_products(signal.AsSpan(signal_offset, l_frame), signal, signal_offset - lagmax, 1, cor);
 
             max = FLT_MIN_G729;
 
             for (i = lagmax; i >= lagmin; i--)
             {
-                p = signal_offset;
-                p1 = signal_offset - i;
-                t0 = 0.0f;
-
-                for (j = 0; j < l_frame; j++, p++, p1++)
-                    t0 += signal[p] * signal[p1];
-
+                t0 = cor[lagmax - i];
                 if (t0 >= max)
                 {
                     max = t0;
@@ -168,7 +162,7 @@ namespace SIPSorcery.Media.G729Codec
                 t0 += signal[p] * signal[p];
             t0 = inv_sqrt(t0); /* 1/sqrt(energy)    */
 
-            cor_max.value = max * t0; /* max/sqrt(energy)  */
+            cor_max = max * t0; /* max/sqrt(energy)  */
 
             return p_max;
         }
@@ -206,8 +200,7 @@ namespace SIPSorcery.Media.G729Codec
             int lag, t_min, t_max;
             float max;
             float corr_int;
-            var corr_v = new float[10 + 2 * L_INTER4]; /* size: 2*L_INTER4+t0_max-t0_min+1 */
-            float[] corr;
+            Span<float> corr = stackalloc float[10 + 2 * L_INTER4]; /* size: 2*L_INTER4+t0_max-t0_min+1 */
             int corr_offset;
 
             /* Find interval to compute normalized correlation */
@@ -215,8 +208,7 @@ namespace SIPSorcery.Media.G729Codec
             t_min = t0_min - L_INTER4;
             t_max = t0_max + L_INTER4;
 
-            corr = corr_v; /* corr[t_min:t_max] */
-            corr_offset = -t_min;
+            corr_offset = -t_min; /* corr[t_min:t_max] */
 
             /* Compute normalized correlation between target and filtered excitation */
 
@@ -302,14 +294,14 @@ namespace SIPSorcery.Media.G729Codec
             int l_subfr,
             int t_min,
             int t_max,
-            float[] corr_norm,
+            Span<float> corr_norm,
             int corr_norm_offset
         )
         {
             var L_SUBFR = Ld8k.L_SUBFR;
 
             int i, j, k;
-            var excf = new float[L_SUBFR]; /* filtered past excitation */
+            Span<float> excf = stackalloc float[L_SUBFR]; /* filtered past excitation */
             float alp, s, norm;
 
             k = exc_offset - t_min;
@@ -481,7 +473,7 @@ namespace SIPSorcery.Media.G729Codec
  * @return           interpolated value
  */
         private static float interpol_3(
-            float[] x,
+            ReadOnlySpan<float> x,
             int x_offset,
             int frac
         )

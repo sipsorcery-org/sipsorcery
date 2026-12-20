@@ -120,6 +120,14 @@ namespace SIPSorcery.Media.G729Codec
         private readonly float[] old_exc = new float[L_FRAME + PIT_MAX + L_INTERPOL];
 
         /**
+ * LSPs, algebraic codevector, integer and fractional delay of the frame being decoded:
+ * kept here so as not to allocate them for each frame
+ */
+        private readonly float[] lsp_new = new float[M];
+        private readonly float[] code = new float[L_SUBFR];
+        private readonly IntReference t0 = new IntReference(), t0_frac = new IntReference();
+
+        /**
 * integer delay of previous frame
 */
         private int old_t0;
@@ -175,12 +183,9 @@ namespace SIPSorcery.Media.G729Codec
             var t0_first = 0; /* output: integer delay of first subframe            */
             float[] Az; /* Pointer to A_t (LPC coefficients)  */
             int Az_offset;
-            var lsp_new = new float[M]; /* LSPs                               */
-            var code = new float[L_SUBFR]; /* algebraic codevector               */
 
             /* Scalars */
             int i, i_subfr;
-            IntReference t0 = new IntReference(), t0_frac = new IntReference();
             int index;
 
             int bfi;

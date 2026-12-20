@@ -29,21 +29,21 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * gain adjustment factor
  */
-        public static float AGC_FAC = 0.9875f;
+        public static readonly float AGC_FAC = 0.9875f;
 
         /**
  * gain adjustment factor
  */
-        public static float AGC_FAC1 = 1.0f - AGC_FAC;
+        public static readonly float AGC_FAC1 = 1.0f - AGC_FAC;
 
-        public static float ALPHA = -6.0f;
+        public static readonly float ALPHA = -6.0f;
 
-        public static float BETA = 1.0f;
+        public static readonly float BETA = 1.0f;
 
         /**
  * Definition of zero-bit in bit-stream.
  */
-        public static short BIT_0 = 0x007f;
+        public static readonly short BIT_0 = 0x007f;
 
         /*---------------------------------------------------------------------------*
  * Constants for bitstream packing                                           *
@@ -51,9 +51,9 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Definition of one-bit in bit-stream.
  */
-        public static short BIT_1 = 0x0081;
+        public static readonly short BIT_1 = 0x0081;
 
-        public static float CONST12 = 1.2f;
+        public static readonly float CONST12 = 1.2f;
 
         /*---------------------------------------------------------------------------*
  * Constants for fixed codebook.                                            *
@@ -61,46 +61,46 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Size of correlation matrix
  */
-        public static int DIM_RR = 616;
+        public static readonly int DIM_RR = 616;
 
         /**
  * resolution for fractionnal delay
  */
-        public static int F_UP_PST = 8;
+        public static readonly int F_UP_PST = 8;
 
-        public static int L_INTER4 = 4;
+        public static readonly int L_INTER4 = 4;
 
-        public static int UP_SAMP = 3;
+        public static readonly int UP_SAMP = 3;
 
-        public static int FIR_SIZE_ANA = UP_SAMP * L_INTER4 + 1;
+        public static readonly int FIR_SIZE_ANA = UP_SAMP * L_INTER4 + 1;
 
-        public static int L_INTER10 = 10;
+        public static readonly int L_INTER10 = 10;
 
-        public static int FIR_SIZE_SYN = UP_SAMP * L_INTER10 + 1;
-
-        /**
- * Largest floating point number
- */
-        public static float FLT_MAX_G729 = float.MaxValue;
+        public static readonly int FIR_SIZE_SYN = UP_SAMP * L_INTER10 + 1;
 
         /**
  * Largest floating point number
  */
-        public static float FLT_MIN_G729 = -FLT_MAX_G729;
+        public static readonly float FLT_MAX_G729 = float.MaxValue;
+
+        /**
+ * Largest floating point number
+ */
+        public static readonly float FLT_MIN_G729 = -FLT_MAX_G729;
 
         /**
  * maximum adaptive codebook gain
  */
-        public static float GAIN_PIT_MAX = 1.2f;
+        public static readonly float GAIN_PIT_MAX = 1.2f;
 
         /**
  * LT weighting factor
  */
-        public static float GAMMA_G = 0.5f;
+        public static readonly float GAMMA_G = 0.5f;
 
-        public static float GAMMA1_0 = 0.98f;
+        public static readonly float GAMMA1_0 = 0.98f;
 
-        public static float GAMMA1_1 = 0.94f;
+        public static readonly float GAMMA1_1 = 0.94f;
 
         /*---------------------------------------------------------------------------
  * Constants for postfilter.
@@ -110,39 +110,39 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * denominator weighting factor
  */
-        public static float GAMMA1_PST = 0.7f;
+        public static readonly float GAMMA1_PST = 0.7f;
 
-        public static float GAMMA2_0_H = 0.7f;
+        public static readonly float GAMMA2_0_H = 0.7f;
 
-        public static float GAMMA2_0_L = 0.4f;
+        public static readonly float GAMMA2_0_L = 0.4f;
 
-        public static float GAMMA2_1 = 0.6f;
+        public static readonly float GAMMA2_1 = 0.6f;
 
         /**
  * numerator  weighting factor
  */
-        public static float GAMMA2_PST = 0.55f;
+        public static readonly float GAMMA2_PST = 0.55f;
 
         /**
  * tilt weighting factor when k1 &lt; 0
  */
-        public static float GAMMA3_MINUS = 0.9f;
+        public static readonly float GAMMA3_MINUS = 0.9f;
 
         /**
  * tilt weighting factor when k1 &gt; 0
  */
-        public static float GAMMA3_PLUS = 0.2f;
+        public static readonly float GAMMA3_PLUS = 0.2f;
 
-        public static float GAP1 = 0.0012f;
+        public static readonly float GAP1 = 0.0012f;
 
-        public static float GAP2 = 0.0006f;
+        public static readonly float GAP2 = 0.0006f;
 
-        public static float GAP3 = 0.0392f;
+        public static readonly float GAP3 = 0.0392f;
 
         /**
  * Maximum pitch gain if taming is needed
  */
-        public static float GP0999 = 0.9999f;
+        public static readonly float GP0999 = 0.9999f;
 
         /*--------------------------------------------------------------------------*
  * Constants for taming procedure.                           *
@@ -150,29 +150,29 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Maximum pitch gain if taming is needed
  */
-        public static float GPCLIP = 0.95f;
+        public static readonly float GPCLIP = 0.95f;
 
         /**
  * Maximum pitch gain if taming is needed
  */
-        public static float GPCLIP2 = 0.94f;
+        public static readonly float GPCLIP2 = 0.94f;
 
         /**
  * Resolution of lsp search.
  */
-        public static int GRID_POINTS = 60;
+        public static readonly int GRID_POINTS = 60;
 
-        public static float INV_COEF = -0.032623f;
+        public static readonly float INV_COEF = -0.032623f;
 
-        public static
+        public static readonly
             int L_SUBFR = 40;
 
-        public static float INV_L_SUBFR = 1.0f / L_SUBFR; /* =0.025 */
+        public static readonly float INV_L_SUBFR = 1.0f / L_SUBFR; /* =0.025 */
 
         /**
  * LPC update frame size
  */
-        public static int L_FRAME = 80;
+        public static readonly int L_FRAME = 80;
         /**
  * Length for pitch interpolation
  */
@@ -184,14 +184,14 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Length of filter for interpolation.
  */
-        public static int L_INTERPOL = 10 + 1;
+        public static readonly int L_INTERPOL = 10 + 1;
 
-        public static float L_LIMIT = 0.005f;
+        public static readonly float L_LIMIT = 0.005f;
 
         /**
  * Samples of next frame needed for LPC ana.
  */
-        public static int L_NEXT = 40;
+        public static readonly int L_NEXT = 40;
         /**
  * Sub-frame size
  */
@@ -200,12 +200,12 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Sub-frame size + 1
  */
-        public static int L_SUBFRP1 = L_SUBFR + 1;
+        public static readonly int L_SUBFRP1 = L_SUBFR + 1;
 
         /**
  * Total size of speech buffer
  */
-        public static int L_TOTAL = 240;
+        public static readonly int L_TOTAL = 240;
 
         /*---------------------------------------------------------------------------*
  * Constants for lpc analysis and lsp quantizer.                             *
@@ -213,20 +213,20 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * LPC analysis window size.
  */
-        public static int L_WINDOW = 240;
+        public static readonly int L_WINDOW = 240;
 
-        public static int LH2_L = 16;
+        public static readonly int LH2_L = 16;
 
-        public static int LH_UP_L = LH2_L / 2;
+        public static readonly int LH_UP_L = LH2_L / 2;
 
-        public static int LH2_S = 4;
+        public static readonly int LH2_S = 4;
 
-        public static int LH_UP_S = LH2_S / 2;
+        public static readonly int LH_UP_S = LH2_S / 2;
         /**
  * length of long interp. subfilters
  */
 
-        public static int LH2_L_P1 = LH2_L + 1;
+        public static readonly int LH2_L_P1 = LH2_L + 1;
         /**
  * length of short interp. subfilters
  */
@@ -234,21 +234,21 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * impulse response length
  */
-        public static int LONG_H_ST = 20;
+        public static readonly int LONG_H_ST = 20;
 
         /**
  * LPC order.
  */
-        public static int M = 10;
+        public static readonly int M = 10;
 
-        public static float M_LIMIT = 3.135f;
+        public static readonly float M_LIMIT = 3.135f;
 
         /**
  * MA prediction order for LSP.
  */
-        public static int MA_NP = 4;
+        public static readonly int MA_NP = 4;
 
-        public static int MAX_TIME = 75;
+        public static readonly int MAX_TIME = 75;
 
         /*-------------------------------------------------------------------------
  * gain quantizer  constants
@@ -257,49 +257,49 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Average innovation energy
  */
-        public static float MEAN_ENER = 36.0f;
+        public static readonly float MEAN_ENER = 36.0f;
 
         /* Array sizes */
-        public static int PIT_MAX = 143;
+        public static readonly int PIT_MAX = 143;
 
-        public static int MEM_RES2 = PIT_MAX + 1 + LH_UP_L;
+        public static readonly int MEM_RES2 = PIT_MAX + 1 + LH_UP_L;
 
         /**
  * LT gain minimum
  */
-        public static float MIN_GPLT = 1.0f / (1.0f + GAMMA_G);
+        public static readonly float MIN_GPLT = 1.0f / (1.0f + GAMMA_G);
 
         /**
  * Number of modes for MA prediction.
  */
-        public static int MODE = 2;
+        public static readonly int MODE = 2;
 
         /**
  * LPC order+1.
  */
-        public static int MP1 = M + 1;
+        public static readonly int MP1 = M + 1;
 
         /**
  * Size of vectors for cross-correlation between 2 pulses
  */
-        public static int MSIZE = 64;
+        public static readonly int MSIZE = 64;
 
         /**
  * Number of positions for each pulse
  */
-        public static int NB_POS = 8;
+        public static readonly int NB_POS = 8;
 
         /**
  * LPC order / 2.
  */
-        public static int NC = M / 2;
+        public static readonly int NC = M / 2;
 
         /**
  * Number of entries in first stage.
  */
-        public static int NC0_B = 7;
+        public static readonly int NC0_B = 7;
 
-        public static int NC0 = 1 << NC0_B;
+        public static readonly int NC0 = 1 << NC0_B;
         /**
  * Number of bits in first stage.
  */
@@ -307,9 +307,9 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Number of entries in second stage.
  */
-        public static int NC1_B = 5;
+        public static readonly int NC1_B = 5;
 
-        public static int NC1 = 1 << NC1_B;
+        public static readonly int NC1 = 1 << NC1_B;
         /**
  * Number of bits in second stage.
  */
@@ -317,19 +317,19 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Pre-selecting order for #1
  */
-        public static int NCAN1 = 4;
+        public static readonly int NCAN1 = 4;
 
         /**
  * Pre-selecting order for #2
  */
-        public static int NCAN2 = 8;
+        public static readonly int NCAN2 = 8;
 
         /**
  * Codebook 1 size
  */
-        public static int NCODE1_B = 3;
+        public static readonly int NCODE1_B = 3;
 
-        public static int NCODE1 = 1 << NCODE1_B;
+        public static readonly int NCODE1 = 1 << NCODE1_B;
         /**
  * Number of Codebook-bit
  */
@@ -337,9 +337,9 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Codebook 2 size
  */
-        public static int NCODE2_B = 4;
+        public static readonly int NCODE2_B = 4;
 
-        public static int NCODE2 = 1 << NCODE2_B;
+        public static readonly int NCODE2 = 1 << NCODE2_B;
         /**
  * Number of Codebook-bit
  */
@@ -373,17 +373,17 @@ namespace SIPSorcery.Media.G729Codec
  *---------------------------------------------------------------------------
  */
 
-        public static float PI = 3.14159265358979323846f;
+        public static readonly float PI = 3.14159265358979323846f;
 
         /**
  * pi*0.04
  */
-        public static float PI04 = PI * 0.04f;
+        public static readonly float PI04 = PI * 0.04f;
 
         /**
  * pi*0.92
  */
-        public static float PI92 = PI * 0.92f;
+        public static readonly float PI92 = PI * 0.92f;
         /**
  * Maximum pitch lag in samples
  */
@@ -395,85 +395,85 @@ namespace SIPSorcery.Media.G729Codec
         /**
  * Minimum pitch lag in samples
  */
-        public static int PIT_MIN = 20;
+        public static readonly int PIT_MIN = 20;
 
         /**
  * Number of parameters per 10 ms frame.
  */
-        public static int PRM_SIZE = 11;
+        public static readonly int PRM_SIZE = 11;
 
         /**
  * Bits per frame.
  */
-        public static int SERIAL_SIZE = 82;
+        public static readonly int SERIAL_SIZE = 82;
 
         /**
  * Maximum value of pitch sharpening
  */
-        public static float SHARPMAX = 0.7945f;
+        public static readonly float SHARPMAX = 0.7945f;
 
         /**
  * minimum value of pitch sharpening
  */
-        public static float SHARPMIN = 0.2f;
+        public static readonly float SHARPMIN = 0.2f;
 
-        public static int SIZ_RES2 = MEM_RES2 + L_SUBFR;
+        public static readonly int SIZ_RES2 = MEM_RES2 + L_SUBFR;
 
-        public static int SIZ_TAB_HUP_L = (F_UP_PST - 1) * LH2_L;
+        public static readonly int SIZ_TAB_HUP_L = (F_UP_PST - 1) * LH2_L;
 
-        public static int SIZ_TAB_HUP_S = (F_UP_PST - 1) * LH2_S;
+        public static readonly int SIZ_TAB_HUP_S = (F_UP_PST - 1) * LH2_S;
 
-        public static int SIZ_Y_UP = (F_UP_PST - 1) * L_SUBFRP1;
+        public static readonly int SIZ_Y_UP = (F_UP_PST - 1) * L_SUBFRP1;
 
         /**
  * Size of bitstream frame.
  */
-        public static short SIZE_WORD = 80;
+        public static readonly short SIZE_WORD = 80;
 
         /**
  * Step betweem position of the same pulse.
  */
-        public static int STEP = 5;
+        public static readonly int STEP = 5;
 
         /**
  * Definition of frame erasure flag.
  */
-        public static short SYNC_WORD = 0x6b21;
+        public static readonly short SYNC_WORD = 0x6b21;
 
         /**
  * threshold LT pst switch off
  */
-        public static float THRESCRIT = 0.5f;
+        public static readonly float THRESCRIT = 0.5f;
 
         /**
  * Error threshold taming
  */
-        public static float THRESH_ERR = 60000.0f;
+        public static readonly float THRESH_ERR = 60000.0f;
 
-        public static float THRESH_H1 = 0.65f;
+        public static readonly float THRESH_H1 = 0.65f;
 
-        public static float THRESH_H2 = 0.43f;
+        public static readonly float THRESH_H2 = 0.43f;
 
         /*-------------------------------------------------------------------------
  *  pwf constants
  *-------------------------------------------------------------------------
  */
 
-        public static float THRESH_L1 = -1.74f;
+        public static readonly float THRESH_L1 = -1.74f;
 
-        public static float THRESH_L2 = -1.52f;
+        public static readonly float THRESH_L2 = -1.52f;
 
         /*--------------------------------------------------------------------------*
  * Example values for threshold and approximated worst case complexity:     *
  *                                                                          *
  *     threshold=0.40   maxtime= 75   extra=30   Mips =  6.0                *
  *--------------------------------------------------------------------------*/
-        public static float THRESHFCB = 0.40f;
+        public static readonly float THRESHFCB = 0.40f;
 
         /**
  * Threshold to favor smaller pitch lags
  */
-        public static float THRESHPIT = 0.85f;
+        public static readonly float THRESHPIT = 0.85f;
 
         /**
  * resolution of fractional delays

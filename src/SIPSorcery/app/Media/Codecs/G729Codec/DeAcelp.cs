@@ -22,6 +22,8 @@
 /**
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class DeAcelp
@@ -67,7 +69,7 @@ namespace SIPSorcery.Media.G729Codec
         {
             var L_SUBFR = Ld8k.L_SUBFR;
 
-            var pos = new int[4];
+            Span<int> pos = stackalloc int[4];
             int i, j;
 
             /* decode the positions of 4 pulses */

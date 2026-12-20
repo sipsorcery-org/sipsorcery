@@ -24,10 +24,102 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class CorFunc
     {
+        /**
+ * Computes many sums of products side by side: sums[k] = a[0]*b[start+k] + a[1]*b[start+k+step] +
+ * a[2]*b[start+k+2*step] + ... With step 1 these are correlations at consecutive lags, with
+ * step -1 the consecutive outputs of a FIR filter. Each sum adds its products in the order
+ * written, so it's the same float, bit for bit, whatever the size of the vectors.
+ *
+ * @param a         input : the samples or coefficients that every sum shares
+ * @param b         input : the samples that each sum takes one further on
+ * @param start     input : index in b of the first product of the first sum
+ * @param step      input : 1 or -1, how b moves from a product to the next
+ * @param sums      output: the sums
+ */
+        public static void sums_of_products(
+            ReadOnlySpan<float> a,
+            ReadOnlySpan<float> b,
+            int start,
+            int step,
+            Span<float> sums
+        )
+        {
+            if (a.IsEmpty || sums.IsEmpty)
+            {
+                sums.Clear();
+                return;
+            }
+
+            // From here on every index is between the first and the last of these.
+            var reach = (a.Length - 1) * step;
+            b = b.Slice(start + Math.Min(0, reach), a.Length - 1 + sums.Length);
+            ref var b0 = ref Unsafe.Add(ref MemoryMarshal.GetReference(b), Math.Max(0, -reach));
+
+            var width = Vector<float>.Count;
+            var k = 0;
+            if (Vector.IsHardwareAccelerated && sums.Length >= width)
+            {
+                for (; k <= sums.Length - 4 * width; k += 4 * width)
+                {
+                    ref var bk = ref Unsafe.Add(ref b0, k);
+                    Vector<float> s0 = Vector<float>.Zero, s1 = s0, s2 = s0, s3 = s0;
+                    for (int i = 0, j = 0; i < a.Length; i++, j += step)
+                    {
+                        var ai = new Vector<float>(a[i]);
+                        s0 += ai * load(ref bk, j);
+                        s1 += ai * load(ref bk, j + width);
+                        s2 += ai * load(ref bk, j + 2 * width);
+                        s3 += ai * load(ref bk, j + 3 * width);
+                    }
+                    store(sums, k, s0);
+                    store(sums, k + width, s1);
+                    store(sums, k + 2 * width, s2);
+                    store(sums, k + 3 * width, s3);
+                }
+
+                while (k < sums.Length)
+                {
+                    // The last vector overlaps the one before rather than leaving a remainder.
+                    k = Math.Min(k, sums.Length - width);
+                    ref var bk = ref Unsafe.Add(ref b0, k);
+                    var s = Vector<float>.Zero;
+                    for (int i = 0, j = 0; i < a.Length; i++, j += step)
+                        s += new Vector<float>(a[i]) * load(ref bk, j);
+                    store(sums, k, s);
+                    k += width;
+                }
+            }
+
+            for (; k < sums.Length; k++)
+            {
+                ref var bk = ref Unsafe.Add(ref b0, k);
+                var s = 0.0f;
+                for (int i = 0, j = 0; i < a.Length; i++, j += step)
+                    s += a[i] * Unsafe.Add(ref bk, j);
+                sums[k] = s;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector<float> load(ref float source, int offset)
+        {
+            return Unsafe.ReadUnaligned<Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref source, offset)));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void store(Span<float> destination, int offset, Vector<float> value)
+        {
+            MemoryMarshal.Cast<float, Vector<float>>(destination.Slice(offset))[0] = value;
+        }
 
         /* ITU-T G.729 Software Package Release 2 (November 2006) */
         /*
@@ -98,21 +190,16 @@ namespace SIPSorcery.Media.G729Codec
         public static void cor_h_x(
             float[] h,
             float[] x,
-            float[] d
+            Span<float> d
         )
         {
             var L_SUBFR = Ld8k.L_SUBFR;
 
-            int i, j;
-            float s;
+            /* x[] followed by zeros */
+            Span<float> x_b = stackalloc float[2 * L_SUBFR];
+            x.AsSpan(0, L_SUBFR).CopyTo(x_b);
 
-            for (i = 0; i < L_SUBFR; i++)
-            {
-                s = 0.0f;
-                for (j = i; j < L_SUBFR; j++)
-                    s += x[j] * h[j - i];
-                d[i] = s;
-            }
+            sums_of_products(h.AsSpan(0, L_SUBFR), x_b, 0, 1, d.Slice(0, L_SUBFR));
         }
     }
 }

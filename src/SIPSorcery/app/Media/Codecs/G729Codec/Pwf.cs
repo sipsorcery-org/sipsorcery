@@ -91,7 +91,7 @@ namespace SIPSorcery.Media.G729Codec
             var THRESH_L1 = Ld8k.THRESH_L1;
             var THRESH_L2 = Ld8k.THRESH_L2;
 
-            var lar = new float[4];
+            Span<float> lar = stackalloc float[4];
             float[] lsf;
             float critlar0, critlar1;
             float d_min, temp;

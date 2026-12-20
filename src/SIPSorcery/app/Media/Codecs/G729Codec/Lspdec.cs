@@ -152,7 +152,7 @@ namespace SIPSorcery.Media.G729Codec
             int code0;
             int code1;
             int code2;
-            var buf = new float[M];
+            Span<float> buf = stackalloc float[M];
 
             if (erase == 0) /* Not frame erasure */
             {

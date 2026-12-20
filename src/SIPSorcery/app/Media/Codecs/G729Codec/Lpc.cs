@@ -26,6 +26,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class Lpc
@@ -74,20 +76,14 @@ namespace SIPSorcery.Media.G729Codec
             var L_WINDOW = Ld8k.L_WINDOW;
             var hamwindow = TabLd8k.hamwindow;
 
-            var y = new float[L_WINDOW];
-            float sum;
-            int i, j;
+            /* the windowed samples followed by zeros */
+            Span<float> y = stackalloc float[L_WINDOW + m];
+            int i;
 
             for (i = 0; i < L_WINDOW; i++)
                 y[i] = x[x_offset + i] * hamwindow[i];
 
-            for (i = 0; i <= m; i++)
-            {
-                sum = 0.0f;
-                for (j = 0; j < L_WINDOW - i; j++)
-                    sum += y[j] * y[j + i];
-                r[i] = sum;
-            }
+            CorFunc.sums_of_products(y.Slice(0, L_WINDOW), y, 0, 1, r.AsSpan(0, m + 1));
 
             if (r[0] < 1.0f) r[0] = 1.0f;
         }
@@ -189,9 +185,8 @@ namespace SIPSorcery.Media.G729Codec
 
             int i, j, nf, ip;
             float xlow, ylow, xhigh, yhigh, xmid, ymid, xint;
-            float[] coef;
-
-            float[] f1 = new float[NC + 1], f2 = new float[NC + 1];
+            Span<float> f1 = stackalloc float[NC + 1], f2 = stackalloc float[NC + 1];
+            scoped Span<float> coef;
 
             /*-------------------------------------------------------------*
   * find the sum and diff polynomials F1(z) and F2(z)           *
@@ -298,7 +293,7 @@ namespace SIPSorcery.Media.G729Codec
  */
         private static float chebyshev(
             float x,
-            float[] f,
+            ReadOnlySpan<float> f,
             int n
         )
         {
