@@ -123,6 +123,10 @@ namespace SIPSorcery.Media
         private bool _isClosed;
         private IAudioEncoder _audioEncoder;
 
+        // Takes the audio being sent to the rate of the selected format, when it's another one.
+        private PcmStreamResampler _resampler;
+        private readonly object _resamplerLock = new object();
+
         // Fields for interrupting the main audio source with a different stream. For example playing
         // an announcement over music etc.
         private AudioFramePacer _streamSourcePacer;
@@ -660,9 +664,19 @@ namespace SIPSorcery.Media
         {
             if (pcm.Length > 0)
             {
-                if (pcmSampleRate != _audioFormatManager.SelectedFormat.ClockRate)
+                int formatRate = _audioFormatManager.SelectedFormat.ClockRate;
+                if (pcmSampleRate != formatRate)
                 {
-                    pcm = PcmResampler.Resample(pcm, pcmSampleRate, _audioFormatManager.SelectedFormat.ClockRate);
+                    // One resampler for the whole stream, so that the filter carries across the
+                    // frames instead of starting again at the edges of each.
+                    lock (_resamplerLock)
+                    {
+                        if (_resampler == null || _resampler.InputRateHz != pcmSampleRate || _resampler.OutputRateHz != formatRate)
+                        {
+                            _resampler = new PcmStreamResampler(pcmSampleRate, formatRate, keepBlockLength: true);
+                        }
+                        pcm = _resampler.Process(pcm);
+                    }
                 }
 
                 byte[] encodedSample = _audioEncoder.EncodeAudio(pcm, _audioFormatManager.SelectedFormat);
