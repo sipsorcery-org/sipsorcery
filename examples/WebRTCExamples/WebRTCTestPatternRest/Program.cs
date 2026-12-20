@@ -121,6 +121,8 @@ namespace demo
 
             //testPatternSource.OnVideoSourceRawSample += videoEndPoint.ExternalVideoSourceRawSample;
             testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            pc.OnKeyFrameRequested += _ => testPatternSource.ForceKeyFrame();
             pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());
 
             pc.onconnectionstatechange += async (state) =>

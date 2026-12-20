@@ -93,6 +93,8 @@ namespace demo
             pc.addTrack(audioTrack);
 
             testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            pc.OnKeyFrameRequested += _ => testPatternSource.ForceKeyFrame();
             audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
 
             pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());

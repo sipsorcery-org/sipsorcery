@@ -108,6 +108,8 @@ namespace demo
             var videoTrack = new MediaStreamTrack(testPattern.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
             pc.addTrack(videoTrack);
             testPattern.OnVideoSourceEncodedSample += pc.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            pc.OnKeyFrameRequested += _ => testPattern.ForceKeyFrame();
 
             // Diagnostics.
             pc.OnReceiveReport += (re, media, rr) => Console.WriteLine($"RTCP Receive for {media} from {re}\n{rr.GetDebugSummary()}");

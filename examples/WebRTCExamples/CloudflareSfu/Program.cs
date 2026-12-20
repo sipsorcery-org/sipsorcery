@@ -303,6 +303,8 @@ sealed class CloudflareSfuService : IHostedService
         pc.addTrack(audioTrack);
 
         _videoSource.OnVideoSourceEncodedSample += pc.SendVideo;
+        // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+        pc.OnKeyFrameRequested += _ => _videoSource.ForceKeyFrame();
         _audioSource.OnAudioSourceEncodedSample += pc.SendAudio;
 
         pc.OnVideoFormatsNegotiated += (formats) => _videoSource.SetVideoSourceFormat(formats.First());

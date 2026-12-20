@@ -91,6 +91,8 @@ namespace demo
             pc.addTrack(videoTrack);
             pc.OnVideoFrameReceived += videoSink.GotVideoFrame;
             videoSource.OnVideoSourceEncodedSample += pc.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            pc.OnKeyFrameRequested += _ => videoSource.ForceKeyFrame();
 
             pc.OnVideoFormatsNegotiated += (formats) =>
             {

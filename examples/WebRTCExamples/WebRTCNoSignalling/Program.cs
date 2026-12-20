@@ -114,6 +114,8 @@ namespace WebRTCServer
 
             testPatternSource.OnVideoSourceRawSample += windowsVideoEndPoint.ExternalVideoSourceRawSample;
             windowsVideoEndPoint.OnVideoSourceEncodedSample += peerConnection.SendVideo;
+            // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+            peerConnection.OnKeyFrameRequested += _ => windowsVideoEndPoint.ForceKeyFrame();
 
             peerConnection.oniceconnectionstatechange += (state) => logger.LogDebug($"ICE connection state change {state}.");
             peerConnection.OnReceiveReport += RtpSession_OnReceiveReport;

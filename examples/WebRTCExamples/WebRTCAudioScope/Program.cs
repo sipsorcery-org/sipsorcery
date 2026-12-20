@@ -144,12 +144,12 @@ class Program
 
         // Managed VP8 encoder. The audio scope is high-motion content (every frame
         // changes) at 640x480, so every encoded frame is large and spans ~10 RTP
-        // packets. There is no RTCP PLI -> keyframe-request recovery in the pipeline
-        // yet, so a single lost packet would otherwise corrupt every inter frame until
-        // the next keyframe. A short GOP bounds that to a few frames; for this content
-        // keyframes are actually smaller than inter frames, so a short interval costs
-        // little bitrate. Lower to 1 (every frame a keyframe) for maximum loss
-        // resilience, or raise BaseQIndex to shrink frames further.
+        // packets. A lost packet the browser can't get again corrupts every inter frame
+        // until the next keyframe; the browser then asks for one (see OnKeyFrameRequested
+        // below), but waiting for it still costs a round trip of frames. A short GOP bounds
+        // that to a few frames; for this content keyframes are actually smaller than inter
+        // frames, so a short interval costs little bitrate. Lower to 1 (every frame a
+        // keyframe) for maximum loss resilience, or raise BaseQIndex to shrink frames further.
         var videoEndPoint = new Vp8NetVideoEncoderEndPoint
         {
             KeyframeIntervalFrames = 1
@@ -169,6 +169,8 @@ class Program
         MediaStreamTrack videoTrack = new MediaStreamTrack(videoEndPoint.GetVideoSourceFormats(), MediaStreamStatusEnum.SendOnly);
         pc.addTrack(videoTrack);
         videoEndPoint.OnVideoSourceEncodedSample += pc.SendVideo;
+        // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+        pc.OnKeyFrameRequested += _ => videoEndPoint.ForceKeyFrame();
         pc.OnVideoFormatsNegotiated += (formats) => videoEndPoint.SetVideoSourceFormat(formats.First());
 
         // The most recent block of decoded PCM samples from the audio path. The audio callbacks

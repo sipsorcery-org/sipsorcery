@@ -118,6 +118,8 @@ class Program
         //testPatternSource.OnVideoSourceRawSample += videoEndPoint.ExternalVideoSourceRawSample;
         testPatternSource.OnVideoSourceRawSample += MesasureTestPatternSourceFrameRate;
         testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
+        // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+        pc.OnKeyFrameRequested += _ => testPatternSource.ForceKeyFrame();
         pc.OnVideoFormatsNegotiated += (formats) => testPatternSource.SetVideoSourceFormat(formats.First());
 
         AudioExtrasSource audioSource = new AudioExtrasSource(new AudioEncoder(includeOpus: false), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });

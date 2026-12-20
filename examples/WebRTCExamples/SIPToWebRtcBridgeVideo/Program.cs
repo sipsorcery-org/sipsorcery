@@ -103,6 +103,8 @@ namespace SIPSorcery
                 await userAgent.Answer(incomingCall, rtpSession);
                 rtpSession.OnRtpPacketReceived += ForwardAudioToPeerConnection;
                 rtpSession.OnVideoFrameReceived += ForwardVideoFrameToPeerConnection; // ForwardVideoFrameToSIP;
+                // The SIP device's video comes from the browser, so its key frame requests go on to the browser.
+                rtpSession.OnKeyFrameRequested += _ => RequestPeerConnectionKeyFrame(_peerConnection);
 
                 Log.LogInformation($"Answered incoming call from {req.Header.From.FriendlyDescription()} at {req.RemoteSIPEndPoint}.");
 
@@ -192,6 +194,8 @@ namespace SIPSorcery
             };
             pc.OnRtpPacketReceived += ForwardAudioToSIP;
             pc.OnVideoFrameReceived += ForwardVideoFrameToSIP; // ForwardVideoFrameToPeerConnection;
+            // The browser's video comes from the SIP device, so its key frame requests go on to the SIP device.
+            pc.OnKeyFrameRequested += _ => RequestSIPAgentKeyFrame(_rtpSession);
             _peerConnection = pc;
 
             return Task.FromResult(pc);

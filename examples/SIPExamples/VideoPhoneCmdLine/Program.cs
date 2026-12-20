@@ -463,6 +463,8 @@ namespace demo
                 pc.OnVideoFormatsNegotiated += (formats) => mediaEndPoints.VideoSink.SetVideoSinkFormat(formats.First());
                 pc.OnVideoFormatsNegotiated += (formats) => mediaEndPoints.VideoSource.SetVideoSourceFormat(formats.First());
                 mediaEndPoints.VideoSource.OnVideoSourceEncodedSample += pc.SendVideo;
+                // The remote party asks for a key frame (an RTCP PLI or FIR) when it joins late or loses packets it can't get again.
+                pc.OnKeyFrameRequested += _ => mediaEndPoints.VideoSource.ForceKeyFrame();
                 pc.OnVideoFrameReceived += mediaEndPoints.VideoSink.GotVideoFrame;
                 //mediaEndPoints.VideoSink.OnVideoSinkDecodedSampleFaster += (rawImage) => OnRemoteVideo?.Invoke(rawImage);
 
