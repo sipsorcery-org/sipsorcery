@@ -18,6 +18,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using SIPSorcery.Net;
@@ -44,6 +45,18 @@ namespace SIPSorcery.BrowserTests
         /// dropped one that shouldn't come: longer than SCTP's one second minimum RTO (RFC 9260 section 16).
         /// </summary>
         private const int SETTLE_MILLISECONDS = 3000;
+
+        /// <summary>
+        /// On a channel that doesn't retransmit, how long with no new message before the wait gives up on the
+        /// rest: several times the second or so a sender takes to give up a message lost on the way, on its
+        /// retransmission timer (RFC 9260 section 6.3.3).
+        /// </summary>
+        private const int QUIET_MILLISECONDS = 8000;
+
+        private const int RECEIVE_TIMEOUT_MILLISECONDS = 30000;
+
+        /// <summary>The most messages that may be lost on the way, besides those the filter drops.</summary>
+        private const int MAX_LOST_ON_THE_WAY = 3;
 
         /// <summary>The messages the filter drops the first packet of: 3, 13, 23 and so on, ten in all.</summary>
         private static bool Chosen(int number) => number % 10 == 3;
@@ -117,9 +130,15 @@ namespace SIPSorcery.BrowserTests
         /// message is dropped under SIPSorcery's SCTP: on the way out when SIPSorcery sends, testing its sender
         /// against the browser's receiver, and on the way in when the browser sends, testing the browser's
         /// sender against SIPSorcery's receiver. The sender gives each dropped message up instead of
-        /// retransmitting it and tells the receiver with a FORWARD TSN (RFC 3758 section 3.5). Exactly the
-        /// dropped messages are missing, and every other one arrives, in order on an ordered channel: there the
+        /// retransmitting it and tells the receiver with a FORWARD TSN (RFC 3758 section 3.5). None of the
+        /// dropped messages arrives, and every other one does, in order on an ordered channel: there the
         /// receiver holds the messages after a gap until the FORWARD TSN says to skip it (section 3.6).
+        ///
+        /// A message can also be lost on the way, which on this channel rightly loses it for good: on GitHub's
+        /// Windows runner Edge once lost a packet of its own that never reached the filter. Up to
+        /// <see cref="MAX_LOST_ON_THE_WAY"/> are allowed, as long as SIPSorcery isn't the reason. When the browser
+        /// sends, the message mustn't have reached SIPSorcery's SCTP whole. When SIPSorcery sends, SIPSorcery
+        /// must have given it up with a FORWARD TSN.
         /// </summary>
         [Theory]
         [InlineData(Side.Sipsorcery, false)]
@@ -133,16 +152,33 @@ namespace SIPSorcery.BrowserTests
 
             Send(sip, sender);
 
-            var received = await ReceiveAsync(sip, signalling, sender, filter,
-                () => AllChosen.All(filter.DroppedMessages.Contains) ? Enumerable.Range(0, MESSAGE_COUNT).Except(filter.DroppedMessages) : null);
+            var received = await ReceiveAsync(sip, signalling, sender, filter, reliable: false);
 
+            var all = Enumerable.Range(0, MESSAGE_COUNT).ToList();
             var dropped = filter.DroppedMessages;
-            var expected = Enumerable.Range(0, MESSAGE_COUNT).Except(dropped).ToList();
             var retransmitted = received.Intersect(dropped).ToList();
-
             Assert.True(retransmitted.Count == 0,
                 $"The {sender} retransmitted messages on a channel with maxRetransmits 0: [{string.Join(", ", retransmitted)}] arrived after their first packet was dropped.");
-            AssertReceived(expected, received, ordered);
+
+            var lostOnTheWay = all.Except(dropped).Except(received).ToList();
+            if (sender == Side.Browser)
+            {
+                var undelivered = lostOnTheWay.Where(filter.ReachedSctpWhole).ToList();
+                Assert.True(undelivered.Count == 0,
+                    $"Every chunk of messages [{string.Join(", ", undelivered)}] reached SIPSorcery's SCTP, which didn't deliver them.");
+            }
+            else
+            {
+                var notGivenUp = lostOnTheWay.Where(n => !filter.GivenUpBySipsorcery(n)).ToList();
+                Assert.True(notGivenUp.Count == 0,
+                    $"The browser didn't deliver messages [{string.Join(", ", notGivenUp)}], and SIPSorcery never gave them up with a FORWARD TSN.");
+            }
+            Assert.True(lostOnTheWay.Count <= MAX_LOST_ON_THE_WAY,
+                $"Messages [{string.Join(", ", lostOnTheWay)}] were lost on the way, besides those the filter dropped: more than the {MAX_LOST_ON_THE_WAY} allowed.");
+            Assert.True(AllChosen.Count(dropped.Contains) >= AllChosen.Length - MAX_LOST_ON_THE_WAY,
+                $"The filter dropped only [{string.Join(", ", dropped)}] of the chosen messages [{string.Join(", ", AllChosen)}].");
+
+            AssertReceived(all.Except(dropped).Except(lostOnTheWay).ToList(), received, ordered);
             if (sender == Side.Sipsorcery)
             {
                 Assert.True(filter.ForwardTsnOut > 0, "SIPSorcery sent no FORWARD TSN for the messages it gave up.");
@@ -171,7 +207,7 @@ namespace SIPSorcery.BrowserTests
             Send(sip, sender);
 
             var all = Enumerable.Range(0, MESSAGE_COUNT).ToList();
-            var received = await ReceiveAsync(sip, signalling, sender, filter, () => all);
+            var received = await ReceiveAsync(sip, signalling, sender, filter, reliable: true);
 
             Assert.Subset(filter.DroppedMessages.ToHashSet(), AllChosen.ToHashSet());
             AssertReceived(all, received, ordered: true);
@@ -250,28 +286,56 @@ namespace SIPSorcery.BrowserTests
         }
 
         /// <summary>
-        /// Waits until every message <paramref name="expected"/> gives has arrived (it gives null while that
-        /// isn't known yet), then for <see cref="SETTLE_MILLISECONDS"/> more, for anything that shouldn't come.
+        /// Waits until the filter has dropped every chosen message and every other message has arrived, on a
+        /// reliable channel every message, then for <see cref="SETTLE_MILLISECONDS"/> more, for anything that
+        /// shouldn't come. On a channel that doesn't retransmit, a message lost on the way never comes, so the
+        /// wait also ends once nothing new has arrived for <see cref="QUIET_MILLISECONDS"/>, and the asserts
+        /// sort out what is missing.
         /// </summary>
-        private async Task<List<int>> ReceiveAsync(SipPeer sip, Signalling signalling, Side sender, SctpPacketFilter filter, Func<IEnumerable<int>?> expected)
+        private async Task<List<int>> ReceiveAsync(SipPeer sip, Signalling signalling, Side sender, SctpPacketFilter filter, bool reliable)
         {
-            await signalling.UntilAsync(
-                () => expected() is IEnumerable<int> wanted && !wanted.Except(Received(sip, sender)).Any(),
-                () =>
+            var watch = Stopwatch.StartNew();
+            var quiet = Stopwatch.StartNew();
+            int lastCount = -1;
+
+            while (true)
+            {
+                var received = Received(sip, sender);
+                var dropped = filter.DroppedMessages;
+                var missing = Enumerable.Range(0, MESSAGE_COUNT).Except(reliable ? Enumerable.Empty<int>() : dropped).Except(received).ToList();
+
+                if (missing.Count == 0 && AllChosen.All(dropped.Contains))
                 {
-                    var received = Received(sip, sender);
-                    var missing = (expected() ?? Enumerable.Range(0, MESSAGE_COUNT)).Except(received).ToList();
-                    return $"The {Signalling.Other(sender)} received {received.Count} of {MESSAGE_COUNT} messages; missing [{string.Join(", ", missing)}]. " +
-                        $"Dropped [{string.Join(", ", filter.DroppedMessages)}]; FORWARD TSN out {filter.ForwardTsnOut}, in {filter.ForwardTsnIn}.";
-                },
-                30000);
+                    break;
+                }
+
+                if (received.Count != lastCount)
+                {
+                    lastCount = received.Count;
+                    quiet.Restart();
+                }
+                else if (!reliable && quiet.ElapsedMilliseconds > QUIET_MILLISECONDS)
+                {
+                    break;
+                }
+
+                if (watch.ElapsedMilliseconds > RECEIVE_TIMEOUT_MILLISECONDS)
+                {
+                    throw new TimeoutException($"After {RECEIVE_TIMEOUT_MILLISECONDS} ms: the {Signalling.Other(sender)} received {received.Count} of {MESSAGE_COUNT} messages; " +
+                        $"missing [{string.Join(", ", missing)}]. Dropped [{string.Join(", ", dropped)}]; FORWARD TSN out {filter.ForwardTsnOut}, in {filter.ForwardTsnIn}.");
+                }
+
+                signalling.RelayCandidates();
+                await Task.Delay(100);
+            }
 
             await signalling.RunAsync(SETTLE_MILLISECONDS);
 
             var result = Received(sip, sender);
+            var lost = Enumerable.Range(0, MESSAGE_COUNT).Except(filter.DroppedMessages).Except(result).ToList();
             Output.WriteLine("Packets dropped:\n  " + string.Join("\n  ", filter.DropLog));
             Output.WriteLine($"Dropped [{string.Join(", ", filter.DroppedMessages)}]. The {Signalling.Other(sender)} received {result.Count} messages: [{string.Join(", ", result)}]. " +
-                $"FORWARD TSN out {filter.ForwardTsnOut}, in {filter.ForwardTsnIn}, I-FORWARD-TSN in {filter.IForwardTsnIn}.");
+                $"Lost on the way [{string.Join(", ", lost)}]. FORWARD TSN out {filter.ForwardTsnOut}, in {filter.ForwardTsnIn}, I-FORWARD-TSN in {filter.IForwardTsnIn}.");
             return result;
         }
 
