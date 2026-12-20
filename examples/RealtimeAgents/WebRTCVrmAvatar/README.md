@@ -106,10 +106,11 @@ dotnet run -c Release
 ```
 
 Release, because the managed rasterizer and encoder are several times slower in a Debug build.
-Then browse to <http://localhost:8081>, click **Connect** and speak. The page can also:
+Then browse to <http://localhost:8081>, pick an avatar, click **Connect** and speak. The voice
+follows the avatar's gender. The page can also:
 
-- **Switch** the avatar, mid-call included. The voice follows the new avatar's gender. A model
-  or voice not used before takes a second or so to load.
+- **Switch** the avatar mid-call to the one picked. A model or voice not used before takes a
+  second or so to load.
 - **Play** one of the avatar's actions. The camera pulls back to the whole body, the clip plays
   once, and the camera comes back in.
 - **Say** a line: the avatar says it verbatim.
@@ -121,8 +122,8 @@ to add it. With no voice, **Say** is turned off; with no voice or no speech reco
 page doesn't ask for the microphone.
 
 The page uses `GET /avatars`, `POST /avatar <name>`, `GET /actions`, `POST /action <name>`,
-`POST /say <text>` and `GET /diagnostics`, alongside `POST /offer` for the call. The
-diagnostics (`AppDiagnostics.cs`, and `AgentEngines` for the engines) have no keys or
+`POST /say <text>` and `GET /diagnostics`, alongside `POST /offer?avatar=<name>` for the call.
+The diagnostics (`AppDiagnostics.cs`, and `AgentEngines` for the engines) have no keys or
 passwords in them.
 
 ## Options
