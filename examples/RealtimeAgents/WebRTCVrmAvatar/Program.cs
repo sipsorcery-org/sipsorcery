@@ -180,11 +180,29 @@ class Program
         }
         _logger.LogDebug("SDP offer:\n{Offer}", offer.sdp);
 
+        // The avatar picked on the page, which the call shows.
+        string? named = request.Query["avatar"];
+        AvatarCatalog.Entry? picked = null;
+        if (!string.IsNullOrWhiteSpace(named) && (picked = _catalog.Find(named)) == null)
+        {
+            return Results.NotFound($"No avatar model called {named}.");
+        }
+
         await _offerLock.WaitAsync();
         try
         {
             // The first call waits here until the voice, speech recognition and model are loaded.
             var engines = await _engines;
+
+            if (picked != null)
+            {
+                if (await Task.Run(() => TryLoad(picked)) is not { } model)
+                {
+                    return Results.Problem($"The avatar model {picked.Name} couldn't be loaded; see the log.");
+                }
+                ShowAvatar(picked, model);
+                await UseVoiceForAsync(picked);   // So the greeting is in its voice.
+            }
 
             _pc?.Close("replaced");
             var pc = CreatePeerConnection(engines);
@@ -390,8 +408,8 @@ class Program
     // --- The avatar --------------------------------------------------------------------
 
     /// <summary>
-    /// POST /avatar: shows another avatar, mid-call included, and switches the voice to its
-    /// gender. A model not shown before loads first, which can take a second.
+    /// POST /avatar: shows another avatar on the call and switches the voice to its gender. A
+    /// model not shown before loads first, which can take a second.
     /// </summary>
     private static async Task<IResult> SwitchAvatar(HttpRequest request)
     {
@@ -407,28 +425,39 @@ class Program
             return Results.Problem($"The avatar model {entry.Name} couldn't be loaded; see the log.");
         }
 
+        ShowAvatar(entry, model);
+        _ = UseVoiceForAsync(entry);
+        return Results.Ok();
+    }
+
+    /// <summary>Makes an avatar the one shown, on the call if there is one, and the next call's.</summary>
+    private static void ShowAvatar(AvatarCatalog.Entry entry, GlbAvatarModel model)
+    {
+        bool changed;
         lock (_avatarLock)
         {
+            changed = _avatar != entry;
             _avatar = entry;
             _renderer?.SwitchModel(model);
         }
-        _logger.LogInformation("Showing the avatar {Avatar}.", entry.Name);
-
-        var voice = VoiceFor(entry);
-        _ = Task.Run(async () =>
+        if (changed)
         {
-            try
-            {
-                var engines = await _engines;
-                await engines.UseVoiceAsync(voice);
-            }
-            catch (Exception excp)
-            {
-                _logger.LogError(excp, "Couldn't switch the voice.");
-            }
-        });
+            _logger.LogInformation("Showing the avatar {Avatar}.", entry.Name);
+        }
+    }
 
-        return Results.Ok();
+    /// <summary>Switches the voice to the avatar's gender, once the engines are loaded.</summary>
+    private static async Task UseVoiceForAsync(AvatarCatalog.Entry entry)
+    {
+        try
+        {
+            var engines = await _engines;
+            await engines.UseVoiceAsync(VoiceFor(entry));
+        }
+        catch (Exception excp)
+        {
+            _logger.LogError(excp, "Couldn't switch the voice.");
+        }
     }
 
     /// <summary>GET /actions: the VRM Animation clips the avatar on screen can play.</summary>

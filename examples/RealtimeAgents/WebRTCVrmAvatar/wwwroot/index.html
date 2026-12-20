@@ -145,10 +145,11 @@ async function connect() {
   pc.addTransceiver('video', { direction: 'recvonly' });
 
   // Sent without waiting for ICE gathering: the server finds the browser's address from
-  // its connectivity checks.
+  // its connectivity checks. The call shows the avatar picked in the list.
   await pc.setLocalDescription(await pc.createOffer());
   setStatus('Calling... the first call waits for the speech and AI models to load.');
-  const response = await fetch('/offer', { method: 'POST', body: JSON.stringify(pc.localDescription) });
+  const offerUrl = $('avatar').value ? '/offer?avatar=' + encodeURIComponent($('avatar').value) : '/offer';
+  const response = await fetch(offerUrl, { method: 'POST', body: JSON.stringify(pc.localDescription) });
   if (!response.ok) {
     setStatus('The call failed: ' + await response.text());
     closeCall();
@@ -156,6 +157,8 @@ async function connect() {
   }
   await pc.setRemoteDescription(await response.json());
   $('close').disabled = false;
+  setCallControls();
+  await loadActions();
 }
 
 function closeCall() {
@@ -167,6 +170,15 @@ function closeCall() {
   $('video').srcObject = null;
   $('connect').disabled = false;
   $('close').disabled = true;
+  setCallControls();
+}
+
+// Switch and Play act on the call; with no call, Connect shows the avatar picked.
+function setCallControls() {
+  const inCall = pc !== null && !$('close').disabled;
+  $('switch').disabled = !inCall || $('avatar').disabled;
+  $('play').disabled = !inCall || $('action').disabled;
+  $('switch').title = inCall ? '' : 'Connect shows the avatar picked here.';
 }
 
 async function loadAvatars() {
@@ -182,7 +194,7 @@ async function loadAvatars() {
   if (data.current) { select.value = data.current; }
   const none = data.avatars.length === 0;
   select.disabled = none;
-  $('switch').disabled = none;
+  setCallControls();
   if (none) { setStatus('No avatar models found; the voice meter stands in. See the README.'); }
 }
 
@@ -196,9 +208,8 @@ async function loadActions() {
     option.textContent = name;
     select.appendChild(option);
   });
-  const none = data.actions.length === 0;
-  select.disabled = none;
-  $('play').disabled = none;
+  select.disabled = data.actions.length === 0;
+  setCallControls();
 }
 
 async function post(path, body, done) {
