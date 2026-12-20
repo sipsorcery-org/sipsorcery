@@ -10,6 +10,7 @@
 // History:
 // 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
 // 13 Dec 2026	Claude Code - Opus 5.5	An audio and video offer to an audio-only peer.
+// 20 Dec 2026	Claude Code - Opus 5.5	The audio-only peer answers video recvonly and gets ontrack.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -19,6 +20,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using SIPSorcery.Net;
+using SIPSorceryMedia.Abstractions;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -183,9 +185,10 @@ namespace SIPSorcery.BrowserTests
 
         /// <summary>
         /// The browser offers audio and video to a SIPSorcery peer with only audio. SIPSorcery has no track
-        /// for the video m-line, so it answers it inactive (RFC 3264 section 6.1), and the browser takes that
-        /// answer: every rtx left in it retransmits a format of the m-line (RFC 4588 section 8.1). Chrome
-        /// used to refuse it, as it kept the rtx for the RED it dropped. Audio flows.
+        /// for the video m-line, so it answers it recvonly, as the transceiver W3C WebRTC creates for it
+        /// (section 4.4.1.4), raises ontrack for it, and the browser takes that answer: every rtx left in it
+        /// retransmits a format of the m-line (RFC 4588 section 8.1). Chrome used to refuse it, as it kept the
+        /// rtx for the RED it dropped. Audio flows both ways, and the browser's video reaches SIPSorcery.
         /// </summary>
         [Fact]
         public async Task AudioVideoOfferToAudioOnlyPeer()
@@ -202,13 +205,17 @@ namespace SIPSorcery.BrowserTests
             Assert.Equal(new[] { "audio", "video" }, answer.Sections.Select(s => s.Kind));
             Assert.False(answer.Sections[0].Rejected, $"The answer rejected audio:\n{answer}");
             var video = answer.Sections[1];
-            Assert.True(video.Rejected || video.Direction == "inactive", $"The answer has video {video.Direction} with no track to send:\n{answer}");
+            Assert.False(video.Rejected, $"The answer rejected video:\n{answer}");
+            Assert.Equal("recvonly", video.Direction);
             foreach (var (rtx, apt) in RtxAssociations(video))
             {
                 Assert.True(apt != null && video.Formats.Contains(apt), $"rtx {rtx} retransmits {apt ?? "nothing"}, which isn't on the m-line:\n{answer}");
             }
 
+            Assert.Equal(new[] { SDPMediaTypesEnum.audio, SDPMediaTypesEnum.video }, sip.TrackEvents.Select(e => e.transceiver.kind));
+
             await ExpectMediaAsync(sip, "audio");
+            await ExpectMediaAsync(sip, "video", toBrowser: false);
         }
 
         /// <summary>Each rtx payload type of an m= section, with the payload type its apt names.</summary>

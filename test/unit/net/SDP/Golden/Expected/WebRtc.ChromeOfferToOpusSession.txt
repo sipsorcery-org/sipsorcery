@@ -22,10 +22,10 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 111 opus/48000/2 fmtp minptime=10;useinbandfec=1
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
-video[0] mid 1, local Inactive, remote SendRecv
+video[0] mid 1, local RecvOnly, remote SendRecv
   agreed: 96 VP8/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 97 rtx/90000 fmtp apt=96; 98 VP9/90000 fmtp profile-id=0 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 99 rtx/90000 fmtp apt=98; 102 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 103 rtx/90000 fmtp apt=102; 45 AV1/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 46 rtx/90000 fmtp apt=45
   send: 96 VP8/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]
-  security: waiting for keys, fec: off, rtcp: none
+  security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
 standards: no conflict found
 
@@ -101,6 +101,7 @@ a=fmtp:46 apt=45
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
-a=inactive
+a=recvonly
+a=ssrc:<SSRC> cname:<CNAME>
 o=: first
 standards: no conflict found
