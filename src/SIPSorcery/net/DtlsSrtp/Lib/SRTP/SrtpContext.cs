@@ -72,10 +72,13 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
         /// <remarks>https://datatracker.ietf.org/doc/html/rfc2401 Appendix C</remarks>
         public bool CheckReplayWindow(uint sequenceNumber)
         {
-            // Index 0 is not special: an RTP stream may start at sequence number 0 - its first is random - and an SRTCP
-            // stream's first index is 0. UnprotectRtp sets s_l to the first sequence number before this is asked, so a
-            // special case of "0 only before s_l is set" refused every stream starting at 0; the window below takes it as
-            // any other index, once.
+            // Until a packet has authenticated there is nothing to replay. Index 0 is not special: an RTP stream may
+            // start at sequence number 0 - its first is random - and an SRTCP stream's first index is 0.
+            if (!S_l_set)
+            {
+                return true;
+            }
+
             if (sequenceNumber > S_l)
             {
                 return true; /* new larger index */
@@ -104,6 +107,15 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
         /// <param name="sequenceNumber">The 32-bit packet index that was authenticated.</param>
         public void UpdateReplayWindow(uint sequenceNumber)
         {
+            if (!S_l_set)
+            {
+                // The first packet to authenticate starts the window, whatever its index.
+                S_l = sequenceNumber;
+                Bitmap = 1;
+                S_l_set = true;
+                return;
+            }
+
             // index 0 is marked as seen as any other: returning before it is let a replay of it through again
             if (sequenceNumber > S_l)
             {
@@ -130,15 +142,28 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             S_l_set = true;
         }
 
-        public void SetInitialSequence(uint sequenceNumber)
+        /// <summary>
+        /// Receiver only -- the 32-bit index (ROC * 65536 + SEQ) of a received SRTP packet, estimated from the
+        /// highest index authenticated so far (RFC 3711 Appendix A). Until a packet has authenticated, the packet's
+        /// own sequence number is the estimate, with ROC 0 (section 3.3.1), as libsrtp does. The state this reads
+        /// is only set by <see cref="UpdateReplayWindow"/>, after authentication: a forged packet taken as the
+        /// stream's start had every genuine one estimated against it, and refused, for up to 65,535 packets or for
+        /// good.
+        /// </summary>
+        /// <param name="sequenceNumber">The packet's RTP sequence number.</param>
+        public uint EstimateIndex(ushort sequenceNumber)
         {
             if (!S_l_set)
             {
-                S_l = sequenceNumber;
-                S_l_set = true;
+                return sequenceNumber;
             }
+
+            return SrtpContext.DetermineRtpIndex(S_l & 0xFFFF, sequenceNumber, S_l >> 16);
         }
 
+        /// <summary>
+        /// Sender only -- sets the SRTCP index of the next packet protected on this SSRC.
+        /// </summary>
         public void SetSequence(uint sequenceNumber)
         {
             S_l = sequenceNumber;
@@ -854,20 +879,16 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             var ssrc = RtpReader.ReadSsrc(input);
             var sequenceNumber = RtpReader.ReadSequenceNumber(input);
 
-            SsrcSrtpContext ssrcContext;
-            if (context.ReplayProtection.TryGetValue(ssrc, out ssrcContext) == false)
+            // A new SSRC's context is kept only once its packet has authenticated (as libsrtp keeps a stream
+            // cloned from its template): stored before, every forged packet with a made-up SSRC left one behind.
+            var isNewSsrc = !context.ReplayProtection.TryGetValue(ssrc, out var ssrcContext);
+            if (isNewSsrc)
             {
                 ssrcContext = new SsrcSrtpContext();
-                context.ReplayProtection.Add(ssrc, ssrcContext);
             }
 
-            ssrcContext.SetInitialSequence(sequenceNumber);
-
-            // Derive ROC/index for this packet from the last accepted index.
-            var lastIndex = ssrcContext.S_l;
-            var lastSeq = (ushort)(lastIndex & 0xFFFF);
-            var lastRoc = lastIndex >> 16;
-            var index = SrtpContext.DetermineRtpIndex(lastSeq, sequenceNumber, lastRoc);
+            // Derive ROC/index for this packet from the last authenticated index. RFC 3711 section 3.3.1.
+            var index = ssrcContext.EstimateIndex(sequenceNumber);
             var roc = index >> 16;
 
             if (context.Auth != SrtpAuth.NONE)
@@ -1020,7 +1041,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                                 var innerSsrc = RtpReader.ReadSsrc(syntheticRtpPacket);
                                 var innerSequenceNumber = RtpReader.ReadSequenceNumber(syntheticRtpPacket);
-                                var innerIndex = SrtpContext.DetermineRtpIndex(lastSeq, innerSequenceNumber, lastRoc);
+                                var innerIndex = ssrcContext.EstimateIndex(innerSequenceNumber);
 
                                 // apply inner cryptographic algorithm
                                 var innerK_e = KeyParameter.Create(context.K_e.Slice(0, context.K_e.Length / 2));
@@ -1067,6 +1088,10 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             // for GCM/CCM profiles). Only now is it safe to advance the replay window / ROC.
             // RFC 3711 section 3.3.
             ssrcContext.UpdateReplayWindow(index);
+            if (isNewSsrc)
+            {
+                context.ReplayProtection.Add(ssrc, ssrcContext);
+            }
 
             // because of CCM/GCM, RTP headers must be unprotected only after the payload is unprotected and HMAC is verified
             // RFC6904
@@ -1231,7 +1256,10 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                 length += context.N_tag;
             }
 
-            ssrcContext.SetSequence((ushort)((ssrcContext.S_l + 1) % 0x80000000));
+            // The SRTCP index is 31 bits (RFC 3711 section 3.4). Cut to 16 it went back to 0 after 65,536 packets
+            // and reused the keystream (and with AEAD the nonce) of the first. It can't reach 2^31 under one key:
+            // IncrementMasterKeyUseCounter refuses the 2^31st SRTCP packet.
+            ssrcContext.SetSequence((ssrcContext.S_l + 1) & 0x7FFFFFFF);
             outputBufferLength = length;
 
             return 0;
@@ -1270,11 +1298,11 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             var ssrc = RtcpReader.ReadSsrc(input);
             var offset = RtcpReader.GetHeaderLen();
 
-            SsrcSrtpContext ssrcContext;
-            if (context.ReplayProtection.TryGetValue(ssrc, out ssrcContext) == false)
+            // As in UnprotectRtp, a new SSRC's context is kept only once its packet has authenticated.
+            var isNewSsrc = !context.ReplayProtection.TryGetValue(ssrc, out var ssrcContext);
+            if (isNewSsrc)
             {
                 ssrcContext = new SsrcSrtpContext();
-                context.ReplayProtection.Add(ssrc, ssrcContext);
             }
 
             var originalIndex = RtcpReader.SrtcpReadIndex(input, context.N_a > 0 ? (context.N_tag + mki.Length) : 0);
@@ -1427,6 +1455,10 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             // The packet has now been authenticated (HMAC above for HMAC profiles, or the AEAD decrypt
             // for GCM/CCM profiles). Only now is it safe to advance the replay window.
             ssrcContext.UpdateReplayWindow(index);
+            if (isNewSsrc)
+            {
+                context.ReplayProtection.Add(ssrc, ssrcContext);
+            }
 
             return 0;
         }
