@@ -85,9 +85,12 @@ const h = (() => {
     return { track: dest.stream.getAudioTracks()[0], stop: () => osc.stop() };
   }
 
-  // options.width and options.height size the canvas (320x240 by default); options.noise fills each
-  // frame with random pixels, which no encoder can compress, so the sender uses all the bitrate its
-  // bandwidth estimate allows rather than the little a flat colour needs.
+  // options.width and options.height size the canvas (320x240 by default), and options.fps sets its
+  // frame rate (15 by default). options.noise fills each frame with random pixels, which no encoder
+  // can compress, so the sender uses all the bitrate its bandwidth estimate allows rather than the
+  // little a flat colour needs. options.moving draws coloured, labelled tiles moving across the
+  // frame: detailed and in motion like a camera's picture, but compressible, so the sender picks its
+  // resolution as it would for a camera.
   function videoTrack(options) {
     options = options || {};
     const canvas = document.createElement('canvas');
@@ -98,9 +101,11 @@ const h = (() => {
     // media-source stats counted none), so this one is kept in memory rather than on the GPU
     // (willReadFrequently) and asks for each frame it draws (requestFrame) as well.
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const track = canvas.captureStream(15).getVideoTracks()[0];
+    const fps = options.fps || 15;
+    const track = canvas.captureStream(fps).getVideoTracks()[0];
     let frame = 0;
     const noise = options.noise ? ctx.createImageData(canvas.width, canvas.height) : null;
+    const tile = 270;
     const draw = () => {
       if (noise) {
         const pixels = new Uint32Array(noise.data.buffer);
@@ -108,6 +113,24 @@ const h = (() => {
           pixels[i] = (Math.random() * 0x1000000) | 0xFF000000;
         }
         ctx.putImageData(noise, 0, 0);
+      } else if (options.moving) {
+        // Large plain tiles panning slowly, each with a fixed label: about as hard to encode as a camera's
+        // picture. Text that changes on every tile every frame is much harder, and keeps a browser at a low
+        // resolution whatever its bandwidth estimate.
+        const dx = frame % tile;
+        const dy = Math.floor(frame / 2) % tile;
+        ctx.font = '28px sans-serif';
+        for (let y = -tile; y < canvas.height; y += tile) {
+          for (let x = -tile; x < canvas.width; x += tile) {
+            // Each tile keeps its label as it moves: the index steps back as the offset wraps.
+            const col = Math.floor(x / tile) - Math.floor(frame / tile);
+            const row = Math.floor(y / tile) - Math.floor(Math.floor(frame / 2) / tile);
+            ctx.fillStyle = `hsl(${(col * 37 + row * 61) % 360}, 55%, ${40 + Math.abs((col + row) % 3) * 10}%)`;
+            ctx.fillRect(x + dx, y + dy, tile, tile);
+            ctx.fillStyle = '#000';
+            ctx.fillText(`${col},${row}`, x + dx + 16, y + dy + 48);
+          }
+        }
       } else {
         ctx.fillStyle = `hsl(${(frame * 7) % 360}, 70%, 45%)`;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -120,7 +143,7 @@ const h = (() => {
       }
     };
     draw();
-    const timer = setInterval(draw, 66);
+    const timer = setInterval(draw, Math.round(1000 / fps));
     return { track, stop: () => clearInterval(timer) };
   }
 

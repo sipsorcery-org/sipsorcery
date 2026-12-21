@@ -134,6 +134,12 @@ Promise.resolve()
         /// </summary>
         public int AddNoiseVideo(int width, int height) => Call<int>("addVideo", null, new { width, height, noise = true });
 
+        /// <summary>
+        /// Adds a video track of coloured, labelled tiles moving across the frame: detailed and in motion like a
+        /// camera's picture but compressible, so the browser picks its resolution as it would for a camera.
+        /// </summary>
+        public int AddMovingVideo(int width, int height, int fps) => Call<int>("addVideo", null, new { width, height, moving = true, fps });
+
         public void RemoveTrack(int trackId) => Call("removeTrack", trackId);
 
         public string? TrackMid(int trackId)
