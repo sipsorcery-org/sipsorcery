@@ -28,7 +28,7 @@ namespace SIPSorcery.Media
         /// <summary>Audio made up for lost packets, from the audio before them.</summary>
         Concealed,
 
-        /// <summary>Silence: where the sender sent nothing (a pause), or a loss longer than 60 ms.</summary>
+        /// <summary>Silence: where the sender sent nothing (a pause) or comfort noise, or a loss longer than 60 ms.</summary>
         Silence,
     }
 
@@ -53,13 +53,17 @@ namespace SIPSorcery.Media
     /// packet comes at all, the time is filled once the next is later than the 95th percentile of
     /// this stream's delays (40 to 200 ms) and none has come for as long: made up audio while the
     /// concealment lasts (60 ms with the codecs' own), then silence, so that a recogniser hears the
-    /// pause. If the packets then come after all, their audio follows the fill rather than being
-    /// dropped: the reader keeps no clock, so a word late beats a word lost (on a simulated bad
-    /// mobile network, a fifth fewer word errors). A packet whose place went to the packets after
-    /// it is dropped, and counted in <see cref="LatePackets"/>.</para>
+    /// pause; after comfort noise the sender is quiet, so it's silence from the start. If the
+    /// packets then come after all, their audio follows the fill rather than being dropped: the
+    /// reader keeps no clock, so a word late beats a word lost (on a simulated bad mobile network,
+    /// a fifth fewer word errors). A packet whose place went to the packets after it is dropped,
+    /// and counted in <see cref="LatePackets"/>.</para>
+    /// <para>A gap in the timestamps comes out as silence for no longer than the time that passed
+    /// between the arrivals: beyond that, the sender's timestamps jumped ahead.</para>
     /// <para>Sequence numbers are unwrapped as RFC 3550 appendix A.1 does: a jump of more than 3000
     /// ahead or 100 behind is taken as the sender starting again only when the next packet
-    /// follows on from it. A new SSRC starts the stream again at once. Thread-safe.</para>
+    /// follows on from it. A new SSRC starts the stream again at once; for a second after, packets of
+    /// the SSRC before it are late ones, and dropped. Thread-safe.</para>
     /// </remarks>
     public sealed class AudioJitterBuffer
     {
@@ -67,6 +71,8 @@ namespace SIPSorcery.Media
         private const int MaxDropout = 3000;       // RFC 3550 A.1.
         private const int MaxMisorder = 100;
         private const int CodecConcealMilliseconds = 60; // Then it's silence.
+        private const int PreviousSsrcMilliseconds = 1000;  // After a new SSRC, the old one's packets are late ones.
+        private const int G729FrameBytes = 10;     // Less is an Annex B SID frame: comfort noise.
 
         private static readonly double TicksPerMillisecond = Stopwatch.Frequency / 1000.0;
 
@@ -74,6 +80,7 @@ namespace SIPSorcery.Media
         private readonly AudioEncoder _decoder;
         private readonly PcmLossConcealer _concealer;  // For the codecs that don't conceal themselves.
         private readonly int _samplesPerTick;          // Decoded samples per RTP timestamp unit (2 for G.722).
+        private readonly double _rtpTicksPerMillisecond;
         private readonly int _tenMilliseconds;         // In decoded samples.
         private readonly int _audible;                 // Samples into a loss after which it's silence.
         private readonly Slot[] _slots = new Slot[Capacity];
@@ -83,17 +90,24 @@ namespace SIPSorcery.Media
 
         private bool _started;
         private uint _ssrc;
+        private uint? _previousSsrc;        // The SSRC before the last switch,
+        private double _switchMs;           // and when it was.
         private long _highestSeq;           // Extended sequence number of the newest packet.
         private ushort _highestSeq16;       // Its sequence number as sent.
         private long _highestTs;            // Its extended timestamp,
         private uint _highestTs32;          // and as sent.
+        private long _jumpSeq = long.MinValue;  // The packet whose timestamp last jumped ahead,
+        private long _jumpShift;            // and how much it was moved back: the packets before it weren't.
         private int _probation = -1;        // The sequence number that would confirm a restart.
         private long _nextSeq;              // The packet to give out next.
         private long _playTs;               // The timestamp of the next sample to give out.
         private long _stallEndTs;           // Where the packet a stall is filling ends; it comes out without waiting again.
         private double _lastArrivalMs;      // When the newest packet came.
         private int _packetTicks;           // The last packet's duration, in timestamp units.
-        private int _concealed;             // Samples made up in a row.
+        private int _concealed;             // Samples made up in a row, up to _audible.
+        private bool _comfortNoise;         // The last packet given out was comfort noise.
+        private short[] _kept;              // A decoded packet too long for the reader's output,
+        private long _keptSeq = long.MinValue;  // and which.
         private double _windowStart = double.NaN;  // Of the 500 ms in which the largest delay is taken.
         private double _windowMax;
 
@@ -115,6 +129,7 @@ namespace SIPSorcery.Media
             Format = format;
             _decoder = decoder ?? new AudioEncoder(includeLinearFormats: true, includeOpus: true);
             _samplesPerTick = format.ClockRate / format.RtpClockRate;
+            _rtpTicksPerMillisecond = format.RtpClockRate / 1000.0;
             _tenMilliseconds = format.ClockRate / 100;
             _packetTicks = format.RtpClockRate / 50;
             _arrivals = new ArrivalWindow(format.RtpClockRate);
@@ -142,7 +157,7 @@ namespace SIPSorcery.Media
         /// <summary>Packets given out as audio.</summary>
         public long ReceivedPackets { get; private set; }
 
-        /// <summary>Packets that came after their time had been filled, and were dropped.</summary>
+        /// <summary>Packets that came after the packets following them had been given out, and were dropped.</summary>
         public long LatePackets { get; private set; }
 
         /// <summary>Packets that came twice.</summary>
@@ -151,7 +166,8 @@ namespace SIPSorcery.Media
         /// <summary>Packets that never came, whose audio was made up.</summary>
         public long LostPackets { get; private set; }
 
-        /// <summary>Packets dropped as out of sequence, or as the first of a restart not confirmed.</summary>
+        /// <summary>Packets dropped as out of sequence, as the first of a restart not confirmed, or as late
+        /// ones of the SSRC before a switch.</summary>
         public long DiscardedPackets { get; private set; }
 
         /// <summary>Times the stream started again: a new SSRC, a confirmed jump of its sequence numbers, or an overflow.</summary>
@@ -188,9 +204,21 @@ namespace SIPSorcery.Media
         {
             lock (_lock)
             {
+                double arrivalMs = arrival / TicksPerMillisecond;
                 long seq;
+                if (_started && ssrc != _ssrc && ssrc == _previousSsrc && arrivalMs - _switchMs < PreviousSsrcMilliseconds)
+                {
+                    // A late packet of the stream before the switch: starting again for it would put old audio after new.
+                    DiscardedPackets++;
+                    return;
+                }
                 if (!_started || ssrc != _ssrc)
                 {
+                    if (_started)
+                    {
+                        _previousSsrc = _ssrc;
+                        _switchMs = arrivalMs;
+                    }
                     Restart(ssrc, sequenceNumber, timestamp, keepHeld: true);
                     seq = _highestSeq;
                 }
@@ -231,7 +259,17 @@ namespace SIPSorcery.Media
                 long ts;
                 if (seq > _highestSeq)
                 {
-                    ts = _highestTs + (int)(timestamp - _highestTs32);
+                    long step = (int)(timestamp - _highestTs32);
+                    // The timestamps move on by no more than the packets in between and the time that passed: a
+                    // real pause has been filled as it happened, and further ahead the sender's timestamps jumped.
+                    long most = (seq - _highestSeq) * _packetTicks + (long)(Math.Max(0, arrivalMs - _lastArrivalMs) * _rtpTicksPerMillisecond);
+                    if (step > most)
+                    {
+                        _jumpSeq = seq;
+                        _jumpShift = most - step;
+                        step = most;
+                    }
+                    ts = _highestTs + step;
                     _highestSeq = seq;
                     _highestSeq16 = sequenceNumber;
                     _highestTs = ts;
@@ -240,6 +278,10 @@ namespace SIPSorcery.Media
                 else
                 {
                     ts = _highestTs + (int)(timestamp - _highestTs32);
+                    if (seq < _jumpSeq)
+                    {
+                        ts -= _jumpShift;   // From before the jump: on the timestamps as they were.
+                    }
                 }
 
                 ref var slot = ref _slots[seq & (Capacity - 1)];
@@ -249,7 +291,6 @@ namespace SIPSorcery.Media
                     return;
                 }
 
-                double arrivalMs = arrival / TicksPerMillisecond;
                 _lastArrivalMs = arrivalMs;
                 if (seq < _highestSeq)
                 {
@@ -270,7 +311,8 @@ namespace SIPSorcery.Media
                 slot.Seq = seq;
                 slot.Ts = ts;
                 slot.ArrivalMs = arrivalMs;
-                slot.IsAudio = payloadType == Format.FormatID;
+                slot.IsAudio = payloadType == Format.FormatID &&
+                    !(Format.Codec == AudioCodecsEnum.G729 && payload.Length < G729FrameBytes);
                 if (slot.Payload == null || slot.Payload.Length != payload.Length)
                 {
                     slot.Payload = new byte[payload.Length];
@@ -280,14 +322,16 @@ namespace SIPSorcery.Media
         }
 
         /// <summary>Gives out the next piece of audio, if it's due now.</summary>
-        /// <param name="output">Where to put it; room for the longest packet the stream has (up to 120 ms).</param>
+        /// <param name="output">Where to put it; room for the longest packet the stream has (up to 120 ms). A
+        /// packet without room is kept, and the read throws.</param>
         /// <param name="kind">What the audio is.</param>
         /// <returns>How many samples were put in <paramref name="output"/>: 0 if none are due yet.</returns>
         public int Read(Span<short> output, out AudioFrameKind kind) => Read(Stopwatch.GetTimestamp(), output, out kind);
 
         /// <summary>Gives out the next piece of audio, if it's due at the given time.</summary>
         /// <param name="now">The time, as a <see cref="Stopwatch.GetTimestamp"/> value.</param>
-        /// <param name="output">Where to put it; room for the longest packet the stream has (up to 120 ms).</param>
+        /// <param name="output">Where to put it; room for the longest packet the stream has (up to 120 ms). A
+        /// packet without room is kept, and the read throws.</param>
         /// <param name="kind">What the audio is.</param>
         /// <returns>How many samples were put in <paramref name="output"/>: 0 if none are due yet.</returns>
         public int Read(long now, Span<short> output, out AudioFrameKind kind)
@@ -318,18 +362,19 @@ namespace SIPSorcery.Media
                             _playTs = _stallEndTs = head.Ts;
                         }
 
-                        head.Used = false;
-                        _nextSeq++;
                         if (!head.IsAudio)
                         {
-                            continue;   // Comfort noise: silence until the next packet.
+                            head.Used = false;
+                            _nextSeq++;
+                            _comfortNoise = true;   // Silence until the next packet.
+                            continue;
                         }
 
-                        int written = Decoded(head, output);
-                        if (written < 0)
+                        int written = Decoded(ref head, output);
+                        if (written == 0)
                         {
-                            LatePackets++;
-                            continue;   // Its time was filled already.
+                            _comfortNoise = true;   // Nothing in it.
+                            continue;
                         }
                         ReceivedPackets++;
                         kind = AudioFrameKind.Received;
@@ -405,21 +450,29 @@ namespace SIPSorcery.Media
             _probation = -1;
         }
 
-        // Decodes the head packet into output, from where its time hasn't been filled; -1 if all of it has.
-        private int Decoded(in Slot slot, Span<short> output)
+        // Takes the head packet off and decodes it into output. One that doesn't fit is put back, decoded.
+        private int Decoded(ref Slot slot, Span<short> output)
         {
-            var pcm = _decoder.DecodeAudio(slot.Payload, Format);
-            int skip = (int)Math.Max(0, (_playTs - slot.Ts) * _samplesPerTick);
-            if (skip >= pcm.Length)
+            slot.Used = false;
+            _nextSeq++;
+            var pcm = slot.Seq == _keptSeq ? _kept : _decoder.DecodeAudio(slot.Payload, Format);
+            _kept = null;
+            _keptSeq = long.MinValue;
+            if (pcm.Length > output.Length)
             {
-                return -1;
-            }
-            if (pcm.Length - skip > output.Length)
-            {
+                // Decoded once: the codecs' state has moved on past it.
+                slot.Used = true;
+                _nextSeq--;
+                _kept = pcm;
+                _keptSeq = slot.Seq;
                 throw new ArgumentException($"The output has room for {output.Length} samples, a packet decodes to {pcm.Length}.", nameof(output));
             }
+            if (pcm.Length == 0)
+            {
+                return 0;
+            }
 
-            var due = pcm.AsSpan(skip);
+            var due = pcm.AsSpan();
             if (_concealer != null)
             {
                 _concealer.Process(due, output);
@@ -431,11 +484,16 @@ namespace SIPSorcery.Media
             _packetTicks = pcm.Length / _samplesPerTick;
             _playTs = slot.Ts + _packetTicks;
             _concealed = 0;
+            _comfortNoise = false;
             return due.Length;
         }
 
         private int Conceal(long ticks, Span<short> output, out AudioFrameKind kind)
         {
+            if (_comfortNoise)
+            {
+                return Silence(ticks, output, out kind);    // The sender is quiet: nothing to carry on.
+            }
             int count = (int)(ticks * _samplesPerTick);
             bool silent = _concealed >= _audible;
             if (!silent)
@@ -456,7 +514,7 @@ namespace SIPSorcery.Media
                 made.Clear();
             }
 
-            _concealed += count;
+            _concealed = Math.Min(_audible, _concealed + count);
             _playTs += count / _samplesPerTick;
             if (silent)
             {
@@ -474,7 +532,7 @@ namespace SIPSorcery.Media
         private int Silence(long ticks, Span<short> output, out AudioFrameKind kind)
         {
             int count = (int)(ticks * _samplesPerTick);
-            // Through the concealer, so that what it holds back comes out first.
+            // Through the concealer, so that made up audio before it crossfades into the silence.
             if (_concealer != null)
             {
                 Span<short> quiet = stackalloc short[Math.Min(count, 960)];
