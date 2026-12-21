@@ -14,6 +14,7 @@
 // 12 Dec 2026  Claude          Created.
 // 13 Dec 2026  Claude          Media datagrams, where checks and answers came from, requests
 //                              sent through a relay.
+// 21 Dec 2026  Claude          Answer delays by check, and checks answered when the test chooses.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -55,10 +56,11 @@ namespace SIPSorcery.Net.UnitTests
         public Func<STUNMessage, int> Answer { get; set; } = _ => 0;
 
         /// <summary>
-        /// How long to wait before answering a check, in milliseconds, by where it came from (as one of the
-        /// channel's relay addresses), or a negative number not to answer it at all. Answered at once if 0.
+        /// How long to wait before answering a check, in milliseconds, by the check and where it came from
+        /// (as one of the channel's relay addresses), or a negative number not to answer it at all. Answered
+        /// at once if 0.
         /// </summary>
-        public Func<IPEndPoint, int> AnswerDelay { get; set; } = _ => 0;
+        public Func<STUNMessage, IPEndPoint, int> AnswerDelay { get; set; } = (_, _) => 0;
 
         /// <summary>The checks received with this socket's credentials, in order.</summary>
         public ConcurrentQueue<STUNMessage> Checks { get; } = new ConcurrentQueue<STUNMessage>();
@@ -126,6 +128,38 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>Sends a datagram, as media.</summary>
         public void Send(byte[] data, IPEndPoint to) => _udp.Send(data, data.Length, to);
+
+        /// <summary>
+        /// Answers one of <see cref="Checks"/>, as one <see cref="AnswerDelay"/> held back, when the test
+        /// chooses: an answer that arrives late, after the channel has sent other checks.
+        /// </summary>
+        /// <param name="check">The check to answer.</param>
+        /// <param name="from">Where it came from, its entry in <see cref="CheckSources"/>.</param>
+        /// <param name="errorCode">The STUN error code to answer with, or 0 for a success response.</param>
+        public void AnswerCheck(STUNMessage check, IPEndPoint from, int errorCode)
+        {
+            var bytes = AnswerBytes(check, from, errorCode);
+            _udp.Send(bytes, bytes.Length, from);
+        }
+
+        /// <summary>The answer to a check: a success response, or an error response with the error code.</summary>
+        private byte[] AnswerBytes(STUNMessage check, IPEndPoint from, int errorCode)
+        {
+            STUNMessage response;
+            if (errorCode == 0)
+            {
+                response = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
+                response.AddXORMappedAddressAttribute(from.Address, from.Port);
+            }
+            else
+            {
+                response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
+                response.Attributes.Add(new STUNErrorCodeAttribute(errorCode, errorCode == 487 ? "Role Conflict" : "Error"));
+            }
+            response.Header.TransactionId = check.Header.TransactionId;
+
+            return response.ToByteBufferStringKey(Password, true);
+        }
 
         /// <summary>The role a check claimed: true controlling, false controlled, null neither.</summary>
         public static bool? ClaimedRole(STUNMessage check) =>
@@ -198,27 +232,13 @@ namespace SIPSorcery.Net.UnitTests
                 CheckSources.Enqueue(received.RemoteEndPoint);
                 Checks.Enqueue(message);
 
-                int delay = AnswerDelay(received.RemoteEndPoint);
+                int delay = AnswerDelay(message, received.RemoteEndPoint);
                 if (delay < 0)
                 {
                     continue;
                 }
 
-                int errorCode = Answer(message);
-                STUNMessage response;
-                if (errorCode == 0)
-                {
-                    response = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
-                    response.AddXORMappedAddressAttribute(received.RemoteEndPoint.Address, received.RemoteEndPoint.Port);
-                }
-                else
-                {
-                    response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-                    response.Attributes.Add(new STUNErrorCodeAttribute(errorCode, errorCode == 487 ? "Role Conflict" : "Error"));
-                }
-                response.Header.TransactionId = message.Header.TransactionId;
-
-                var bytes = response.ToByteBufferStringKey(Password, true);
+                var bytes = AnswerBytes(message, received.RemoteEndPoint, Answer(message));
                 if (delay > 0)
                 {
                     var to = received.RemoteEndPoint;

@@ -2597,8 +2597,14 @@ namespace SIPSorcery.Net
             stunRequest.AddUsernameAttribute($"{RemoteIceUser}:{LocalIceUser}");
             stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Priority, BitConverter.GetBytes(candidatePair.LocalPriority)));
 
-            bool isController = IsController;
-            ulong tiebreaker = IceTiebreaker;
+            bool isController;
+            ulong tiebreaker;
+            lock (_checklistLock)
+            {
+                // A role conflict changes the role and the tiebreaker together (GotRoleConflictResponse).
+                isController = IsController;
+                tiebreaker = IceTiebreaker;
+            }
             stunRequest.Attributes.Add(new STUNAttribute(
                 isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled,
                 NetConvert.GetBytes(tiebreaker)));
@@ -2609,6 +2615,7 @@ namespace SIPSorcery.Net
             if (setUseCandidate)
             {
                 stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.UseCandidate, null));
+                candidatePair.RecordNominationCheck(candidatePair.RequestTransactionID);
             }
 
             byte[] stunReqBytes = stunRequest.ToByteBufferStringKey(RemoteIcePassword, true);
@@ -2800,10 +2807,16 @@ namespace SIPSorcery.Net
                         {
                             if (matchingChecklistEntry.Nominated)
                             {
-                                logger.LogDebug("ICE RTP channel remote peer nominated entry from binding response {RemoteCandidate}", matchingChecklistEntry.RemoteCandidate.ToShortString());
+                                if (matchingChecklistEntry.IsNominationCheck(Encoding.ASCII.GetString(stunMessage.Header.TransactionId)))
+                                {
+                                    logger.LogDebug("ICE RTP channel remote peer nominated entry from binding response {RemoteCandidate}", matchingChecklistEntry.RemoteCandidate.ToShortString());
 
-                                // This is the response to a connectivity check that had the "UseCandidate" attribute set.
-                                SetNominatedEntry(matchingChecklistEntry);
+                                    // This is the response to a connectivity check that had the "UseCandidate" attribute set.
+                                    SetNominatedEntry(matchingChecklistEntry);
+                                }
+
+                                // Otherwise it's a late answer to an earlier check on the pair, one without USE-CANDIDATE,
+                                // and the nomination waits for the answer to its own check (RFC 8445 Section 7.2.5.3.4).
                             }
                             else if (IsController)
                             {
@@ -2831,6 +2844,11 @@ namespace SIPSorcery.Net
         /// peer claims the role the check claimed and its tiebreaker won. This agent takes the other role,
         /// changes its tiebreaker, and checks the pair again claiming the new role. The pair isn't failed.
         /// </summary>
+        /// <remarks>
+        /// The role and the tiebreaker change before the pair goes back to Waiting, the order the RFC gives,
+        /// and under the lock the checklist is processed with. A check sent on the pair between the two would
+        /// claim the old role, with the new tiebreaker.
+        /// </remarks>
         /// <param name="entry">The checklist entry the check was sent on.</param>
         /// <param name="response">The 487 error response.</param>
         /// <param name="remoteEndPoint">The end point the response came from.</param>
@@ -2842,13 +2860,14 @@ namespace SIPSorcery.Net
             logger.LogDebug("ICE RTP channel role conflict response from {RemoteEndPoint} to a check claiming the {Role} role, taking the {NewRole} role.",
                 remoteEndPoint, checkWasControlling ? "controlling" : "controlled", checkWasControlling ? "controlled" : "controlling");
 
-            Interlocked.Exchange(ref _iceTiebreaker, (long)Crypto.GetRandomULong());
-
-            bool isInUse;
+            bool switched;
             lock (_checklistLock)
             {
+                Interlocked.Exchange(ref _iceTiebreaker, (long)Crypto.GetRandomULong());
+                switched = TakeRole(!checkWasControlling);
+
                 // The pair media is using, outside a restart, carries on: its next check claims the new role.
-                isInUse = entry == NominatedEntry && !IsNominationPending;
+                bool isInUse = entry == NominatedEntry && !IsNominationPending;
 
                 if (!isInUse)
                 {
@@ -2856,23 +2875,38 @@ namespace SIPSorcery.Net
                 }
             }
 
-            SwitchRole(!checkWasControlling);
+            if (switched)
+            {
+                NominateAfterRoleSwitch();
+            }
         }
 
         /// <summary>
         /// Takes the controlling or the controlled role after a role conflict (RFC 8445 Sections 7.2.5.1 and
-        /// 7.3.1.1). The pair priorities depend on the role, so they're worked out again. Controlled, any
-        /// nomination of ours not yet in use is withdrawn; controlling, the pairs that have succeeded can
-        /// be nominated.
+        /// 7.3.1.1): see <see cref="TakeRole"/> and <see cref="NominateAfterRoleSwitch"/>.
         /// </summary>
         /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
         private void SwitchRole(bool controlling)
+        {
+            if (TakeRole(controlling))
+            {
+                NominateAfterRoleSwitch();
+            }
+        }
+
+        /// <summary>
+        /// Takes the controlling or the controlled role. The pair priorities depend on the role, so they're
+        /// worked out again. Controlled, any nomination of ours not yet in use is withdrawn.
+        /// </summary>
+        /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
+        /// <returns>True if the role changed, false if it was held already.</returns>
+        private bool TakeRole(bool controlling)
         {
             lock (_checklistLock)
             {
                 if (IsController == controlling)
                 {
-                    return;
+                    return false;
                 }
 
                 IsController = controlling;
@@ -2892,8 +2926,15 @@ namespace SIPSorcery.Net
             }
 
             logger.LogDebug("ICE RTP channel switched to the {Role} role after a role conflict.", controlling ? "controlling" : "controlled");
+            return true;
+        }
 
-            if (controlling && IsNominationPending && _checklistState == ChecklistState.Running)
+        /// <summary>
+        /// After a switch of role: controlling now, the pairs that have succeeded can be nominated.
+        /// </summary>
+        private void NominateAfterRoleSwitch()
+        {
+            if (IsController && IsNominationPending && _checklistState == ChecklistState.Running)
             {
                 // Pairs that succeeded while controlled had no nomination considered for them.
                 ProcessNominateLogicAsController(null);

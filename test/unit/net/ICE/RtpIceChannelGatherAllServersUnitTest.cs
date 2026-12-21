@@ -132,7 +132,7 @@ namespace SIPSorcery.Net.UnitTests
             var tcpRelay = RelayEndPoint(RelayCandidate(channel, udp: false));
 
             var peer = Track(new FakeIcePeer(channel, PEER_USER, PEER_PASSWORD));
-            peer.AnswerDelay = from => from.Equals(udpRelay) ? 300 : 0;
+            peer.AnswerDelay = (_, from) => from.Equals(udpRelay) ? 300 : 0;
 
             channel.AddRemoteCandidate(peer.Candidate());
             await WaitFor(() => channel.IceConnectionState == RTCIceConnectionState.connected, "connected");
@@ -159,7 +159,7 @@ namespace SIPSorcery.Net.UnitTests
             var udpRelay = RelayEndPoint(RelayCandidate(channel, udp: true));
 
             var peer = Track(new FakeIcePeer(channel, PEER_USER, PEER_PASSWORD));
-            peer.AnswerDelay = from => from.Equals(udpRelay) ? -1 : 0;
+            peer.AnswerDelay = (_, from) => from.Equals(udpRelay) ? -1 : 0;
 
             channel.AddRemoteCandidate(peer.Candidate());
             await WaitFor(() => channel.IceConnectionState == RTCIceConnectionState.connected, "connected",
