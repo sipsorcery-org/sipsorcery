@@ -30,4 +30,9 @@
     <None Include="..\unit\net\SDP\Golden\Expected\*.txt" Link="Sdp\Expected\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The SDP inspector page's JavaScript tests, which SdpPageTests runs with Node against the page the CLI embeds. -->
+  <ItemGroup>
+    <None Include="SdpPage\*.test.mjs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

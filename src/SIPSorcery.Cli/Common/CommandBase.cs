@@ -16,6 +16,7 @@
 //
 // History:
 // 12 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
+// 21 Dec 2026	Aaron Clauson	InitLogging takes the level logged when not verbose.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -85,11 +86,14 @@ public abstract class CommandBase
     /// disposed factory throws. That matters where verbs run in a process that goes on, as the
     /// unit tests do.
     /// </summary>
-    protected static ILoggerFactory InitLogging(bool verbose)
+    /// <param name="verbose">Log everything, from Trace up.</param>
+    /// <param name="quietLevel">The least that's logged otherwise: Warning, unless a verb's own output says all
+    /// the library's warnings would.</param>
+    protected static ILoggerFactory InitLogging(bool verbose, LogLevel quietLevel = LogLevel.Warning)
     {
         var loggerFactory = LoggerFactory.Create(builder =>
             builder.AddConsole(opts => opts.LogToStandardErrorThreshold = LogLevel.Trace)
-                   .SetMinimumLevel(verbose ? LogLevel.Trace : LogLevel.Warning));
+                   .SetMinimumLevel(verbose ? LogLevel.Trace : quietLevel));
 
         SIPSorcery.LogFactory.Set(loggerFactory);
 

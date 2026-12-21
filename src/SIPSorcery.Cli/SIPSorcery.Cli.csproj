@@ -109,6 +109,13 @@
     <Error Text="IncludeH264Net is for source builds only: SIPSorcery.H264 is for educational use and is never packaged. Pack the tool without it." />
   </Target>
 
+  <!-- The SDP inspector page that "sdp view" and "sdp explain" (its open option) serve: plain HTML, CSS and ES modules, embedded
+       so the tool needs nothing beside it. The SDP diff is the softphone's, shared rather than copied. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Commands\sdp\page\*.html;Commands\sdp\page\*.css;Commands\sdp\page\*.js" LogicalName="SdpPage/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Softphone\desktop\wwwroot\sdpdiff.js" Link="Commands\sdp\page\sdpdiff.js" LogicalName="SdpPage/sdpdiff.js" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE.md" Pack="true" PackagePath="\" />

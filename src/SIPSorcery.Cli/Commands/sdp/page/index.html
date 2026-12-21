@@ -1,0 +1,59 @@
+<!doctype html>
+<!--
+  The SDP inspector page (docs/sdp-inspector.md): an SDP trace's offers and answers down the left, a grid of each
+  stream after each exchange in the middle, and the picked cell's details below it. "sipsorcery sdp view" and
+  "sipsorcery sdp explain" (with its open option) serve it with a trace at trace.jsonl; opened any other way, it asks
+  for a trace file. Read only.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDP inspector</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="inspector.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-title">
+      <h1>SDP inspector</h1>
+      <span class="mono bar-tool" id="tool"></span>
+    </div>
+    <div class="bar-sides" id="sides"></div>
+    <div class="bar-chips" id="chips"></div>
+    <div class="bar-actions">
+      <label class="bar-btn" for="open-file">Open trace…</label>
+      <input type="file" id="open-file" accept=".jsonl,.json,.txt,application/json" hidden>
+      <a class="bar-btn" id="save" download="trace.jsonl" hidden>Save trace</a>
+    </div>
+  </header>
+
+  <p class="banner" id="banner" hidden></p>
+
+  <div class="layout" id="layout" hidden>
+    <aside class="side">
+      <section class="card">
+        <h2 class="card-h">Exchanges</h2>
+        <div id="exchanges"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-h-inline">Streams × exchanges</h2>
+          <span class="hint">⇄ both ways · → we send only · ← we receive only · ◦ neither · ✕ rejected · – not in the negotiation · • changed. Each cell is the stream after that exchange.</span>
+        </div>
+        <div class="scroll" id="grid"></div>
+      </section>
+
+      <section class="card" id="detail"></section>
+    </main>
+  </div>
+
+  <div class="empty" id="empty" hidden>
+    <h2>No trace</h2>
+    <p>Open a trace file (<span class="mono">.jsonl</span>), or drop one here. <span class="mono">sipsorcery sdp explain offer.sdp --trace trace.jsonl</span> writes one.</p>
+  </div>
+</body>
+</html>
