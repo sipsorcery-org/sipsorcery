@@ -377,6 +377,37 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// A request that was still out, or a re-INVITE of the far end's still waiting for its ACK, when a call ended
+        /// has nothing to do with the user agent's next call.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ExchangeLeftOverFromTheLastCallIsForgotten(bool isOurs)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+
+            if (isOurs)
+            {
+                Assert.True(call.Agent.SendReInvite());
+                call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            }
+            else
+            {
+                Assert.Equal(200, call.Send(SIPMethodsEnum.INVITE, null).StatusCode);
+            }
+
+            Assert.Equal(200, call.Send(SIPMethodsEnum.BYE, null).StatusCode);
+            await WaitForAsync(() => !call.Agent.IsCallActive, "The call didn't end.");
+            await call.PlaceAsync(ALLOW_WITH_UPDATE);
+
+            Assert.Equal(200, call.Send(SIPMethodsEnum.UPDATE, Sdp("sendrecv", version: 7)).StatusCode);
+            Assert.True(call.Agent.SendUpdate());
+        }
+
+        /// <summary>
         /// Our request that gets a 491 is tried once more, with a new offer, and only once (RFC 3261 section 14.1,
         /// RFC 3311 section 5.3). The far end made the Call-ID, so we wait up to 2 seconds.
         /// </summary>
@@ -895,7 +926,7 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             private readonly SIPTransport _transport = new SIPTransport();
             private readonly RecordingSIPChannel _channel = new RecordingSIPChannel(SIPProtocolsEnum.udp, 15080);
-            private readonly IMediaSession _mediaSession = CreateMediaSession(false);
+            private IMediaSession _mediaSession = CreateMediaSession(false);
             private readonly List<string> _sent = new List<string>();
             private int _cseq = 100;
 
@@ -913,17 +944,29 @@ namespace SIPSorcery.SIP.App.UnitTests
             public static async Task<ScriptedCall> PlacedAsync(string allow = ALLOW_WITH_UPDATE)
             {
                 var call = new ScriptedCall();
-                await call.Agent.InitiateCallAsync(
-                    new SIPCallDescriptor("alice", "secret", "sip:bob@192.0.2.10", "sip:alice@example.com", "sip:bob@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null),
-                    call._mediaSession);
+                await call.PlaceAsync(allow);
+                return call;
+            }
 
-                var ok = CreateResponse(call.WaitForRequest(SIPMethodsEnum.INVITE), SIPResponseStatusCodesEnum.Ok, Sdp("sendrecv", version: 1));
+            /// <summary>
+            /// Has the user agent place a call, its first or one after the last has ended, and answers it.
+            /// </summary>
+            public async Task PlaceAsync(string allow)
+            {
+                if (_mediaSession.IsClosed)
+                {
+                    _mediaSession = CreateMediaSession(false);
+                }
+
+                var descriptor = new SIPCallDescriptor("alice", "secret", "sip:bob@192.0.2.10", "sip:alice@example.com", "sip:bob@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null);
+                await Agent.InitiateCallAsync(descriptor, _mediaSession);
+
+                var ok = CreateResponse(WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CallId == descriptor.CallId), SIPResponseStatusCodesEnum.Ok, Sdp("sendrecv", version: 1));
                 ok.Header.To.ToTag = CallProperties.CreateNewTag();
                 ok.Header.Allow = allow;
-                call._channel.Receive(FarEndPoint, ok.ToString());
+                _channel.Receive(FarEndPoint, ok.ToString());
 
-                await WaitForAsync(() => call.Agent.IsCallActive, "The call wasn't answered.");
-                return call;
+                await WaitForAsync(() => Agent.IsCallActive, "The call wasn't answered.");
             }
 
             /// <summary>

@@ -80,6 +80,20 @@ namespace SIPSorcery.SIP.App
 
         #region State of the exchanges.
 
+        /// <summary>
+        /// Our last request in the current call, or null. One from a call that has ended, maybe never answered, has
+        /// no bearing on this one.
+        /// </summary>
+        private SIPTransaction OurRequest => InCurrentCall(_ourRequest);
+
+        /// <summary>
+        /// The far end's last request in the current call, or null.
+        /// </summary>
+        private SIPTransaction TheirRequest => InCurrentCall(_theirRequest);
+
+        private SIPTransaction InCurrentCall(SIPTransaction transaction) =>
+            transaction != null && transaction.TransactionRequest.Header.CallId == _userAgent.Dialogue?.CallId ? transaction : null;
+
         private static bool HasSdp(SIPMessageBase message) => !string.IsNullOrWhiteSpace(message.Body);
 
         private static bool IsReInviteWithOffer(SIPRequest request) => request.Method == SIPMethodsEnum.INVITE && HasSdp(request);
@@ -97,15 +111,14 @@ namespace SIPSorcery.SIP.App
         /// Whether our offer went in the 2xx to a re-INVITE without one, and the ACK with the answer hasn't come.
         /// </summary>
         private bool IsAnswerInAckPending =>
-            _theirRequest is UASInviteTransaction &&
-            _theirRequest.TransactionState == SIPTransactionStatesEnum.Completed &&
-            _theirRequest.TransactionFinalResponse.StatusCode <= 299 &&
-            !HasSdp(_theirRequest.TransactionRequest);
+            TheirRequest is UASInviteTransaction { TransactionState: SIPTransactionStatesEnum.Completed } theirs &&
+            theirs.TransactionFinalResponse.StatusCode <= 299 &&
+            !HasSdp(theirs.TransactionRequest);
 
         /// <summary>
         /// Whether we've sent an offer that hasn't been answered.
         /// </summary>
-        private bool IsOurOfferPending => (IsPending(_ourRequest) && HasSdp(_ourRequest.TransactionRequest)) || IsAnswerInAckPending;
+        private bool IsOurOfferPending => (OurRequest is { } ours && IsPending(ours) && HasSdp(ours.TransactionRequest)) || IsAnswerInAckPending;
 
         /// <summary>
         /// Whether a request is in the user agent's current call, and not one that has ended or one being
@@ -152,8 +165,8 @@ namespace SIPSorcery.SIP.App
                 logger.LogWarning("No call is up, so a re-INVITE can't be sent.");
                 return false;
             }
-            else if (IsPending(_ourRequest) || IsPending(_theirRequest) ||
-                (_theirRequest is UASInviteTransaction && _theirRequest.TransactionState == SIPTransactionStatesEnum.Completed))
+            else if (IsPending(OurRequest) || IsPending(TheirRequest) ||
+                TheirRequest is UASInviteTransaction { TransactionState: SIPTransactionStatesEnum.Completed })
             {
                 // RFC 3261 section 14.1: not while an INVITE is in progress either way, theirs until its ACK.
                 logger.LogWarning("A change to the session is already in progress, so a re-INVITE without an offer isn't sent.");
@@ -183,7 +196,7 @@ namespace SIPSorcery.SIP.App
                 logger.LogWarning("The far end's Allow header doesn't list UPDATE, so one isn't sent. A re-INVITE can be.");
                 return false;
             }
-            else if (IsPending(_ourRequest) || IsPending(_theirRequest) || IsAnswerInAckPending)
+            else if (IsPending(OurRequest) || IsPending(TheirRequest) || IsAnswerInAckPending)
             {
                 // RFC 3311 section 5.1: no offer while one either way hasn't been answered. A re-INVITE of ours
                 // without one counts too, as the far end's offer is on its way.
@@ -699,7 +712,7 @@ namespace SIPSorcery.SIP.App
         /// </remarks>
         private bool IsCrossingOurs(bool hasOffer) =>
             IsAnswerInAckPending ||
-            (IsPending(_ourRequest) && !(hasOffer && IsReInviteWithOffer(_ourRequest.TransactionRequest)));
+            (OurRequest is { } ours && IsPending(ours) && !(hasOffer && IsReInviteWithOffer(ours.TransactionRequest)));
 
         /// <summary>
         /// Sends our offer in the 2xx to a re-INVITE without one, and waits for the ACK with the answer.
@@ -807,10 +820,10 @@ namespace SIPSorcery.SIP.App
                     transaction.SendResponse(CreateUpdateResponse(request, SIPResponseStatusCodesEnum.RequestPending));
                     return;
                 }
-                else if (hasOffer && !isForTransferringCall && IsPending(_theirRequest))
+                else if (hasOffer && !isForTransferringCall && TheirRequest is { } theirs && IsPending(theirs))
                 {
                     // One the application is handling: UPDATEs and the other re-INVITEs are answered as they arrive.
-                    logger.LogDebug("UPDATE request received before the last {Method} was answered, rejecting it.", _theirRequest.TransactionRequest.Method);
+                    logger.LogDebug("UPDATE request received before the last {Method} was answered, rejecting it.", theirs.TransactionRequest.Method);
                     var tooSoonResponse = CreateUpdateResponse(request, SIPResponseStatusCodesEnum.InternalServerError);
                     tooSoonResponse.Header.RetryAfter = Crypto.GetRandomInt(0, MAX_RETRY_AFTER_SECONDS).ToString();
                     transaction.SendResponse(tooSoonResponse);
