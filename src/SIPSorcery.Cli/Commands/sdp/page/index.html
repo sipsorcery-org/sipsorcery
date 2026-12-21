@@ -3,7 +3,7 @@
   The SDP inspector page (docs/sdp-inspector.md): an SDP trace's offers and answers down the left, a grid of each
   stream after each exchange in the middle, and the picked cell's details below it. "sipsorcery sdp view" and
   "sipsorcery sdp explain" (with its open option) serve it with a trace at trace.jsonl; opened any other way, it asks
-  for a trace file. Read only.
+  for a trace file. "sipsorcery sdp lab" serves it with its trace as it's written, and the lab's controls.
 -->
 <html lang="en">
 <head>
@@ -22,7 +22,7 @@
     <div class="bar-sides" id="sides"></div>
     <div class="bar-chips" id="chips"></div>
     <div class="bar-actions">
-      <label class="bar-btn" for="open-file">Open trace…</label>
+      <label class="bar-btn" for="open-file" id="open-label">Open trace…</label>
       <input type="file" id="open-file" accept=".jsonl,.json,.txt,application/json" hidden>
       <a class="bar-btn" id="save" download="trace.jsonl" hidden>Save trace</a>
     </div>
@@ -32,9 +32,14 @@
 
   <div class="layout" id="layout" hidden>
     <aside class="side">
+      <section class="card lab" id="lab" aria-label="Lab controls" hidden></section>
       <section class="card">
         <h2 class="card-h">Exchanges</h2>
         <div id="exchanges"></div>
+      </section>
+      <section class="card" id="lab-log-card" hidden>
+        <h2 class="card-h">Lab log</h2>
+        <div class="lab-log-scroll" id="lab-log" tabindex="0" aria-label="Lab log"></div>
       </section>
     </aside>
 

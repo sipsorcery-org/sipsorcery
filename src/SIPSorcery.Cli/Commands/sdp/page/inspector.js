@@ -1,7 +1,9 @@
 // The SDP inspector page: draws model.js's model of a trace. The trace comes from the CLI that serves the page
-// (trace.jsonl), or a file the user opens or drops. Read only: the live modes' controls come later.
+// (trace.jsonl), or a file the user opens or drops; or, from sdp lab, as it's written, with the lab's controls
+// (lab.js).
 
-import { buildModel, cellOf, DATA_KEY, decisionOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, sdpPair, snapshotBefore, streamIn } from "./model.js";
+import { connectLab, renderLab, renderLabLog, wireLab } from "./lab.js";
+import { buildModel, cellOf, DATA_KEY, decisionOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore, streamIn } from "./model.js";
 import { sdpHtml, sections } from "./sdpdiff.js";
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +15,8 @@ let pickedN = null;       // the exchange picked
 let pickedRow = null;     // the stream picked, by key
 let tab = "state";
 let saveUrl = null;
+let live = null;          // sdp lab: { state }, while the page is a lab's
+let first = null;         // sdp lab: its state before the page is live
 
 // ---- Loading ----
 
@@ -49,6 +53,42 @@ function show(text, name) {
   render();
 }
 
+// ---- sdp lab ----
+
+async function loadLab() {
+  const lab = await connectLab({
+    lines: (lines) => { traceText += lines.map((l) => `${l}\n`).join(""); showLive(); },
+    state: (state) => { if (live) { live.state = state; renderLab($("lab"), state); } else first = state; },
+    status: (text) => banner(text, !!text),
+  });
+  if (!lab) return false;
+  live = { state: first };
+  $("lab").hidden = false;
+  $("lab-log-card").hidden = false;
+  $("open-label").hidden = true;
+  Object.assign($("save"), { href: "trace.jsonl", hidden: false });
+  renderLab($("lab"), live.state);
+  wireLab($("lab"), lab, () => live.state, (state) => { live.state = state; renderLab($("lab"), state); });
+  return true;
+}
+
+// The trace so far, drawn again: the picked exchange follows the newest while it's the newest.
+function showLive() {
+  const trace = parseTrace(traceText);
+  if (trace.error) return;
+  const following = !model || pickedN == null || pickedN === model.exchanges.length;
+  model = buildModel(trace);
+  traceName = trace.header.ours?.mode ? `sdp-lab-${trace.header.ours.mode}.jsonl` : "sdp-lab.jsonl";
+  $("save").download = traceName;
+  if (following) pickedN = model.exchanges.length ? model.exchanges[model.exchanges.length - 1].n : null;
+  if (!model.streams.some((r) => r.key === pickedRow)) pickedRow = model.streams[0]?.key ?? null;
+  $("empty").hidden = true;
+  $("layout").hidden = false;
+  document.title = `SDP lab · ${trace.header.theirs?.name ?? ""}`;
+  render();
+  renderLabLog($("lab-log"), trace.events, since);
+}
+
 function showEmpty(clearBanner = true) {
   if (clearBanner) banner(null);
   $("layout").hidden = true;
@@ -83,6 +123,7 @@ function render() {
 
 function renderBar() {
   const h = model.header;
+  if (live && !h.redacted) banner("This trace isn't redacted: it has the addresses, ICE credentials and keys of the session.");
   // A build's version has its commit after a +: the first nine characters of it say which.
   const short = (v) => String(v ?? "").replace(/\+([0-9a-f]{9})[0-9a-f]+/g, "+$1");
   $("tool").textContent = short(h.tool);
@@ -254,7 +295,25 @@ function stateHtml(x, row) {
     ["Renegotiation needed", yes(snap.requireRenegotiation)],
     ["Their SDP version", esc(snap.remoteDescriptionVersion ?? "none")],
     ...pcRows(snap.peerConnection),
-  ]) + `<p class="note">What was agreed, as the library has it after the exchange. A trace written offline has no packets, so nothing here says what was sent or received.</p>`;
+    ...peerRows(x, row, s),
+  ]) + `<p class="note">What was agreed, as the library has it after the exchange. ${x.peer
+    ? "In loopback the far end is another session of the library, so its view is under Their session: two copies of the same code agree on their shared mistakes."
+    : "A trace written offline has no packets, so nothing here says what was sent or received."}</p>`;
+}
+
+// In loopback: the stream as the other session has it.
+function peerRows(x, row, s) {
+  if (!x.peer) return [];
+  const p = peerStreamOf(x.peer, s, row);
+  if (!p) return [["Their session"], ["This stream", "not in their session"]];
+  return [
+    ["Their session"],
+    ["Their stream", `${esc(p.kind)} ${esc(p.index)}${p.mid != null ? `, mid ${esc(p.mid)}` : ""}${p.isRejected ? ", rejected" : ""}`],
+    ["Their direction", esc(p.localStatus ?? "none") + (p.localStatusBeforeAnswer ? ` (offered as ${esc(p.localStatusBeforeAnswer)})` : "")],
+    ["Ours, as they have it", esc(p.remoteStatus ?? "none")],
+    ["Agreed", p.agreed?.length ? p.agreed.map((f) => formatHtml(f, true)).join("") : "none"],
+    ["Sending", p.sending ? formatHtml(p.sending) : "nothing"],
+  ];
 }
 
 function pcRows(pc) {
@@ -404,12 +463,13 @@ document.addEventListener("keydown", (event) => {
 });
 
 $("open-file").addEventListener("change", (event) => openFile(event.target.files?.[0]));
-document.addEventListener("dragover", (event) => { event.preventDefault(); document.body.classList.add("dragging"); });
+document.addEventListener("dragover", (event) => { if (live) return; event.preventDefault(); document.body.classList.add("dragging"); });
 document.addEventListener("dragleave", (event) => { if (!event.relatedTarget) document.body.classList.remove("dragging"); });
 document.addEventListener("drop", (event) => {
+  if (live) return;
   event.preventDefault();
   document.body.classList.remove("dragging");
   openFile(event.dataTransfer?.files?.[0]);
 });
 
-loadServed();
+if (!(await loadLab())) loadServed();

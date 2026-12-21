@@ -10,8 +10,9 @@ says so.
 and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, both marked
 `SIPSORCERY002` as open question 1 suggests. [4.1](#41-a-snapshot-of-the-streams-step-0) and
 [4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Step 2,
-`sipsorcery sdp explain`, and step 3, the trace and the read-only page (`sipsorcery sdp view`),
-are done; their [steps](#6-steps) say where they differ. Steps 4 to 8 aren't started.
+`sipsorcery sdp explain`, step 3, the trace and the read-only page (`sipsorcery sdp view`), and
+step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), are done; their
+[steps](#6-steps) say where they differ. Steps 5 to 8 aren't started.
 
 ## Summary
 
@@ -768,6 +769,71 @@ sipsorcery sdp lab --loopback --profile webrtc-av --peer-profile webrtc-audio
 sipsorcery sdp lab --sip 1000@pbx.example.com --profile sip-av
 sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes
 ```
+
+**As built** (step 4). Where it differs from the above:
+
+- **The shape.** `SdpLab` (324 lines) has our session, made from a profile, and writes the trace
+  as descriptions are set, whatever sets them: it takes the session's `OnDescriptionSet` and gives
+  each record to the runner's new `Observe`, so a description the lab or a SIP user agent set gets
+  the same step and the same checks as one `sdp explain` set. `SdpSessionRunner` went from 574 to
+  669 lines: `Remote` was split into `RemoteSet`, `LocalOfferSet` and `LocalAnswerSet`, which both
+  paths use, and the golden transcripts are unchanged (736 SDP tests on net10.0, 735 on net472).
+  The trace writer's loop over a run's steps became `WriteStep`, so `sdp explain` and `sdp lab`
+  write the same events; it gained a `peer` event and a note's `sdp` (247 to 274 lines).
+  `SdpLabLog` (148) keeps the lines for the page and appends them to `--trace`'s file, redacted by
+  default for both. `SdpLoopbackLab` 521, `SdpSipLab` 318, `SdpLabCommand` 324.
+- **Server-sent events and POST, not a WebSocket.** The page needs a stream of the trace's lines
+  and the lab's state one way, and an action now and then the other. `GET /lab/events` is
+  server-sent events: a line per event with its number as the ID, and an `event: lab` with the
+  state when it changes. A browser reconnects by itself and sends `Last-Event-ID`, so the stream
+  picks up where it was. `GET /lab` is the state, `POST /lab` an action as JSON, answered with the
+  state after it, and `/trace.jsonl` the trace so far. A POST must have the page's `Origin`
+  (`http://localhost:<port>`) and `Content-Type: application/json`, which a form on a page
+  elsewhere can't send, and be 256 KB at most. `SdpViewServer` went from 205 to 390 lines.
+- **Loopback** runs our session against another made from `--peer-profile`, of the same kind, and
+  the lab passes the SDP between them. Either side can offer; hold and resume (RFC 3264 section
+  8.4: sendrecv to sendonly and recvonly to inactive, and back), set a kind's direction, put a
+  codec first (`setCodecPreferences`), add or remove a track, restart ICE, add a data channel, and
+  roll back an offer (WebRTC). **Hold before sending** keeps each offer and answer once it's set,
+  to be edited, sent when chosen, or crossed with the other side's for glare. An edited SDP goes
+  in the trace as a note with the SDP as sent; for one of ours, the note has the checks on what was
+  sent (it parses, its fingerprints, and an answer against their offer), as the runner's are on
+  what our session set. A WebRTC side that gets an offer while its own waits rolls its own back,
+  as W3C WebRTC's `setRemoteDescription` has it (the library does), and the trace says so. The
+  other session's streams go in as `peer` events when they change, and the page shows them under
+  *Their session* in State.
+- **SIP** calls with `--sip <uri>` or waits for a call with `--sip`, on `--listen`'s port (5060 by
+  default, UDP and TCP; one call, and a second gets 486). The profile must be a sip one, and our
+  session binds beyond loopback (`SdpProfile.CreateSession(bindToLoopback: false)`).
+  `SIPUserAgent` sets the descriptions; the lab's `OnDescriptionSet` handler takes a lock and
+  catches what it throws, as an exception there would go to the user agent. Their descriptions'
+  source is the SIP message that carried the SDP (the transport's trace events), and a note says
+  which message ours went in. The controls are the user agent's: hold, resume, a re-INVITE, add or
+  remove video (when the profile has it), a direction for the next offer, and hang up. Their INVITE
+  or re-INVITE without an offer, and an UPDATE, get a note.
+- **Not done: re-INVITE without SDP, and UPDATE.** `SIPUserAgent` can't send either:
+  `SendReInviteRequest` always has an offer, and there's no UPDATE (RFC 3311) either way. Both
+  belong in the user agent (3,078 lines), so they're a follow-up of their own. Two more gaps
+  found: `OnCallHungup` says it's for a hang-up by the far end, and it's raised for our `Hangup()`
+  too (the lab keeps a flag); and with no direction on `RTCRtpTransceiver` (2.4), a direction is
+  set on the first stream of a kind (`SetMediaStreamStatus`), so a second audio stream can't be
+  held on its own.
+- **The page.** `lab.js` (178 lines) connects when `/lab` answers, takes the lines and the state
+  from an `EventSource` (batched on a timer, not a frame: a tab that isn't showing has none), draws
+  the controls from the state's list of what can be done now, and posts actions. A waiting offer or
+  answer is in a text box, as it'll be sent and so not redacted, with an *edited* badge. A Lab log
+  card lists every note in the trace in order. The picked exchange follows the newest while it's
+  the newest. `model.js` gained the peer layer (281 lines), `inspector.js` the live mode (475),
+  `styles.css` 189, `index.html` 64.
+- **Testing.** `SdpLabTests` (13): loopback's offer and answer, hold and resume, glare settled by
+  the implicit rollback, rolling back a held offer, an SDP edited each way (and the checks on
+  ours), video added to their side, a codec put first, and actions that can't be taken; the
+  options; SIP against a `SIPUserAgent` in the same process (a call, our hold and resume, their
+  re-INVITE, our hang-up) and a lab waiting for a call; the server (the state, a POST without the
+  page's origin or as text/plain turned away, the events from a given line, the trace); and
+  `--trace`'s file. Two more Node tests for the peer layer. Checked by hand in a browser: loopback
+  with glare, an edited offer and a hold, and two labs calling each other over SIP with a hold
+  and a hang-up.
 
 **Step 5 – browser and WHIP.** The peer page: `harness.html`'s functions with buttons, and a
 reporter that posts its transceivers, `getParameters()` for each sender and receiver, and a

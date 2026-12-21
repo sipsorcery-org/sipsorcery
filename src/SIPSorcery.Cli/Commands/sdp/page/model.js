@@ -36,15 +36,16 @@ export function parseTrace(text) {
 const side = (e) => (e.isLocal ? "us" : "them");
 
 // The descriptions grouped into exchanges, each an offer and what answered it: { n, by, offer, answers, rollback,
-// descriptions, snapshot (the streams after it), marks, notes, result }. A new offer starts one; an answer or
+// descriptions, snapshot (the streams after it), peer, marks, notes, result }. A new offer starts one; an answer or
 // provisional answer from the other side joins the open one, an OK answer closes it, and so does a rollback. An
 // answer with no offer open (a trace that starts mid-call) is one on its own. The snapshot before any exchange is
-// the model's initial one.
+// the model's initial one. In sdp lab's loopback, peer is the other session's streams, as last written before the
+// next exchange: with none written since, the one before.
 export function exchangesOf(events) {
   const exchanges = [];
-  let open = null, initial = null;
+  let open = null, initial = null, initialPeer = null;
   const start = (by) => {
-    const x = { n: exchanges.length + 1, by, offer: null, answers: [], rollback: null, descriptions: [], snapshot: null, marks: [], notes: [], closed: false };
+    const x = { n: exchanges.length + 1, by, offer: null, answers: [], rollback: null, descriptions: [], snapshot: null, peer: null, marks: [], notes: [], closed: false };
     exchanges.push(x);
     return x;
   };
@@ -67,11 +68,18 @@ export function exchangesOf(events) {
       open.marks.push(...(e.marks ?? []));
     } else if (e.event === "snapshot" && e.snapshot) {
       if (open) open.snapshot = e.snapshot; else initial = e.snapshot;
+    } else if (e.event === "peer" && e.snapshot) {
+      if (open) open.peer = e.snapshot; else initialPeer = e.snapshot;
     } else if (e.event === "note") {
       if (open) { open.notes.push(e); open.marks.push(...(e.marks ?? [])); }
     }
   }
-  for (const x of exchanges) x.result = resultOf(x);
+  let peer = initialPeer;
+  for (const x of exchanges) {
+    x.result = resultOf(x);
+    x.peer = x.peer ?? peer;
+    peer = x.peer;
+  }
   return { exchanges, initial };
 }
 
@@ -147,6 +155,13 @@ function midOf(sdp, index) {
 
 // A stream's state in a snapshot.
 export const streamIn = (snap, row) => (snap?.streams ?? []).find((s) => `${s.kind}:${s.index}` === row.key) ?? null;
+
+// The other session's stream for one of ours, in loopback: the one with its mid, or else its kind and index.
+export function peerStreamOf(peer, ours, row) {
+  const streams = peer?.streams ?? [];
+  return (ours?.mid != null ? streams.find((s) => s.mid === ours.mid) : null)
+    ?? streams.find((s) => `${s.kind}:${s.index}` === row.key) ?? null;
+}
 
 // ---- Cells ----
 

@@ -243,15 +243,18 @@ internal sealed class SdpProfile
     /// <summary>
     /// A new session as the profile describes it.
     /// </summary>
-    public RTPSession CreateSession()
+    /// <param name="bindToLoopback">Bind its sockets to loopback, as an offline or in-process session needs; false
+    /// for a call with something elsewhere, which gets the library's default.</param>
+    public RTPSession CreateSession(bool bindToLoopback = true)
     {
         Validate();
+        var bindAddress = bindToLoopback ? IPAddress.Loopback : null;
 
         if (string.Equals(Session, WEBRTC, StringComparison.OrdinalIgnoreCase))
         {
             var pc = new RTCPeerConnection(new RTCConfiguration
             {
-                X_BindAddress = IPAddress.Loopback,
+                X_BindAddress = bindAddress,
                 bundlePolicy = GetBundlePolicy(),
             });
 
@@ -273,7 +276,7 @@ internal sealed class SdpProfile
             IsMediaMultiplexed = Bundle == true,
             IsRtcpMultiplexed = RtcpMux == true,
             RtpSecureMediaOption = GetSecureMediaOption(),
-            BindAddress = IPAddress.Loopback,
+            BindAddress = bindAddress,
         });
 
         foreach (var track in Tracks)

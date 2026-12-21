@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  buildModel, cellOf, DATA_KEY, decisionOf, exchangesOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, sdpPair, snapshotBefore,
+  buildModel, cellOf, DATA_KEY, decisionOf, exchangesOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore,
 } from "./model.js";
 import { sdpHtml, sections } from "./sdpdiff.js";
 
@@ -182,6 +182,28 @@ test("snapshots, marks and notes go to the exchange they follow", () => {
   assert.deepEqual(exchanges[0].marks, ["S1: a mark", "S2: another"]);
   assert.equal(exchanges[0].notes.length, 1);
   assert.equal(exchanges[0].snapshot.streams.length, 1);
+});
+
+test("sdp lab's peer: the other session's streams, the last before the next exchange, carried on until there's another", () => {
+  const peer = (status) => ({ event: "peer", snapshot: { streams: [audio({ mid: "0", localStatus: status })] } });
+  const events = [
+    peer("SendRecv"),
+    description(true, "offer", 1), description(false, "answer", 2), peer("RecvOnly"), peer("SendOnly"),
+    description(false, "offer", 3), description(true, "answer", 4),
+  ];
+  const { exchanges } = exchangesOf(events);
+  assert.equal(exchanges[0].peer.streams[0].localStatus, "SendOnly");
+  assert.equal(exchanges[1].peer.streams[0].localStatus, "SendOnly");
+  assert.equal(exchangesOf([peer("SendRecv"), description(true, "offer", 1)]).exchanges[0].peer.streams[0].localStatus, "SendRecv");
+  assert.equal(exchangesOf([description(true, "offer", 1)]).exchanges[0].peer, null);
+});
+
+test("the peer's stream for one of ours is the one with its mid, or else its kind and index", () => {
+  const theirs = { streams: [audio({ index: 0, mid: "1" }), audio({ index: 1, mid: "0" })] };
+  assert.equal(peerStreamOf(theirs, { mid: "0" }, { key: "audio:0" }).index, 1);
+  assert.equal(peerStreamOf(theirs, null, { key: "audio:0" }).index, 0);
+  assert.equal(peerStreamOf(theirs, { mid: "9" }, { key: "video:0" }), null);
+  assert.equal(peerStreamOf(null, null, { key: "audio:0" }), null);
 });
 
 // ---- Cells, from made-up snapshots ----

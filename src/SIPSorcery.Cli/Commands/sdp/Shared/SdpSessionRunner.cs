@@ -22,6 +22,7 @@
 // 10 Dec 2026  Aaron Clauson   Created, as the unit tests' SdpGoldenSession.cs.
 // 21 Dec 2026  Aaron Clauson   Moved to the CLI for sdp explain; checks the far end's SDP too.
 // 21 Dec 2026  Aaron Clauson   Each step keeps the library's record of its description, for a trace.
+// 21 Dec 2026  Aaron Clauson   Observe: the same step and checks for a description something else set.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -118,7 +119,6 @@ namespace SIPSorcery.Cli.Commands.Sdp
             var step = Begin(heading, "remote");
             var recordType = IsWebRtc ? webRtcType : ToWebRtc(type);
             step.Type = recordType;
-            bool isRollback = webRtcType == RTCSdpType.rollback;
 
             var before = SdpTranscript.Snapshot(Session);
             var changes = _remoteDescriptionChanges;
@@ -129,14 +129,33 @@ namespace SIPSorcery.Cli.Commands.Sdp
 
             var after = SdpTranscript.Snapshot(Session);
             var record = TakeRecord(records, false, recordType, result, heading, before, after);
+            RemoteSet(step, type, webRtcType, sdp, result, record, before, after, _remoteDescriptionChanges > changes, stateBefore);
+
+            return result;
+        }
+
+        /// <summary>
+        /// What a remote description that was set, by this runner or by whatever drives the session, comes to: its
+        /// result, decisions and state, and the checks on it.
+        /// </summary>
+        /// <param name="raised">Whether the session raised its remote description event, if that's known.</param>
+        /// <param name="stateBefore">A peer connection's signalling state before the set, if it's known.</param>
+        private void RemoteSet(SdpRunStep step, SdpType type, RTCSdpType webRtcType, string sdp, SetDescriptionResultEnum result,
+            SdpDescriptionRecord? record, string before, string after, bool? raised, RTCSignalingState? stateBefore)
+        {
+            bool isRollback = webRtcType == RTCSdpType.rollback;
 
             _transcript.Line($"result: {result}");
             step.Result = result;
             step.Record = record;
             Decisions(step, record);
-            bool raised = _remoteDescriptionChanges > changes;
-            step.RemoteDescriptionEvent = raised;
-            _transcript.Line($"remote description event: {(raised ? "raised" : "not raised")}");
+
+            if (raised is bool wasRaised)
+            {
+                step.RemoteDescriptionEvent = wasRaised;
+                _transcript.Line($"remote description event: {(wasRaised ? "raised" : "not raised")}");
+            }
+
             _transcript.Block(after);
             step.Snapshot = record?.After ?? Session.GetMediaSnapshot();
 
@@ -199,8 +218,6 @@ namespace SIPSorcery.Cli.Commands.Sdp
             }
 
             Marks(step, marks);
-
-            return result;
         }
 
         /// <summary>
@@ -262,6 +279,14 @@ namespace SIPSorcery.Cli.Commands.Sdp
                 return null;
             }
 
+            LocalAnswerSet(step, answer, offer);
+
+            return answer;
+        }
+
+        /// <summary>Our answer, as it was set: its SDP, how its o= line moved on, and the checks on it.</summary>
+        private void LocalAnswerSet(SdpRunStep step, string answer, SDP? offer)
+        {
             _transcript.Sdp("sdp", answer);
             step.Sdp = SdpTranscript.NormaliseSdp(answer);
 
@@ -271,8 +296,6 @@ namespace SIPSorcery.Cli.Commands.Sdp
             marks.AddRange(SdpChecks.CheckH264PacketizationMode(parsed, "our answer"));
             marks.AddRange(_ourPayloadTypes.Add(parsed));
             Marks(step, marks);
-
-            return answer;
         }
 
         /// <summary>
@@ -296,6 +319,14 @@ namespace SIPSorcery.Cli.Commands.Sdp
                 offer = SetSessionLocal(step, SdpType.offer, Session.CreateOffer(null)) ?? string.Empty;
             }
 
+            LocalOfferSet(step, offer);
+
+            return offer;
+        }
+
+        /// <summary>Our offer, as it was set: its SDP, how its o= line moved on, and the checks on it.</summary>
+        private void LocalOfferSet(SdpRunStep step, string offer)
+        {
             _transcript.Sdp("sdp", offer);
             step.Sdp = SdpTranscript.NormaliseSdp(offer);
             var previous = _lastLocal;
@@ -306,8 +337,72 @@ namespace SIPSorcery.Cli.Commands.Sdp
             marks.AddRange(SdpChecks.CheckH264PacketizationMode(_lastLocalOffer, "our offer"));
             marks.AddRange(_ourPayloadTypes.Add(_lastLocalOffer));
             Marks(step, marks);
+        }
 
-            return offer;
+        /// <summary>
+        /// A description that something else set on the session, a SIP user agent say, from the record the
+        /// session raised for it: a step as the runner's own would be, with the same checks. What a record doesn't
+        /// say is left out: whether the remote description event was raised, and the signalling checks.
+        /// </summary>
+        /// <param name="record">The record the session raised.</param>
+        /// <param name="heading">The step's heading.</param>
+        /// <param name="source">Where a remote description came from, e.g. the SIP message.</param>
+        /// <param name="stateBefore">A peer connection's signalling state before the description was set, if the
+        /// caller knows it: with it, the signalling checks run as for the runner's own steps.</param>
+        public SdpRunStep Observe(SdpDescriptionRecord record, string heading, string? source = null, RTCSignalingState? stateBefore = null)
+        {
+            var sdp = record.Sdp ?? string.Empty;
+            var before = record.Before != null ? SdpTranscript.Snapshot(record.Before) : string.Empty;
+            var after = record.After != null ? SdpTranscript.Snapshot(record.After) : SdpTranscript.Snapshot(Session);
+
+            if (!record.IsLocal)
+            {
+                var remote = Begin(heading, "remote");
+                remote.Type = record.Type;
+                remote.Source = source;
+                RemoteSet(remote, record.Type == RTCSdpType.offer ? SdpType.offer : SdpType.answer, record.Type, sdp, record.Result, record,
+                    before, after, null, stateBefore);
+                return remote;
+            }
+
+            var step = Begin(heading, record.Type == RTCSdpType.offer ? "offer" : record.Type == RTCSdpType.rollback ? "rollback" : "answer");
+            step.Type = record.Type;
+            step.Source = source;
+            step.Result = record.Result;
+            step.Record = record;
+            step.Snapshot = record.After ?? Session.GetMediaSnapshot();
+
+            if (record.Type == RTCSdpType.rollback)
+            {
+                _transcript.Line($"result: {record.Result}");
+                Decisions(step, record);
+                _transcript.Block(after);
+            }
+            else
+            {
+                if (record.Result != SetDescriptionResultEnum.OK)
+                {
+                    _transcript.Line($"local description: {record.Result}");
+                    Decisions(step, record);
+                }
+
+                if (record.Type == RTCSdpType.offer)
+                {
+                    LocalOfferSet(step, sdp);
+                }
+                else
+                {
+                    LocalAnswerSet(step, sdp, PeerConnection?.remoteDescription?.sdp ?? Session.RemoteDescription);
+                }
+            }
+
+            if (PeerConnection is RTCPeerConnection pc && stateBefore != null)
+            {
+                step.SignalingState = pc.signalingState;
+                Marks(step, SdpChecks.CheckSignalling(pc));
+            }
+
+            return step;
         }
 
         /// <summary>
