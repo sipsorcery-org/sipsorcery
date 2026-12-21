@@ -1,0 +1,37 @@
+# RestartKeepsTheAllocation
+
+The channel, controlling, connected to the peer through a TURN server over UDP, restarts ICE and connects to peer2, the peer's socket after the restart, through the same allocation.
+
+## connect
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
+
+peer via turn-udp
+  -> BindingRequest t5 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t5 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t6 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+
+## restart
+
+turn-udp
+  -> Refresh t7 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- RefreshSuccessResponse t7 LIFETIME=600
+  -> CreatePermission t8 XOR-PEER-ADDRESS=peer2 credentials
+  <- CreatePermissionSuccessResponse t8
+  -> ChannelBind t9 CHANNEL-NUMBER=0x4001 XOR-PEER-ADDRESS=peer2 credentials
+  <- ChannelBindSuccessResponse t9
+
+peer2 via turn-udp
+  -> BindingRequest t10 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t10 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t11 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t11 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]

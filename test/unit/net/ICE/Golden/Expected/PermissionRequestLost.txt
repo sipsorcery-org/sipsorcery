@@ -1,0 +1,22 @@
+# PermissionRequestLost
+
+The channel, controlling, with the relay policy, connects to the peer through a TURN server over UDP. The first CreatePermission is lost, and the clock is moved on 1 s.
+
+## connect
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  -> CreatePermission t4 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t4
+  -> ChannelBind t5 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t5
+
+peer via turn-udp
+  -> BindingRequest t6 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t7 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t7 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]

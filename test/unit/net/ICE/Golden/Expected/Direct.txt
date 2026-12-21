@@ -1,0 +1,17 @@
+# Direct
+
+The channel, controlling, connects to the peer's host candidate from its own, with no ICE servers.
+
+## connect
+
+peer
+  -> BindingRequest t1 ICE-CONTROLLING
+  <- BindingSuccessResponse t1 XOR-MAPPED-ADDRESS=channel
+  -> BindingRequest t2 ICE-CONTROLLING USE-CANDIDATE
+  <- BindingSuccessResponse t2 XOR-MAPPED-ADDRESS=channel
+
+## consent check
+
+peer
+  -> BindingRequest t3 ICE-CONTROLLING
+  <- BindingSuccessResponse t3 XOR-MAPPED-ADDRESS=channel

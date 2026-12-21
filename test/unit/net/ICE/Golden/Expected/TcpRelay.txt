@@ -1,0 +1,27 @@
+# TcpRelay
+
+The channel, controlling, with the relay policy, connects to the peer's host candidate through a TURN server over TCP.
+
+## connect
+
+turn-tcp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-tcp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
+
+peer via turn-tcp
+  -> BindingRequest t5 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t5 XOR-MAPPED-ADDRESS=turn-tcp.relay [DataIndication]
+  -> BindingRequest t6 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-tcp.relay [DataIndication]
+
+## consent check
+
+peer via turn-tcp
+  -> BindingRequest t7 ICE-CONTROLLING [ChannelData]
+  <- BindingSuccessResponse t7 XOR-MAPPED-ADDRESS=turn-tcp.relay [ChannelData]

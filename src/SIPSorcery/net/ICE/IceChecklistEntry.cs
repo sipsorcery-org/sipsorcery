@@ -335,7 +335,7 @@ namespace SIPSorcery.Net
 
         internal void MarkCheckSent()
         {
-            var now = DateTime.UtcNow;
+            var now = Clock();
             TotalChecksSent++;
             if (UnansweredSince == DateTime.MinValue || LastResponseAt >= UnansweredSince)
             {
@@ -357,6 +357,11 @@ namespace SIPSorcery.Net
             // As after a TURN permission: the next check starts the entry's timeout afresh.
             FirstCheckSentAt = DateTime.MinValue;
         }
+
+        /// <summary>
+        /// The clock the entry's times are taken from, UTC: the channel's, which a test can set.
+        /// </summary>
+        internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
         /// <summary>
         /// Creates a new entry for the ICE session checklist.
@@ -525,7 +530,7 @@ namespace SIPSorcery.Net
 
                 if (lifetime != null)
                 {
-                    LocalCandidate.IceServer.TurnTimeToExpiry = DateTime.UtcNow +
+                    LocalCandidate.IceServer.TurnTimeToExpiry = Clock() +
                                                                TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                 }
             }
@@ -535,7 +540,7 @@ namespace SIPSorcery.Net
             }
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
             {
-                LastResponseAt = DateTime.UtcNow;
+                LastResponseAt = Clock();
                 ResponsesReceived++;
 
                 if (LastCheckSentAt != DateTime.MinValue && stunResponse.Header.TransactionId != null &&
@@ -549,7 +554,7 @@ namespace SIPSorcery.Net
                     // If the candidate has been nominated then this is a response to a periodic
                     // check to whether the connection is still available. Each such check is sent with a
                     // transaction ID of its own, so none is made ready for the next one here.
-                    LastConnectedResponseAt = DateTime.UtcNow;
+                    LastConnectedResponseAt = Clock();
                 }
                 else
                 {
@@ -581,7 +586,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogDebug("A TURN Create Permission success response was received from {RemoteEndPoint} (TxID: {TransactionId}).", remoteEndPoint, Encoding.ASCII.GetString(stunResponse.Header.TransactionId));
                 TurnPermissionsRequestSent = 1;
-                TurnPermissionsResponseAt = DateTime.UtcNow;
+                TurnPermissionsResponseAt = Clock();
 
                 //After creating permission we need to return InProgressState to Waiting to send request again
                 if (State == ChecklistEntryState.InProgress)
@@ -634,7 +639,7 @@ namespace SIPSorcery.Net
                         logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
                             error, remoteEndPoint, peer);
                     }
-                    TurnPermissionsResponseAt = DateTime.UtcNow;
+                    TurnPermissionsResponseAt = Clock();
                     TurnPermissionError = error;
                     State = ChecklistEntryState.Failed;
                 }
