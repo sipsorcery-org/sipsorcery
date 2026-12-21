@@ -8,6 +8,9 @@ audio[0] mid none, local SendRecv, remote none
   send: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer: Opus minptime=10;useinbandfec=1
 result: OK
@@ -20,6 +23,9 @@ audio[0] mid none, local SendRecv, remote SendRecv
   send: 111 OPUS/48000/2 fmtp minptime=10;useinbandfec=1
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.90:40000, control: 192.0.2.90:40001
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 standards: no conflict found
 
 ## our answer

@@ -31,3 +31,6 @@ audio[0] mid none, local SendRecv, remote SendRecv
   send: 0 PCMU/8000
   security: srtp, fec: off, rtcp: open
   destination: 192.0.2.40:4002, control: 192.0.2.40:4003
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none

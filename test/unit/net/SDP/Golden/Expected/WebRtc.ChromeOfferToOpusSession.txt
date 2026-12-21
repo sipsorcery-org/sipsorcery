@@ -9,6 +9,9 @@ audio[0] mid none, local SendRecv, remote none
   send: 111 opus/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -22,11 +25,24 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 111 opus/48000/2 fmtp minptime=10;useinbandfec=1
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local RecvOnly, remote SendRecv
   agreed: 96 VP8/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 97 rtx/90000 fmtp apt=96; 98 VP9/90000 fmtp profile-id=0 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 99 rtx/90000 fmtp apt=98; 102 H264/90000 fmtp level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 103 rtx/90000 fmtp apt=102; 45 AV1/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]; 46 rtx/90000 fmtp apt=45
   send: 96 VP8/90000 fb [goog-remb, transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  extension urn:3gpp:video-orientation: theirs 13, on our track none, sent no
+  extension not known: a=extmap:14 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer

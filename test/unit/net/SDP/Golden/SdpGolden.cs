@@ -36,6 +36,9 @@ using System.Text.RegularExpressions;
 using SIPSorcery.Net.UnitTests.Helpers;
 using Xunit;
 
+// The transcripts print the session's MediaSessionSnapshot, which is marked for evaluation (SIPSORCERY002).
+#pragma warning disable SIPSORCERY002
+
 namespace SIPSorcery.Net.UnitTests.Golden
 {
     /// <summary>
@@ -126,120 +129,137 @@ namespace SIPSorcery.Net.UnitTests.Golden
         }
 
         /// <summary>
-        /// The negotiated state of a session's streams, one block per stream.
+        /// The negotiated state of a session's streams, one block per stream, from the session's
+        /// <see cref="MediaSessionSnapshot"/>, so the transcripts pin the snapshot too.
         /// </summary>
         public static string Snapshot(RTPSession session)
         {
+            var snapshot = session.GetMediaSnapshot();
             var builder = new StringBuilder();
 
             builder.Append("remote description: ")
-                .Append(session.RemoteDescription == null ? "none" : $"version {session.RemoteDescription.AnnouncementVersion}")
-                .Append(", renegotiation needed: ").Append(session.RequireRenegotiation ? "yes" : "no").Append('\n');
+                .Append(snapshot.RemoteDescriptionVersion == null ? "none" : $"version {snapshot.RemoteDescriptionVersion}")
+                .Append(", renegotiation needed: ").Append(snapshot.RequireRenegotiation ? "yes" : "no").Append('\n');
 
-            if (session is RTCPeerConnection pc)
+            var pc = snapshot.PeerConnection;
+            if (pc != null)
             {
-                builder.Append("signalling state: ").Append(pc.signalingState)
-                    .Append(", local description: ").Append(Describe(pc.pendingLocalDescription, pc.currentLocalDescription))
-                    .Append(", remote description: ").Append(Describe(pc.pendingRemoteDescription, pc.currentRemoteDescription)).Append('\n');
+                builder.Append("signalling state: ").Append(pc.SignalingState)
+                    .Append(", local description: ").Append(Describe(pc.PendingLocalDescription, pc.CurrentLocalDescription))
+                    .Append(", remote description: ").Append(Describe(pc.PendingRemoteDescription, pc.CurrentRemoteDescription)).Append('\n');
             }
 
-            AppendStreams(builder, "audio", session.AudioStreamList);
-            AppendStreams(builder, "video", session.VideoStreamList);
-            AppendStreams(builder, "text", session.TextStreamList);
+            foreach (var kind in new[] { SDPMediaTypesEnum.audio, SDPMediaTypesEnum.video, SDPMediaTypesEnum.text })
+            {
+                foreach (var stream in snapshot.Streams.Where(x => x.Kind == kind).OrderBy(x => x.Index))
+                {
+                    AppendStream(builder, stream);
+                }
+            }
 
             return builder.ToString();
         }
 
-        private static void AppendStreams<T>(StringBuilder builder, string kind, List<T> streams) where T : MediaStream
+        private static void AppendStream(StringBuilder builder, MediaStreamSnapshot stream)
         {
-            for (int i = 0; i < streams.Count; i++)
+            builder.Append(stream.Kind).Append('[').Append(stream.Index).Append("] mid ").Append(stream.Mid ?? "none")
+                .Append(", local ").Append(stream.LocalStatus?.ToString() ?? "none")
+                .Append(", remote ").Append(stream.RemoteStatus?.ToString() ?? "none").Append('\n');
+
+            builder.Append("  agreed: ").Append(FormatList(stream.Agreed)).Append('\n');
+
+            // The remote fmtp for each agreed payload type where it isn't ours: what the far end asked for, where
+            // "agreed" has our own (a codec whose fmtp is each side's own).
+            var theirFmtp = (stream.Agreed ?? Array.Empty<FormatSnapshot>())
+                .Where(x => x.IsInRemote && !string.Equals(x.Fmtp ?? string.Empty, x.RemoteFmtp, StringComparison.Ordinal))
+                .Select(x => $"{x.PayloadType} {(x.RemoteFmtp.Length == 0 ? "none" : x.RemoteFmtp)}")
+                .ToList();
+            if (theirFmtp.Count > 0)
             {
-                var stream = streams[i];
-
-                builder.Append(kind).Append('[').Append(i).Append("] mid ").Append(stream.MediaID ?? "none")
-                    .Append(", local ").Append(stream.LocalTrack?.StreamStatus.ToString() ?? "none")
-                    .Append(", remote ").Append(stream.RemoteTrack?.StreamStatus.ToString() ?? "none").Append('\n');
-
-                builder.Append("  agreed: ").Append(FormatList(stream.LocalTrack?.Capabilities)).Append('\n');
-
-                var theirFmtp = GetTheirFmtp(stream);
-                if (theirFmtp != null)
-                {
-                    builder.Append("  their fmtp: ").Append(theirFmtp).Append('\n');
-                }
-
-                if (stream is AudioStream)
-                {
-                    builder.Append("  telephone-event: negotiated ").Append(stream.NegotiatedRtpEventPayloadID)
-                        .Append(", offered ").Append(stream.OfferedRtpEventPayloadID).Append('\n');
-                }
-
-                builder.Append("  send: ").Append(GetSendingFormat(stream)).Append('\n');
-
-                builder.Append("  security: ").Append(GetSecurity(stream))
-                    .Append(", fec: ").Append(stream.FecEncoder == null ? "off" : $"red {stream.FecEncoder.RedPayloadType} ulpfec {stream.FecEncoder.UlpfecPayloadType}")
-                    .Append(", rtcp: ").Append(stream.RtcpSession == null ? "none" : stream.RtcpSession.IsClosed ? "closed" : "open").Append('\n');
-
-                builder.Append("  destination: ").Append(stream.DestinationEndPoint?.ToString() ?? "none")
-                    .Append(", control: ").Append(stream.ControlDestinationEndPoint?.ToString() ?? "none").Append('\n');
+                builder.Append("  their fmtp: ").Append(string.Join("; ", theirFmtp)).Append('\n');
             }
+
+            if (stream.CodecPreferences != null)
+            {
+                builder.Append("  codec preferences: ").Append(FormatList(stream.CodecPreferences)).Append('\n');
+            }
+
+            if (stream.TelephoneEventPayloadType != null)
+            {
+                builder.Append("  telephone-event: negotiated ").Append(stream.TelephoneEventPayloadType)
+                    .Append(", offered ").Append(stream.OfferedTelephoneEventPayloadType).Append('\n');
+            }
+
+            builder.Append("  send: ").Append(stream.Sending == null ? "none" : FormatOne(stream.Sending)).Append('\n');
+
+            builder.Append("  security: ").Append(Describe(stream.Security))
+                .Append(", fec: ").Append(stream.Fec == null ? "off" : $"red {stream.Fec.RedPayloadType} ulpfec {stream.Fec.UlpfecPayloadType}")
+                .Append(", rtcp: ").Append(stream.IsRtcpOpen == null ? "none" : stream.IsRtcpOpen.Value ? "open" : "closed").Append('\n');
+
+            builder.Append("  destination: ").Append(stream.Destination ?? "none")
+                .Append(", control: ").Append(stream.ControlDestination ?? "none").Append('\n');
+
+            builder.Append("  remote m-line: ").Append(stream.RemoteMLineIndex?.ToString() ?? "none");
+            if (stream.IsRejected)
+            {
+                builder.Append(", rejected");
+            }
+            if (stream.LocalStatusBeforeAnswer != null)
+            {
+                builder.Append(", ours before the answer ").Append(stream.LocalStatusBeforeAnswer);
+            }
+            builder.Append('\n');
+
+            if (stream.HeaderExtensions.Count == 0 && stream.UnknownRemoteExtmaps.Count == 0)
+            {
+                builder.Append("  extensions: none\n");
+            }
+            foreach (var extension in stream.HeaderExtensions)
+            {
+                builder.Append("  extension ").Append(extension.Uri)
+                    .Append(": theirs ").Append(extension.RemoteId?.ToString() ?? "none")
+                    .Append(", on our track ").Append(extension.LocalTrackId?.ToString() ?? "none")
+                    .Append(", sent ").Append(extension.SendId == null ? "no" : extension.IsSentNow ? $"with {extension.SendId}" : $"with {extension.SendId} until a receiver report, now not")
+                    .Append('\n');
+            }
+            foreach (var extmap in stream.UnknownRemoteExtmaps)
+            {
+                builder.Append("  extension not known: ").Append(extmap).Append('\n');
+            }
+
+            // SSRCs are random, so the line says which there are, as NormaliseSdp hides them in the SDP.
+            builder.Append("  ssrc: ours ").Append(stream.LocalSsrc == null ? "none" : "set")
+                .Append(", theirs in their SDP ").Append(stream.RemoteSdpSsrcs.Count)
+                .Append(", received ").Append(stream.RemoteSsrc == null ? "none" : stream.RemoteSdpSsrcs.Contains(stream.RemoteSsrc.Value) ? "one in their SDP" : "one not in their SDP")
+                .Append('\n');
         }
 
-        /// <summary>
-        /// The remote track's fmtp for each agreed payload type where it isn't the local track's: what the
-        /// far end asked for, where "agreed" has our own (a codec whose fmtp is each side's own). Null if
-        /// there's no such payload type.
-        /// </summary>
-        private static string GetTheirFmtp(MediaStream stream)
+        private static string Describe(MediaStreamSecurity security) => security switch
         {
-            var ours = stream.LocalTrack?.Capabilities;
-            var theirs = stream.RemoteTrack?.Capabilities;
+            MediaStreamSecurity.Plain => "plain",
+            MediaStreamSecurity.PlainAgreed => "plain (agreed)",
+            MediaStreamSecurity.Srtp => "srtp",
+            _ => "waiting for keys",
+        };
 
-            if (ours == null || theirs == null)
-            {
-                return null;
-            }
+        public static string FormatList(IEnumerable<FormatSnapshot> formats)
+            => formats == null ? "none" : formats.Any() ? string.Join("; ", formats.Select(FormatOne)) : "empty";
 
-            var differing = new List<string>();
-            foreach (var format in ours)
-            {
-                // Only where they have a format with the payload type: a list, since the struct's default isn't Empty.
-                var matches = theirs.Where(x => x.ID == format.ID && SDPAudioVideoMediaFormat.AreMatch(x, format)).Take(1).ToList();
-                if (matches.Count == 1 && !string.Equals(matches[0].Fmtp ?? string.Empty, format.Fmtp ?? string.Empty, StringComparison.Ordinal))
-                {
-                    differing.Add($"{format.ID} {(string.IsNullOrEmpty(matches[0].Fmtp) ? "none" : matches[0].Fmtp)}");
-                }
-            }
-
-            return differing.Count == 0 ? null : string.Join("; ", differing);
-        }
-
-        private static string GetSendingFormat(MediaStream stream)
+        private static string FormatOne(FormatSnapshot format)
         {
-            try
-            {
-                return FormatOne(stream.GetSendingFormat());
-            }
-            catch (ApplicationException)
-            {
-                return "none";
-            }
-        }
+            var text = $"{format.PayloadType} {format.Rtpmap}";
 
-        private static string GetSecurity(MediaStream stream)
-        {
-            if (!stream.RequiresSecureContext)
+            if (format.Fmtp != null)
             {
-                return "plain";
+                text += $" fmtp {format.Fmtp}";
             }
-            else if (stream.IsSecurityContextReady())
+
+            if (format.RtcpFeedback != null)
             {
-                return "srtp";
+                text += $" fb [{string.Join(", ", format.RtcpFeedback)}]";
             }
-            else
-            {
-                return stream.IsPlainRtpAgreed ? "plain (agreed)" : "waiting for keys";
-            }
+
+            return text;
         }
 
         public static string FormatList(IEnumerable<SDPAudioVideoMediaFormat> formats)
@@ -555,8 +575,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// <summary>
         /// A peer connection's pending or current description: "pending offer", "current answer" or "none".
         /// </summary>
-        private static string Describe(RTCSessionDescription pending, RTCSessionDescription current)
-            => pending != null ? $"pending {pending.type}" : current != null ? $"current {current.type}" : "none";
+        private static string Describe(RTCSdpType? pending, RTCSdpType? current)
+            => pending != null ? $"pending {pending}" : current != null ? $"current {current}" : "none";
 
         /// <summary>
         /// Whether a remote description of a type is allowed in a signalling state: RFC 9429 section 5.6, with

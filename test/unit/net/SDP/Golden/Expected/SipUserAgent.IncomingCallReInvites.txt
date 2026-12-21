@@ -23,11 +23,17 @@ audio[0] mid none, local SendRecv, remote SendRecv
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## re-INVITE: hold (sendonly)
 response: SIP/2.0 200 Ok
@@ -51,11 +57,17 @@ audio[0] mid none, local RecvOnly, remote SendOnly
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
+  remote m-line: 0, ours before the answer SendRecv
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## re-INVITE: no codec in common
 response: SIP/2.0 488 NotAcceptableHere
@@ -68,11 +80,17 @@ audio[0] mid none, local RecvOnly, remote SendOnly
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
+  remote m-line: 0, ours before the answer SendRecv
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## re-INVITE: no SDP
 response: SIP/2.0 488 NotAcceptableHere
@@ -85,11 +103,17 @@ audio[0] mid none, local RecvOnly, remote SendOnly
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
+  remote m-line: 0, ours before the answer SendRecv
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## re-INVITE: resume (sendrecv)
 response: SIP/2.0 200 Ok
@@ -113,8 +137,14 @@ audio[0] mid none, local SendRecv, remote SendRecv
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none

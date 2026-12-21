@@ -8,11 +8,17 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: NoRemoteMedia
@@ -24,9 +30,15 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 standards: no conflict found

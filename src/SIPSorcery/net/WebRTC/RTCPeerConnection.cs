@@ -312,6 +312,11 @@ namespace SIPSorcery.Net
 
         public bool IsDtlsNegotiationComplete { get; private set; } = false;
 
+        /// <summary>
+        /// Whether we're the DTLS client (true) or server (false), or null until the DTLS transport is made.
+        /// </summary>
+        internal bool? IsDtlsClient => _dtlsHandle?.IsClient;
+
         private RTCSessionDescription _pendingLocalDescription;
         private RTCSessionDescription _currentLocalDescription;
         private RTCSessionDescription _pendingRemoteDescription;

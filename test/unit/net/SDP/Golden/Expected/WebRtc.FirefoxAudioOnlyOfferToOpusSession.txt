@@ -9,6 +9,9 @@ audio[0] mid none, local SendRecv, remote none
   send: 111 opus/48000/2 fmtp minptime=10;useinbandfec=1;maxplaybackrate=16000;sprop-maxcapturerate=16000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -22,6 +25,9 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 109 opus/48000/2 fmtp maxplaybackrate=48000;stereo=1;useinbandfec=1
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 standards: no conflict found
 
 ## our answer
