@@ -109,11 +109,6 @@ namespace SIPSorcery.Net
         private long _lastClosedSendWarningTicks = 0;    // When the last of those was reported, 0 if none has been.
         private int _reportedUnsendableStatus = -1;      // The recvonly or inactive status a dropped send was last reported for, -1 if none.
         /// <summary>
-        /// Used for keeping track of TWCC packets
-        /// </summary>
-        private ushort _twccPacketCount = 0;
-
-        /// <summary>
         /// The packets sent, kept while generic NACK (RFC 4585) is negotiated so lost ones can be sent again.
         /// </summary>
         private RtpPacketResendBuffer _resendBuffer;
@@ -485,6 +480,7 @@ namespace SIPSorcery.Net
                 if (_isClosed)
                 {
                     StopLossFeedback();
+                    StopTransportFeedback();
                 }
 
                 OnIsClosedStateChanged?.Invoke(_isClosed);
@@ -1103,12 +1099,14 @@ namespace SIPSorcery.Net
                 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
             */
             var midElement = GetMidElementToSend();
+            var transportWideCCElement = GetTransportWideCCElementToSend();
 
-            if (midElement != null || LocalTrack?.HeaderExtensions?.Values.Count > 0)
+            if (midElement != null || transportWideCCElement != null || LocalTrack?.HeaderExtensions?.Values.Count > 0)
             {
                 // The marshalled extensions are concatenated in dictionary order, after the MID if it's sent, and zero
                 // padded to a 4 byte boundary. They are gathered first and copied once into the padded result. Extensions
-                // with nothing to send are left out.
+                // with nothing to send are left out. The transport-wide sequence number goes in the local track's
+                // extension's place if it has one, otherwise last.
                 byte[] firstPart = midElement;
                 List<byte[]> moreParts = null;
                 int totalLength = midElement?.Length ?? 0;
@@ -1127,7 +1125,13 @@ namespace SIPSorcery.Net
                         continue;
                     }
 
-                    var extPayLoad = ext.Marshal();
+                    // Each packet takes the next transport-wide sequence number, not the extension's own value.
+                    var extPayLoad = ext is TransportWideCCExtension ? transportWideCCElement : ext.Marshal();
+                    if (ext is TransportWideCCExtension)
+                    {
+                        transportWideCCElement = null;
+                    }
+
                     if (extPayLoad == null || extPayLoad.Length == 0)
                     {
                         continue;
@@ -1143,6 +1147,20 @@ namespace SIPSorcery.Net
                     }
 
                     totalLength += extPayLoad.Length;
+                }
+
+                if (transportWideCCElement != null)
+                {
+                    if (firstPart == null)
+                    {
+                        firstPart = transportWideCCElement;
+                    }
+                    else
+                    {
+                        (moreParts ??= new List<byte[]>()).Add(transportWideCCElement);
+                    }
+
+                    totalLength += transportWideCCElement.Length;
                 }
 
                 if (totalLength > 0)
@@ -1394,12 +1412,8 @@ namespace SIPSorcery.Net
                             }
                             break;
 
+                        // Nothing to set: each packet takes the next transport-wide sequence number when it's sent.
                         case TransportWideCCExtension.RTP_HEADER_EXTENSION_URI:
-                            //case TransportWideCCExtension.RTP_HEADER_EXTENSION_URI_ALT:
-                            if (ext is TransportWideCCExtension transportWideCCExtension)
-                            {
-                                transportWideCCExtension.Set(_twccPacketCount++);
-                            }
                             break;
 
                         // Not necessary to set something in AbsSendTimeExtension - just to be coherent here
@@ -1664,6 +1678,9 @@ namespace SIPSorcery.Net
 
         public void OnReceiveRTPPacket(RTPHeader hdr, int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
         {
+            // Timed before anything else is done with the packet, for the transport-wide congestion control feedback.
+            var arrival = TransportWideCC.Now;
+
             RTPPacket rtpPacket;
             if (MediaType == SDPMediaTypesEnum.audio &&
                 ((NegotiatedRtpEventPayloadID != 0 && hdr.PayloadType == NegotiatedRtpEventPayloadID) ||
@@ -1677,6 +1694,7 @@ namespace SIPSorcery.Net
                     return;
                 }
 
+                RecordTransportWideCCArrival(rtpPacket.Header, arrival);
                 RaiseOnRtpEventByIndex(remoteEndPoint, new RTPEvent(rtpPacket.GetPayloadBytes()), rtpPacket.Header);
                 return;
             }
@@ -1712,6 +1730,10 @@ namespace SIPSorcery.Net
             {
                 ProcessHeaderExtensions(rtpPacket.Header, remoteEndPoint);
             }
+
+            // Every packet with a transport-wide sequence number is reported to its sender, whatever is done with it
+            // next, or the sender takes it as lost.
+            RecordTransportWideCCArrival(rtpPacket.Header, arrival);
 
             // Every packet from the remote party's source takes a sequence number, media, repair or padding alike, so
             // all of them show which are missing.

@@ -205,7 +205,8 @@ namespace SIPSorcery.Net.UnitTests
             var extensions = build.Sdp.Media.Single().HeaderExtensions;
             Assert.Equal(AbsSendTimeExtension.RTP_HEADER_EXTENSION_URI, extensions[3].Uri);
             Assert.Equal(SdesMidExtension.RTP_HEADER_EXTENSION_URI, extensions[1].Uri);
-            Assert.Equal(2, extensions.Count);
+            Assert.Equal(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, extensions[2].Uri);
+            Assert.Equal(3, extensions.Count);
 
             // The session sets the ID on the track's extension; the builder doesn't, or touch the session's map.
             Assert.Equal(5, absSendTime.Id);
@@ -233,6 +234,87 @@ namespace SIPSorcery.Net.UnitTests
             var extension = Assert.Single(build.Sdp.Media.Single().HeaderExtensions);
             Assert.Equal(7, extension.Key);
             Assert.Equal(AbsSendTimeExtension.RTP_HEADER_EXTENSION_URI, extension.Value.Uri);
+        }
+
+        /// <summary>
+        /// A WebRTC offer has the transport-wide sequence number header extension in each audio and video m= section,
+        /// with the same ID, the lowest the MID extension and the tracks' extensions leave free, so a browser sending
+        /// to us stamps its packets and gets the feedback it sets its bitrate from.
+        /// </summary>
+        [Fact]
+        public void WebRtcOfferHasTheTransportWideCCExtensionInEachMediaSection()
+        {
+            var audio = Stream(SDPMediaTypesEnum.audio, Pcmu);
+            audio.LocalHeaderExtensions = new List<RTPHeaderExtension> { new AudioLevelExtension(2) };
+            var video = Stream(SDPMediaTypesEnum.video, Vp8);
+            var text = Stream(SDPMediaTypesEnum.text, T140);
+
+            var build = SdpBuilder.BuildOffer(Input(null, audio, video, text), WebRtc(), Log);
+
+            foreach (var media in build.Sdp.Media.Where(x => x.Media != SDPMediaTypesEnum.text))
+            {
+                var extension = Assert.Single(media.HeaderExtensions.Values.OfType<TransportWideCCExtension>());
+                Assert.Equal(3, extension.Id);
+                Assert.Equal(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, extension.Uri);
+            }
+
+            Assert.Empty(build.Sdp.Media.Single(x => x.Media == SDPMediaTypesEnum.text).HeaderExtensions);
+            Assert.Equal(3, build.HeaderExtensionIds[TransportWideCCExtension.RTP_HEADER_EXTENSION_URI]);
+            Assert.Contains($"a=extmap:3 {TransportWideCCExtension.RTP_HEADER_EXTENSION_URI}", build.Sdp.ToString());
+        }
+
+        /// <summary>
+        /// The ID the extension had in the session's earlier offers and answers is kept; one a local track's own
+        /// extension has is used rather than a second one.
+        /// </summary>
+        [Fact]
+        public void WebRtcOfferKeepsTheTransportWideCCExtensionsId()
+        {
+            var video = Stream(SDPMediaTypesEnum.video, Vp8);
+            var input = Input(null, video);
+            input.HeaderExtensionIds = new Dictionary<string, int> { { TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, 9 } };
+
+            var kept = SdpBuilder.BuildOffer(input, WebRtc(), Log);
+            Assert.Equal(9, Assert.Single(kept.Sdp.Media.Single().HeaderExtensions.Values.OfType<TransportWideCCExtension>()).Id);
+
+            var trackExtension = new TransportWideCCExtension(7);
+            video.LocalHeaderExtensions = new List<RTPHeaderExtension> { trackExtension };
+
+            var fromTrack = SdpBuilder.BuildOffer(Input(null, video), WebRtc(), Log);
+            var extensions = fromTrack.Sdp.Media.Single().HeaderExtensions;
+            Assert.Equal(7, Assert.Single(extensions.Values.OfType<TransportWideCCExtension>()).Id);
+            Assert.Equal(7, fromTrack.HeaderExtensionIds[TransportWideCCExtension.RTP_HEADER_EXTENSION_URI]);
+        }
+
+        /// <summary>
+        /// An answer has the extension, at the offer's ID, only in the m= sections whose offer had it.
+        /// </summary>
+        [Fact]
+        public void WebRtcAnswerHasTheTransportWideCCExtensionWhereTheOfferDid()
+        {
+            var offer = Parse("v=0", "o=- 1 1 IN IP4 0.0.0.0", "s=-", "t=0 0", "a=group:BUNDLE 0 1",
+                "m=audio 9 UDP/TLS/RTP/SAVPF 0", "c=IN IP4 0.0.0.0", "a=rtpmap:0 PCMU/8000", "a=mid:0",
+                "m=video 9 UDP/TLS/RTP/SAVPF 96", "c=IN IP4 0.0.0.0", "a=rtpmap:96 VP8/90000", "a=mid:1",
+                $"a=extmap:5 {TransportWideCCExtension.RTP_HEADER_EXTENSION_URI}");
+            var audio = Stream(SDPMediaTypesEnum.audio, Pcmu);
+            var video = Stream(SDPMediaTypesEnum.video, Vp8);
+            video.RemoteTransportWideCCHeaderExtensionId = 5;
+
+            var sdp = SdpBuilder.BuildAnswer(Input(offer, audio, video), offer, WebRtc(IceRolesEnum.passive), Log).Sdp;
+
+            Assert.Empty(sdp.Media[0].HeaderExtensions.Values.OfType<TransportWideCCExtension>());
+            Assert.Equal(5, Assert.Single(sdp.Media[1].HeaderExtensions.Values.OfType<TransportWideCCExtension>()).Id);
+        }
+
+        /// <summary>
+        /// A SIP offer has no header extensions, the transport-wide sequence number's included.
+        /// </summary>
+        [Fact]
+        public void SipOfferHasNoTransportWideCCExtension()
+        {
+            var sdp = SdpBuilder.BuildOffer(Input(null, Stream(SDPMediaTypesEnum.audio, Pcmu), Stream(SDPMediaTypesEnum.video, Vp8)), Sip(), Log).Sdp;
+
+            Assert.All(sdp.Media, x => Assert.Empty(x.HeaderExtensions));
         }
 
         // ---------------------------------------------------------------

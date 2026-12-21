@@ -58,6 +58,7 @@ a=rtpmap:8 PCMA/8000
 a=rtpmap:126 telephone-event/8000
 a=fmtp:126 0-16
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
@@ -89,6 +90,7 @@ a=rtcp-fb:98 nack
 a=rtcp-fb:98 nack pli
 a=fmtp:98 max-fs=8160;max-fr=30;profile-id=0
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv

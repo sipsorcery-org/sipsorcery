@@ -15,11 +15,17 @@
 // which SendAudio_SegmentOfLargerArray_SendsTheSegmentBytes covers, so there the
 // digests hold from that fix on.
 //
+// The digests of the tests with header extensions changed when audio packets took
+// the next transport-wide sequence number each (draft-holmer-rmcat-transport-wide-
+// cc-extensions-01). Until then every audio packet had 0. With the number held at
+// 0 they still match the digests above.
+//
 // Author(s):
 // SIPSorcery contributors
 //
 // History:
 // 08 Nov 2026  SIPSorcery contributors  Created.
+// 21 Dec 2026  SIPSorcery contributors  Transport-wide sequence numbers count up.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -85,7 +91,7 @@ namespace SIPSorcery.Net.UnitTests
                 }
             });
 
-            AssertDigest("Opus_HeaderExtensions_Srtp", "77ADAEC77FFD8376DD2071325DAA91E2BBE2EAABE4AA8045F26B4FE54DE1DED7", packets);
+            AssertDigest("Opus_HeaderExtensions_Srtp", "ED2A5BF8ACAE48864D7FB07A3891313A39BD52CFE152EFB95E4E61E0E735234D", packets);
         }
 
         /// <summary>
@@ -107,7 +113,7 @@ namespace SIPSorcery.Net.UnitTests
                 stream.SendAudioAt(200_000, 2400, Sample(2400, 34));
             });
 
-            AssertDigest("SegmentsLargeSamplesAndTimestamps", "544C3F15141F6F51846B630B0ACCEECCBC6887D593F093947DEA114AA667D2E4", packets);
+            AssertDigest("SegmentsLargeSamplesAndTimestamps", "3870ACA122CCE159EDCD79A2BC77C3BED75628CFAB0B492EBC739CA6B3716E70", packets);
         }
 
         /// <summary>
@@ -126,7 +132,7 @@ namespace SIPSorcery.Net.UnitTests
                 stream.SendRtpRaw(Sample(160, 44), 5320, 0, 9, (ushort)65535);
             });
 
-            AssertDigest("SendAudioFrameAndRawWithSequenceNumber", "A6F120C831B794C856203DF55CCCD20F2A93F9F43E2571AA2CBBACA65885B202", packets);
+            AssertDigest("SendAudioFrameAndRawWithSequenceNumber", "907DB739DF4CCEA66314CCB96C01E0C54A7BD5739041D3A2D225FE52BAD0C6C8", packets);
         }
 
         /// <summary>

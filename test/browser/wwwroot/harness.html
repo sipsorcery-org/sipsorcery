@@ -85,10 +85,14 @@ const h = (() => {
     return { track: dest.stream.getAudioTracks()[0], stop: () => osc.stop() };
   }
 
-  function videoTrack() {
+  // options.width and options.height size the canvas (320x240 by default); options.noise fills each
+  // frame with random pixels, which no encoder can compress, so the sender uses all the bitrate its
+  // bandwidth estimate allows rather than the little a flat colour needs.
+  function videoTrack(options) {
+    options = options || {};
     const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 240;
+    canvas.width = options.width || 320;
+    canvas.height = options.height || 240;
     document.getElementById('media').appendChild(canvas);
     // Safari on GitHub's macOS runner captured no frames at all from a plain canvas (its sender's
     // media-source stats counted none), so this one is kept in memory rather than on the GPU
@@ -96,9 +100,18 @@ const h = (() => {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const track = canvas.captureStream(15).getVideoTracks()[0];
     let frame = 0;
+    const noise = options.noise ? ctx.createImageData(canvas.width, canvas.height) : null;
     const draw = () => {
-      ctx.fillStyle = `hsl(${(frame * 7) % 360}, 70%, 45%)`;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      if (noise) {
+        const pixels = new Uint32Array(noise.data.buffer);
+        for (let i = 0; i < pixels.length; i++) {
+          pixels[i] = (Math.random() * 0x1000000) | 0xFF000000;
+        }
+        ctx.putImageData(noise, 0, 0);
+      } else {
+        ctx.fillStyle = `hsl(${(frame * 7) % 360}, 70%, 45%)`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
       ctx.fillStyle = '#fff';
       ctx.font = '48px sans-serif';
       ctx.fillText(String(frame++), 24, 140);
@@ -111,9 +124,9 @@ const h = (() => {
     return { track, stop: () => clearInterval(timer) };
   }
 
-  function addTrack(kind, codecs) {
+  function addTrack(kind, codecs, options) {
     const p = requirePc();
-    const media = kind === 'audio' ? audioTrack() : videoTrack();
+    const media = kind === 'audio' ? audioTrack() : videoTrack(options);
     const sender = p.addTrack(media.track, new MediaStream([media.track]));
     const id = nextTrackId++;
     tracks.set(id, { track: media.track, sender, stop: media.stop });
@@ -180,7 +193,7 @@ const h = (() => {
     },
 
     addAudio(codecs) { return addTrack('audio', codecs); },
-    addVideo(codecs) { return addTrack('video', codecs); },
+    addVideo(codecs, options) { return addTrack('video', codecs, options); },
 
     removeTrack(id) {
       requirePc().removeTrack(tracks.get(id).sender);
@@ -443,6 +456,44 @@ const h = (() => {
         });
       }
       return result;
+    },
+
+    // The browser's bandwidth estimate for what it sends, from the candidate pair ICE is using
+    // (availableOutgoingBitrate, null where the browser doesn't give it), and what its video senders
+    // aim for and have sent.
+    async bandwidth() {
+      const report = await requirePc().getStats();
+      let available = null;
+      report.forEach(s => {
+        if (s.type === 'transport' && s.selectedCandidatePairId) {
+          const pair = report.get(s.selectedCandidatePairId);
+          if (pair && pair.availableOutgoingBitrate !== undefined) {
+            available = pair.availableOutgoingBitrate;
+          }
+        }
+      });
+      if (available === null) {
+        report.forEach(s => {
+          if (s.type === 'candidate-pair' && s.nominated && s.availableOutgoingBitrate !== undefined) {
+            available = s.availableOutgoingBitrate;
+          }
+        });
+      }
+      let targetBitrate = null;
+      let bytesSent = 0;
+      let width = null;
+      let limitation = null;
+      report.forEach(s => {
+        if (s.type === 'outbound-rtp' && s.kind === 'video') {
+          if (s.targetBitrate !== undefined) {
+            targetBitrate = (targetBitrate || 0) + s.targetBitrate;
+          }
+          bytesSent += s.bytesSent || 0;
+          width = s.frameWidth !== undefined ? s.frameWidth : width;
+          limitation = s.qualityLimitationReason || limitation;
+        }
+      });
+      return { availableOutgoingBitrate: available, targetBitrate, videoBytesSent: bytesSent, frameWidth: width, limitation };
     },
 
     // The candidate pair ICE is using, or null.

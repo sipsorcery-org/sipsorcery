@@ -215,9 +215,6 @@ namespace SIPSorcery.Net
                 // Sent as it is, in a single packet.
                 int markerBit = isLastNal ? 1 : 0;
 
-                //For TWCC
-                SetRtpHeaderExtensionValue(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, null);
-
                 SendRtpRaw(ReadOnlySpan<byte>.Empty, nal, rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadTypeID);
                 //logger.LogDebug($"send H264 {videoChannel.RTPLocalEndPoint}->{dstEndPoint} timestamp {videoTrack.Timestamp}, payload length {payload.Length}, seqnum {videoTrack.SeqNum}, marker {markerBit}.");
                 //logger.LogDebug($"send H264 {videoChannel.RTPLocalEndPoint}->{dstEndPoint} timestamp {videoTrack.Timestamp}, STAP-A {h264RtpHdr.HexStr()}, payload length {payload.Length}, seqnum {videoTrack.SeqNum}, marker {markerBit}.");
@@ -251,9 +248,6 @@ namespace SIPSorcery.Net
                     int fuHeaderLength = is265 ?
                         H265Packetiser.WriteH265RtpHeader(nal0, nal1, isFirstPacket, isFinalPacket, fuHeader) :
                         H264Packetiser.WriteH264RtpHeader(nal0, isFirstPacket, isFinalPacket, fuHeader);
-
-                    //For TWCC
-                    SetRtpHeaderExtensionValue(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, null);
 
                     SendRtpRaw(fuHeader.Slice(0, fuHeaderLength), fragmented.Slice(offset, payloadLength), rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadTypeID);
                     //logger.LogDebug($"send H264 {videoChannel.RTPLocalEndPoint}->{dstEndPoint} timestamp {videoTrack.Timestamp}, FU-A {h264RtpHdr.HexStr()}, payload length {payloadLength}, seqnum {videoTrack.SeqNum}, marker {markerBit}.");
@@ -404,7 +398,6 @@ namespace SIPSorcery.Net
 
                         // Each packet is built straight from its slice of the frame, so the frame is only copied into
                         // the packets themselves.
-                        SetRtpHeaderExtensionValue(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, null);
                         SendRtpRaw(vp8Header, buffer.Slice(offset, payloadLength), rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadTypeID);
                     }
                     AdvanceTimestamp(rtpTimestamp, duration);
@@ -454,7 +447,6 @@ namespace SIPSorcery.Net
 
                         Vp9Packetiser.WritePayloadDescriptor(descriptor, isKeyFrame, offset == 0, isLast, _vp9PictureId);
 
-                        SetRtpHeaderExtensionValue(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, null);
                         SendRtpRaw(descriptor, buffer.Slice(offset, chunk), rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadTypeID);
 
                         offset += chunk;
@@ -512,7 +504,6 @@ namespace SIPSorcery.Net
                     {
                         int markerBit = (i == payloadLengths.Count - 1) ? 1 : 0; // Marker bit set on the last packet of the temporal unit.
 
-                        SetRtpHeaderExtensionValue(TransportWideCCExtension.RTP_HEADER_EXTENSION_URI, null);
                         SendRtpRaw(ReadOnlySpan<byte>.Empty, remaining.Slice(0, payloadLengths[i]), rtpTimestamp ?? LocalTrack.Timestamp, markerBit, payloadTypeID);
                         remaining = remaining.Slice(payloadLengths[i]);
                     }

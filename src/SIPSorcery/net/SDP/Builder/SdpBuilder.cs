@@ -41,6 +41,8 @@ namespace SIPSorcery.Net
 
             int offerMidExtensionId = profile.UsesHeaderExtensions ?
                 GetMidHeaderExtensionIdForOffer(result.HeaderExtensionIds, input.Streams, logger) : 0;
+            int offerTransportWideCCExtensionId = profile.UsesHeaderExtensions ?
+                GetTransportWideCCHeaderExtensionIdForOffer(result.HeaderExtensionIds, input.Streams, logger) : 0;
 
             var remote = input.RemoteDescription;
             int mediaIndex = 0;
@@ -76,7 +78,7 @@ namespace SIPSorcery.Net
 
                 // By position: an SDP built in code needn't number its m-lines.
                 var previous = remote != null && mindex >= 0 && mindex < remote.Media.Count ? remote.Media[mindex] : null;
-                sdp.Media.Add(CreateStreamLine(stream, SdpType.offer, mindex, midTag, previous, offerMidExtensionId, profile, result, logger));
+                sdp.Media.Add(CreateStreamLine(stream, SdpType.offer, mindex, midTag, previous, offerMidExtensionId, offerTransportWideCCExtensionId, profile, result, logger));
             }
 
             profile.Finish(sdp, SdpType.offer, remote, mediaIndex, result, logger);
@@ -118,7 +120,7 @@ namespace SIPSorcery.Net
                     var stream = input.Streams.FirstOrDefault(s => s.Kind == offered.Media && s.KindIndex == kindIndex);
                     if (stream != null && !stream.RejectedInAnswer)
                     {
-                        answered = CreateStreamLine(stream, SdpType.answer, mindex, offered.MediaID, offered, 0, profile, result, logger);
+                        answered = CreateStreamLine(stream, SdpType.answer, mindex, offered.MediaID, offered, 0, 0, profile, result, logger);
                     }
                 }
                 else
@@ -166,7 +168,8 @@ namespace SIPSorcery.Net
         /// <param name="previous">The last remote description's m-line in the same place, or null. In an answer,
         /// the offer's.</param>
         private static SDPMediaAnnouncement CreateStreamLine(SdpBuildStream stream, SdpType mode, int mindex, string midTag,
-            SDPMediaAnnouncement previous, int offerMidExtensionId, ISdpTransportProfile profile, SdpBuildResult result, ILogger logger)
+            SDPMediaAnnouncement previous, int offerMidExtensionId, int offerTransportWideCCExtensionId, ISdpTransportProfile profile,
+            SdpBuildResult result, ILogger logger)
         {
             var formats = mode == SdpType.offer && stream.Kind == SDPMediaTypesEnum.video
                 ? stream.Formats?.Select(SdpFmtpConfiguration.WithOurPacketizationMode).ToList()
@@ -187,7 +190,7 @@ namespace SIPSorcery.Net
             if (profile.UsesHeaderExtensions &&
                 (stream.Kind == SDPMediaTypesEnum.audio || stream.Kind == SDPMediaTypesEnum.video))
             {
-                AddHeaderExtensions(announcement, stream, mode, offerMidExtensionId, result, logger);
+                AddHeaderExtensions(announcement, stream, mode, offerMidExtensionId, offerTransportWideCCExtensionId, result, logger);
             }
 
             return announcement;
@@ -217,10 +220,11 @@ namespace SIPSorcery.Net
         /// An extension keeps the ID it has had in this session's offers and answers. With no remote
         /// extensions for the stream yet, an offer has all of the local track's. Otherwise an offer or
         /// answer has the ones both sides have, by the remote description's URI, at the ID agreed for it.
-        /// Each has the MID extension too (RFC 9143 section 9.1).
+        /// Each has the MID extension too (RFC 9143 section 9.1), and the transport-wide sequence number
+        /// extension: in every offer, and in an answer if the offer's m-line has it.
         /// </remarks>
         private static void AddHeaderExtensions(SDPMediaAnnouncement announcement, SdpBuildStream stream, SdpType mode,
-            int offerMidExtensionId, SdpBuildResult result, ILogger logger)
+            int offerMidExtensionId, int offerTransportWideCCExtensionId, SdpBuildResult result, ILogger logger)
         {
             var ids = result.HeaderExtensionIds;
             var localExtensions = stream.LocalHeaderExtensions;
@@ -265,6 +269,8 @@ namespace SIPSorcery.Net
             }
 
             AddMidHeaderExtension(announcement, mode == SdpType.offer ? offerMidExtensionId : stream.RemoteMidHeaderExtensionId, logger);
+            AddTransportWideCCHeaderExtension(announcement,
+                mode == SdpType.offer ? offerTransportWideCCExtensionId : stream.RemoteTransportWideCCHeaderExtensionId, logger);
         }
 
         private static void ChooseHeaderExtension(SDPMediaAnnouncement announcement, RTPHeaderExtension localExtension,
@@ -329,6 +335,89 @@ namespace SIPSorcery.Net
 
             logger.LogWarning("No header extension ID is free for the MID header extension, it won't be offered.");
             return 0;
+        }
+
+        /// <summary>
+        /// The ID for the transport-wide sequence number header extension in an offer
+        /// (draft-holmer-rmcat-transport-wide-cc-extensions-01 section 4). It's offered in each audio and video
+        /// m= section, with the same ID in all of them, so a browser sending to us gets the feedback it sets its
+        /// bitrate from.
+        /// </summary>
+        /// <param name="ids">The ID of each header extension URI so far, the MID extension's included. The
+        /// extension's is recorded in it.</param>
+        /// <param name="streams">Our streams.</param>
+        /// <param name="logger">For a warning if there's no ID free.</param>
+        /// <returns>The ID already used for the extension, unless another extension has it since, otherwise the
+        /// ID a local track's own extension has, otherwise the lowest one-byte ID no other header extension uses,
+        /// or 0 if there's none free.</returns>
+        internal static int GetTransportWideCCHeaderExtensionIdForOffer(Dictionary<string, int> ids, IEnumerable<SdpBuildStream> streams, ILogger logger)
+        {
+            const string uri = TransportWideCCExtension.RTP_HEADER_EXTENSION_URI;
+
+            bool IsFree(int id) => !ids.Any(x => x.Value == id && x.Key != uri);
+
+            if (ids.TryGetValue(uri, out int usedId) && IsFree(usedId))
+            {
+                return usedId;
+            }
+
+            var mediaStreams = streams.Where(x => x.Kind == SDPMediaTypesEnum.audio || x.Kind == SDPMediaTypesEnum.video).ToList();
+            var takenIds = new HashSet<int>(ids.Where(x => x.Key != uri).Select(x => x.Value));
+
+            foreach (var stream in mediaStreams)
+            {
+                if (stream.LocalHeaderExtensions != null)
+                {
+                    foreach (var extension in stream.LocalHeaderExtensions)
+                    {
+                        // An extension the application gave a track has the ID it chose.
+                        if (extension is TransportWideCCExtension && extension.Id >= 1 && extension.Id <= SdesMidExtension.MAX_ONE_BYTE_ID &&
+                            IsFree(extension.Id))
+                        {
+                            ids[uri] = extension.Id;
+                            return extension.Id;
+                        }
+
+                        takenIds.Add(extension.Id);
+                    }
+                }
+            }
+
+            for (int id = 1; id <= SdesMidExtension.MAX_ONE_BYTE_ID; id++)
+            {
+                if (!takenIds.Contains(id))
+                {
+                    ids[uri] = id;
+                    return id;
+                }
+            }
+
+            logger.LogWarning("No header extension ID is free for the transport-wide sequence number header extension, it won't be offered.");
+            return 0;
+        }
+
+        /// <summary>
+        /// Adds the transport-wide sequence number header extension to an audio or video m= section of an offer or
+        /// answer, unless the local track's own extensions have put it there already.
+        /// </summary>
+        /// <param name="announcement">The m= section.</param>
+        /// <param name="id">The ID for the extension, or 0 to leave it out.</param>
+        /// <param name="logger">For a warning if the ID is taken.</param>
+        private static void AddTransportWideCCHeaderExtension(SDPMediaAnnouncement announcement, int id, ILogger logger)
+        {
+            if (id == 0 || announcement.HeaderExtensions.Values.Any(x => x is TransportWideCCExtension))
+            {
+                return;
+            }
+
+            if (announcement.HeaderExtensions.TryGetValue(id, out var other))
+            {
+                logger.LogWarning("The transport-wide sequence number header extension was left out of m= section {MediaID}: its ID {Id} is used by {Uri}.",
+                    announcement.MediaID, id, other.Uri);
+                return;
+            }
+
+            announcement.HeaderExtensions.Add(id, new TransportWideCCExtension(id));
         }
 
         /// <summary>

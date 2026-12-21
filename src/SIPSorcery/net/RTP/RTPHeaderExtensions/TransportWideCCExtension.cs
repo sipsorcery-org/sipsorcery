@@ -104,12 +104,14 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="header">The RTP header (if additional context is needed).</param>
         /// <param name="data">The extension payload (should be exactly 2 bytes).</param>
-        /// <returns>The extracted TWCC sequence number (as a ushort).</returns>
+        /// <returns>The extracted TWCC sequence number (as a ushort), or null if the payload isn't 2 bytes.</returns>
         public override object Unmarshal(RTPHeader header, byte[] data)
         {
-            if (data.Length != RTP_HEADER_EXTENSION_SIZE)
+            // An element of the wrong length, from a broken or hostile sender, has no value. Throwing would end the
+            // processing of the packet it came in.
+            if (data == null || data.Length != RTP_HEADER_EXTENSION_SIZE)
             {
-                throw new ArgumentException($"Invalid TWCC extension payload size, expected {RTP_HEADER_EXTENSION_SIZE} but got {data.Length}.");
+                return null;
             }
 
             // Combine the two bytes into a ushort (big-endian).

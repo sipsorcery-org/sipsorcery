@@ -52,6 +52,7 @@ a=rtpmap:0 PCMU/8000
 a=rtpmap:110 telephone-event/48000
 a=fmtp:110 0-16
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
@@ -144,6 +145,7 @@ a=fmtp:45 level-idx=5;profile=0;tier=0
 a=rtpmap:46 rtx/90000
 a=fmtp:46 apt=45
 a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=recvonly

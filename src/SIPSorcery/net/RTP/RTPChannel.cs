@@ -94,6 +94,12 @@ public class RTPChannel : IDisposable
     public IPEndPoint RTPSrflxEndPoint { get; set; }
 
     /// <summary>
+    /// The transport-wide congestion control state of this channel, shared by the streams on it: one sequence
+    /// number counter for the packets they send, and the arrivals of the ones they receive, for the feedback.
+    /// </summary>
+    internal TransportWideCC TransportWideCC { get; } = new TransportWideCC();
+
+    /// <summary>
     /// The local port we are listening for RTCP packets on.
     /// </summary>
     public int ControlPort { get; private set; }

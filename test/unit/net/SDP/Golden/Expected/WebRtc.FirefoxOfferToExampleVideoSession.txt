@@ -82,6 +82,7 @@ a=rtcp-fb:126 ccm fir
 a=rtcp-fb:126 transport-cc
 a=fmtp:126 packetization-mode=1;profile-level-id=42e01f
 a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid
+a=extmap:7 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
 a=rtcp-mux
 a=rtcp:<PORT> IN IP4 <IP>
 a=sendrecv
