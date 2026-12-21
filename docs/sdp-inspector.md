@@ -9,7 +9,8 @@ says so.
 **Where it's got to** (21 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`),
 and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, both marked
 `SIPSORCERY002` as open question 1 suggests. [4.1](#41-a-snapshot-of-the-streams-step-0) and
-[4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Steps 2 to 8
+[4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Step 2,
+`sipsorcery sdp explain`, is done; its [step](#6-steps) says where it differs. Steps 3 to 8
 aren't started.
 
 ## Summary
@@ -595,7 +596,7 @@ packets the session keeps, so the dropped ones, which are often the mismatch, wo
 | New: snapshot types, builder | — | ~350, ~250 | 0 | |
 | New: record types, mapper | — | ~250, ~120 | 1 | |
 | New: `RtpStreamCounters` | — | ~100 | 6 | |
-| `SdpGolden` (tests) | 802 | ~420 | 0, 2 | the snapshot prints from the new type; the checks move out |
+| `SdpGolden` (tests) | 802 | 76 | 0, 2 | the snapshot prints from the new type; the checks, printer and runner move to the CLI (step 2's as-built) |
 
 ## 5. Where it lives
 
@@ -655,6 +656,45 @@ sipsorcery sdp explain offer.sdp --profile sip-audio
 sipsorcery sdp explain offer.sdp reoffer.sdp --profile webrtc-av --json
 sipsorcery sdp explain --profile my-session.json < issue-2112.txt
 ```
+
+**As built** (step 2). Where it differs from the above:
+
+- **More than the checks moved.** The checks, the transcript printer and the session runner (the
+  part of the golden harness that sets descriptions and writes the transcript) are all the CLI's, in
+  `src/SIPSorcery.Cli/Commands/sdp/Shared/` (namespace `SIPSorcery.Cli.Commands.Sdp`), and the unit
+  tests compile the folder as linked files. So `sdp explain` can't drift from the goldens: what the
+  golden harness adds is its assertions, as a subclass (`SdpGoldenSession`, 105 lines) that overrides
+  the runner's two hooks. `SdpGolden.cs` is down from 936 lines to 76; the shared files are
+  `SdpChecks` 617, `SdpSessionRunner` 563, `SdpTranscript` 407 and `SdpNormaliser` 243 (moved from the
+  test helpers). The CLI's own are `SdpExplainCommand` 337, `SdpProfile` 359 and `SdpProfilesCommand` 75.
+- **The far end's SDP is checked too.** The answer checks (RFC 3264 section 6, RFC 9429's mids, RFC
+  4733's telephone events), the re-offer checks (RFC 3264 section 8, the RTX pairs) and the payload
+  type tracker (S13) run on their answers and re-offers as on ours, and their marks say `theirs`
+  where ours say the conflict's number or `new`. The checks that are about whether we accepted a
+  description (S1, S3, S10, S11, the fingerprints) and the H.264 packetization check stay ours only.
+  A SIP answer with no `a=mid` at all isn't marked: RFC 5888 section 9.2 lets an answerer that
+  doesn't do grouping leave them out. Three golden transcripts gained a `theirs` mark, all real:
+  `Sip.Sequence.OpusOurOfferThenTheirAnswer` (their telephone-event first in an Opus answer),
+  `Sip.Sequence.OurOfferAnswerLeavesOutVideo` (an answer with fewer m= lines than the offer) and
+  `Sip.Sequence.OurOfferThenTheirReoffer` (a re-offer that drops a stream).
+- **Profiles are data**, the JSON a profile file has, and the presets are the golden tests'
+  sessions (`sip-av`, `webrtc-video-levels` and so on) plus `webrtc-audio` and `webrtc-data`.
+  `sipsorcery sdp profiles` lists them, or prints one as JSON to start a file from. Codec
+  preferences (`setCodecPreferences`) aren't in profiles yet. Without `--profile` the first SDP
+  picks one: `webrtc-av` with DTLS, `sip-av` without, noted on stderr.
+- **Sessions bind to loopback**, so explaining an SDP opens no port a firewall asks about. The
+  goldens' sessions bind to any address; the transcripts are the same, as addresses are normalised.
+- **`--we-offer`**: our offer first, and the first SDP is their answer to it. A text can hold a
+  sequence: it's split at each `v=0` line, and what comes before the first (a SIP message's
+  headers) is left out with a note.
+- **Exit codes**: 0 for every description accepted with no mark, 1 for one refused or a mark, 2 for
+  bad arguments. `--json` writes the result with enums by name: the profile, the session, whether
+  all was accepted, the count of marks, and each step with its result, decisions, snapshot, SDP and
+  marks.
+- **Testing.** `test/SIPSorcery.Cli.UnitTest` links the corpus and the expected transcripts: each of
+  the 61 corpus SDPs gives its golden transcript, all but the title, and a test fails when a new
+  corpus golden isn't in the list. A sequence of three offers and `--we-offer` give the golden
+  sequences' steps. The redaction tests are step 3's, with the redactor.
 
 **Step 3 – traces, and the page.** The trace writer, reader and redactor (~450 lines), `sdp
 view` serving the page (~150), and the page read only: exchanges, the grid, and the detail tabs
@@ -732,7 +772,8 @@ gets a Save trace button.
 2. **Poll, or an event for changes outside negotiation?** Suggest the inspector polls
    `GetMediaSnapshot()` once a second, and no new event: a direction set, a track added and an
    SSRC learnt have no one place to raise it from.
-3. **Where the standards checks live.** A file in the CLI that the unit tests link (suggested), the
+3. **Where the standards checks live.** Settled in step 2: files in the CLI that the unit tests link.
+   A file in the CLI that the unit tests link (suggested), the
    library as internal with `InternalsVisibleTo("SIPSorcery.Cli")`, or the library as public API
    (an `SdpConformance` class)? The last is useful to applications, but it's a lot of public
    surface for something that will keep changing.

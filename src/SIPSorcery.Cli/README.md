@@ -616,6 +616,53 @@ sipsorcery route --from sip:alice@example.com --to openai --avatar max    # Open
 
 An audio-only phone simply rejects the video m-line and the call carries on as audio.
 
+## SDP offer/answer
+
+`sdp explain` shows what SIPSorcery makes of an SDP, offline. It sets the far end's offer on a real
+session made from a **profile** (an `RTPSession` for SIP, an `RTCPeerConnection` for WebRTC, bound to
+loopback, so nothing is sent), answers it, and prints what came of it: the result and each m-line's
+decision, our answer, the state each stream is left in (agreed formats, the one we send, telephone
+events, security, where media goes, header extensions, SSRCs), and the standards checks on both sides'
+SDPs. It's the form the SDP negotiation golden tests write, and the tests check `sdp explain` gives
+their transcripts for their corpus.
+
+```bash
+sipsorcery sdp explain offer.sdp --profile sip-audio                   # what a SIP audio session makes of it
+sipsorcery sdp explain offer.sdp reoffer.sdp --profile webrtc-av --json
+sipsorcery sdp explain --profile my-session.json < issue-2112.txt      # a SIP message or log pasted from an issue
+sipsorcery sdp explain answer.sdp --we-offer --profile webrtc-av       # our offer, and their answer to it
+sipsorcery sdp profiles                                                # the presets
+sipsorcery sdp profiles sip-audio-sdes > my-session.json               # a preset as JSON, to change
+```
+
+- **Input.** Files in order, or stdin (none, or `-`). A text can hold more than one SDP, each starting
+  at its `v=0` line: the first is their offer and the rest are their re-offers, each answered in turn.
+  Lines before the first `v=0`, a SIP message's headers say, are left out with a note on stderr.
+- **Profile.** A preset or a JSON file of the same shape. Without one, `webrtc-av` for an SDP with DTLS
+  and `sip-av` for one without. A profile file:
+
+  ```jsonc
+  {
+    "session": "sip",               // or "webrtc"
+    "sdes": "optional",             // sip: "required" or "optional" SDES-SRTP; leave out for plain RTP
+    "rtcpMux": true,                // sip: RTP and RTCP on one port
+    "bundle": false,                // sip: every stream on one port
+    "tracks": [
+      { "kind": "audio", "direction": "sendrecv", "formats": [ "111 OPUS/48000/2 useinbandfec=1", "0 PCMU/8000" ] },
+      { "kind": "video", "formats": [ "96 VP8/90000" ] }
+    ]
+  }
+  ```
+
+  A format is `<payload type> <name>/<clock>[/<channels>] [<fmtp>]`. A WebRTC profile has
+  `"bundlePolicy"` (`balanced`, `max-compat` or `max-bundle`) and `"dataChannel": true` instead.
+- **Marks.** A standards check that finds a conflict prints `standards:` with the RFC section, and
+  the transcript's `no conflict found` otherwise. Checks on our SDP are numbered by the
+  [SDP refactor's](../../docs/sdp-negotiation-refactor.md) conflicts (S1–S19) or `new`; the same checks
+  on the far end's answers and re-offers are marked `theirs`.
+- **Exit.** 0 when every description was accepted with no mark, 1 when one was refused or a mark was
+  found, 2 for no SDP, a file that can't be read, or a profile that isn't one.
+
 ## Exit codes
 
 | Code | Meaning |

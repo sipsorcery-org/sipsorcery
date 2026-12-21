@@ -77,7 +77,7 @@ video[0] mid none, local Inactive, remote none
   remote m-line: none
   extensions: none
   ssrc: ours set, theirs in their SDP 0, received none
-standards: no conflict found
+standards: theirs RFC 3264 section 6: the answer has 1 m= lines, the offer 2.
 
 ## our re-offer
 sdp:

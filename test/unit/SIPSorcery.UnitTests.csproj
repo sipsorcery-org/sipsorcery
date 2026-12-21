@@ -34,6 +34,12 @@
   <ItemGroup>
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- The SDP negotiation golden tests' transcript, standards checks and session runner are the CLI's, for
+       "sipsorcery sdp explain", compiled here too so the two can't drift apart. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\SIPSorcery.Cli\Commands\sdp\Shared\*.cs" Link="net\SDP\Golden\Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
     
   <ItemGroup>
     <None Update="certs\localhost.pem">

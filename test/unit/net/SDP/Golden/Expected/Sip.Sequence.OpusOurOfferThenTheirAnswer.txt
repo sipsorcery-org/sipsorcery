@@ -46,7 +46,7 @@ audio[0] mid none, local SendRecv, remote SendRecv
   remote m-line: 0
   extensions: none
   ssrc: ours set, theirs in their SDP 0, received none
-standards: no conflict found
+standards: theirs RFC 4733 section 2.1: m= line 0 answers telephone-event/8000 with OPUS/48000/2 first; events 'MUST use the same ... timestamp base as the regular audio channel'.
 
 ## our re-offer
 sdp:

@@ -24,6 +24,7 @@ using System.Net;
 using System.Reflection;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Golden;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.SIP.App;
@@ -185,7 +186,7 @@ a=sendrecv";
             AssertRecord(record, 1, false, RTCSdpType.answer, answer.sdp, SetDescriptionResultEnum.WrongSignalingState);
             Assert.Equal("A remote answer can't be set in signalling state stable.", record.FailureReason);
             Assert.Empty(record.Media);
-            Assert.Equal(SdpGolden.Snapshot(record.Before), SdpGolden.Snapshot(record.After));
+            Assert.Equal(SdpTranscript.Snapshot(record.Before), SdpTranscript.Snapshot(record.After));
 
             offerer.close();
             pc.close();
