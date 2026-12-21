@@ -234,18 +234,27 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// The last RTCP sender report received from this source, or null if there hasn't been one.
+        /// </summary>
+        internal ReceivedSRTimestamp LastSenderReport => System.Threading.Volatile.Read(ref m_receivedLSRTimestamp);
+
+        /// <summary>
         /// Updates the state when an RTCP sender report is received from the remote party.
         /// </summary>
-        /// <param name="srNtpTimestamp">The sender report timestamp.</param>
+        /// <param name="srNtpTimestamp">The sender report's NTP timestamp.</param>
+        /// <param name="srRtpTimestamp">The sender report's RTP timestamp, for the same instant as its NTP timestamp
+        /// (RFC 3550 section 6.4.1).</param>
         /// <param name="receivedAtNtp32">When the sender report was received, as the middle 32 bits of an NTP
         /// timestamp on the clock the reception reports are sent by, see <see cref="GetSample(uint)"/>.</param>
-        internal void RtcpSenderReportReceived(ulong srNtpTimestamp, uint receivedAtNtp32)
+        internal void RtcpSenderReportReceived(ulong srNtpTimestamp, uint srRtpTimestamp, uint receivedAtNtp32)
         {
             System.Threading.Interlocked.Exchange(ref m_receivedLSRTimestamp,
                 new ReceivedSRTimestamp
                 {
                     NTP = (uint)((srNtpTimestamp >> 16) & 0xFFFFFFFF),
-                    ReceivedAt = receivedAtNtp32
+                    ReceivedAt = receivedAtNtp32,
+                    SenderNtpTimestamp = srNtpTimestamp,
+                    SenderRtpTimestamp = srRtpTimestamp
                 });
         }
 
@@ -485,5 +494,15 @@ namespace SIPSorcery.Net
         /// When the sender report was received, as the middle 32 bits of an NTP timestamp.
         /// </summary>
         public uint ReceivedAt = 0;
+
+        /// <summary>
+        /// The sender report's NTP timestamp, all 64 bits of it.
+        /// </summary>
+        public ulong SenderNtpTimestamp = 0;
+
+        /// <summary>
+        /// The sender report's RTP timestamp, for the same instant as <see cref="SenderNtpTimestamp"/>.
+        /// </summary>
+        public uint SenderRtpTimestamp = 0;
     }
 }

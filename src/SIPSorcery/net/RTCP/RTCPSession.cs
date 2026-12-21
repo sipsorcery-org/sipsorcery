@@ -466,6 +466,32 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Gets the NTP timestamp, on the remote party's clock, of an RTP timestamp from the source being reported
+        /// on, from the last sender report that source sent (RFC 3550 section 6.4.1).
+        /// </summary>
+        /// <param name="rtpTimestamp">The RTP timestamp of a packet from the source.</param>
+        /// <param name="ntpTimestamp">The NTP timestamp, or 0 if there isn't one.</param>
+        /// <returns>True if there was a sender report from the source and a clock rate to measure the RTP timestamp
+        /// at: the rate of the last media packet received, or <see cref="PayloadSampleRateHz"/> before one.</returns>
+        internal bool TryGetRemoteNtpTimestamp(uint rtpTimestamp, out ulong ntpTimestamp)
+        {
+            ntpTimestamp = 0;
+
+            var senderReport = m_receptionReport?.LastSenderReport;
+            var receiveClockRate = m_receiveClockRate;
+            var clockRate = receiveClockRate > 0 ? receiveClockRate : PayloadSampleRateHz;
+
+            if (senderReport == null || clockRate <= 0)
+            {
+                return false;
+            }
+
+            var pair = new TimestampPair { NtpTimestamp = senderReport.SenderNtpTimestamp, RtpTimestamp = senderReport.SenderRtpTimestamp };
+            ntpTimestamp = Ntp64Timestamp.InterpolateNtpTime(pair, rtpTimestamp, clockRate);
+            return true;
+        }
+
+        /// <summary>
         /// Removes the reception report when the remote party indicates no more RTP packets
         /// for that SSRC will be received by sending an RTCP BYE.
         /// </summary>
@@ -567,15 +593,15 @@ namespace SIPSorcery.Net
                 if (rtcpCompoundPacket != null)
                 {
                     var receptionReport = m_receptionReport;
+                    var senderReport = rtcpCompoundPacket.SenderReport;
 
                     // The last sender report time is per source (RFC 3550 section 6.4.1). A packet can
                     // reach this session by its reception reports or feedback while its sender report
                     // is from a source this session doesn't receive, for example one whose first RTP
                     // packet hasn't arrived yet.
-                    if (rtcpCompoundPacket.SenderReport != null && receptionReport != null &&
-                        rtcpCompoundPacket.SenderReport.SSRC == receptionReport.SSRC)
+                    if (senderReport != null && receptionReport != null && senderReport.SSRC == receptionReport.SSRC)
                     {
-                        receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp, Clock.NowNtp32);
+                        receptionReport.RtcpSenderReportReceived(senderReport.NtpTimestamp, senderReport.RtpTimestamp, Clock.NowNtp32);
                     }
 
                     // TODO: Apply information from report.
