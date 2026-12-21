@@ -230,6 +230,29 @@ namespace SIPSorcery.Media
             return output;
         }
 
+        /// <summary>
+        /// Makes up the audio of lost 10 ms frames with the decoder's own frame erasure
+        /// concealment (ITU-T G.729 section 4.4): it carries on from the last good frame's pitch
+        /// and gains, fading, and keeps the decoder's state in step for the frames after.
+        /// </summary>
+        /// <param name="output">Where to put the audio: a whole number of 10 ms frames (80 samples).</param>
+        internal void Conceal(Span<short> output)
+        {
+            if (output.Length % L_FRAME != 0)
+            {
+                throw new ArgumentException($"G.729 conceals whole {L_FRAME} sample frames.", nameof(output));
+            }
+
+            // A frame is erased when its serial words hold no bits (ProcessPacket).
+            serial[0] = SYNC_WORD;
+            serial[1] = SIZE_WORD;
+            Array.Clear(serial, 2, SERIAL_SIZE - 2);
+            for (int i = 0; i < output.Length; i += L_FRAME)
+            {
+                ProcessPacket(serial, output.Slice(i, L_FRAME));
+            }
+        }
+
         internal short[] Decode(byte[] source)
         {
             var speech = new short[source.Length / PACKET_BYTES * L_FRAME];

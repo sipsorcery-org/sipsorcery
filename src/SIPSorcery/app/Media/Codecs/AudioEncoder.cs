@@ -353,6 +353,56 @@ namespace SIPSorcery.Media
             }
         }
 
+        /// <summary>
+        /// Makes up the audio of lost packets with the codec's own concealment, where it has one:
+        /// G.729's frame erasure concealment and OPUS's packet loss concealment. Both carry on from
+        /// the decoder's state and keep it in step, so call this in the lost packets' place, between
+        /// the <see cref="DecodeAudio"/> calls of the packets around them. For the codecs without
+        /// one, conceal the decoded audio instead, as <c>PcmLossConcealer</c> does.
+        /// </summary>
+        /// <param name="format">The audio format of the lost packets.</param>
+        /// <param name="output">Where to put the audio, as many samples as were lost: whole 10 ms
+        /// frames for both G.729 and OPUS.</param>
+        /// <returns>True if the codec made up the audio, false if it has no concealment of its own.</returns>
+        public bool TryConcealAudio(AudioFormat format, Span<short> output)
+        {
+            if (format.Codec == AudioCodecsEnum.G729)
+            {
+                if (_g729Decoder == null)
+                {
+                    _g729Decoder = new G729Decoder();
+                }
+
+                _g729Decoder.Conceal(output);
+                return true;
+            }
+            else if (format.Codec == AudioCodecsEnum.OPUS)
+            {
+                int tenMilliseconds = format.ClockRate / 100;
+                if (output.Length % tenMilliseconds != 0)
+                {
+                    throw new ArgumentException($"OPUS conceals whole 10 ms frames ({tenMilliseconds} samples).", nameof(output));
+                }
+
+                if (_opusDecoder == null)
+                {
+                    _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
+                }
+
+                // An empty packet asks the decoder for exactly frame_size samples of concealment,
+                // which is at most 120 ms at a time.
+                for (int done = 0; done < output.Length;)
+                {
+                    int count = Math.Min(output.Length - done, 12 * tenMilliseconds);
+                    _opusDecoder.Decode(ReadOnlySpan<byte>.Empty, output.Slice(done, count), count, false);
+                    done += count;
+                }
+                return true;
+            }
+
+            return false;
+        }
+
         [Obsolete("No longer used. Use SIPSorcery.Media.PcmResampler.Resample instead.")]
         public short[] Resample(short[] pcm, int inRate, int outRate)
         {
