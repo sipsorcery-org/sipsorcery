@@ -404,6 +404,13 @@ namespace SIPSorcery.Net
         /// </summary>
         public string Cname { get; private set; } = Guid.NewGuid().ToString();
 
+        /// <summary>
+        /// The wall clock all the session's streams stamp their RTCP sender reports from. Like the
+        /// <see cref="Cname"/> it has to be one for the whole session for the remote party to be able
+        /// to synchronise the streams against each other.
+        /// </summary>
+        internal NtpClock Clock { get; } = new NtpClock();
+
         [Obsolete("Use IsAudioStarted.")]
         public bool IsStarted => IsAudioStarted;
 
@@ -813,7 +820,7 @@ namespace SIPSorcery.Net
 
         private void CreateRtcpSession(MediaStream mediaStream)
         {
-            if (mediaStream.CreateRtcpSession(Cname))
+            if (mediaStream.CreateRtcpSession(Cname, Clock))
             {
                 mediaStream.OnTimeoutByIndex += RaiseOnTimeOut;
                 mediaStream.OnRtpEndPointSwitchedByIndex += RaiseOnRtpEndPointSwitched;
@@ -3227,7 +3234,8 @@ namespace SIPSorcery.Net
         /// Sends an audio sample to the remote peer. (on the primary one)
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
         public void SendAudio(uint durationRtpUnits, byte[] sample)
         {
@@ -3240,7 +3248,8 @@ namespace SIPSorcery.Net
         /// Sends a video sample to the remote peer. (on the primary one)
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The video sample to set as the RTP packet payload.</param>
         public void SendVideo(uint durationRtpUnits, byte[] sample)
         {
@@ -3252,7 +3261,8 @@ namespace SIPSorcery.Net
         /// array, for example a frame an encoder has written into a re-used buffer.
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The encoded video frame. It is only read during the call, so its memory can be
         /// re-used as soon as this returns.</param>
         /// <remarks>Sends exactly the packets <see cref="SendVideo(uint, byte[])"/> sends for the same frame.</remarks>

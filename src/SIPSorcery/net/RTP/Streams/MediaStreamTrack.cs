@@ -327,6 +327,9 @@ namespace SIPSorcery.Net
             {
                 Ssrc = Convert.ToUInt32(Crypto.GetRandomInt(0, Int32.MaxValue));
                 m_seqNum = Convert.ToUInt16(Crypto.GetRandomInt(0, UInt16.MaxValue));
+
+                // RFC 3550 section 5.1: the initial timestamp SHOULD be random, as the sequence number is.
+                Timestamp = Crypto.GetRandomUInt();
             }
 
             // Add the source attributes from the remote SDP to help match RTP SSRC and RTCP CNAME values against

@@ -160,6 +160,12 @@ namespace SIPSorcery.Net
         public ulong LastNtpTimestampSent { get; private set; }
 
         /// <summary>
+        /// The clock sender reports are stamped from, and that everything compared with their NTP timestamps,
+        /// such as the round trip time, is measured on.
+        /// </summary>
+        internal NtpClock Clock { get; }
+
+        /// <summary>
         /// The round trip time to the remote party, from the last reception report it sent for our packets
         /// (RFC 3550 section 6.4.1). Zero until measured.
         /// </summary>
@@ -257,11 +263,25 @@ namespace SIPSorcery.Net
         /// section 6.5.1. If not supplied a CNAME unique to this reporting session is generated,
         /// which means the stream cannot be synchronised against any other stream.</param>
         public RTCPSession(SDPMediaTypesEnum mediaType, uint ssrc, string cname)
+            : this(mediaType, ssrc, cname, null)
+        { }
+
+        /// <summary>
+        /// Constructor that allows the CNAME and the wall clock to be supplied by the owning RTP session.
+        /// </summary>
+        /// <param name="mediaType">The media type this reporting session will be measuring.</param>
+        /// <param name="ssrc">The SSRC of the RTP stream being sent.</param>
+        /// <param name="cname">The CNAME to use in SDES reports, see <see cref="RTCPSession(SDPMediaTypesEnum, uint, string)"/>.</param>
+        /// <param name="clock">The clock to stamp sender reports from. All the RTCP sessions belonging to one
+        /// RTP session must share one, for the same reason they share a CNAME. If null the reporting session
+        /// gets a clock of its own.</param>
+        internal RTCPSession(SDPMediaTypesEnum mediaType, uint ssrc, string cname, NtpClock clock)
         {
             MediaType = mediaType;
             Ssrc = ssrc;
             CreatedAt = DateTime.Now;
             Cname = string.IsNullOrWhiteSpace(cname) ? Guid.NewGuid().ToString() : cname;
+            Clock = clock ?? new NtpClock();
         }
 
         public void Start()
@@ -495,7 +515,7 @@ namespace SIPSorcery.Net
 
             LastSeqNum = sequenceNumber;
             LastRtpTimestampSent = timestamp;
-            LastNtpTimestampSent = DateTimeToNtpTimestamp(DateTime.Now);
+            LastNtpTimestampSent = Clock.NowNtp;
         }
 
         /// <summary>
@@ -519,7 +539,8 @@ namespace SIPSorcery.Net
         {
             if (receptionReport.SSRC == Ssrc && receptionReport.LastSenderReportTimestamp != 0)
             {
-                int roundTrip = unchecked((int)(DateTimeToNtpTimestamp32(DateTime.Now) - receptionReport.LastSenderReportTimestamp - receptionReport.DelaySinceLastSenderReport));
+                // The last sender report timestamp the remote party echoes is one of ours, so it's on our clock.
+                int roundTrip = unchecked((int)(Clock.NowNtp32 - receptionReport.LastSenderReportTimestamp - receptionReport.DelaySinceLastSenderReport));
                 if (roundTrip >= 0)
                 {
                     RoundTripTime = TimeSpan.FromSeconds(roundTrip / NTP_TIMESTAMP32_UNITS_PER_SECOND);
@@ -549,7 +570,7 @@ namespace SIPSorcery.Net
 
                     if (rtcpCompoundPacket.SenderReport != null && receptionReport != null)
                     {
-                        receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp);
+                        receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp, Clock.NowNtp32);
                     }
 
                     // TODO: Apply information from report.
@@ -662,7 +683,7 @@ namespace SIPSorcery.Net
 
         private RTCPCompoundPacket GetRtcpReportLocked()
         {
-            var ntcTime = DateTimeToNtpTimestamp(DateTime.Now);
+            var ntcTime = Clock.NowNtp;
 
             // Read once: an RTCP BYE received while the report is being built, for example while
             // both parties are closing, nulls the field, see RemoveReceptionReport.
@@ -705,9 +726,10 @@ namespace SIPSorcery.Net
         /// has been since the last packet was sent, which is what a receiver's estimate of the
         /// sender's wall clock, and hence any synchronisation against another stream, is out by.
         /// 
-        /// Note the local track's RTP timestamp only advances as media is sent, so a long send
-        /// pause will leave the extrapolated report ahead of the data packets that follow it. Fully
-        /// resolving that needs the send path to stamp from a wall clock, see issue #1751.
+        /// The duration based send methods only move the RTP timestamp on as media is sent, which
+        /// after a pause in sending would leave the extrapolated report ahead of the packets that
+        /// follow it. They move the timestamp on by the length of the pause instead, see
+        /// <see cref="RtpSendTimeline"/>, so the packets after it agree with the report.
         /// </remarks>
         /// <param name="ntpReportTimestamp">The NTP timestamp being placed in the report.</param>
         /// <returns>The RTP timestamp corresponding to <paramref name="ntpReportTimestamp"/>.</returns>

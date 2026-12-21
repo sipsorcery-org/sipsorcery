@@ -77,7 +77,8 @@ namespace SIPSorcery.Net
         /// Sends an audio sample to the remote peer.
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
         public void SendAudio(uint durationRtpUnits, ArraySegment<byte> sample)
         {
@@ -136,7 +137,8 @@ namespace SIPSorcery.Net
         /// Sends an audio sample to the remote peer.
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
         public void SendAudio(uint durationRtpUnits, byte[] sample)
         {
@@ -147,7 +149,8 @@ namespace SIPSorcery.Net
         /// Sends an audio packet to the remote party.
         /// </summary>
         /// <param name="duration">The duration of the audio payload in timestamp units. This value
-        /// gets added onto the timestamp being set in the RTP header.</param>
+        /// gets added onto the timestamp being set in the RTP header. After a pause in sending, the
+        /// timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="payloadTypeID">The payload ID to set in the RTP header.</param>
         /// <param name="bufferSegment">The audio payload to send.</param>
         public void SendAudioFrame(uint duration, int payloadTypeID, ArraySegment<byte> bufferSegment)
@@ -166,6 +169,8 @@ namespace SIPSorcery.Net
                     //logger.LogWarning(nameof(SendAudioFrame) + " an RTPEvent is in progress.");
                     return;
                 }
+
+                PrepareSendTimestamp(rtpTimestamp);
 
                 try
                 {
@@ -242,7 +247,8 @@ namespace SIPSorcery.Net
         /// Sends an audio packet to the remote party.
         /// </summary>
         /// <param name="duration">The duration of the audio payload in timestamp units. This value
-        /// gets added onto the timestamp being set in the RTP header.</param>
+        /// gets added onto the timestamp being set in the RTP header. After a pause in sending, the
+        /// timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="payloadTypeID">The payload ID to set in the RTP header.</param>
         /// <param name="buffer">The audio payload to send.</param>
         public void SendAudioFrame(uint duration, int payloadTypeID, byte[] buffer)

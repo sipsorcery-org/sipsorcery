@@ -105,6 +105,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(null);
+
                 try
                 {
                     for (int index = 0; index * RTPSession.RTP_MAX_PAYLOAD < jpegBytes.Length; index++)
@@ -160,6 +162,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     // The NALs are found in place and each packet is built from its slice of the access unit, so the
@@ -275,6 +279,8 @@ namespace SIPSorcery.Net
         {
             if(CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     // The NALs are found in place, skipping any too short to have a NAL header. Consecutive NALs small
@@ -385,6 +391,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     for (int index = 0; index * RTPSession.RTP_MAX_PAYLOAD < buffer.Length; index++)
@@ -430,6 +438,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     bool isKeyFrame = Vp9Packetiser.IsKeyFrame(buffer);
@@ -487,6 +497,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     // An AV1 payload is not a slice of the temporal unit: OBU size fields are left out and element
@@ -535,6 +547,8 @@ namespace SIPSorcery.Net
         {
             if (CheckIfCanSendRtpRaw())
             {
+                PrepareSendTimestamp(rtpTimestamp);
+
                 try
                 {
                     if (!MJPEGPacketiser.TryParseFrame(sample, out var customData, out int scanOffset, out string error))
@@ -587,7 +601,8 @@ namespace SIPSorcery.Net
         /// Sends a video sample to the remote peer.
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The video sample to set as the RTP packet payload.</param>
         public void SendVideo(uint durationRtpUnits, byte[] sample)
         {
@@ -667,7 +682,8 @@ namespace SIPSorcery.Net
         /// Sends a video sample to the remote peer, reading it from a span rather than an array.
         /// </summary>
         /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample. This
-        /// value is added to the previous RTP timestamp when building the RTP header.</param>
+        /// value is added to the previous RTP timestamp when building the RTP header. After a pause in
+        /// sending, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
         /// <param name="sample">The encoded video frame to packetise, for example one an encoder has written into a
         /// re-used buffer.</param>
         /// <remarks>

@@ -237,13 +237,15 @@ namespace SIPSorcery.Net
         /// Updates the state when an RTCP sender report is received from the remote party.
         /// </summary>
         /// <param name="srNtpTimestamp">The sender report timestamp.</param>
-        internal void RtcpSenderReportReceived(ulong srNtpTimestamp)
+        /// <param name="receivedAtNtp32">When the sender report was received, as the middle 32 bits of an NTP
+        /// timestamp on the clock the reception reports are sent by, see <see cref="GetSample(uint)"/>.</param>
+        internal void RtcpSenderReportReceived(ulong srNtpTimestamp, uint receivedAtNtp32)
         {
             System.Threading.Interlocked.Exchange(ref m_receivedLSRTimestamp,
                 new ReceivedSRTimestamp
                 {
                     NTP = (uint)((srNtpTimestamp >> 16) & 0xFFFFFFFF),
-                    ReceivedAt = DateTime.Now
+                    ReceivedAt = receivedAtNtp32
                 });
         }
 
@@ -368,8 +370,7 @@ namespace SIPSorcery.Net
             uint jitter = m_jitter >> 4;
 
             var receivedLSRTimestamp = m_receivedLSRTimestamp;
-            uint delay = receivedLSRTimestamp == null || receivedLSRTimestamp.ReceivedAt == DateTime.MinValue ?
-                0 : ntpTimestampNow - RTCPSession.DateTimeToNtpTimestamp32(receivedLSRTimestamp.ReceivedAt);
+            uint delay = receivedLSRTimestamp == null ? 0 : ntpTimestampNow - receivedLSRTimestamp.ReceivedAt;
 
             return new ReceptionReportSample(SSRC, fraction, (int)lost_interval, m_max_seq, jitter, receivedLSRTimestamp?.NTP ?? 0, delay);
         }
@@ -481,8 +482,8 @@ namespace SIPSorcery.Net
         public uint NTP = 0;
 
         /// <summary>
-        /// Datetime the sender report was received at.
+        /// When the sender report was received, as the middle 32 bits of an NTP timestamp.
         /// </summary>
-        public DateTime ReceivedAt = DateTime.MinValue;
+        public uint ReceivedAt = 0;
     }
 }

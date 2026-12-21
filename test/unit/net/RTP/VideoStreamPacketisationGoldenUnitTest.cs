@@ -274,6 +274,7 @@ namespace SIPSorcery.Net.UnitTests
                 MediaStreamStatusEnum.SendOnly, null, headerExtensions);
             stream.LocalTrack.Ssrc = SSRC;
             stream.LocalTrack.SeqNum = FIRST_SEQUENCE_NUMBER;
+            stream.LocalTrack.Timestamp = 0; // Tracks start at a random timestamp.
             stream.DestinationEndPoint = new IPEndPoint(IPAddress.Loopback, 5004);
 
             if (Srtp)

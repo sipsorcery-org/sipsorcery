@@ -554,13 +554,14 @@ public sealed class MediaRelay : ICallMedia
             _lossTotals[key] = (seq, total);
         }
 
-        // Round trip (RFC 3550 6.4.1): now - LSR - DLSR, all in 1/65536 s.
+        // Round trip (RFC 3550 6.4.1): the library works it out from this report before raising it,
+        // on the clock its sender reports are stamped from.
         double? rtt = null;
-        if (dir == "sent" && rr.LastSenderReportTimestamp != 0)
+        if (dir == "sent" && rr.LastSenderReportTimestamp != 0 &&
+            (audio ? (MediaStream)_sip.AudioStream : _sip.VideoStream)?.RtcpSession is { } rtcp && rtcp.RoundTripTime > TimeSpan.Zero)
         {
-            uint now = RTCPSession.DateTimeToNtpTimestamp32(DateTime.Now);
-            double ms = (int)(now - rr.LastSenderReportTimestamp - rr.DelaySinceLastSenderReport) * 1000.0 / 65536;
-            if (ms >= 0 && ms < 10_000) rtt = Math.Round(ms, 1);
+            double ms = rtcp.RoundTripTime.TotalMilliseconds;
+            if (ms < 10_000) rtt = Math.Round(ms, 1);
         }
 
         Quality(new QualitySample(dir, audio ? "audio" : "video", Math.Round(fraction * 100, 1), (long)Math.Round(total),
