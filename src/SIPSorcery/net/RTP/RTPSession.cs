@@ -3975,74 +3975,65 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Attempts to get MediaStream that matches a received RTCP report.
         /// </summary>
+        /// <remarks>
+        /// Each SSRC the compound packet carries is tried in turn until one is known. The sender's own
+        /// SSRC is often unknown: a party that only receives media sends its reports and feedback from
+        /// an SSRC that never appears in an RTP packet (RFC 3550 section 6.4.2), and a party can send
+        /// a sender report before its first RTP packet arrives.
+        /// </remarks>
         /// <param name="rtcpPkt">The RTCP compound packet received from the remote party.</param>
         /// <returns>If a match could be found an SSRC the MediaStream otherwise null.</returns>
         private MediaStream GetMediaStream(RTCPCompoundPacket rtcpPkt)
         {
-            if (rtcpPkt.SenderReport != null)
+            if (rtcpPkt.SenderReport is { } senderReport &&
+                GetMediaStream(senderReport.SSRC) is { } senderStream)
             {
-                return GetMediaStream(rtcpPkt.SenderReport.SSRC);
+                return senderStream;
             }
-            else if (rtcpPkt.ReceiverReport is { } receiverReport)
+
+            if (rtcpPkt.ReceiverReport is { } receiverReport &&
+                GetMediaStream(receiverReport.SSRC) is { } receiverStream)
             {
-                if (GetMediaStream(receiverReport.SSRC) is { } mediaStream)
+                return receiverStream;
+            }
+
+            // The reception reports name the sources they're about, which are this session's own.
+            foreach (var receptionReport in (rtcpPkt.SenderReport?.ReceptionReports ?? []).Concat(rtcpPkt.ReceiverReport?.ReceptionReports ?? []))
+            {
+                if (GetMediaStream(receptionReport.SSRC) is { } reportedStream)
                 {
-                    return mediaStream;
+                    return reportedStream;
                 }
             }
-            else if (rtcpPkt.Feedback != null)
-            {
-                foreach (var feedback in rtcpPkt.FeedbackMessages)
-                {
-                    if (feedback.MediaSSRC != 0 &&
-                        GetMediaStream(feedback.MediaSSRC) is { } mediaStream)
-                    {
-                        return mediaStream;
-                    }
 
-                    // A Full Intra Request sets the media source SSRC to 0 and carries the
-                    // target SSRCs in its FCI entries (RFC 5104 section 4.3.1).
-                    if (feedback.Header.PacketType == RTCPReportTypesEnum.PSFB &&
-                        feedback.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR &&
-                        feedback.FeedbackSSRCs != null)
+            foreach (var feedback in rtcpPkt.FeedbackMessages)
+            {
+                if (feedback.MediaSSRC != 0 &&
+                    GetMediaStream(feedback.MediaSSRC) is { } feedbackStream)
+                {
+                    return feedbackStream;
+                }
+
+                // A Full Intra Request sets the media source SSRC to 0 and carries the
+                // target SSRCs in its FCI entries (RFC 5104 section 4.3.1).
+                if (feedback.Header.PacketType == RTCPReportTypesEnum.PSFB &&
+                    feedback.Header.PayloadFeedbackMessageType == PSFBFeedbackTypesEnum.FIR &&
+                    feedback.FeedbackSSRCs != null)
+                {
+                    foreach (var targetSsrc in feedback.FeedbackSSRCs)
                     {
-                        foreach (var targetSsrc in feedback.FeedbackSSRCs)
+                        if (targetSsrc != 0 && GetMediaStream(targetSsrc) is { } firStream)
                         {
-                            if (targetSsrc != 0 && GetMediaStream(targetSsrc) is { } firStream)
-                            {
-                                return firStream;
-                            }
+                            return firStream;
                         }
                     }
                 }
             }
-            else if (rtcpPkt.TWCCFeedback != null)
-            {
-                return GetMediaStream(rtcpPkt.TWCCFeedback.MediaSSRC);
-            }
 
-            // No match on SR/RR SSRC. Check the individual reception reports for a known SSRC.
-            List<ReceptionReportSample> receptionReports = null;
-
-            if (rtcpPkt.SenderReport != null)
+            if (rtcpPkt.TWCCFeedback is { } twccFeedback &&
+                GetMediaStream(twccFeedback.MediaSSRC) is { } twccStream)
             {
-                receptionReports = rtcpPkt.SenderReport.ReceptionReports;
-            }
-            else if (rtcpPkt.ReceiverReport != null)
-            {
-                receptionReports = rtcpPkt.ReceiverReport.ReceptionReports;
-            }
-
-            if (receptionReports != null && receptionReports.Count > 0)
-            {
-                foreach (var recRep in receptionReports)
-                {
-                    var mediaStream = GetMediaStream(recRep.SSRC);
-                    if (mediaStream != null)
-                    {
-                        return mediaStream;
-                    }
-                }
+                return twccStream;
             }
 
             return null;
