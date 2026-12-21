@@ -11,7 +11,10 @@ by running it, it says so.
 **Where it's got to** (21 December 2026): the receive side is done. PR #2111 gives each transport
 one transport-wide sequence counter, offers the transport-wide-cc header extension, and sends
 TWCC feedback. With it, Chrome's estimate of its bandwidth to SIPSorcery passes 3 Mbit/s in half
-a second, against a flat 300 kbit/s without it (test/browser/TransportWideCCTests.cs). PR #2113
+a second, against a flat 300 kbit/s without it (test/browser/TransportWideCCTests.cs). That
+alone doesn't fix the slow 1080p ramp issue 381 reported: Chrome and Edge still took 42 s to send
+1920 wide, because they pick their first resolution from their start bitrate and step up a size
+at a time. Told a start bitrate, they send 1920 wide at once ([step 0](#5-steps)). PR #2113
 routes RTCP feedback to its stream when the sender's SSRC is unknown. The send side is
 planned here; nothing is started.
 
@@ -51,7 +54,7 @@ planned here; nothing is started.
   frame-rate scaling in the library ([open question 8](#8-open-questions)), ECN and L4S, NADA or
   SCReAM, and sending REMB as a receiver.
 - **Order.** Twelve PRs ([section 5](#5-steps)):
-  1. Small receive-side gaps, and the 1080p check #381 asked for.
+  1. Small receive-side gaps. The 1080p check #381 asked for is done.
   2. A network emulator for tests.
   3. The send history.
   4. A loss-based estimate with its caps and the public event.
@@ -166,7 +169,9 @@ modules/rtp_rtcp, on 21 December 2026, and not run:
 - **Numbering.** Every packet, retransmissions included, gets its transport-wide number at
   egress, as it goes to the socket.
 - **The start rate.** The browser tests measured it: Chrome's estimate with no feedback stays at
-  300 kbit/s.
+  300 kbit/s. Chrome and Edge also pick their first resolution from it, so it decides how soon
+  they send full resolution more than the estimate does (step 0). `x-google-start-bitrate`,
+  Chrome's own fmtp parameter, sets it.
 
 ### 1.8 Where the standards leave a choice
 
@@ -185,9 +190,10 @@ modules/rtp_rtcp, on 21 December 2026, and not run:
    retransmission its own SSRC and sequence number and avoids that; it's a later step if wanted
    ([open question 6](#8-open-questions)).
 4. **Probing.** The draft says nothing; libwebrtc probes. Without probes, 8% a second takes about
-   28 s to get from 300 kbit/s to 2.5 Mbit/s, which is the ramp issue 381 complained of. So the
-   plan probes, with padding-only RTP packets on the video SSRC (RFC 3550 §5.1) where there isn't
-   enough media ([open question 5](#8-open-questions)).
+   28 s to get from 300 kbit/s to 2.5 Mbit/s: Chrome with no feedback held 300 kbit/s for 9 s,
+   then climbed to 2.1 Mbit/s by 35 s (step 0). So the plan probes, with padding-only RTP
+   packets on the video SSRC (RFC 3550 §5.1) where there isn't enough media
+   ([open question 5](#8-open-questions)).
 5. **Which caps apply.** RFC 8834 makes `b=AS`/`b=CT` a MUST. RFC 3890 prefers `b=TIAS` when both
    are there. REMB is a draft's SHALL. All three cap the target; TIAS wins over AS for the same
    media.
@@ -543,7 +549,7 @@ Each step is one PR. Until step 9 everything new is off unless `CongestionContro
 
 | Step | What | Size | Behaviour change |
 |---|---|---|---|
-| 0 | Audio `transport-cc`; Chrome's 1080p ramp checked | S | audio m-lines offer `rtcp-fb transport-cc` (golden corpus) |
+| 0 | Audio `transport-cc` (the 1080p check is done) | S | audio m-lines offer `rtcp-fb transport-cc` (golden corpus) |
 | 1 | A network emulator for tests | M | no (tests only) |
 | 2 | `TransportSender` and the send history | M | no: the bytes are the same |
 | 3 | Feedback in, loss-based estimate, caps, `OnBandwidthEstimate` | M | new API |
@@ -590,10 +596,35 @@ No new class is over 450 lines.
 - Audio formats offer `rtcp-fb transport-cc`, as video's do (`DefaultVideoRtcpFeedbackMessages`,
   SDPAudioVideoMediaFormat.cs:131–132). Without it a browser sending to us may not number its
   audio packets, so its own estimate leaves its audio out. Found by reading; the step checks it.
-- A browser test for what issue 381 reported: Chrome sending 1080p of moving content to
-  SIPSorcery reaches full resolution within a few seconds. It's the existing
-  `TransportWideCCTests`, at 1920×1080 with a moving pattern; random noise at 1080p needs more
-  bitrate than any estimate gives.
+- The 1080p check issue 381 asked for is done, as below.
+
+The check was run on 21 December 2026. Each browser sent a 1920×1080, 30 fps moving pattern to
+SIPSorcery for 45 s (`AddMovingVideo` in the test harness), with and without the transport-wide
+number agreed. The widths are what the browser sent, from its `outbound-rtp` stats:
+
+| Browser | Feedback | Estimate | Width sent | 1920 wide at |
+|---|---|---|---|---|
+| Chrome, Edge | agreed | ~3.6 Mbit/s from 0.5 s | 480; 640 at 12 s, 960 at 14 s, 1280 at 26 s | 42 s |
+| Chrome, Edge | not agreed | 300 kbit/s for 9 s, then 8% a second | 640; 960 at ~35 s | not in 45 s |
+| Chrome, Edge | either, with `x-google-start-bitrate=2500` | 2.5 to 5.4 Mbit/s | 1920 | 0.5 s |
+| Firefox | agreed | not reported | 1280 | 20 s |
+| Firefox | not agreed | not reported | 1280 | 24 s |
+
+- Chrome and Edge pick their first resolution from their start bitrate, 300 kbit/s, before any
+  feedback arrives. Then they step up a size at a time as their encoder's quality allows, and
+  hold the encoder to 1.7, 2 or 2.5 Mbit/s for the size it's at, whatever the estimate. So the
+  feedback takes the estimate up at once, but not the resolution.
+- A busier pattern (smaller tiles, text changing every frame) kept Chrome at 960 wide or less for
+  30 s even with feedback.
+- `x-google-start-bitrate` is Chrome's own fmtp parameter, not a standard. An application puts it
+  on its video format, for example
+  `new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000, 1, "x-google-start-bitrate=2500")`,
+  and SIPSorcery's answer carries it; no SDP editing is needed. The library doesn't add it by
+  itself, because it isn't a standard and the right value depends on the link. It should go with
+  the transport-wide number agreed, so the browser can back off if the start was too high.
+- `TransportWideCCTests.BrowserSendsFullResolutionAtOnceGivenAStartBitrate` keeps the third row:
+  Chrome and Edge send 1920 wide within 5 s given a start bitrate. The 45 s measurements aren't
+  a test.
 
 **Step 1 – a network emulator.** `NetworkEmulator` (test/unit or a test helper project).
 - A UDP relay with, in each direction:
@@ -708,7 +739,7 @@ What there is:
   - Chrome and Firefox receiving from SIPSorcery through the emulator, with the link narrowed
     mid-call. SIPSorcery's estimate follows, the browser keeps decoding (`framesDecoded` rising,
     `freezeCount` low), and its jitter buffer delay stays bounded.
-  - Chrome sending 1080p to SIPSorcery (step 0).
+  - Chrome and Edge sending 1080p to SIPSorcery given a start bitrate (step 0, done).
   - Padding-only packets accepted (step 7).
 - **By hand** (step 9): the softphone between two networks over a real mobile link, with the
   connection test of src/Softphone/docs/bandwidth-test.md to say what the path carried. Not in CI.
@@ -763,7 +794,8 @@ What there is:
 8. **Resolution and frame rate.** The library gives a bitrate. Should it also scale resolution or
    drop frames when the bitrate is too low for the size, as browsers do? Suggest not: that's the
    source's or application's choice, as the softphone's `VideoRate` makes it. Revisit with
-   simulcast.
+   simulcast. Browsers' own scaling is slow to come back up: Chrome took 42 s to reach 1920 wide
+   from a 300 kbit/s start (step 0).
 9. **The default.** Off until step 9, then on for `RTCPeerConnection` and off for `RTPSession` and
    `VoIPMediaSession` (SIP)? Suggest yes. SIP calls still get the `b=` caps and the loss-based
    event when enabled.
