@@ -1,0 +1,10 @@
+# TurnServerQuietAfterTheChallenge
+
+The channel, with the relay policy, has a TURN server over UDP that asks for credentials and then doesn't answer the Allocate that has them.
+
+## gather
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials

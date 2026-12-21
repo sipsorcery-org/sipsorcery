@@ -1861,8 +1861,10 @@ namespace SIPSorcery.Net
                 logger.LogWarning("ICE server DNS resolution failed for {Uri}.", iceServer._uri);
                 iceServer.Error = SocketError.TimedOut;
             }
-            // Maximum number of requests have been sent to the ICE server without a response.
-            else if (iceServer.OutstandingRequestsSent >= IceServer.MAX_REQUESTS && iceServer.LastResponseReceivedAt == DateTime.MinValue)
+            // Maximum number of requests have been sent to the ICE server without a response: since its last
+            // response, as a server that has answered, such as with a 401 asking for credentials, can still go
+            // quiet.
+            else if (iceServer.OutstandingRequestsSent >= IceServer.MAX_REQUESTS)
             {
                 logger.LogWarning("Connection attempt to ICE server {Uri} timed out after {RequestsSent} requests.", iceServer._uri, iceServer.OutstandingRequestsSent);
                 iceServer.Error = SocketError.TimedOut;
