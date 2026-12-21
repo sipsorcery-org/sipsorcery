@@ -146,6 +146,48 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Sends an audio sample to the remote peer, with the time it was captured.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample. This value is added
+        /// to the previous RTP timestamp when building the RTP header, so the audio stays sample accurate. After a
+        /// pause in capturing, the timestamp is first moved on by the time that passed (RFC 3550 section 5.1).</param>
+        /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
+        /// <param name="captureTimestamp">When the sample's first audio sample was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>. A time after this call is taken as now.</param>
+        /// <remarks>
+        /// The RTCP sender reports pair the sample's RTP timestamp with when it was captured rather than when it was
+        /// sent, so the time it took to encode doesn't put it that much later at the remote party, against the other
+        /// streams of the session. If abs-capture-time has been agreed, see <see cref="AbsCaptureTimeExtension"/>, the
+        /// capture time is sent with the sample.
+        /// </remarks>
+        public void SendAudio(uint durationRtpUnits, byte[] sample, long captureTimestamp)
+        {
+            SendAudio(durationRtpUnits, new ArraySegment<byte>(sample), captureTimestamp);
+        }
+
+        /// <summary>
+        /// Sends an audio sample to the remote peer, with the time it was captured.
+        /// See <see cref="SendAudio(uint, byte[], long)"/>.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample.</param>
+        /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
+        /// <param name="captureTimestamp">When the sample's first audio sample was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>.</param>
+        public void SendAudio(uint durationRtpUnits, ArraySegment<byte> sample, long captureTimestamp)
+        {
+            _sendingCaptureTimestamp = captureTimestamp;
+
+            try
+            {
+                SendAudio(durationRtpUnits, sample);
+            }
+            finally
+            {
+                _sendingCaptureTimestamp = null;
+            }
+        }
+
+        /// <summary>
         /// Sends an audio packet to the remote party.
         /// </summary>
         /// <param name="duration">The duration of the audio payload in timestamp units. This value

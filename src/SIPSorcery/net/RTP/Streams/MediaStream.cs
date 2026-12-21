@@ -129,6 +129,18 @@ namespace SIPSorcery.Net
         /// </summary>
         private readonly RtpSendTimeline _sendTimeline = new RtpSendTimeline();
 
+        /// <summary>
+        /// The capture time, from <see cref="Stopwatch.GetTimestamp"/>, of the frame a send method with a capture time
+        /// is sending, for <see cref="PrepareSendTimestamp"/>. Set for the length of the send, in a try whose finally
+        /// sets it back to null, so a send that stops early doesn't leave it for the next frame.
+        /// </summary>
+        private protected long? _sendingCaptureTimestamp;
+
+        /// <summary>
+        /// When the media of the frame being sent was sampled, for the sender reports and abs-capture-time.
+        /// </summary>
+        private readonly RtpSentFrameTimes _sentFrameTimes = new RtpSentFrameTimes();
+
         public int Index = -1;
 
         /// <summary>
@@ -899,6 +911,11 @@ namespace SIPSorcery.Net
         /// explicit timestamp is timed by the application, and the timeline starts again after it.
         /// </summary>
         /// <param name="rtpTimestamp">The explicit timestamp the frame is being sent with, or null.</param>
+        /// <remarks>
+        /// A frame sent with its capture time goes on the timeline at that time, and the sender reports pair its
+        /// timestamp with that time rather than the time it's sent. A video frame's timestamp then follows from its
+        /// capture time, see <see cref="RtpSendTimeline"/>.
+        /// </remarks>
         private protected void PrepareSendTimestamp(uint? rtpTimestamp)
         {
             var rtcpSession = RtcpSession;
@@ -907,12 +924,41 @@ namespace SIPSorcery.Net
             if (rtpTimestamp.HasValue || rtcpSession == null || localTrack == null)
             {
                 _sendTimeline.Reset();
+                _sentFrameTimes.Clear();
+                return;
+            }
+
+            var clock = rtcpSession.Clock;
+            double now = clock.ElapsedSeconds;
+            int clockRate = rtcpSession.PayloadSampleRateHz;
+            var captureTimestamp = _sendingCaptureTimestamp;
+            double sampledAt = now;
+
+            if (captureTimestamp.HasValue)
+            {
+                // A frame can't have been captured after it's sent.
+                sampledAt = Math.Min(clock.GetElapsedSeconds(captureTimestamp.Value), now);
+
+                localTrack.Timestamp = MediaType == SDPMediaTypesEnum.video
+                    ? _sendTimeline.GetTimestampFromCaptureTime(localTrack.Timestamp, sampledAt, clockRate)
+                    : _sendTimeline.GetTimestamp(localTrack.Timestamp, sampledAt, clockRate);
             }
             else
             {
-                localTrack.Timestamp = _sendTimeline.GetTimestamp(localTrack.Timestamp, rtcpSession.Clock.ElapsedSeconds, rtcpSession.PayloadSampleRateHz);
+                localTrack.Timestamp = _sendTimeline.GetTimestamp(localTrack.Timestamp, now, clockRate);
             }
+
+            _sentFrameTimes.FramePrepared(localTrack.Timestamp, clock.ToNtp(sampledAt), captureTimestamp.HasValue);
         }
+
+        /// <summary>
+        /// When the media of a packet about to be sent was captured, for the sender reports to pair its timestamp
+        /// with, if the frame it belongs to is being sent with its capture time. Null otherwise, to pair it with the
+        /// time it's sent: also for a DTMF event sent later at the timestamp where the frame ended.
+        /// </summary>
+        /// <param name="timestamp">The packet's RTP timestamp.</param>
+        private ulong? GetCaptureTimeOfPacket(uint timestamp) =>
+            _sendingCaptureTimestamp.HasValue ? _sentFrameTimes.GetCaptureTimeOfPacket(timestamp, RtcpSession?.PayloadSampleRateHz ?? 0) : null;
 
         protected bool CheckIfCanSendRtpRaw()
         {
@@ -1152,8 +1198,11 @@ namespace SIPSorcery.Net
                         continue;
                     }
 
-                    // Each packet takes the next transport-wide sequence number, not the extension's own value.
-                    var extPayLoad = ext is TransportWideCCExtension ? transportWideCCElement : ext.Marshal();
+                    // Each packet takes the next transport-wide sequence number, not the extension's own value, and the
+                    // capture time is the frame's.
+                    var extPayLoad = ext is TransportWideCCExtension ? transportWideCCElement
+                        : ext is AbsCaptureTimeExtension ? _sentFrameTimes.GetAbsCaptureTimeElement(ext.Id, timestamp, RtcpSession?.PayloadSampleRateHz ?? 0)
+                        : ext.Marshal();
                     if (ext is TransportWideCCExtension)
                     {
                         transportWideCCElement = null;
@@ -1271,7 +1320,7 @@ namespace SIPSorcery.Net
             try
             {
                 SendOnRtpChannel(rtpBuffer);
-                RtcpSession?.RecordRtpPacketSend(sequenceNumber, timestamp, payloadLength);
+                RtcpSession?.RecordRtpPacketSend(sequenceNumber, timestamp, payloadLength, GetCaptureTimeOfPacket(timestamp));
             }
             catch (Exception ex)
             {
@@ -2442,6 +2491,12 @@ namespace SIPSorcery.Net
                     // An element that can't be read, such as one of the wrong length, has no value to raise.
                     if (value != null)
                     {
+                        if (rtpHeaderExtension is AbsCaptureTimeExtension && value is TimestampPair captureTime &&
+                            RemoteTrack is { } remoteTrack)
+                        {
+                            remoteTrack.LastAbsoluteCaptureTimestamp = captureTime;
+                        }
+
                         OnRtpHeaderReceivedByIndex?.Invoke(Index, remoteEndPoint, MediaType, rtpHeaderExtension.Uri, value);
                     }
                 }

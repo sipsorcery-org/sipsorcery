@@ -526,7 +526,14 @@ namespace SIPSorcery.Net
         /// Records an RTP packet having been sent, from the header fields and payload length the statistics need, for
         /// senders that build the packet straight into its wire buffer without an <see cref="RTPPacket"/>.
         /// </summary>
-        internal void RecordRtpPacketSend(ushort sequenceNumber, uint timestamp, uint payloadLength)
+        /// <param name="sequenceNumber">The packet's sequence number.</param>
+        /// <param name="timestamp">The packet's RTP timestamp.</param>
+        /// <param name="payloadLength">The packet's payload length.</param>
+        /// <param name="sampledAtNtp">When the media the RTP timestamp stands for was captured, if that's known, on
+        /// <see cref="Clock"/>. The sender reports pair the RTP timestamp with this time rather than the time the
+        /// packet was sent, so a frame that took a while to encode isn't placed that much later. Null to pair it with
+        /// the time the packet was sent.</param>
+        internal void RecordRtpPacketSend(ushort sequenceNumber, uint timestamp, uint payloadLength, ulong? sampledAtNtp = null)
         {
             if(StartedAt == DateTime.MinValue)
             {
@@ -541,7 +548,7 @@ namespace SIPSorcery.Net
 
             LastSeqNum = sequenceNumber;
             LastRtpTimestampSent = timestamp;
-            LastNtpTimestampSent = Clock.NowNtp;
+            LastNtpTimestampSent = sampledAtNtp ?? Clock.NowNtp;
         }
 
         /// <summary>

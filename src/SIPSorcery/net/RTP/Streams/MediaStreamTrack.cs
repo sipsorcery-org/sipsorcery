@@ -96,7 +96,9 @@ namespace SIPSorcery.Net
         public ushort SeqNum { get { return (ushort)m_seqNum; } internal set { m_seqNum = value; } }
 
         /// <summary>
-        /// The last abs-capture-time received from the remote peer for this stream.
+        /// For a remote track, the last abs-capture-time header extension received on it: when the frame was captured,
+        /// on the remote party's sender report clock, and the RTP timestamp of the packet it came in. Null until one has
+        /// been received. The extension has to have been agreed, see <see cref="AbsCaptureTimeExtension"/>.
         /// </summary>
         public TimestampPair LastAbsoluteCaptureTimestamp{ get; internal set; }
 

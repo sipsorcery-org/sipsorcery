@@ -53,6 +53,10 @@ namespace SIPSorcery.Net
                 case SdesMidExtension.RTP_HEADER_EXTENSION_URI:
                     result = new SdesMidExtension(id);
                     break;
+
+                case AbsCaptureTimeExtension.RTP_HEADER_EXTENSION_URI:
+                    result = new AbsCaptureTimeExtension(id);
+                    break;
             }
 
             if ( (result != null) &&  result.IsMediaSupported(media) )
