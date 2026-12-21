@@ -568,7 +568,12 @@ namespace SIPSorcery.Net
                 {
                     var receptionReport = m_receptionReport;
 
-                    if (rtcpCompoundPacket.SenderReport != null && receptionReport != null)
+                    // The last sender report time is per source (RFC 3550 section 6.4.1). A packet can
+                    // reach this session by its reception reports or feedback while its sender report
+                    // is from a source this session doesn't receive, for example one whose first RTP
+                    // packet hasn't arrived yet.
+                    if (rtcpCompoundPacket.SenderReport != null && receptionReport != null &&
+                        rtcpCompoundPacket.SenderReport.SSRC == receptionReport.SSRC)
                     {
                         receptionReport.RtcpSenderReportReceived(rtcpCompoundPacket.SenderReport.NtpTimestamp, Clock.NowNtp32);
                     }

@@ -12,6 +12,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Net;
 using Xunit;
 
 namespace SIPSorcery.Net.UnitTests;
@@ -49,4 +50,42 @@ public class RTCPSessionRoundTripTimeUnitTest
         var elapsed = DateTime.Now - start;
         Assert.InRange(session.RoundTripTime, SenderReportAge - ReceiverDelay - TruncationTolerance, SenderReportAge - ReceiverDelay + elapsed + TruncationTolerance);
     }
+
+    /// <summary>
+    /// The reception report we send echoes the last sender report from the source it's about, so that
+    /// source's sender can measure the round trip time (RFC 3550 section 6.4.1). A sender report from
+    /// another source, which can reach the session by its reception reports, is not echoed.
+    /// </summary>
+    [Fact]
+    public void EchoesOnlyTheReceivedSourcesSenderReport()
+    {
+        const uint REMOTE_SSRC = 0x33333333;
+        var session = new RTCPSession(SDPMediaTypesEnum.video, LOCAL_SSRC);
+        try
+        {
+            var rtp = new RTPPacket(10);
+            rtp.Header.SyncSource = REMOTE_SSRC;
+            rtp.Header.SequenceNumber = 1;
+            session.RecordRtpPacketReceived(rtp);
+
+            ulong ntpTimestamp = RTCPSession.DateTimeToNtpTimestamp(DateTime.Now);
+            var remoteEndPoint = new IPEndPoint(IPAddress.Loopback, 5005);
+
+            session.ReportReceived(remoteEndPoint, SenderReport(REMOTE_SSRC + 1, ntpTimestamp));
+            Assert.Equal(0u, EchoedSenderReport(session));
+
+            session.ReportReceived(remoteEndPoint, SenderReport(REMOTE_SSRC, ntpTimestamp));
+            Assert.Equal((uint)((ntpTimestamp >> 16) & 0xFFFFFFFF), EchoedSenderReport(session));
+        }
+        finally
+        {
+            session.Close(null);
+        }
+    }
+
+    private static RTCPCompoundPacket SenderReport(uint ssrc, ulong ntpTimestamp) =>
+        new(new RTCPSenderReport(ssrc, ntpTimestamp, 0, 1, 10, null), new RTCPSDesReport(ssrc, "remote"));
+
+    private static uint EchoedSenderReport(RTCPSession session) =>
+        Assert.Single(session.GetRtcpReport().ReceiverReport.ReceptionReports).LastSenderReportTimestamp;
 }

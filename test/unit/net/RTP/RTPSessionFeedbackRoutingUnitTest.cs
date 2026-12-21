@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Reflection;
@@ -204,6 +205,126 @@ public class RTPSessionFeedbackRoutingUnitTest
         InvokeOnReceive(session, bytes);
 
         Assert.False(reportRaised);
+    }
+
+    /// <summary>
+    /// A party that only receives sends its reports and feedback from an SSRC that never appears in an
+    /// RTP packet, in a receiver report with no report blocks (RFC 3550 section 6.4.2). The feedback
+    /// behind that receiver report must still reach the stream it's about.
+    /// </summary>
+    [Theory]
+    [InlineData("pli", SDPMediaTypesEnum.video)]
+    [InlineData("nack", SDPMediaTypesEnum.video)]
+    [InlineData("twcc-video", SDPMediaTypesEnum.video)]
+    [InlineData("twcc-audio", SDPMediaTypesEnum.audio)]
+    public void FeedbackBehindAnUnknownReceiverReportReachesItsStream(string feedbackKind, SDPMediaTypesEnum expectedMedia)
+    {
+        const uint receiverSsrc = 0x0BADCAFE;
+        using var session = CreateAudioVideoSession();
+        uint audioSsrc = session.AudioLocalTrack.Ssrc;
+        uint videoSsrc = session.VideoLocalTrack.Ssrc;
+
+        var compound = new RTCPCompoundPacket(new RTCPReceiverReport(receiverSsrc, null), new RTCPSDesReport(receiverSsrc, "receiver"));
+        byte[] bytes = compound.GetBytes();
+        switch (feedbackKind)
+        {
+            case "pli":
+                bytes = bytes.Concat(new RTCPFeedback(receiverSsrc, videoSsrc, PSFBFeedbackTypesEnum.PLI).GetBytes()).ToArray();
+                break;
+            case "nack":
+                bytes = bytes.Concat(new RTCPFeedback(receiverSsrc, videoSsrc, RTCPFeedbackTypesEnum.NACK, 10, 0).GetBytes()).ToArray();
+                break;
+            default:
+                compound.TWCCFeedback = CreateTransportFeedback(receiverSsrc, feedbackKind == "twcc-audio" ? audioSsrc : videoSsrc);
+                bytes = compound.GetBytes();
+                break;
+        }
+
+        var received = ReceiveReport(session, bytes);
+
+        Assert.Equal(expectedMedia, received.media);
+        Assert.Equal(receiverSsrc, received.packet.ReceiverReport.SSRC);
+        if (feedbackKind.StartsWith("twcc"))
+        {
+            Assert.NotNull(received.packet.TWCCFeedback);
+        }
+        else
+        {
+            Assert.Single(received.packet.FeedbackMessages);
+        }
+    }
+
+    /// <summary>
+    /// A sender report can arrive before the first RTP packet from its source, while its SSRC is still
+    /// unknown. Its reception reports name the stream it's for.
+    /// </summary>
+    [Fact]
+    public void SenderReportFromAnUnknownSourceIsMatchedByItsReceptionReports()
+    {
+        const uint senderSsrc = 0x0BADCAFE;
+        using var session = CreateAudioVideoSession();
+        var receptionReport = new ReceptionReportSample(session.VideoLocalTrack.Ssrc, 0, 0, 100, 0, 0, 0);
+        var senderReport = new RTCPSenderReport(senderSsrc, RTCPSession.DateTimeToNtpTimestamp(DateTime.Now), 0, 1, 10,
+            new List<ReceptionReportSample> { receptionReport });
+        byte[] bytes = new RTCPCompoundPacket(senderReport, new RTCPSDesReport(senderSsrc, "sender")).GetBytes();
+
+        var received = ReceiveReport(session, bytes);
+
+        Assert.Equal(SDPMediaTypesEnum.video, received.media);
+        Assert.Equal(senderSsrc, received.packet.SenderReport.SSRC);
+    }
+
+    /// <summary>
+    /// A compound packet that names no SSRC the session knows reaches no stream.
+    /// </summary>
+    [Fact]
+    public void ReportNamingNoKnownSsrcReachesNoStream()
+    {
+        const uint unknownSsrc = 0x0BADCAFE;
+        using var session = CreateAudioVideoSession();
+        var compound = new RTCPCompoundPacket(new RTCPReceiverReport(unknownSsrc, null), new RTCPSDesReport(unknownSsrc, "receiver"))
+        {
+            TWCCFeedback = CreateTransportFeedback(unknownSsrc, unknownSsrc + 1),
+        };
+        byte[] bytes = compound.GetBytes()
+            .Concat(new RTCPFeedback(unknownSsrc, unknownSsrc + 1, PSFBFeedbackTypesEnum.PLI).GetBytes()).ToArray();
+
+        var received = ReceiveReport(session, bytes);
+
+        Assert.Null(received.packet);
+    }
+
+    private static RTPSession CreateAudioVideoSession()
+    {
+        var session = new RTPSession(true, true, false);
+        session.addTrack(new MediaStreamTrack(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU),
+            MediaStreamStatusEnum.SendRecv));
+        session.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, 96),
+            MediaStreamStatusEnum.SendRecv));
+        return session;
+    }
+
+    private static RTCPTWCCFeedback CreateTransportFeedback(uint senderSsrc, uint mediaSsrc) =>
+        new(senderSsrc, mediaSsrc, 0, 1, 0, new List<TWCCPacketStatus>
+        {
+            new() { SequenceNumber = 0, Status = TWCCPacketStatusType.ReceivedSmallDelta, Delta = 250 },
+        });
+
+    private static (SDPMediaTypesEnum? media, RTCPCompoundPacket packet) ReceiveReport(RTPSession session, byte[] bytes)
+    {
+        SDPMediaTypesEnum? receivedMedia = null;
+        RTCPCompoundPacket receivedPacket = null;
+        session.OnReceiveReport += (_, media, packet) =>
+        {
+            receivedMedia = media;
+            receivedPacket = packet;
+        };
+
+        var receiveRtcp = typeof(RTPSession).GetMethod("OnReceiveRTCPPacket", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(receiveRtcp);
+        receiveRtcp.Invoke(session, new object[] { 0, new IPEndPoint(IPAddress.Loopback, 5005), bytes });
+
+        return (receivedMedia, receivedPacket);
     }
 
     private static void InvokeOnReceive(RTPSession session, byte[] buffer)
