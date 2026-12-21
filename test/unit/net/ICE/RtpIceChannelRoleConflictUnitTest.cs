@@ -14,6 +14,7 @@
 //
 // History:
 // 12 Dec 2026  Claude          Created.
+// 21 Dec 2026  Claude          Checks found by the role they claim, not their order; late answers.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -45,34 +46,51 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// The remote peer answers the channel's first check with a 487 Role Conflict. The channel takes
-        /// the other role, changes its tiebreaker, and checks the pair again claiming the new role
-        /// (RFC 8445 Section 7.2.5.1). The pair isn't failed, and the channel connects in its new role:
-        /// nominating the pair itself once controlling, taking the peer's nomination once controlled.
+        /// The remote peer keeps the role the channel starts with and answers each check claiming it with a
+        /// 487 Role Conflict (RFC 8445 Section 7.3.1.1). The channel takes the other role, changes its
+        /// tiebreaker, and checks the pair again claiming the new role (RFC 8445 Section 7.2.5.1). The pair
+        /// isn't failed, and the channel connects in its new role: nominating the pair itself once
+        /// controlling, taking the peer's nomination once controlled.
         /// </summary>
+        /// <remarks>
+        /// With the first answer lost, the check is sent again after the retransmission timeout (RTO),
+        /// still claiming the old role, and that one gets the 487. A slow machine does the same when the
+        /// 487 takes longer than the RTO to be handled: the checks after the first aren't all ones sent
+        /// after the switch.
+        /// </remarks>
         [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task RoleConflictResponseSwitchesRoleAndChecksAgain(bool controlling)
+        [InlineData(true, false)]
+        [InlineData(false, false)]
+        [InlineData(true, true)]
+        [InlineData(false, true)]
+        public async Task RoleConflictResponseSwitchesRoleAndChecksAgain(bool controlling, bool firstAnswerLost)
         {
-            logger.LogDebug("--> {MethodName} controlling {Controlling}", TestHelper.GetCurrentMethodName(), controlling);
+            logger.LogDebug("--> {MethodName} controlling {Controlling} first answer lost {Lost}",
+                TestHelper.GetCurrentMethodName(), controlling, firstAnswerLost);
 
             var channel = NewChannel(controlling);
             using var peer = new FakeIcePeer(channel, PEER_USER, PEER_PASSWORD);
+            peer.Answer = check => FakeIcePeer.ClaimedRole(check) == controlling ? 487 : 0;
             int checks = 0;
-            peer.Answer = _ => Interlocked.Increment(ref checks) == 1 ? 487 : 0;
+            peer.AnswerDelay = (_, _) => firstAnswerLost && Interlocked.Increment(ref checks) == 1 ? -1 : 0;
             try
             {
                 channel.AddRemoteCandidate(peer.Candidate());
 
-                await WaitFor(() => peer.Checks.Count >= 2, "the pair checked again after the role conflict");
+                await WaitFor(() => channel.IsController == !controlling, "the role switched");
+                await WaitFor(() => peer.Checks.Any(x => FakeIcePeer.ClaimedRole(x) == !controlling), "the pair checked again in the new role");
 
-                Assert.Equal(!controlling, channel.IsController);
                 var sent = peer.Checks.ToArray();
+                ulong firstTiebreaker = FakeIcePeer.Tiebreaker(sent[0]);
                 Assert.Equal(controlling, FakeIcePeer.ClaimedRole(sent[0]));
-                Assert.Equal(!controlling, FakeIcePeer.ClaimedRole(sent[1]));
-                Assert.NotEqual(FakeIcePeer.Tiebreaker(sent[0]), FakeIcePeer.Tiebreaker(sent[1]));
-                Assert.Equal(channel.IceTiebreaker, FakeIcePeer.Tiebreaker(sent[1]));
+                Assert.NotEqual(firstTiebreaker, channel.IceTiebreaker);
+                if (firstAnswerLost)
+                {
+                    // Sent again before the role conflict was known.
+                    Assert.Equal(controlling, FakeIcePeer.ClaimedRole(sent[1]));
+                    Assert.Equal(firstTiebreaker, FakeIcePeer.Tiebreaker(sent[1]));
+                }
+                AssertEachRoleClaimedWithItsTiebreaker(sent, controlling, firstTiebreaker);
 
                 if (controlling)
                 {
@@ -92,6 +110,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 await WaitFor(() => IsConnectedTo(channel, peer), "connected");
                 Assert.DoesNotContain(channel.GetChecklistSnapshot(), x => x.State == ChecklistEntryState.Failed);
+                AssertEachRoleClaimedWithItsTiebreaker(peer.Checks.ToArray(), controlling, firstTiebreaker);
             }
             finally
             {
@@ -104,20 +123,44 @@ namespace SIPSorcery.Net.UnitTests
         /// channel becomes controlled, the nomination is withdrawn and the pair is checked again. The
         /// channel connects when the peer, controlling, nominates.
         /// </summary>
-        [Fact]
-        public async Task RoleConflictResponseToANominationWithdrawsIt()
+        /// <remarks>
+        /// With the answer to the first check late, the check is sent again after the retransmission timeout
+        /// (RTO) and that one's answer leads to the nomination. The late answer arrives after the nomination
+        /// went out and before its 487. It answers a check without USE-CANDIDATE, so it doesn't complete the
+        /// nomination (RFC 8445 Section 7.2.5.3.4): the 487 withdraws a nomination that never took effect.
+        /// </remarks>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RoleConflictResponseToANominationWithdrawsIt(bool firstAnswerLate)
         {
-            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.LogDebug("--> {MethodName} first answer late {Late}", TestHelper.GetCurrentMethodName(), firstAnswerLate);
 
             var channel = NewChannel(controlling: true);
             using var peer = new FakeIcePeer(channel, PEER_USER, PEER_PASSWORD);
             int nominations = 0;
-            peer.Answer = check =>
-                check.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.UseCandidate) &&
-                Interlocked.Increment(ref nominations) == 1 ? 487 : 0;
+            peer.Answer = check => IsNomination(check) && Interlocked.Increment(ref nominations) == 1 ? 487 : 0;
+            int checks = 0;
+            // Late, the first check and the nomination are answered by the test.
+            peer.AnswerDelay = (check, _) =>
+                firstAnswerLate && (Interlocked.Increment(ref checks) == 1 || IsNomination(check)) ? -1 : 0;
             try
             {
                 channel.AddRemoteCandidate(peer.Candidate());
+
+                if (firstAnswerLate)
+                {
+                    await WaitFor(() => peer.NominationsReceived > 0, "a nomination from the channel");
+                    var sent = peer.Checks.ToArray();
+                    var from = peer.CheckSources.ToArray();
+
+                    peer.AnswerCheck(sent[0], from[0], 0);
+                    await WaitFor(() => EntryFor(channel, peer).ResponsesReceived >= 2, "the late answer");
+                    Assert.NotEqual(RTCIceConnectionState.connected, channel.IceConnectionState);
+
+                    int nomination = Array.FindIndex(sent, IsNomination);
+                    peer.AnswerCheck(sent[nomination], from[nomination], 487);
+                }
 
                 await WaitFor(() => !channel.IsController, "the role switched");
                 await WaitFor(() => EntryFor(channel, peer)?.State == ChecklistEntryState.Succeeded, "the pair checked again");
@@ -194,8 +237,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var channel = NewChannel(controlling: true);
             using var peer = new FakeIcePeer(channel, PEER_USER, PEER_PASSWORD);
-            int checks = 0;
-            peer.Answer = _ => Interlocked.Increment(ref checks) == 1 ? 487 : 0;
+            peer.Answer = check => FakeIcePeer.ClaimedRole(check) == true ? 487 : 0;
             try
             {
                 channel.AddRemoteCandidate(peer.Candidate());
@@ -228,6 +270,23 @@ namespace SIPSorcery.Net.UnitTests
         private static bool IsConnectedTo(RtpIceChannel channel, FakeIcePeer peer) =>
             channel.IceConnectionState == RTCIceConnectionState.connected &&
             channel.NominatedEntry?.RemoteCandidate.DestinationEndPoint?.Port == peer.Port;
+
+        private static bool IsNomination(STUNMessage check) =>
+            check.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.UseCandidate);
+
+        /// <summary>
+        /// Each check claims the role it was sent in with that role's tiebreaker: the first role with the
+        /// first tiebreaker, the role a 487 left the channel in with a tiebreaker changed for it (RFC 8445
+        /// Section 7.2.5.1). A check that mixes them went out partway through the switch.
+        /// </summary>
+        private static void AssertEachRoleClaimedWithItsTiebreaker(STUNMessage[] checks, bool firstRole, ulong firstTiebreaker)
+        {
+            foreach (var check in checks)
+            {
+                bool beforeTheSwitch = FakeIcePeer.Tiebreaker(check) == firstTiebreaker;
+                Assert.Equal(beforeTheSwitch ? firstRole : !firstRole, FakeIcePeer.ClaimedRole(check));
+            }
+        }
 
         private static async Task WaitFor(Func<bool> condition, string what, int seconds = 5)
         {

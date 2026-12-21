@@ -116,6 +116,13 @@ namespace SIPSorcery.Net
         /// </summary>
         private readonly ConcurrentDictionary<string, bool> _checkRoles = new ConcurrentDictionary<string, bool>();
 
+        /// <summary>
+        /// The transaction IDs of our checks still in <see cref="_cachedRequestTransactionIDs"/> that carried
+        /// USE-CANDIDATE. A nomination of ours takes effect with the success response to one of these (RFC
+        /// 8445 Section 7.2.5.3.4), not with a late answer to an earlier check on the pair.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, bool> _nominationChecks = new ConcurrentDictionary<string, bool>();
+
         public RTCIceCandidate LocalCandidate;
         public RTCIceCandidate RemoteCandidate;
 
@@ -214,6 +221,7 @@ namespace SIPSorcery.Net
                         if (oldest != null)
                         {
                             _checkRoles.TryRemove(oldest, out _);
+                            _nominationChecks.TryRemove(oldest, out _);
                         }
                     }
 
@@ -384,6 +392,25 @@ namespace SIPSorcery.Net
         /// <returns>True if the check claimed the controlling role, false if the controlled role.</returns>
         internal bool? GetCheckRole(string transactionID) =>
             transactionID != null && _checkRoles.TryGetValue(transactionID, out var controlling) ? controlling : null;
+
+        /// <summary>
+        /// Records that a check sent on this entry carried USE-CANDIDATE, a nomination of ours.
+        /// </summary>
+        /// <param name="transactionID">The check's transaction ID.</param>
+        internal void RecordNominationCheck(string transactionID)
+        {
+            if (transactionID != null)
+            {
+                _nominationChecks[transactionID] = true;
+            }
+        }
+
+        /// <summary>
+        /// Whether a check sent on this entry carried USE-CANDIDATE, as one of the recent checks.
+        /// </summary>
+        /// <param name="transactionID">The check's transaction ID.</param>
+        internal bool IsNominationCheck(string transactionID) =>
+            transactionID != null && _nominationChecks.ContainsKey(transactionID);
 
         /// <summary>
         /// Whether a STUN message is a 487 Role Conflict error response to a binding request (RFC 8445

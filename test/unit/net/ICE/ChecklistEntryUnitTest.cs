@@ -314,6 +314,32 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The checks that carried USE-CANDIDATE are remembered by their transaction IDs, as long as the
+        /// transaction IDs are, and the others aren't taken for them.
+        /// </summary>
+        [Fact]
+        public void NominationChecksAreRememberedByTransactionID()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var entry = Entry();
+            entry.RequestTransactionID = "check";
+            entry.RequestTransactionID = "nomination";
+            entry.RecordNominationCheck("nomination");
+
+            Assert.False(entry.IsNominationCheck("check"));
+            Assert.True(entry.IsNominationCheck("nomination"));
+            Assert.False(entry.IsNominationCheck(null));
+
+            for (int i = 0; i < 40; i++)
+            {
+                entry.RequestTransactionID = $"later{i}";
+            }
+
+            Assert.False(entry.IsNominationCheck("nomination"));
+        }
+
+        /// <summary>
         /// A TURN Create Permission success response records that permission was granted and, if the entry was
         /// InProgress, moves it back to Waiting and clears the first-check timestamp so the binding check is
         /// re-sent now that the relay permission exists.
