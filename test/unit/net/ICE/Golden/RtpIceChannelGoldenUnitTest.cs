@@ -259,6 +259,34 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A TURN server that asks for credentials and then doesn't answer the Allocate that has them. The
+        /// channel gives up on it after <see cref="IceServer.MAX_REQUESTS"/> requests since its last answer,
+        /// and gathering completes without a relay candidate.
+        /// </summary>
+        [Fact]
+        public async Task TurnServerQuietAfterTheChallenge()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transcript = new IceTranscript();
+            var turn = NewProxy(transcript, "turn-udp", RecordingTurnProxy.Transport.Udp, StartTurnServer());
+            turn.Drop = x => x.Header.MessageType == STUNMessageTypesEnum.Allocate &&
+                x.Attributes.Any(y => y.AttributeType == STUNAttributeTypesEnum.MessageIntegrity);
+            var channel = NewChannel(transcript, RTCIceTransportPolicy.relay, controlling: true, $"turn:127.0.0.1:{turn.Port}");
+
+            transcript.Phase("gather");
+            channel.StartGathering();
+            await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
+            transcript.Stop();
+
+            Xunit.Assert.DoesNotContain(channel.Candidates, x => x.type == RTCIceCandidateType.relay);
+            Xunit.Assert.Equal(SocketError.TimedOut, channel._iceServerResolver.IceServers.Values.Single().Error);
+            Assert(transcript, nameof(TurnServerQuietAfterTheChallenge),
+                "The channel, with the relay policy, has a TURN server over UDP that asks for credentials and then " +
+                "doesn't answer the Allocate that has them.");
+        }
+
+        /// <summary>
         /// Once connected through the relay, a check comes through it from a socket of the peer's the channel
         /// hasn't been told of: a peer reflexive candidate (RFC 8445 Section 7.3.1.3).
         /// </summary>

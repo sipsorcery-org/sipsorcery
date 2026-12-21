@@ -457,6 +457,41 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(server.TurnTimeToExpiry > DateTime.UtcNow.AddSeconds(290) && server.TurnTimeToExpiry < DateTime.UtcNow.AddSeconds(310));
         }
 
+        /// <summary>
+        /// A response ends its transaction, so the next request to the server has an ID of its own (RFC 8489
+        /// Section 5): the allocation's Refresh doesn't go out with the Allocate's. A second answer to the
+        /// Allocate, to the request sent again, is ignored.
+        /// </summary>
+        [Fact]
+        public void GotStunResponse_AllocateSuccess_TheNextRequestHasANewTransactionId()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateTurnServer();
+            var allocateTxID = server.TransactionID;
+            var remote = new IPEndPoint(IPAddress.Parse("1.2.3.4"), 3478);
+
+            STUNMessage AllocateSuccess()
+            {
+                var resp = ResponseFor(server, STUNMessageTypesEnum.AllocateSuccessResponse);
+                resp.AddXORMappedAddressAttribute(IPAddress.Parse("203.0.113.10"), 50000);
+                resp.AddXORAddressAttribute(STUNAttributeTypesEnum.XORRelayedAddress, IPAddress.Parse("198.51.100.20"), 60000);
+                resp.Attributes.Add(Lifetime(600));
+                return resp;
+            }
+
+            var first = AllocateSuccess();
+            var second = AllocateSuccess();
+
+            Assert.True(server.GotStunResponse(first, remote));
+            Assert.NotEqual(allocateTxID, server.TransactionID);
+            Assert.True(server.IsTransactionIDMatch(server.TransactionID));
+
+            server.OutstandingRequestsSent = 1;
+            Assert.False(server.GotStunResponse(second, remote));
+            Assert.Equal(1, server.OutstandingRequestsSent);
+        }
+
         [Fact]
         public void GotStunResponse_RefreshStaleNonceAfterCredentials_KeepsCountingTowardsMaxErrors()
         {

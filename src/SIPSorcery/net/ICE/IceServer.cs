@@ -63,8 +63,8 @@ namespace SIPSorcery.Net
         internal const int MAXIMUM_ICE_SERVER_ID = 9;
 
         /// <summary>
-        /// The maximum number of requests to send to an ICE server without getting 
-        /// a response.
+        /// The maximum number of requests to send to an ICE server without getting
+        /// a response, counted from its last response if it has answered.
         /// </summary>
         internal const int MAX_REQUESTS = 25;
 
@@ -134,8 +134,8 @@ namespace SIPSorcery.Net
         internal DateTime DnsLookupSentAt { get; set; } = DateTime.MinValue;
 
         /// <summary>
-        /// The number of requests that have been sent to the server without
-        /// a response.
+        /// The number of requests that have been sent to the server since its
+        /// last response, or since the first if it hasn't answered.
         /// </summary>
         internal int OutstandingRequestsSent { get; set; }
 
@@ -615,6 +615,15 @@ namespace SIPSorcery.Net
                 {
                     logger.LogWarning("An unrecognised STUN {MessageType} response for an ICE server check was received from {RemoteEndPoint}.", stunResponse.Header.MessageType, remoteEndPoint);
                     ErrorResponseCount++;
+                }
+
+                // A success ends the transaction, and the next request to the server, such as the Refresh of
+                // the allocation, is another request, so it gets an ID of its own (RFC 8489 Section 5). A
+                // request sent again before its response keeps its ID, as does one sent again unchanged after
+                // an error; the handling of an error that changes the request, such as a 401, renews it.
+                if (stunResponse.Header.MessageClass == STUNClassTypesEnum.SuccessResponse)
+                {
+                    GenerateNewTransactionID();
                 }
             }
 

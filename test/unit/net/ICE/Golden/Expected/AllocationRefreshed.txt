@@ -23,9 +23,9 @@ peer via turn-udp
 ## 541 s on (only turn-udp)
 
 turn-udp
-  -> Refresh t2 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
-  <- RefreshSuccessResponse t2 LIFETIME=600
-  -> CreatePermission t7 XOR-PEER-ADDRESS=peer credentials
-  <- CreatePermissionSuccessResponse t7
-  -> ChannelBind t8 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
-  <- ChannelBindSuccessResponse t8
+  -> Refresh t7 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- RefreshSuccessResponse t7 LIFETIME=600
+  -> CreatePermission t8 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t8
+  -> ChannelBind t9 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t9

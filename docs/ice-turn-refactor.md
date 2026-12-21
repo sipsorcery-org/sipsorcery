@@ -10,8 +10,8 @@ moves `RtpIceChannel.cs` from line 126 on down by five. Where something was foun
 code and not by running it, it says so.
 
 **Where it's got to** (21 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
-Step 1 added the golden transcripts and the clock, and the transcripts found I5, I6 and B6. PR
-#2098, merged, fixed I4. Next: I5 and B6 in place, then step 2.
+Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
+and B6; I5 and B6 were then fixed in place. PR #2098, merged, fixed I4. Step 2 is next.
 
 ## Summary
 
@@ -370,10 +370,16 @@ What they found: the Refresh's transaction ID (I5), the retransmission every 50 
 looking at that, B6.
 
 **Fixes in place: I5 and B6**, a PR of their own like step 0, so that the transcripts show what
-changes. I5: a new transaction ID after each success too, so the Refresh's is its own
-(`AllocationRefreshed` changes). B6: give up after `MAX_REQUESTS` unanswered requests since the
-last answer, not only before the first. I6 waits for the classes that will own the
-retransmissions: the allocation in step 4, the gatherer in step 6.
+changes. I5: `IceServer.GotStunResponse` gives the server a new transaction ID after a success, as
+it already did after the errors that change the request (a 401 or 438, another server), so the
+Refresh is a transaction of its own. A request sent again unchanged after any other error keeps
+its ID, as RFC 8489 §5 allows. `AllocationRefreshed` changes: its Refresh was t2, the Allocate's,
+and is now t7. B6: `CheckIceServer` gives up after `MAX_REQUESTS` requests since the server's last
+answer, whether or not it has answered before; the counter was already reset by each answer. A
+new transcript, `TurnServerQuietAfterTheChallenge` (a TURN server that asks for credentials and
+then drops the Allocate that has them), never completed gathering before the fix and completes it
+now, with the server timed out. I6 waits for the classes that will own the retransmissions: the
+allocation in step 4, the gatherer in step 6.
 
 **Step 2 – `IceServerConnections`.** Moves the sockets per URI from the constructor, the socket
 options (`ConfigureTurnTcpSocket`, `TrySetNotSentLowWaterMark`), starting and closing the
