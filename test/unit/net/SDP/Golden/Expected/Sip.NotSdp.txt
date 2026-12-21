@@ -22,6 +22,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: NoRemoteMedia
+reason: The description has no m-lines.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 audio[0] mid none, local SendRecv, remote none

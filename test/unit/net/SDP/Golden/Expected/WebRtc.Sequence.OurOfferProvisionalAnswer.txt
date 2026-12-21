@@ -79,6 +79,8 @@ standards: no conflict found
 
 ## their provisional answer
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 101, telephone-event 101 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_pranswer, local description: pending offer, remote description: pending pranswer
@@ -104,6 +106,8 @@ standards: no conflict found
 
 ## their answer
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 101, telephone-event 101 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: stable, local description: current offer, remote description: current answer

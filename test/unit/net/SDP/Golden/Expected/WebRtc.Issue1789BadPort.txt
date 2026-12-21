@@ -23,6 +23,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: MalformedDescription
+reason: m= line 0: 'audio abc UDP/TLS/RTP/SAVPF 0 8 101' isn't a media description.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 signalling state: stable, local description: none, remote description: none

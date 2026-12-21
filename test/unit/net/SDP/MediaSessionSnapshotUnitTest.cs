@@ -238,9 +238,9 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// Every property of the snapshot's types is a value (a string, a number, a bool, an enum, a nullable of
-        /// those, another of the snapshot's types or a read-only list of any of them) with no public setter, so a
-        /// snapshot keeps nothing alive and can't be changed by its reader.
+        /// Every property of the snapshot's and the description record's types is a value (a string, a number, a
+        /// bool, a time, an enum, a nullable of those, another of their types or a read-only list of any of them)
+        /// with no public setter, so a snapshot or record keeps nothing alive and can't be changed by its reader.
         /// </summary>
         [Fact]
         public void HoldsOnlyValues()
@@ -252,6 +252,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 typeof(MediaSessionSnapshot), typeof(PeerConnectionSnapshot), typeof(DataChannelSnapshot),
                 typeof(MediaStreamSnapshot), typeof(FormatSnapshot), typeof(FecSnapshot), typeof(HeaderExtensionSnapshot),
+                typeof(SdpDescriptionRecord), typeof(SdpMediaDecision), typeof(SdpCryptoDecision), typeof(SdpOmittedStream),
             };
 
             bool IsValue(Type type)
@@ -266,7 +267,7 @@ namespace SIPSorcery.Net.UnitTests
                     return IsValue(type.GetGenericArguments()[0]);
                 }
 
-                return type == typeof(string) || type.IsPrimitive || type.IsEnum || snapshotTypes.Contains(type);
+                return type == typeof(string) || type == typeof(DateTime) || type.IsPrimitive || type.IsEnum || snapshotTypes.Contains(type);
             }
 
             foreach (var type in snapshotTypes)

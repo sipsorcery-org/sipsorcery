@@ -22,6 +22,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: AudioIncompatible
+reason: No m-line of the offer can be taken.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 audio[0] mid none, local SendRecv, remote none

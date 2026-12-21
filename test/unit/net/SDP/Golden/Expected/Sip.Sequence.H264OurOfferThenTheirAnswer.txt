@@ -56,6 +56,8 @@ standards: no conflict found
 
 ## their answer: H.264 level 2.1 with sprop-parameter-sets
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 101, telephone-event 101 offered 0, to 192.0.2.96:40014 control 192.0.2.96:40015
+m-line 1: video[0] accepted, mid none, local SendRecv, remote SendRecv, formats 100, to 192.0.2.96:40016 control 192.0.2.96:40017
 remote description event: raised
 remote description: version 7600, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

@@ -56,6 +56,8 @@ standards: no conflict found
 
 ## their answer: PCMA, video rejected
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 8 101, telephone-event 101 offered 0, to 192.0.2.80:32000 control 192.0.2.80:32001
+m-line 1: video[0] declined, mid none, local Inactive, remote Inactive, formats 96 100, theirs 96, closes rtcp
 remote description event: raised
 remote description: version 8900, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

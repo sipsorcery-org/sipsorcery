@@ -22,6 +22,8 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer: audio and video
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 101, theirs 0, telephone-event 101 offered 0, to 192.0.2.10:20006 control 192.0.2.10:20007
+m-line 1: video[0] accepted, mid none, local SendRecv, remote SendRecv, formats 96, to 192.0.2.10:20008 control 192.0.2.10:20009
 remote description event: raised
 remote description: version 0, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv
@@ -65,6 +67,8 @@ standards: no conflict found
 
 ## their re-offer: video port 0
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 101, theirs 0, telephone-event 101 offered 0, to 192.0.2.10:20020 control 192.0.2.10:20021
+m-line 1: video[0] declined, mid none, local Inactive (was SendRecv), remote Inactive, formats 96, closes rtcp
 remote description event: raised
 remote description: version 1, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv
@@ -105,6 +109,8 @@ standards: no conflict found
 
 ## their re-offer: video again
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 101, theirs 0, telephone-event 101 offered 0, to 192.0.2.10:20006 control 192.0.2.10:20007
+m-line 1: video[0] accepted, mid none, local SendRecv, remote SendRecv, formats 96, to 192.0.2.10:20008 control 192.0.2.10:20009
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

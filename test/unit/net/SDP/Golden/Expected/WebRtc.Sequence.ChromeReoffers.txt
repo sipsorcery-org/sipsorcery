@@ -23,6 +23,8 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 9 0 8 126, telephone-event 126 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96 102
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
@@ -112,6 +114,8 @@ standards: no conflict found
 
 ## their re-offer: nothing changed
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 9 0 8 126, telephone-event 126 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96 102
 remote description event: raised
 remote description: version 3, renegotiation needed: no
 signalling state: have_remote_offer, local description: current answer, remote description: pending offer
@@ -201,6 +205,8 @@ standards: no conflict found
 
 ## their re-offer: audio sendonly (hold)
 result: OK
+m-line 0: audio[0] accepted, mid 0, local RecvOnly (was SendRecv), remote SendOnly, formats 9 0 8 126, telephone-event 126 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96 102
 remote description event: raised
 remote description: version 4, renegotiation needed: no
 signalling state: have_remote_offer, local description: current answer, remote description: pending offer
@@ -290,6 +296,8 @@ standards: no conflict found
 
 ## their re-offer: audio sendrecv (resume)
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 9 0 8 126, telephone-event 126 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96 102
 remote description event: raised
 remote description: version 5, renegotiation needed: no
 signalling state: have_remote_offer, local description: current answer, remote description: pending offer

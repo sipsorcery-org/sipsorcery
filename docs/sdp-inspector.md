@@ -6,9 +6,11 @@ itself comes second. It was written on 21 December 2026 from master at `e08bec77
 are as of that commit. Where something was found by reading the code and not by running it, it
 says so.
 
-**Where it's got to** (21 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`,
-marked `SIPSORCERY002` as open question 1 suggests), is done; [4.1](#41-a-snapshot-of-the-streams-step-0)
-says where it differs from the sketch. Steps 1 to 8 aren't started.
+**Where it's got to** (21 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`),
+and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, both marked
+`SIPSORCERY002` as open question 1 suggests. [4.1](#41-a-snapshot-of-the-streams-step-0) and
+[4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Steps 2 to 8
+aren't started.
 
 ## Summary
 
@@ -520,6 +522,43 @@ result. Building the record costs a snapshot, so it's only built when the event 
 Changes outside negotiation (a track added, a direction set, a remote SSRC learnt, the SRTP keys
 in) raise nothing: the inspector polls `GetMediaSnapshot()` once a second and diffs
 ([open question 2](#9-open-questions)).
+
+**As built** (step 1). The types are in `net/SDP/Diagnostics/SdpDescriptionRecord.cs`, and an
+internal `SdpDescriptionRecorder` beside them raises the event, so `RTPSession` only declares it
+and forwards to it. Every way of setting a description goes through the recorder once: the public
+setters of both classes, and the internal ones the SIP user agent uses (a provisional answer, its
+confirmation, and the rollback of a failed re-INVITE's offer). What they call to do the work
+doesn't, so a peer connection's description is recorded once, when its own setter ends. Where it
+differs from the sketch:
+
+- The record has `Before` as well as `After`: the plan's prose says a local description's record
+  shows what it changed from the snapshots before and after. A failure's two are the same.
+- `Sequence` numbers every description set on the session, recorded or not. A description set by a
+  handler of an event the call raises (an answer set when the remote offer's event comes, say) has
+  its own record, raised first since its call ends first, so the number keeps the order the calls
+  were made in. `At` is when the call began; on .NET Framework the clock can move in steps of about
+  15 ms.
+- `Type` is `RTCSdpType`, not a string. A plain `RTPSession`'s records are offers and answers.
+- `FailureReason` is given where there's more to say than the result: the negotiator's reason,
+  how an answer differs from our offer, the part of the SDP that couldn't be read, the signalling
+  state a description wasn't allowed in. Null for a failure the result says all of, such as a
+  missing DTLS fingerprint.
+- A decision's `Outcome` is accepted, declined or rejected; a new stream and a placeholder track
+  are flags beside it (`IsNewStream`, `CreatesPlaceholderTrack`), as either can go with any
+  outcome. `RejectReason` is null unless rejected.
+- A decision has `LocalFormats` (as in the snapshot, each with the remote fmtp) and
+  `RemotePayloadTypes`, the remote party's order, rather than a second list of formats whose
+  fields would mean something else.
+- `Crypto` is an `SdpCryptoDecision` (best-effort SDES's choice, secure profile, keys taken, keys
+  complete, the suite), null when SDES doesn't touch the stream. It never has keys. `Sdp` does have
+  whatever the SDP has, keys included, and says so.
+- Omitted streams are `SdpOmittedStream` (kind and index), not plain indexes.
+- An exception from a handler isn't caught: it's thrown from the call that set the description,
+  which is set by then, so the application sees it rather than a log line. The plan had it logged.
+  The golden transcripts print each m-line's
+  decision and any failure reason under `result:`, and the harness checks each description set
+  raises exactly one record that agrees with the call, raised after a peer connection's signalling
+  state changes, with snapshots that match the session's before and after.
 
 ### 4.3 Counters (step 6)
 

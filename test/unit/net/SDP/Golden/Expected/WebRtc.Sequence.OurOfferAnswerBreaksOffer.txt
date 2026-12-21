@@ -79,6 +79,7 @@ standards: no conflict found
 
 ## their answer: SAVPF, goog-remb
 result: AnswerDoesNotMatchOffer
+reason: m-line 1 answers VP8/90000 with RTCP feedback our offer didn't have (goog-remb).
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 signalling state: have_local_offer, local description: pending offer, remote description: none

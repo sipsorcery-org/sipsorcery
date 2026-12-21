@@ -79,6 +79,8 @@ standards: no conflict found
 
 ## their offer (glare): ours is rolled back
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 9 0 8 126, telephone-event 126 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96 102
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
@@ -112,6 +114,7 @@ standards: no conflict found
 
 ## their answer to our rolled back offer
 result: WrongSignalingState
+reason: A remote answer can't be set in signalling state have_remote_offer.
 remote description event: not raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer

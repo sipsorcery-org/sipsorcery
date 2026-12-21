@@ -1,19 +1,29 @@
 # SIPSORCERY002
 
-**The media snapshot's shape may still change.**
+**The SDP inspector's types may still change.**
 
-`RTPSession.GetMediaSnapshot()` returns a `MediaSessionSnapshot`: a read-only copy of what the
-offers and answers so far have agreed for a session's media streams, and how they stand. It's
-for diagnostics, and it's the first piece of the SDP inspector planned in
-[docs/sdp-inspector.md](../sdp-inspector.md). The method and the snapshot's types
-(`MediaSessionSnapshot`, `PeerConnectionSnapshot`, `DataChannelSnapshot`, `MediaStreamSnapshot`,
-`FormatSnapshot`, `FecSnapshot`, `HeaderExtensionSnapshot` and `MediaStreamSecurity`) are marked
+Two pieces of the SDP inspector planned in [docs/sdp-inspector.md](../sdp-inspector.md) are in
+the library, for diagnostics:
+
+- `RTPSession.GetMediaSnapshot()` returns a `MediaSessionSnapshot`: a read-only copy of what the
+  offers and answers so far have agreed for a session's media streams, and how they stand.
+- `RTPSession.OnDescriptionSet` is raised once for each description set on a session, local or
+  remote, whether it succeeded or failed, with an `SdpDescriptionRecord`: the SDP, the result, what
+  the negotiation decided for each of a remote description's m-lines, and a snapshot before and
+  after. For a peer connection it comes after the signalling state change and the track events,
+  which `OnRemoteDescriptionChanged` doesn't.
+
+The method, the event and their types (`MediaSessionSnapshot`, `PeerConnectionSnapshot`,
+`DataChannelSnapshot`, `MediaStreamSnapshot`, `FormatSnapshot`, `FecSnapshot`,
+`HeaderExtensionSnapshot`, `MediaStreamSecurity`, `SdpDescriptionRecord`, `SdpMediaDecision`,
+`SdpMediaOutcome`, `SdpCryptoDecision`, `SdpCryptoOutcome` and `SdpOmittedStream`) are marked
 with [`ExperimentalAttribute`](https://learn.microsoft.com/dotnet/api/system.diagnostics.codeanalysis.experimentalattribute),
 so using them is a compile error until this diagnostic is suppressed.
 
-That isn't because they're unsafe. Taking a snapshot changes nothing in the session, and a
-snapshot holds only values (strings, numbers, enums and lists of those), so keeping one keeps
-nothing else alive. It's because the inspector is new: while it's being built, properties may be
+That isn't because they're unsafe. Taking a snapshot or a record changes nothing in the session,
+and they hold only values (strings, numbers, times, enums and lists of those), so keeping one
+keeps nothing else alive. A record's `Sdp` is the SDP, though, with whatever it has: ICE
+credentials, DTLS fingerprints and SDES keys. Redact it before it's shared. It's because the inspector is new: while it's being built, properties may be
 renamed, moved or added in a minor release without a breaking-change note. The mark is meant to
 come off once the inspector has settled.
 
@@ -46,6 +56,16 @@ foreach (var stream in snapshot.Streams)
 
 // It holds only values, so a JSON serialiser writes it as it is.
 var json = System.Text.Json.JsonSerializer.Serialize(snapshot);
+
+peerConnection.OnDescriptionSet += record =>
+{
+    Console.WriteLine($"{record.Sequence}: {(record.IsLocal ? "our" : "their")} {record.Type}, {record.Result} {record.FailureReason}");
+
+    foreach (var media in record.Media)
+    {
+        Console.WriteLine($"  m-line {media.MLineIndex} {media.Kind}[{media.StreamIndex}]: {media.Outcome}, we {media.LocalStatus}, they {media.RemoteStatus}");
+    }
+};
 ```
 
 A snapshot taken on another thread while a description is being set may have some streams from

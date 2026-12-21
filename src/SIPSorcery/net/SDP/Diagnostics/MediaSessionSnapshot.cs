@@ -18,7 +18,7 @@ namespace SIPSorcery.Net
     /// </summary>
     internal static class ExperimentalDiagnostics
     {
-        /// <summary>The snapshot of a session's negotiated streams, for the SDP inspector.</summary>
+        /// <summary>The SDP inspector's: the snapshot of a session's streams and the record of each description set.</summary>
         internal const string MediaSnapshot = "SIPSORCERY002";
 
         /// <summary>The help page of a diagnostic, by ID.</summary>

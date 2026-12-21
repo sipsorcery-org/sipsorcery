@@ -23,6 +23,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: MalformedDescription
+reason: The DTLS fingerprint sha-256 CH:RO:ME:FI:NG:ER:PR:IN:T0:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00 isn't hex bytes.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 signalling state: stable, local description: none, remote description: none

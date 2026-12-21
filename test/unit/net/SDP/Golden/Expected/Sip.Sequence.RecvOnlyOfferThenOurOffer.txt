@@ -22,6 +22,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer: recvonly
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendOnly (was SendRecv), remote RecvOnly, formats 0 101, theirs 0, telephone-event 101 offered 0, to 192.0.2.10:20012 control 192.0.2.10:20013
 remote description event: raised
 remote description: version 0, renegotiation needed: no
 audio[0] mid none, local SendOnly, remote RecvOnly

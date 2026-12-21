@@ -23,6 +23,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 97, to 127.0.0.1:40002 control 127.0.0.1:40002
 remote description event: raised
 remote description: version 1, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer

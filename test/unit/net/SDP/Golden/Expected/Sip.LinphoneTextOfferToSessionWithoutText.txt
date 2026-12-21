@@ -22,6 +22,8 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 8 101, telephone-event 101 offered 0, to 192.0.2.50:7078 control 192.0.2.50:7079
+m-line 1: text[0] accepted, new stream, placeholder track, mid none, local Inactive, remote SendRecv, formats 98 99
 remote description event: raised
 remote description: version 3017, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

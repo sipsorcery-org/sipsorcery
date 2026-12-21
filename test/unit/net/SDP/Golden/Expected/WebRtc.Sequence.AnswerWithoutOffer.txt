@@ -23,6 +23,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their answer
 result: WrongSignalingState
+reason: A remote answer can't be set in signalling state stable.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 signalling state: stable, local description: none, remote description: none
