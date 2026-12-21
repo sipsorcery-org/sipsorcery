@@ -25,6 +25,7 @@ using System.CommandLine;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace SIPSorcery.Cli.Common;
 
@@ -79,6 +80,10 @@ public abstract class CommandBase
     /// SIPSorcery library. All log levels are routed to stderr so stdout carries only the result.
     /// Verbose enables Trace, not Debug: the library logs one line summaries at Debug but the raw
     /// SIP/STUN messages at Trace (see SIPTransport.EnableTraceLogs).
+    /// Disposing it gives the library the null factory back first: a library class makes its
+    /// logger the first time it's used, from whatever factory is set, and one made from a
+    /// disposed factory throws. That matters where verbs run in a process that goes on, as the
+    /// unit tests do.
     /// </summary>
     protected static ILoggerFactory InitLogging(bool verbose)
     {
@@ -88,7 +93,23 @@ public abstract class CommandBase
 
         SIPSorcery.LogFactory.Set(loggerFactory);
 
-        return loggerFactory;
+        return new VerbLoggerFactory(loggerFactory);
+    }
+
+    /// <summary>
+    /// A verb's logger factory, set on the library for as long as the verb runs.
+    /// </summary>
+    private sealed class VerbLoggerFactory(ILoggerFactory inner) : ILoggerFactory
+    {
+        public ILogger CreateLogger(string categoryName) => inner.CreateLogger(categoryName);
+
+        public void AddProvider(ILoggerProvider provider) => inner.AddProvider(provider);
+
+        public void Dispose()
+        {
+            SIPSorcery.LogFactory.Set(NullLoggerFactory.Instance);
+            inner.Dispose();
+        }
     }
 
     /// <summary>

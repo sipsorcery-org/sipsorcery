@@ -2,8 +2,8 @@
 // Filename: Program.cs
 //
 // Description: Entry point for the "sipsorcery" CLI. Wires up the command tree:
-// the protocol nouns (sip, stun, ice, turn, webrtc) carrying the probe, test and
-// benchmark verbs, and the top level route verb for the stream router.
+// the protocol nouns (sip, sdp, stun, ice, turn, webrtc) carrying the probe, test
+// and benchmark verbs, and the top level route verb for the stream router.
 // Each verb lives in its own class under Commands.
 //
 // Design rules for every verb:
@@ -26,6 +26,7 @@
 using System.CommandLine;
 using System.CommandLine.Help;
 using SIPSorcery.Cli.Commands;
+using SIPSorcery.Cli.Commands.Sdp;
 
 // A plain Command is used as the root rather than RootCommand so the name shown in help is the
 // installed tool command, "sipsorcery", instead of the entry assembly name (SIPSorcery.Cli, which
@@ -45,6 +46,11 @@ sipCommand.Subcommands.Add(new SipLoadCommand().Build());
 sipCommand.Subcommands.Add(new SipDigestCommand().Build());
 sipCommand.Subcommands.Add(new SipTransferCommand().Build());
 rootCommand.Subcommands.Add(sipCommand);
+
+var sdpCommand = new Command("sdp", "SDP offer/answer: what SIPSorcery makes of an offer or answer, and why.");
+sdpCommand.Subcommands.Add(new SdpExplainCommand().Build());
+sdpCommand.Subcommands.Add(new SdpProfilesCommand().Build());
+rootCommand.Subcommands.Add(sdpCommand);
 
 var stunCommand = new Command("stun", "STUN operations: public address lookups, NAT diagnostics.");
 stunCommand.Subcommands.Add(new StunLookupCommand().Build());

@@ -28,6 +28,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net;
 using SIPSorcery.Net.UnitTests.Golden;
 using SIPSorcery.UnitTests;
@@ -65,7 +66,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             transport.AddSIPChannel(channel);
             var agent = new SIPUserAgent(transport, null);
             var mediaSession = RTPSessionSdpGoldenUnitTest.CreateSession(RTPSessionSdpGoldenUnitTest.SipSession.AudioVideo);
-            var transcript = new SdpGoldenTranscript("SIPUserAgent: an incoming call and its re-INVITEs (RTPSession)");
+            var transcript = new SdpTranscript("SIPUserAgent: an incoming call and its re-INVITEs (RTPSession)");
 
             try
             {
@@ -79,7 +80,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 var uas = agent.AcceptCall(await incoming.Task);
                 transcript.Line($"answered: {await agent.Answer(uas, mediaSession)}");
                 await RecordResponseAsync(transcript, channel, callId, 1);
-                transcript.Block(SdpGolden.Snapshot(mediaSession));
+                transcript.Block(SdpTranscript.Snapshot(mediaSession));
 
                 int cseq = 1;
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: hold (sendonly)", SdpCorpus.AsteriskHoldOffer);
@@ -111,7 +112,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             transport.AddSIPChannel(channel);
             var agent = new SIPUserAgent(transport, null);
             var mediaSession = RTPSessionSdpGoldenUnitTest.CreateSession(RTPSessionSdpGoldenUnitTest.SipSession.AudioVideo);
-            var transcript = new SdpGoldenTranscript("SIPUserAgent: an incoming call with no codec in common (RTPSession)");
+            var transcript = new SdpTranscript("SIPUserAgent: an incoming call with no codec in common (RTPSession)");
 
             try
             {
@@ -154,7 +155,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             transport.AddSIPChannel(channel);
             var agent = new SIPUserAgent(transport, null);
             var mediaSession = RTPSessionSdpGoldenUnitTest.CreateSession(RTPSessionSdpGoldenUnitTest.SipSession.AudioSdes);
-            var transcript = new SdpGoldenTranscript("SIPUserAgent: an incoming call without an offer, with SDES (RTPSession)");
+            var transcript = new SdpTranscript("SIPUserAgent: an incoming call without an offer, with SDES (RTPSession)");
 
             try
             {
@@ -178,7 +179,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Inject(channel, channelEndPoint, CreateAck(invite, toTag, channelEndPoint, SdpCorpus.PjsipSavpAnswer));
                 Assert.True(await Task.WhenAny(answering, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == answering, "Answer did not complete after the ACK.");
                 transcript.Line($"answered: {await answering}");
-                transcript.Block(SdpGolden.Snapshot(mediaSession));
+                transcript.Block(SdpTranscript.Snapshot(mediaSession));
 
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallWithoutOffer", transcript.ToString());
             }
@@ -190,19 +191,19 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
         }
 
-        private async Task ReInviteAsync(SdpGoldenTranscript transcript, SIPUserAgent agent, RecordingMockSIPChannel channel,
+        private async Task ReInviteAsync(SdpTranscript transcript, SIPUserAgent agent, RecordingMockSIPChannel channel,
             IPEndPoint channelEndPoint, RTPSession mediaSession, int cseq, string heading, string sdp)
         {
             transcript.Step(heading);
 
-            var before = SdpGolden.Snapshot(mediaSession);
+            var before = SdpTranscript.Snapshot(mediaSession);
             var ids = new SessionState.ObjectIds();
             var streamsBefore = SessionState.Capture(mediaSession, ids);
             var reInvite = CreateReInvite(agent.Dialogue, cseq, channelEndPoint, sdp);
             Inject(channel, channelEndPoint, reInvite);
 
             var status = await RecordResponseAsync(transcript, channel, reInvite.Header.CallId, cseq);
-            var after = SdpGolden.Snapshot(mediaSession);
+            var after = SdpTranscript.Snapshot(mediaSession);
             transcript.Block(after);
 
             if (status != 200)
@@ -221,7 +222,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// Waits for the final response to the INVITE with this Call-ID and CSeq, and writes its status
         /// line, any Warning and the SDP in it to the transcript.
         /// </summary>
-        private static async Task<int> RecordResponseAsync(SdpGoldenTranscript transcript, RecordingMockSIPChannel channel, string callId, int cseq)
+        private static async Task<int> RecordResponseAsync(SdpTranscript transcript, RecordingMockSIPChannel channel, string callId, int cseq)
         {
             string response = null;
 

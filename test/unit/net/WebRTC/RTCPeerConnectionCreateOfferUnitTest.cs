@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorceryMedia.Abstractions;
 using Xunit;

@@ -23,6 +23,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Golden;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
@@ -216,9 +217,9 @@ namespace SIPSorcery.Net.UnitTests
             var (offerer, answerer) = await Exchange();
 
             var sending = offerer.VideoStream.GetSendingFormat();
-            var first = SdpGolden.Snapshot(offerer);
+            var first = SdpTranscript.Snapshot(offerer);
             offerer.GetMediaSnapshot();
-            Assert.Equal(first, SdpGolden.Snapshot(offerer));
+            Assert.Equal(first, SdpTranscript.Snapshot(offerer));
             Assert.Equal(sending.ID, offerer.VideoStream.GetSendingFormat().ID);
             Assert.False(offerer.RequireRenegotiation);
 

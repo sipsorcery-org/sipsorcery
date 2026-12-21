@@ -19,6 +19,7 @@
 //-----------------------------------------------------------------------------
 
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;

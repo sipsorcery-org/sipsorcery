@@ -21,4 +21,13 @@
     <ProjectReference Include="..\..\src\SIPSorcery.Cli\SIPSorcery.Cli.csproj" />
   </ItemGroup>
 
+  <!-- sdp explain is checked against the SDP negotiation golden tests: their corpus, and the transcripts they
+       expect from it. -->
+  <ItemGroup>
+    <Compile Include="..\unit\net\SDP\Golden\SdpCorpus.cs" Link="Sdp\SdpCorpus.cs" />
+    <Compile Include="..\unit\net\SDP\Golden\SdpText.cs" Link="Sdp\SdpText.cs" />
+    <Compile Include="..\unit\net\Helpers\SdpFixtures.cs" Link="Sdp\SdpFixtures.cs" />
+    <None Include="..\unit\net\SDP\Golden\Expected\*.txt" Link="Sdp\Expected\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

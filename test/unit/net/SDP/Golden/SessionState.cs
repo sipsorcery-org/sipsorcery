@@ -18,6 +18,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using SIPSorcery.Cli.Commands.Sdp;
 
 namespace SIPSorcery.Net.UnitTests.Golden
 {
@@ -115,7 +116,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             {
                 builder.Append(' ').Append(track.StreamStatus)
                     .Append(" (before answer ").Append(track.StreamStatusBeforeAnswer?.ToString() ?? "none").Append(')')
-                    .Append(", formats ").Append(ids.Of(track.Capabilities)).Append(' ').Append(SdpGolden.FormatList(track.Capabilities))
+                    .Append(", formats ").Append(ids.Of(track.Capabilities)).Append(' ').Append(SdpTranscript.FormatList(track.Capabilities))
                     .Append(", supported ").Append(ids.Of(track.SupportedCapabilities));
             }
 

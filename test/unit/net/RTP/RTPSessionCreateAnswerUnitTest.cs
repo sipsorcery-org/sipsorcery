@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;

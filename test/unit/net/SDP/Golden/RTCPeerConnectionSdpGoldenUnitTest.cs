@@ -21,6 +21,7 @@
 
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.SIP.App;
 using SIPSorcery.UnitTests;
@@ -195,7 +196,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             string AnswerOnce(RTCPeerConnection pc)
             {
                 var result = pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.offer, sdp = offer });
-                return result == SetDescriptionResultEnum.OK ? SdpGolden.NormaliseSdp(pc.createAnswer().sdp) : result.ToString();
+                return result == SetDescriptionResultEnum.OK ? SdpTranscript.NormaliseSdp(pc.createAnswer().sdp) : result.ToString();
             }
 
             var first = CreatePeerConnection(kind);

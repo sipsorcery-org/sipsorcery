@@ -5,9 +5,10 @@
 // with stable placeholders so two SDP strings produced by different runs
 // of the same code path can be compared character-for-character.
 //
-// The SDP negotiation golden tests (net/SDP/Golden) use it through
-// SdpGolden.NormaliseSdp, which keeps a port of zero (a rejected m= line)
-// and leaves out ICE candidates.
+// The SDP negotiation golden tests (test/unit/net/SDP/Golden) and the CLI's
+// sdp explain use it through SdpTranscript.NormaliseSdp, which keeps a port of
+// zero (a rejected m= line) and leaves out ICE candidates. The unit tests
+// compile this file from here (a linked file in SIPSorcery.UnitTests.csproj).
 //
 // The placeholders are deliberately short and human-readable so a
 // mismatch diff is easy to read.
@@ -30,21 +31,24 @@
 //
 // History:
 // 20 May 2026	Claude Code - Opus 4.7	Created.
+// 21 Dec 2026	Aaron Clauson	Moved from the unit tests to the CLI for sdp explain.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+#nullable enable
+
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace SIPSorcery.Net.UnitTests.Helpers
+namespace SIPSorcery.Cli.Commands.Sdp
 {
     /// <summary>
     /// Strips non-deterministic fields from a serialised SDP so the rest
     /// can be compared as a golden-master fixture. See file header.
     /// </summary>
-    public static partial class SdpNormaliser
+    internal static partial class SdpNormaliser
     {
         // Capture the *positional* fields of an o= line; per RFC 4566:
         //   o=<username> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
@@ -165,7 +169,7 @@ namespace SIPSorcery.Net.UnitTests.Helpers
         /// Returns a normalised copy of the SDP with the volatile fields
         /// listed in the file header replaced by stable placeholders.
         /// </summary>
-        public static string Normalise(string sdp)
+        public static string? Normalise(string? sdp)
         {
             if (sdp == null) { return null; }
 
@@ -223,9 +227,9 @@ namespace SIPSorcery.Net.UnitTests.Helpers
         /// Returns the residual SDP with all blank lines removed. Useful
         /// when serializers vary in trailing whitespace between runs.
         /// </summary>
-        public static string NormaliseCompact(string sdp)
+        public static string? NormaliseCompact(string? sdp)
         {
-            string normalised = Normalise(sdp);
+            string? normalised = Normalise(sdp);
             if (normalised == null) { return null; }
             StringBuilder sb = new StringBuilder(normalised.Length);
             foreach (string line in normalised.Split('\n'))
