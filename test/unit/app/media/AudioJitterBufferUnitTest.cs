@@ -1,0 +1,335 @@
+//-----------------------------------------------------------------------------
+// Filename: AudioJitterBufferUnitTest.cs
+//
+// Description: Unit tests for the AudioJitterBuffer.
+//
+// History:
+// 21 Dec 2026  Tiz             Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using Microsoft.Extensions.Logging;
+using SIPSorcery.UnitTests;
+using SIPSorceryMedia.Abstractions;
+using Xunit;
+
+namespace SIPSorcery.Media.UnitTests;
+
+[Trait("Category", "unit")]
+public class AudioJitterBufferUnitTest
+{
+    private const uint Ssrc = 1234;
+    private static readonly AudioFormat Pcma = new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMA);
+
+    private Microsoft.Extensions.Logging.ILogger logger = null;
+
+    public AudioJitterBufferUnitTest(Xunit.Abstractions.ITestOutputHelper output)
+    {
+        logger = SIPSorcery.UnitTests.TestLogHelper.InitTestLogger(output);
+    }
+
+    /// <summary>
+    /// Packets in order come out as soon as they are added, one 20 ms piece each, with nothing held back.
+    /// </summary>
+    [Fact]
+    public void PacketsInOrderComeOutAtOnceUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        for (int i = 0; i < 10; i++)
+        {
+            stream.Send(i, atMs: i * 20);
+            Assert.Equal(new[] { (AudioFrameKind.Received, 160) }, stream.ReadAll(i * 20));
+        }
+        Assert.Equal(10, stream.Buffer.ReceivedPackets);
+        Assert.Equal(0, stream.Buffer.ConcealedSamples);
+    }
+
+    /// <summary>
+    /// A packet that comes after the one following it is waited for and put back in its place: the
+    /// audio is what it would have been in order.
+    /// </summary>
+    [Fact]
+    public void PacketOutOfOrderIsPutInItsPlaceUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var inOrder = new Stream(Pcma);
+        for (int i = 0; i < 6; i++)
+        {
+            inOrder.Send(i, i * 20);
+            inOrder.ReadAll(i * 20);
+        }
+
+        var swapped = new Stream(Pcma);
+        foreach (var (packet, at) in new[] { (0, 0), (1, 20), (3, 60), (2, 65), (4, 80), (5, 100) })
+        {
+            swapped.Send(packet, at);
+            swapped.ReadAll(at);
+        }
+
+        Assert.Equal(inOrder.Audio, swapped.Audio);
+        Assert.Equal(0, swapped.Buffer.LostPackets);
+        Assert.All(swapped.Kinds, k => Assert.Equal(AudioFrameKind.Received, k));
+    }
+
+    /// <summary>
+    /// A packet that never comes is waited for 20 ms (no packet has come out of order yet), then
+    /// its audio is made up, and the packets after it follow at once. Should it come after all, it
+    /// is dropped.
+    /// </summary>
+    [Fact]
+    public void LostPacketIsConcealedAfterTheWaitUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        stream.Send(0, 0);
+        stream.Send(1, 20);
+        stream.Send(3, 60);
+        stream.Send(4, 61);
+        Assert.Equal(new[] { (AudioFrameKind.Received, 160), (AudioFrameKind.Received, 160) }, stream.ReadAll(61));
+        Assert.Empty(stream.ReadAll(79));
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, 160), (AudioFrameKind.Received, 160), (AudioFrameKind.Received, 160) },
+            stream.ReadAll(81));
+        Assert.Equal(1, stream.Buffer.LostPackets);
+
+        stream.Send(2, 90);
+        Assert.Empty(stream.ReadAll(90));
+        Assert.Equal(1, stream.Buffer.LatePackets);
+    }
+
+    [Fact]
+    public void DuplicatePacketIsDroppedUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        stream.Send(0, 0);
+        stream.Send(2, 40);
+        stream.Send(2, 41);
+        stream.Send(1, 42);
+        Assert.Equal(3, stream.ReadAll(42).Count);
+        Assert.Equal(1, stream.Buffer.DuplicatePackets);
+        stream.Send(1, 43);
+        Assert.Empty(stream.ReadAll(43));
+        Assert.Equal(1, stream.Buffer.LatePackets);
+    }
+
+    /// <summary>
+    /// When packets stop coming, their time is filled as it passes, once the next is later than this
+    /// stream's packets get: made up audio for 60 ms, then silence. A packet that comes once its
+    /// time is filled is dropped, and the stream goes on from the next.
+    /// </summary>
+    [Fact]
+    public void StallIsFilledAsTimePassesUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        for (int i = 0; i < 5; i++)
+        {
+            stream.Send(i, i * 20);
+            stream.ReadAll(i * 20);
+        }
+
+        // Packet 5 is due at 100 ms; with no delays seen yet it is waited for 60 ms.
+        Assert.Empty(stream.ReadAll(159));
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, 160) }, stream.ReadAll(161));
+        Assert.Empty(stream.ReadAll(170));
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, 160), (AudioFrameKind.Concealed, 160) }, stream.ReadAll(201));
+        // The concealer's audio ends 60 ms into the loss (10 ms full, 50 ms fading).
+        Assert.Equal(new[] { (AudioFrameKind.Silence, 160) }, stream.ReadAll(221));
+
+        stream.Send(5, 225);
+        stream.Send(6, 226);
+        stream.Send(7, 227);
+        stream.Send(8, 228);
+        stream.Send(9, 229);
+        // Their time was filled, yet they come out after the fill rather than being lost: a reader without a
+        // clock gets every word, late.
+        Assert.Equal(Enumerable.Repeat((AudioFrameKind.Received, 160), 5), stream.ReadAll(229));
+        Assert.Equal(0, stream.Buffer.LatePackets);
+
+        // A packet whose place has been given to the ones after it is still dropped.
+        stream.Send(11, 260);
+        Assert.Empty(stream.ReadAll(270));
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, 160), (AudioFrameKind.Received, 160) }, stream.ReadAll(301));
+        stream.Send(10, 302);
+        Assert.Empty(stream.ReadAll(302));
+        Assert.Equal(1, stream.Buffer.LatePackets);
+    }
+
+    /// <summary>
+    /// A gap in the timestamps with no packet missing is a pause of the sender's: it comes out as silence.
+    /// </summary>
+    [Fact]
+    public void PauseOfTheSenderIsSilenceUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        stream.Send(0, 0);
+        stream.Send(1, 20);
+        stream.Send(2, 120, timestampMs: 120);
+        Assert.Equal(new[] { (AudioFrameKind.Received, 160), (AudioFrameKind.Received, 160), (AudioFrameKind.Silence, 640), (AudioFrameKind.Received, 160) },
+            stream.ReadAll(120));
+        Assert.Equal(0, stream.Buffer.LostPackets);
+    }
+
+    [Fact]
+    public void SequenceNumbersWrapUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma, firstSeq: 65530, firstTs: uint.MaxValue - 500);
+        for (int i = 0; i < 12; i++)
+        {
+            stream.Send(i, i * 20);
+        }
+        Assert.Equal(12, stream.ReadAll(240).Count(f => f.Item1 == AudioFrameKind.Received));
+        Assert.Equal(0, stream.Buffer.LostPackets);
+    }
+
+    /// <summary>
+    /// A new SSRC starts the stream again at once; a jump in sequence numbers only when the next
+    /// packet follows on from it.
+    /// </summary>
+    [Fact]
+    public void SenderStartingAgainIsFollowedUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma);
+        stream.Send(0, 0);
+        stream.Send(1, 20);
+        stream.Buffer.Add(Ssrc + 1, 999, 12345, Pcma.FormatID, stream.Payload(2), Ticks(40));
+        Assert.Equal(3, stream.ReadAll(40).Count(f => f.Item1 == AudioFrameKind.Received));
+        Assert.Equal(1, stream.Buffer.Restarts);
+
+        stream.Buffer.Add(Ssrc + 1, 30000, 99999, Pcma.FormatID, stream.Payload(3), Ticks(60));
+        Assert.Equal(1, stream.Buffer.DiscardedPackets);
+        stream.Buffer.Add(Ssrc + 1, 30001, 100159, Pcma.FormatID, stream.Payload(4), Ticks(80));
+        Assert.Equal(new[] { (AudioFrameKind.Received, 160) }, stream.ReadAll(80));
+        Assert.Equal(2, stream.Buffer.Restarts);
+    }
+
+    /// <summary>
+    /// G.729 makes up a lost packet with its own concealment, which carries on the voice.
+    /// </summary>
+    [Fact]
+    public void G729UsesItsOwnConcealmentUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(new AudioFormat(SDPWellKnownMediaFormatsEnum.G729));
+        for (int i = 0; i < 8; i++)
+        {
+            stream.Send(i, i * 20);
+            stream.ReadAll(i * 20);
+        }
+        stream.Send(9, 180);
+        var frames = stream.ReadAll(201);
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, 160), (AudioFrameKind.Received, 160) }, frames);
+        var concealed = stream.Audio.Skip(8 * 160).Take(160);
+        Assert.True(concealed.Max(s => Math.Abs((int)s)) > 1000, "The concealment is close to silent.");
+    }
+
+    private static long Ticks(double milliseconds) => (long)(milliseconds * Stopwatch.Frequency / 1000);
+
+    /// <summary>
+    /// A concealer given for a speech recogniser is used: its audio is silence once it has faded, and
+    /// one at another rate than the stream's is refused.
+    /// </summary>
+    [Fact]
+    public void GivenConcealerIsUsedUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var stream = new Stream(Pcma, concealer: new PcmLossConcealer(8000, 0, 30));
+        for (int i = 0; i < 5; i++)
+        {
+            stream.Send(i, i * 20);
+            stream.ReadAll(i * 20);
+        }
+        stream.Send(8, 160);
+        int audible = 240;  // The concealer's 30 ms fade.
+        Assert.Equal(new[] { (AudioFrameKind.Concealed, audible), (AudioFrameKind.Silence, 480 - audible), (AudioFrameKind.Received, 160) },
+            stream.ReadAll(181));
+
+        Assert.Throws<ArgumentException>(() => new AudioJitterBuffer(Pcma, concealer: new PcmLossConcealer(16000)));
+    }
+
+    /// <summary>A stream of 20 ms packets of a voiced sound, sent into a jitter buffer.</summary>
+    private sealed class Stream
+    {
+        private readonly AudioFormat _format;
+        private readonly AudioEncoder _encoder = new AudioEncoder();
+        private readonly short[] _voice;
+        private readonly int _firstSeq;
+        private readonly uint _firstTs;
+        private readonly short[] _output = new short[5760];
+
+        public Stream(AudioFormat format, int firstSeq = 100, uint firstTs = 5000, PcmLossConcealer concealer = null)
+        {
+            _format = format;
+            _firstSeq = firstSeq;
+            _firstTs = firstTs;
+            Buffer = new AudioJitterBuffer(format, concealer: concealer);
+            _voice = new short[format.ClockRate * 2];
+            for (int i = 0; i < _voice.Length; i++)
+            {
+                double t = (double)i / format.ClockRate;
+                _voice[i] = (short)(5000 * (Math.Sin(2 * Math.PI * 180 * t) + 0.5 * Math.Sin(2 * Math.PI * 360 * t + 1)));
+            }
+        }
+
+        public AudioJitterBuffer Buffer { get; }
+
+        public List<short> Audio { get; } = new List<short>();
+
+        public List<AudioFrameKind> Kinds { get; } = new List<AudioFrameKind>();
+
+        public byte[] Payload(int packet)
+        {
+            int samples = _format.ClockRate / 50;
+            return _encoder.EncodeAudio(_voice.Skip(packet * samples).Take(samples).ToArray(), _format);
+        }
+
+        public void Send(int packet, double atMs, double? timestampMs = null)
+        {
+            uint ts = _firstTs + (uint)((timestampMs ?? packet * 20) * _format.RtpClockRate / 1000);
+            Buffer.Add(Ssrc, (ushort)(_firstSeq + packet), ts, _format.FormatID, Payload(packet), Ticks(atMs));
+        }
+
+        public List<(AudioFrameKind, int)> ReadAll(double atMs)
+        {
+            var frames = new List<(AudioFrameKind, int)>();
+            int count;
+            while ((count = Buffer.Read(Ticks(atMs), _output, out var kind)) > 0)
+            {
+                frames.Add((kind, count));
+                Audio.AddRange(_output.Take(count));
+                Kinds.Add(kind);
+            }
+            return frames;
+        }
+    }
+}
