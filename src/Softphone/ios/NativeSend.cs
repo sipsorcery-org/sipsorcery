@@ -214,11 +214,12 @@ public sealed class NativeSend : IDisposable
             bool ours = rr.SSRC == video;
             if (!ours && rr.SSRC != audio) continue;
             TimeSpan? rtt = null;
-            if (rr.LastSenderReportTimestamp != 0)
+            if (rr.LastSenderReportTimestamp != 0 &&
+                (ours ? (MediaStream)_rtp.VideoStream : _rtp.AudioStream)?.RtcpSession is { } rtcp && rtcp.RoundTripTime > TimeSpan.Zero)
             {
-                // RFC 3550 6.4.1, in 1/65536 s, worked out as the library does (RTCPSession).
-                int units = unchecked((int)(RTCPSession.DateTimeToNtpTimestamp32(DateTime.Now) - rr.LastSenderReportTimestamp - rr.DelaySinceLastSenderReport));
-                if (units >= 0) rtt = TimeSpan.FromSeconds(units / 65536.0);
+                // RFC 3550 6.4.1: the library works it out from this report before raising it, on the
+                // clock its sender reports are stamped from.
+                rtt = rtcp.RoundTripTime;
             }
             if (_rate.OnReport(ours, rr.FractionLost / 256.0, rtt, SentKbps(), Now) is { } change)
             {

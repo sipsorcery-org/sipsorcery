@@ -144,19 +144,19 @@ public sealed class NativeCallMedia : ICallMedia
             uint packets = was.Seq == 0 ? 0 : rr.ExtendedHighestSequenceNumber - was.Seq;
             long lost = was.Lost + (long)Math.Round(packets * pct / 100);
             _lost[key] = (rr.ExtendedHighestSequenceNumber, lost);
-            double? rtt = RoundTripMs(rr);
+            double? rtt = RoundTripMs(stream, rr);
             if (kind == SDPMediaTypesEnum.audio) CallAudio?.OnTheirReport(pct, rtt);
             Quality?.Invoke(new QualitySample("sent", key, pct, lost, rr.Jitter * 1000.0 / clock, rtt is { } ms ? Math.Round(ms, 1) : null));
         }
     }
 
-    // RFC 3550 6.4.1: now - LSR - DLSR, in 1/65536 s; null if they don't echo our sender reports.
-    private static double? RoundTripMs(ReceptionReportSample rr)
+    // RFC 3550 6.4.1: the library works it out from this report before raising it, on the clock its
+    // sender reports are stamped from; null if they don't echo our sender reports.
+    private static double? RoundTripMs(MediaStream stream, ReceptionReportSample rr)
     {
-        if (rr.LastSenderReportTimestamp == 0) return null;
-        uint now = RTCPSession.DateTimeToNtpTimestamp32(DateTime.Now);
-        double ms = (int)(now - rr.LastSenderReportTimestamp - rr.DelaySinceLastSenderReport) * 1000.0 / 65536;
-        return ms >= 0 && ms < 30_000 ? ms : null;
+        if (rr.LastSenderReportTimestamp == 0 || stream.RtcpSession is not { } rtcp || rtcp.RoundTripTime <= TimeSpan.Zero) return null;
+        double ms = rtcp.RoundTripTime.TotalMilliseconds;
+        return ms < 30_000 ? ms : null;
     }
 
     public string Describe() =>

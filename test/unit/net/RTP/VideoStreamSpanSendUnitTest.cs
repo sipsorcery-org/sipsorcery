@@ -426,6 +426,7 @@ namespace SIPSorcery.Net.UnitTests
             stream.LocalTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat> { format }, MediaStreamStatusEnum.SendOnly);
             stream.LocalTrack.Ssrc = VideoRtpGoldenScenario.SSRC;
             stream.LocalTrack.SeqNum = VideoRtpGoldenScenario.FIRST_SEQUENCE_NUMBER;
+            stream.LocalTrack.Timestamp = 0; // Tracks start at a random timestamp.
             stream.DestinationEndPoint = new IPEndPoint(IPAddress.Loopback, 5004);
             return stream;
         }

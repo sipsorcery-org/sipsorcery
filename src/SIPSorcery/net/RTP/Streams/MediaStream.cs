@@ -124,6 +124,11 @@ namespace SIPSorcery.Net
         /// </summary>
         private static readonly Stopwatch ResendClock = Stopwatch.StartNew();
 
+        /// <summary>
+        /// Moves the timestamp of frames sent with the duration based send methods on across pauses in sending.
+        /// </summary>
+        private readonly RtpSendTimeline _sendTimeline = new RtpSendTimeline();
+
         public int Index = -1;
 
         /// <summary>
@@ -885,6 +890,28 @@ namespace SIPSorcery.Net
         public RTPChannel GetRTPChannel()
         {
             return rtpChannel;
+        }
+
+        /// <summary>
+        /// Gets the track's timestamp ready for a frame about to be sent. For a frame sent with a duration based
+        /// method (<paramref name="rtpTimestamp"/> null) it is moved on past any pause in sending, so that the
+        /// frame's timestamp agrees with the sender reports, see <see cref="RtpSendTimeline"/>. A frame sent with an
+        /// explicit timestamp is timed by the application, and the timeline starts again after it.
+        /// </summary>
+        /// <param name="rtpTimestamp">The explicit timestamp the frame is being sent with, or null.</param>
+        private protected void PrepareSendTimestamp(uint? rtpTimestamp)
+        {
+            var rtcpSession = RtcpSession;
+            var localTrack = LocalTrack;
+
+            if (rtpTimestamp.HasValue || rtcpSession == null || localTrack == null)
+            {
+                _sendTimeline.Reset();
+            }
+            else
+            {
+                localTrack.Timestamp = _sendTimeline.GetTimestamp(localTrack.Timestamp, rtcpSession.Clock.ElapsedSeconds, rtcpSession.PayloadSampleRateHz);
+            }
         }
 
         protected bool CheckIfCanSendRtpRaw()
@@ -2198,9 +2225,21 @@ namespace SIPSorcery.Net
         /// in order to commence sending RTCP reports.</returns>
         public bool CreateRtcpSession(string cname)
         {
+            return CreateRtcpSession(cname, null);
+        }
+
+        /// <summary>
+        /// Creates a new RTCP session for a media track belonging to this RTP session.
+        /// </summary>
+        /// <param name="cname">The CNAME for the RTP session this stream belongs to, see <see cref="CreateRtcpSession(string)"/>.</param>
+        /// <param name="clock">The RTP session's clock, which all its streams stamp their sender reports from. If
+        /// null the stream gets a clock of its own.</param>
+        /// <returns>True if a new RTCP session was created, false if the stream already had one.</returns>
+        internal bool CreateRtcpSession(string cname, NtpClock clock)
+        {
             if (RtcpSession == null)
             {
-                RtcpSession = new RTCPSession(MediaType, 0, cname);
+                RtcpSession = new RTCPSession(MediaType, 0, cname, clock);
                 RtcpSession.OnTimeout += RaiseOnTimeoutByIndex;
 
                 return true;
