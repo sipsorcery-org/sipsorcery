@@ -688,6 +688,36 @@ sipsorcery sdp explain offer.sdp --profile webrtc-av --open            # both at
   issue can be looked at with any `sdp view`.
 - **Exit.** `sdp view` exits 2 for a file that isn't a trace, and 4 when the port is in use.
 
+### The SDP lab
+
+`sdp lab` runs a session made from a profile against a far end, live, in the same page: each exchange
+appears as it happens, and a Lab panel changes the session to start the next.
+
+```bash
+sipsorcery sdp lab --loopback --profile webrtc-av --peer-profile webrtc-audio   # two sessions in this process
+sipsorcery sdp lab --sip 1000@pbx.example.com --profile sip-av -u 1000 --password secret
+sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes                  # waits for a call
+sipsorcery sdp lab --loopback --trace lab.jsonl                                  # and keeps the trace
+```
+
+- **Loopback** passes the SDP between our session and another made from `--peer-profile` (the same
+  kind of session; `--profile`'s by default). Either side can offer, hold, resume, set a direction,
+  put a codec first, add or remove a track, restart ICE, add a data channel or roll back (WebRTC).
+  With **Hold before sending** each offer and answer waits once it's set: edit it by hand and send
+  it (the trace notes the edit, with the checks on what was sent), or hold both sides' offers and
+  send them for glare. The other session's view of each stream is under *Their session* in State.
+  Two copies of the library agree on their shared mistakes, so loopback is for trying sequences.
+- **SIP** calls the URI, or waits for a call on `--listen`'s port (5060 by default, UDP and TCP) and
+  answers the first. The profile is a sip one. The panel has hold, resume, a re-INVITE, add or remove
+  video, a direction for the next offer, and hang up; each description's source is the SIP message it
+  came in. SIPUserAgent can't send a re-INVITE without an offer, or UPDATE: when the far end sends
+  one, the trace says so.
+- **The trace** is redacted in the page and in `--trace`'s file unless `--unredacted` is given; an
+  offer or answer waiting to be sent is shown as it will be sent. The page is on
+  `http://localhost:8090/` (`--port`) until Ctrl+C; an action is taken only from the page itself.
+- **Exit.** 2 for options that don't go together or a profile that isn't one, 4 when the page's port or
+  the SIP port is in use.
+
 ## Exit codes
 
 | Code | Meaning |

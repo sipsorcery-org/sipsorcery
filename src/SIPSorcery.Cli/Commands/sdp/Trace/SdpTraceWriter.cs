@@ -13,10 +13,12 @@
 //   snapshot     the session's streams (MediaSessionSnapshot): at the start,
 //                after each description (with its sequence), or at any
 //                other moment worth one.
-//   note         anything else worth a line.
+//   note         anything else worth a line, with an SDP if it's about one.
+//   peer         sdp lab's loopback: the other session's streams.
 //
-// The live modes will add observed, peer and transport events; a reader
-// skips events it doesn't know. A trace is redacted (SdpTraceRedactor)
+// sdp lab writes the same events as they happen, and a peer event: the
+// other session's streams, in loopback. Steps 5 and 6 add observed and
+// transport events; a reader skips events it doesn't know. A trace is redacted (SdpTraceRedactor)
 // unless asked not to be.
 //
 // Author(s):
@@ -24,6 +26,7 @@
 //
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 3.
+// 21 Dec 2026  Aaron Clauson   WriteStep and WritePeer, for sdp lab (step 4).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -156,9 +159,24 @@ internal sealed partial class SdpTraceWriter
         });
     }
 
-    public void WriteNote(DateTime at, string text, IEnumerable<string>? marks = null)
+    /// <summary>
+    /// The other session's streams, in loopback, where its own snapshot is the far end's view.
+    /// </summary>
+    public void WritePeer(MediaSessionSnapshot snapshot, DateTime at, long? sequence = null)
     {
-        var e = new JsonObject { ["event"] = "note", ["at"] = at.ToUniversalTime(), ["text"] = text };
+        Write(new JsonObject
+        {
+            ["event"] = "peer",
+            ["at"] = at.ToUniversalTime(),
+            ["sequence"] = sequence,
+            ["snapshot"] = JsonSerializer.SerializeToNode(snapshot, SdpTraceFormat.JsonOptions),
+        });
+    }
+
+    /// <param name="sdp">An SDP the note is about, such as one edited by hand before it was sent.</param>
+    public void WriteNote(DateTime at, string text, IEnumerable<string>? marks = null, string? sdp = null)
+    {
+        var e = new JsonObject { ["event"] = "note", ["at"] = at.ToUniversalTime(), ["text"] = text, ["sdp"] = sdp };
         var list = marks?.ToList();
 
         if (list?.Count > 0)
@@ -211,37 +229,46 @@ internal sealed partial class SdpTraceWriter
 
         foreach (var step in explanation.Steps)
         {
-            var when = step.Record?.At ?? at;
-
-            if (step.Record != null)
-            {
-                writer.WriteDescription(step.Record, step.Heading, step.Source, step.Marks);
-
-                if ((step.Record.After ?? step.Snapshot) is MediaSessionSnapshot after)
-                {
-                    writer.WriteSnapshot(after, when, "description", step.Record.Sequence);
-                }
-            }
-            else if (step.Snapshot != null && (step.Action == "start" || step.Action == "state"))
-            {
-                writer.WriteSnapshot(step.Snapshot, when, step.Action, label: step.Heading);
-
-                if (step.Marks.Count > 0)
-                {
-                    writer.WriteNote(when, step.Heading, step.Marks);
-                }
-            }
-            else if (step.Marks.Count > 0)
-            {
-                writer.WriteNote(when, step.Heading, step.Marks);
-            }
-
-            foreach (var note in step.Notes)
-            {
-                writer.WriteNote(when, $"{step.Heading}: {note}");
-            }
+            writer.WriteStep(step, at);
         }
 
         return text.ToString();
+    }
+
+    /// <summary>
+    /// A step of a session runner: its description and the state it left, its marks and notes.
+    /// </summary>
+    /// <param name="at">When, for a step with no record of its own.</param>
+    public void WriteStep(SdpRunStep step, DateTime at)
+    {
+        var when = step.Record?.At ?? at;
+
+        if (step.Record != null)
+        {
+            WriteDescription(step.Record, step.Heading, step.Source, step.Marks);
+
+            if ((step.Record.After ?? step.Snapshot) is MediaSessionSnapshot after)
+            {
+                WriteSnapshot(after, when, "description", step.Record.Sequence);
+            }
+        }
+        else if (step.Snapshot != null && (step.Action == "start" || step.Action == "state"))
+        {
+            WriteSnapshot(step.Snapshot, when, step.Action, label: step.Heading);
+
+            if (step.Marks.Count > 0)
+            {
+                WriteNote(when, step.Heading, step.Marks);
+            }
+        }
+        else if (step.Marks.Count > 0)
+        {
+            WriteNote(when, step.Heading, step.Marks);
+        }
+
+        foreach (var note in step.Notes)
+        {
+            WriteNote(when, $"{step.Heading}: {note}");
+        }
     }
 }

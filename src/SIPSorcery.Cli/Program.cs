@@ -51,6 +51,7 @@ var sdpCommand = new Command("sdp", "SDP offer/answer: what SIPSorcery makes of 
 sdpCommand.Subcommands.Add(new SdpExplainCommand().Build());
 sdpCommand.Subcommands.Add(new SdpProfilesCommand().Build());
 sdpCommand.Subcommands.Add(new SdpViewCommand().Build());
+sdpCommand.Subcommands.Add(new SdpLabCommand().Build());
 rootCommand.Subcommands.Add(sdpCommand);
 
 var stunCommand = new Command("stun", "STUN operations: public address lookups, NAT diagnostics.");
