@@ -78,5 +78,21 @@ namespace SIPSorcery.Net
         /// for the last sender report and round trip fields (RFC 3550 section 4).
         /// </summary>
         public uint NowNtp32 => RTCPSession.To32Bit(NowNtp);
+
+        /// <summary>
+        /// Gets the number of seconds since the clock was created at which a reading of its time source was taken,
+        /// such as a frame's capture time from <see cref="Stopwatch.GetTimestamp"/>.
+        /// </summary>
+        /// <param name="timestamp">A reading of the clock's time source.</param>
+        /// <returns>The seconds since the clock was created, negative for a reading from before then.</returns>
+        public double GetElapsedSeconds(long timestamp) => (timestamp - _startTimestamp) / _frequency;
+
+        /// <summary>
+        /// Gets the NTP timestamp of a number of seconds since the clock was created.
+        /// </summary>
+        /// <param name="elapsedSeconds">Seconds since the clock was created, negative for a time before then.</param>
+        /// <returns>The 64 bit NTP timestamp.</returns>
+        public ulong ToNtp(double elapsedSeconds) =>
+            unchecked(_startNtp + (ulong)(long)Math.Round(elapsedSeconds * NTP_FRACTIONS_PER_SECOND));
     }
 }

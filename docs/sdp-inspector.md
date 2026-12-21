@@ -167,13 +167,14 @@ Found by reading the code, not by running it.
     for the WebRTC profile: a SIP `RTPSession` offers none (`SipSdpProfile.UsesHeaderExtensions`
     is false). `RTPSession` then rewrites the local IDs from what was built
     (`RTPSession.cs:1256`), and `RTCPeerConnection` records the remote ones.
-  - The parser knows five extensions: abs-send-time, audio level, video orientation,
-    transport-wide-cc and MID (`RTPHeaderExtension.cs:31`). Any other `a=extmap` line (rid,
-    repaired-rid, abs-capture-time, playout-delay, toffset) is kept as an extra attribute on its
+  - The parser knows six extensions: abs-send-time, abs-capture-time, audio level, video
+    orientation, transport-wide-cc and MID (`RTPHeaderExtension.cs:31`). Any other `a=extmap` line
+    (rid, repaired-rid, playout-delay, toffset) is kept as an extra attribute on its
     m-line (`SDP.cs:709`): it round trips, but it isn't in `HeaderExtensions`.
   - `a=extmap-allow-mixed` isn't handled anywhere, and IDs above 14 are skipped when sending.
   - On the wire, MID is written until a receiver report covers our SSRC, and transport-wide-cc
-    is written on every packet once agreed. The others are written only if the application sets
+    is written on every packet once agreed. abs-capture-time is written by the stream with the
+    first packet of a frame, about once a second. The others are written only if the application sets
     a value (`SetRtpHeaderExtensionValue`). Received known extensions are raised through
     `OnRtpHeaderReceived`.
 - **RTCP feedback** is parsed per format (`SupportedRtcpFeedbackMessages`) and acted on for video

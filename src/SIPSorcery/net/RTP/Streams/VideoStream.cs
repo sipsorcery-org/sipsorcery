@@ -706,6 +706,58 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Sends a video sample to the remote peer, with the time it was captured.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample. Only the first
+        /// frame's matters: each frame after it is timestamped from the time between its capture and the previous
+        /// frame's, as RFC 3550 section 5.1 has the timestamp reflect the sampling instant.</param>
+        /// <param name="sample">The video sample to set as the RTP packet payload.</param>
+        /// <param name="captureTimestamp">When the frame was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>, before it was encoded. A time after this call is
+        /// taken as now.</param>
+        /// <remarks>
+        /// The RTCP sender reports pair the frame's RTP timestamp with when it was captured rather than when it was
+        /// sent, so the time it took to encode doesn't put it that much later at the remote party, against the other
+        /// streams of the session such as the audio. If abs-capture-time has been agreed, see
+        /// <see cref="AbsCaptureTimeExtension"/>, the capture time is sent with the frame.
+        /// </remarks>
+        public void SendVideo(uint durationRtpUnits, byte[] sample, long captureTimestamp)
+        {
+            _sendingCaptureTimestamp = captureTimestamp;
+
+            try
+            {
+                SendVideo(durationRtpUnits, sample);
+            }
+            finally
+            {
+                _sendingCaptureTimestamp = null;
+            }
+        }
+
+        /// <summary>
+        /// Sends a video sample to the remote peer, with the time it was captured, reading it from a span rather than
+        /// an array. See <see cref="SendVideo(uint, byte[], long)"/> and <see cref="SendVideo(uint, ReadOnlySpan{byte})"/>.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample.</param>
+        /// <param name="sample">The encoded video frame to packetise. Only read during the call.</param>
+        /// <param name="captureTimestamp">When the frame was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>.</param>
+        public void SendVideo(uint durationRtpUnits, ReadOnlySpan<byte> sample, long captureTimestamp)
+        {
+            _sendingCaptureTimestamp = captureTimestamp;
+
+            try
+            {
+                SendVideoCore(null, durationRtpUnits, sample);
+            }
+            finally
+            {
+                _sendingCaptureTimestamp = null;
+            }
+        }
+
+        /// <summary>
         /// Sends a video sample to the remote peer with an explicit RTP timestamp, reading it from a span rather than
         /// an array. Every RTP packet of the sample carries <paramref name="rtpTimestamp"/>.
         /// </summary>

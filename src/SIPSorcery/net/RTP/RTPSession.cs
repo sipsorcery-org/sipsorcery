@@ -3284,6 +3284,45 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Sends an audio sample to the remote peer (on the primary stream), with the time it was captured.
+        /// See <see cref="AudioStream.SendAudio(uint, byte[], long)"/>.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the audio sample.</param>
+        /// <param name="sample">The audio sample to set as the RTP packet payload.</param>
+        /// <param name="captureTimestamp">When the sample's first audio sample was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>.</param>
+        public void SendAudio(uint durationRtpUnits, byte[] sample, long captureTimestamp)
+        {
+            AudioStream?.SendAudio(durationRtpUnits, sample, captureTimestamp);
+        }
+
+        /// <summary>
+        /// Sends a video sample to the remote peer (on the primary stream), with the time it was captured.
+        /// See <see cref="VideoStream.SendVideo(uint, byte[], long)"/>.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample.</param>
+        /// <param name="sample">The video sample to set as the RTP packet payload.</param>
+        /// <param name="captureTimestamp">When the frame was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>, before it was encoded.</param>
+        public void SendVideo(uint durationRtpUnits, byte[] sample, long captureTimestamp)
+        {
+            VideoStream?.SendVideo(durationRtpUnits, sample, captureTimestamp);
+        }
+
+        /// <summary>
+        /// Sends a video sample to the remote peer (on the primary stream), with the time it was captured, reading it
+        /// from a span rather than an array. See <see cref="VideoStream.SendVideo(uint, ReadOnlySpan{byte}, long)"/>.
+        /// </summary>
+        /// <param name="durationRtpUnits">The duration in RTP timestamp units of the video sample.</param>
+        /// <param name="sample">The encoded video frame. It is only read during the call.</param>
+        /// <param name="captureTimestamp">When the frame was captured, from
+        /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>, before it was encoded.</param>
+        public void SendVideo(uint durationRtpUnits, ReadOnlySpan<byte> sample, long captureTimestamp)
+        {
+            VideoStream?.SendVideo(durationRtpUnits, sample, captureTimestamp);
+        }
+
+        /// <summary>
         /// Sends an audio sample to the remote peer (on the primary stream) with an explicit RTP timestamp.
         /// Use this instead of <see cref="SendAudio(uint, byte[])"/> when the presentation time of each sample
         /// is known (e.g. live or relayed sources).

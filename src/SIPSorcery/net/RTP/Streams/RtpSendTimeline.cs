@@ -44,6 +44,12 @@ namespace SIPSorcery.Net
     /// bursts isn't taken to have paused while it waits for real time to catch up.
     /// </para>
     /// <para>
+    /// A frame sent with its capture time goes on the timeline at that time rather than at the time
+    /// it's sent. An audio frame's timestamp still follows from the previous frame's duration, so
+    /// the audio stays sample accurate, and only a pause is measured between capture times. A video
+    /// frame's timestamp follows from its capture time, see <see cref="GetTimestampFromCaptureTime"/>.
+    /// </para>
+    /// <para>
     /// Frames sent with an explicit timestamp are timed by the application. The timeline forgets
     /// what it knew when one is sent, see <see cref="Reset"/>.
     /// </para>
@@ -109,6 +115,40 @@ namespace SIPSorcery.Net
             }
 
             Remember(timestamp, dueAt, now, clockRate);
+            return timestamp;
+        }
+
+        /// <summary>
+        /// Gets the timestamp to send the next frame with when the frame's timestamp follows from its capture time,
+        /// as a video frame's does: the previous frame's timestamp moved on by the time between their captures, whatever
+        /// duration the source gave the previous frame.
+        /// </summary>
+        /// <param name="timestamp">The timestamp the frame would otherwise be sent with. The first frame keeps it.</param>
+        /// <param name="capturedAt">When the frame was captured, on the session's clock, in seconds.</param>
+        /// <param name="clockRate">The stream's RTP clock rate. Zero or less if it isn't known, in which case
+        /// <paramref name="timestamp"/> is always used.</param>
+        /// <returns>The timestamp. It's always at least a unit on from the previous frame's, so two frames are never
+        /// taken for one, even if they were captured at the same time.</returns>
+        public uint GetTimestampFromCaptureTime(uint timestamp, double capturedAt, int clockRate)
+        {
+            if (clockRate <= 0)
+            {
+                Reset();
+                return timestamp;
+            }
+
+            if (_hasPrevious && clockRate == _clockRate)
+            {
+                // A frame captured before the previous one, which only a source can get wrong, is taken as captured
+                // with it, so the frames after it aren't moved on by the time it went back.
+                capturedAt = Math.Max(capturedAt, _previousSentAt);
+
+                // Reduced into the 32 bit space first, since the gap can be longer than the timestamp space lasts.
+                double units = Math.Round(((capturedAt - _previousSentAt) * clockRate) % 4294967296.0);
+                timestamp = unchecked(_previousTimestamp + (uint)(long)Math.Max(1, units));
+            }
+
+            Remember(timestamp, capturedAt, capturedAt, clockRate);
             return timestamp;
         }
 

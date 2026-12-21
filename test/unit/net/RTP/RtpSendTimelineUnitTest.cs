@@ -491,6 +491,56 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A reading of the clock's time source, such as a capture time, can be put on the clock, including one from
+        /// before the clock was created.
+        /// </summary>
+        [Fact]
+        public void NtpClock_PutsAReadingOfItsTimeSourceOnTheClock()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var start = new DateTime(2026, 12, 21, 9, 0, 0, DateTimeKind.Utc);
+            var time = new FakeTime();
+            time.Advance(10);
+            long beforeTheClock = time.Ticks - 5_000_000;
+            var clock = time.CreateClock(start);
+
+            time.Advance(2);
+            long reading = time.Ticks - 2_500_000;
+
+            Assert.Equal(1.75, clock.GetElapsedSeconds(reading), 6);
+            Assert.Equal(-0.5, clock.GetElapsedSeconds(beforeTheClock), 6);
+            Assert.Equal(RTCPSession.DateTimeToNtpTimestamp(start.AddSeconds(1.75)), clock.ToNtp(1.75));
+            Assert.Equal(RTCPSession.DateTimeToNtpTimestamp(start.AddSeconds(-0.5)), clock.ToNtp(-0.5));
+            Assert.Equal(clock.NowNtp, clock.ToNtp(clock.ElapsedSeconds));
+        }
+
+        /// <summary>
+        /// Timestamped from capture times, a frame is the time since the previous one was captured after it, in RTP
+        /// units, at least one unit and wrapping at the top of the timestamp space. The first frame, and the first after a
+        /// change of clock rate, keeps the timestamp it was given. A frame captured before the previous one doesn't set
+        /// the timeline back.
+        /// </summary>
+        [Fact]
+        public void TimestampsFromCaptureTimes_FollowTheTimeBetweenCaptures()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var timeline = new RtpSendTimeline();
+
+            Assert.Equal(uint.MaxValue - 1000, timeline.GetTimestampFromCaptureTime(uint.MaxValue - 1000, 5.0, VIDEO_CLOCK_RATE));
+            Assert.Equal(1999u, timeline.GetTimestampFromCaptureTime(0, 5.0 + 1.0 / 30, VIDEO_CLOCK_RATE));
+            Assert.Equal(2000u, timeline.GetTimestampFromCaptureTime(0, 5.0 + 1.0 / 30, VIDEO_CLOCK_RATE));
+            Assert.Equal(2000u + 18000, timeline.GetTimestampFromCaptureTime(0, 5.0 + 1.0 / 30 + 0.2, VIDEO_CLOCK_RATE));
+            Assert.Equal(7u, timeline.GetTimestampFromCaptureTime(7, 6.0, PCMU_CLOCK_RATE));
+            Assert.Equal(7u + 160, timeline.GetTimestampFromCaptureTime(0, 6.02, PCMU_CLOCK_RATE));
+
+            // Captured before the previous frame: a unit on, and the next frame follows from the previous one's time.
+            Assert.Equal(7u + 161, timeline.GetTimestampFromCaptureTime(0, 6.0, PCMU_CLOCK_RATE));
+            Assert.Equal(7u + 161 + 160, timeline.GetTimestampFromCaptureTime(0, 6.04, PCMU_CLOCK_RATE));
+        }
+
+        /// <summary>
         /// The NTP timestamp's seconds field runs out in February 2036 and starts again from zero.
         /// </summary>
         [Fact]
