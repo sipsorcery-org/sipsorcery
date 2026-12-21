@@ -35,6 +35,12 @@ public class IceServerResolver
 
     public IReadOnlyDictionary<STUNUri, IceServer> IceServers => new ReadOnlyDictionary<STUNUri, IceServer>(_iceServers);
 
+    /// <summary>
+    /// The clock the ICE servers' times are taken from, UTC. An RtpIceChannel gives its own, which a
+    /// test can set; each server made from here on is given it.
+    /// </summary>
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
     public IceServerResolver()
     {  }
 
@@ -104,7 +110,7 @@ public class IceServerResolver
                 }
                 else
                 {
-                    var server = new IceServer(stunUri, iceServerID++, cfg.username, cfg.credential);
+                    var server = new IceServer(stunUri, iceServerID++, cfg.username, cfg.credential) { Clock = Clock };
 
                     // immediate bind if it’s already an IP
                     if (IPAddress.TryParse(stunUri.Host, out var ip))
@@ -141,11 +147,11 @@ public class IceServerResolver
         if (_iceServers.ContainsKey(key))
         {
             // NOTE: must use the same clock as RtpIceChannel.CheckIceServers, which measures the
-            // elapsed time with DateTime.UtcNow.Subtract(DnsLookupSentAt). Local time here would
+            // elapsed time with its clock, UTC, less DnsLookupSentAt. Local time here would
             // make the timeout fire ~immediately in any non-UTC timezone (the sign of the local
             // offset determines whether the channel gives up before DNS resolves or never times
             // out at all).
-            _iceServers[key].DnsLookupSentAt = DateTime.UtcNow;
+            _iceServers[key].DnsLookupSentAt = Clock();
         }
 
         logger.LogDebug("{caller} starting DNS lookup for ICE server {Uri}", nameof(IceServerResolver), key);

@@ -1,0 +1,29 @@
+# RestartAllocatesAgainWhenTheServerLostTheAllocation
+
+The channel, connected to the peer through a TURN server over UDP, restarts ICE after the server has restarted and lost the allocation.
+
+## connect
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
+
+peer via turn-udp
+  -> BindingRequest t5 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t5 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t6 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+
+## restart (only turn-udp)
+
+turn-udp
+  -> Refresh t7 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- RefreshErrorResponse t7 ERROR-CODE=437
+  -> Allocate t8 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t8 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel

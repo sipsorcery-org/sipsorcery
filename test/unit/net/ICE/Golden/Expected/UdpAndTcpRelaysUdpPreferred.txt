@@ -1,0 +1,33 @@
+# UdpAndTcpRelaysUdpPreferred
+
+The channel, controlling, with the relay policy, has relay candidates from a TURN server over UDP and one over TCP. The UDP server's answer to the permission is held back until the pair through TCP has been checked.
+
+## connect
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
+
+turn-tcp
+  -> Allocate t5 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t5 ERROR-CODE=401
+  -> Allocate t6 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t6 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-tcp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t7 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t7
+
+peer via turn-udp
+  -> BindingRequest t8 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t8 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t9 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t9 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+
+peer via turn-tcp
+  -> BindingRequest t10 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t10 XOR-MAPPED-ADDRESS=turn-tcp.relay [DataIndication]

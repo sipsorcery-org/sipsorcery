@@ -15,6 +15,7 @@
 // 13 Dec 2026  Claude          Media datagrams, where checks and answers came from, requests
 //                              sent through a relay.
 // 21 Dec 2026  Claude          Answer delays by check, and checks answered when the test chooses.
+// 21 Dec 2026  Claude          The STUN messages sent and received, for the ICE golden transcripts.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -74,6 +75,12 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>The datagrams received that aren't STUN, as media, with where they came from.</summary>
         public ConcurrentQueue<(IPEndPoint From, byte[] Data)> Datagrams { get; } = new ConcurrentQueue<(IPEndPoint From, byte[] Data)>();
 
+        /// <summary>
+        /// Called with each STUN message the socket sends, or receives with its credentials: true if it
+        /// sent it, the message, and where it went to or came from.
+        /// </summary>
+        public Action<bool, STUNMessage, IPEndPoint> OnStunMessage { get; set; }
+
         public int InvalidChecksReceived => _invalidChecks;
 
         public int NominationsReceived => Checks.Count(x => x.Attributes.Any(a => a.AttributeType == STUNAttributeTypesEnum.UseCandidate));
@@ -119,6 +126,7 @@ namespace SIPSorcery.Net.UnitTests
             _transactions[Encoding.ASCII.GetString(request.Header.TransactionId)] = answer;
 
             var bytes = request.ToByteBufferStringKey(_channel.LocalIcePassword, true);
+            OnStunMessage?.Invoke(true, request, to ?? _channel.RTPLocalEndPoint);
             _udp.Send(bytes, bytes.Length, to ?? _channel.RTPLocalEndPoint);
 
             var done = await Task.WhenAny(answer.Task, Task.Delay(5000));
@@ -138,12 +146,18 @@ namespace SIPSorcery.Net.UnitTests
         /// <param name="errorCode">The STUN error code to answer with, or 0 for a success response.</param>
         public void AnswerCheck(STUNMessage check, IPEndPoint from, int errorCode)
         {
-            var bytes = AnswerBytes(check, from, errorCode);
-            _udp.Send(bytes, bytes.Length, from);
+            SendAnswer(AnswerMessage(check, from, errorCode), from);
+        }
+
+        private void SendAnswer(STUNMessage response, IPEndPoint to)
+        {
+            var bytes = response.ToByteBufferStringKey(Password, true);
+            OnStunMessage?.Invoke(true, response, to);
+            _udp.Send(bytes, bytes.Length, to);
         }
 
         /// <summary>The answer to a check: a success response, or an error response with the error code.</summary>
-        private byte[] AnswerBytes(STUNMessage check, IPEndPoint from, int errorCode)
+        private STUNMessage AnswerMessage(STUNMessage check, IPEndPoint from, int errorCode)
         {
             STUNMessage response;
             if (errorCode == 0)
@@ -158,7 +172,7 @@ namespace SIPSorcery.Net.UnitTests
             }
             response.Header.TransactionId = check.Header.TransactionId;
 
-            return response.ToByteBufferStringKey(Password, true);
+            return response;
         }
 
         /// <summary>The role a check claimed: true controlling, false controlled, null neither.</summary>
@@ -212,6 +226,7 @@ namespace SIPSorcery.Net.UnitTests
                 {
                     if (_transactions.TryRemove(Encoding.ASCII.GetString(message.Header.TransactionId), out var answer))
                     {
+                        OnStunMessage?.Invoke(false, message, received.RemoteEndPoint);
                         ResponseSources.Enqueue(received.RemoteEndPoint);
                         answer.TrySetResult(message);
                     }
@@ -229,6 +244,7 @@ namespace SIPSorcery.Net.UnitTests
                     continue;
                 }
 
+                OnStunMessage?.Invoke(false, message, received.RemoteEndPoint);
                 CheckSources.Enqueue(received.RemoteEndPoint);
                 Checks.Enqueue(message);
 
@@ -238,20 +254,20 @@ namespace SIPSorcery.Net.UnitTests
                     continue;
                 }
 
-                var bytes = AnswerBytes(message, received.RemoteEndPoint, Answer(message));
+                var response = AnswerMessage(message, received.RemoteEndPoint, Answer(message));
                 if (delay > 0)
                 {
                     var to = received.RemoteEndPoint;
                     _ = Task.Delay(delay).ContinueWith(_ =>
                     {
-                        try { _udp.Send(bytes, bytes.Length, to); } catch (ObjectDisposedException) { }
+                        try { SendAnswer(response, to); } catch (ObjectDisposedException) { }
                     });
                     continue;
                 }
 
                 try
                 {
-                    _udp.Send(bytes, bytes.Length, received.RemoteEndPoint);
+                    SendAnswer(response, received.RemoteEndPoint);
                 }
                 catch (ObjectDisposedException)
                 {

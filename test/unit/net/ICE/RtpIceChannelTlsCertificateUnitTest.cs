@@ -259,7 +259,7 @@ namespace SIPSorcery.Net.UnitTests
         /// Creates a throwaway self signed certificate usable as a TLS server certificate, for a host
         /// name, an IP address, or both.
         /// </summary>
-        private static X509Certificate2 CreateCertificate(string dnsName, IPAddress ipAddress)
+        internal static X509Certificate2 CreateCertificate(string dnsName, IPAddress ipAddress)
         {
             string commonName = dnsName ?? ipAddress?.ToString() ??
                 throw new ArgumentException("A certificate needs a host name, an IP address, or both.");

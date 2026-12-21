@@ -9,8 +9,9 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (21 December 2026): step 0 done (I1, I2, B1 and B2 fixed in place). PR #2098,
-merged, fixed I4. Step 1 is next.
+**Where it's got to** (21 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
+Step 1 added the golden transcripts and the clock, and the transcripts found I5, I6 and B6. PR
+#2098, merged, fixed I4. Next: I5 and B6 in place, then step 2.
 
 ## Summary
 
@@ -160,7 +161,9 @@ The clauses were checked against the RFC text, except where marked.
 | I1 | `RefreshTurn` sends the nominated pair's CreatePermission refresh with the pair's current transaction ID (1660): the one an answered check leaves ready for the next check (IceChecklistEntry.cs:523), or the last unanswered check's. The next check for consent goes out with it, so a CreatePermission to the TURN server and a Binding request to the peer share one ID. | RFC 8489 §5: "the client MUST choose a new transaction ID for new transactions unless the new request is bit-wise identical to the previous request and sent from the same transport address to the same IP address". | 0 |
 | I2 | A check on the connected pair that isn't answered is sent again 3 s later with the same transaction ID, and so on until one is answered: `SendCheckOnConnectedPair` makes a new ID only if there's none (2653), and only an answer leaves a new one ready (IceChecklistEntry.cs:523). | RFC 7675 §5.1: "Each STUN binding request for consent MUST use a new STUN transaction identifier"; "Each STUN binding request for consent is transmitted once only." | 0 |
 | I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
-| I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (open) |
+| I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (merged) |
+| I5 | The allocation's Refresh goes out with the transaction ID of the Allocate that made it, and every later Refresh with it too: an ICE server's ID is renewed after an error or an alternate server, not after a success (`IceServer.GotStunResponse`). Found by step 1's `AllocationRefreshed` transcript. | RFC 8489 §5, as I1. | in place, after step 1 |
+| I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | 4 (Allocate, Refresh), 6 (Binding) |
 
 Not a conflict, but the model the standard has and the code doesn't: RFC 8656 keeps a
 permission per allocation and peer IP address, "(but not the port)" (§2, *Permission*), lasting
@@ -179,6 +182,7 @@ None of these has been reproduced.
 | B3 | A connect or TLS handshake to a server can run synchronously under the `_iceServerResolver` monitor (holding up the other servers and `Restart`) or under `_checklistLock` (holding up every check, and the receive threads that take the lock), when the connection is first made or made again after its read loop ended. | 4055–4067, 4121–4131, 1696, 2215 | 2 (moved), then fixed in `IceServerConnections` |
 | B4 | `ProcessChecklist` runs can overlap: it's `async void`, started every 50 ms, and awaits an mDNS lookup for each relay pair of a remote candidate with a `.local` name. | 2183–2209 | 8 |
 | B5 | The DNS client for remote candidates with host names is a static field, replaced by every channel's constructor. | 137, 698–705 | 7 |
+| B6 | Once a server has answered anything, a request to it that isn't answered is sent every 50 ms for good: the 25-request timeout applies only to a server that has never answered (`CheckIceServer` tests `LastResponseReceivedAt == DateTime.MinValue`), and the 401 that asks for credentials is an answer. A TURN server that challenges and then goes quiet keeps gathering from completing until ICE connects or fails. Seen by running it (step 1). | `CheckIceServer` | in place, after step 1 |
 
 Dead code, to go in the step that moves it: the Refresh branch in `ChecklistEntry.GotStunResponse`
 (493–506; a Refresh carries its server's transaction ID, so `IceServer` gets the response
@@ -274,9 +278,12 @@ Today (1.2 item 4): ChannelBind, then ICE server, then checklist. After:
 
 ### 2.4 Clocks
 
-Every elapsed time uses `DateTime.UtcNow` from step 0 (B1). Step 1 adds an internal clock to the
-channel, a `Func<DateTime>` that tests can move, and every class reads it, so the refresh paths
-(allocation after 9 minutes, permission after 4, channel after 5) can be tested without waiting.
+Every elapsed time uses `DateTime.UtcNow` from step 0 (B1). Step 1 added an internal clock to the
+channel, `RtpIceChannel.Clock`, a `Func<DateTime>` that tests can set; its ICE servers, its
+resolver and its candidate pairs read it through the channel, so they follow a clock set after
+they're made. The golden tests stop it, so nothing is sent again because time went by, and move
+it on to the refreshes (allocation after 9 minutes, permission after 4, channel after 5) without
+waiting. Each new class takes the channel's clock.
 
 ### 2.5 The public surface that stays
 
@@ -302,6 +309,7 @@ of `RtpIceChannel`'s lines after the step.
 |---|---|---|---|---|
 | 0 | Fix I1, I2, B1, B2 in place | S | yes: transaction IDs; times in the public diagnostics are UTC | 4,500 |
 | 1 | Golden STUN/TURN transcripts; the clock | M | no | 4,500 |
+| – | Fix I5 and B6 in place | S | yes: the Refresh's transaction ID; giving up on a server that goes quiet | 4,500 |
 | 2 | `IceServerConnections` | M | no | 3,900 |
 | 3 | One sender for requests to STUN/TURN servers | S | no | 3,750 |
 | 4 | `TurnClientAllocation` and the relay seam | L | yes: permissions per address, their retransmissions (2.2) | 3,150 |
@@ -326,20 +334,46 @@ machine's time zone, and once the code reads UTC a change of local time can't re
 
 **Step 1 – pin today's traffic.** About 230 ICE tests exist (section 4), but none records the
 whole conversation with a TURN server, and the TURN steps change who sends what and when. So a
-golden transcript per scenario: every STUN message the channel sends and receives, in order, with
-its type, where it went (a named server, peer host, peer through relay), the attributes that
-matter (LIFETIME, REQUESTED-TRANSPORT, CHANNEL-NUMBER, XOR-PEER-ADDRESS by name, USE-CANDIDATE,
-the role attribute, ERROR-CODE), and transaction IDs renamed t1, t2… in order of first use, so
-that a reused ID shows. Written from the code with an environment variable, like the SDP
-corpus's. Run against the library's `TurnServer` (UDP and TCP) and `FakeIcePeer`.
+golden transcript per scenario (`test/unit/net/ICE/Golden`): every STUN message the channel sends
+and receives, with its type, who it went to or came from (a named server, a peer directly, a peer
+through a relay, and how it was carried there: Send or Data indication, ChannelData), the
+attributes that matter (ERROR-CODE, LIFETIME, REQUESTED-TRANSPORT, REQUESTED-ADDRESS-FAMILY,
+CHANNEL-NUMBER, the XOR addresses by name, the role attribute, USE-CANDIDATE, long-term
+credentials), and transaction IDs renamed t1, t2… in order of first appearance, so that a reused
+ID shows. Written from the code with `SIPSORCERY_UPDATE_ICE_GOLDEN=1`, like the SDP corpus's.
 
-The scenarios: a UDP relay to a peer; a TCP relay; both, the UDP one preferred; the TCP one used
-when the UDP one doesn't answer; relay-only policy; refused credentials; a peer reflexive pair
-through a relay; a channel bound, then refreshed; the allocation refreshed; the permission
-refreshed; an ICE restart that keeps the allocation; a 437 on the restart's Refresh; a relayed
-check before the restart's relay candidate; `Close`. The refresh scenarios need the clock: add
-it here (2.4). TURNS needs a TLS front on the test `TurnServer`, which needs
-PR #2098's way to accept a test certificate; add it once that's merged.
+They're recorded on the wire, not by the channel, so that moving its code doesn't move the
+recording: each server is the library's `TurnServer` behind a recording proxy (UDP, TCP, or TLS,
+where the proxy is the TLS end, so TURNS is covered), which unwraps what's relayed, and the
+peer's sockets are `FakeIcePeer`s, which report what they send and get. The same code gives the
+same text each run:
+
+- the channel's clock stands still unless the test moves it (2.4), so no check is sent again
+  because time went by;
+- each counterpart's messages are listed on their own, a transaction at a time (a request, then
+  its answer), as different counterparts interleave differently from run to run;
+- a request sent again with the same ID shows once, as how often depends on the 50 ms timer
+  (I6), and the proxy passes one answer per transaction;
+- a phase can show chosen counterparts only, while the connected pair's consent checks go on at
+  times the test doesn't choose.
+
+The scenarios (17): host candidates only; a server reflexive candidate; a relay over UDP, over
+TCP and over TLS; both UDP and TCP, the UDP one preferred while its permission is held back; the
+TCP one used when the UDP server doesn't answer; refused credentials; a peer reflexive check
+through the relay; the permission refreshed, the channel refreshed and the allocation refreshed,
+by moving the clock on; a CreatePermission lost; an ICE restart that keeps the allocation; a 437
+on the restart's Refresh; a relayed check before the restart's relay candidate; `Close`. The
+relay ones use the relay policy, so the host pair doesn't win on loopback. Ten runs in a row
+gave the same transcripts.
+
+What they found: the Refresh's transaction ID (I5), the retransmission every 50 ms (I6), and,
+looking at that, B6.
+
+**Fixes in place: I5 and B6**, a PR of their own like step 0, so that the transcripts show what
+changes. I5: a new transaction ID after each success too, so the Refresh's is its own
+(`AllocationRefreshed` changes). B6: give up after `MAX_REQUESTS` unanswered requests since the
+last answer, not only before the first. I6 waits for the classes that will own the
+retransmissions: the allocation in step 4, the gatherer in step 6.
 
 **Step 2 – `IceServerConnections`.** Moves the sockets per URI from the constructor, the socket
 options (`ConfigureTurnTcpSocket`, `TrySetNotSentLowWaterMark`), starting and closing the
@@ -402,9 +436,10 @@ What there is today, in `test/unit/net/ICE` unless marked:
 | The pieces | `ChecklistEntryUnitTest` (19), `IceServerUnitTest` (33), `IceServerResolverUnitTest` (8), `IceTcpReceiverUnitTest` (11), `TurnTcpSendQueueUnitTest` (8), `RTCIceCandidateUnitTest` (47), `MdnsResolverUnitTest` (5), `IPAddressHelperUnitTest` (6) |
 | Through the peer connection | `test/unit/net/WebRTC`: IceSourceFilter (10), IceRestart (4); `test/browser/IceTests.cs` (4, in the browsers, one through `TurnServer`) |
 
-Not covered: TURNS end to end (`TurnServer` has no TLS); `RefreshTurn` and the channel refresh
-running on their timers, which take minutes (the responses to them are unit tested); and
-`TurnClient` beyond refused credentials.
+Not covered before step 1: TURNS end to end (`TurnServer` has no TLS); `RefreshTurn` and the
+channel refresh running on their timers, which take minutes (the responses to them are unit
+tested); and `TurnClient` beyond refused credentials. Step 1's transcripts cover the first two;
+`TurnClient` waits for step 9.
 
 The tests reach into the channel: `_checklist` 17 times, `_remoteCandidates` 12,
 `_localChecklistCandidate` 5, `_relayChecklistCandidates` 4, `_checklistState` 3, the timers,
@@ -412,8 +447,9 @@ The tests reach into the channel: `_checklist` 17 times, `_remoteCandidates` 12,
 `StartTlsReadLoop`, `ConfigureTurnTcpSocket`. Each step moves the ones for what it moves, to
 internal members of the new class, and changes the tests with them, not the other way round.
 
-- **Golden transcripts** (step 1), one per scenario. Every later step runs them; a changed
-  transcript is a reviewed change, and only steps 0 and 4 should change any.
+- **Golden transcripts** (step 1), one per scenario, in `test/unit/net/ICE/Golden`. Every later
+  step runs them; a changed transcript is a reviewed change, and only the I5 and B6 fixes and
+  step 4 should change any.
 - **Each new class alone**: `TurnClientAllocation` against `TurnServer` and a fake transport;
   `IceChecklist` with no sockets.
 - **Interop by hand** at steps 4 and 8: the browser examples and the softphone against Chrome

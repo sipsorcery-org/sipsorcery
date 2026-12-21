@@ -1,0 +1,9 @@
+# ServerReflexive
+
+The channel gathers a server reflexive candidate from a STUN server over UDP.
+
+## gather
+
+stun
+  -> BindingRequest t1
+  <- BindingSuccessResponse t1 XOR-MAPPED-ADDRESS=channel

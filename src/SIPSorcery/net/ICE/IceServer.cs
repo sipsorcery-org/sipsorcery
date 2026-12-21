@@ -124,6 +124,11 @@ namespace SIPSorcery.Net
         internal string TransactionID { get; private set; }
 
         /// <summary>
+        /// The clock the server's times are taken from, UTC: its channel's, which a test can set.
+        /// </summary>
+        internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+        /// <summary>
         /// The timestamp that the DNS lookup for this ICE server was sent at.
         /// </summary>
         internal DateTime DnsLookupSentAt { get; set; } = DateTime.MinValue;
@@ -429,7 +434,7 @@ namespace SIPSorcery.Net
             if (TransactionID == txID)
             {
                 // The STUN response is for a check sent to an ICE server.
-                LastResponseReceivedAt = DateTime.UtcNow;
+                LastResponseReceivedAt = Clock();
                 OutstandingRequestsSent = 0;
 
                 if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse)
@@ -459,12 +464,12 @@ namespace SIPSorcery.Net
 
                         if (lifetime != null)
                         {
-                            TurnTimeToExpiry = DateTime.UtcNow +
+                            TurnTimeToExpiry = Clock() +
                                                TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                         }
                         else
                         {
-                            TurnTimeToExpiry = DateTime.UtcNow +
+                            TurnTimeToExpiry = Clock() +
                                                TimeSpan.FromSeconds(3600);
                         }
 
@@ -562,7 +567,7 @@ namespace SIPSorcery.Net
 
                     if (lifetime != null)
                     {
-                        TurnTimeToExpiry = DateTime.UtcNow +
+                        TurnTimeToExpiry = Clock() +
                                            TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                     }
 

@@ -1,0 +1,31 @@
+# AllocationRefreshed
+
+The channel, connected to the peer through a TURN server over UDP, is moved on to a minute before its allocation expires.
+
+## connect
+
+turn-udp
+  -> Allocate t1 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4
+  <- AllocateErrorResponse t1 ERROR-CODE=401
+  -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
+
+peer via turn-udp
+  -> BindingRequest t5 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t5 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t6 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
+  <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+
+## 541 s on (only turn-udp)
+
+turn-udp
+  -> Refresh t2 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
+  <- RefreshSuccessResponse t2 LIFETIME=600
+  -> CreatePermission t7 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t7
+  -> ChannelBind t8 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t8
