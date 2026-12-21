@@ -951,20 +951,25 @@ namespace SIPSorcery.Net
         /// <see cref="SetDescriptionResultEnum.RemoteOfferRollbackNotSupported"/>.</returns>
         public Task<SetDescriptionResultEnum> setLocalDescription(RTCSessionDescriptionInit init)
         {
-            return Task.FromResult(SetLocalDescription(init));
+            return Task.FromResult(RecordDescription(true, GetLocalType(init),
+                () => init?.type == RTCSdpType.rollback ? null : init?.sdp, () => SetLocalDescription(init)));
         }
+
+        /// <summary>The type of a local description: as given, or the one the signalling state calls for.</summary>
+        private RTCSdpType GetLocalType(RTCSessionDescriptionInit init) =>
+            init?.type ??
+                (signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer
+                    ? RTCSdpType.answer : RTCSdpType.offer);
 
         private SetDescriptionResultEnum SetLocalDescription(RTCSessionDescriptionInit init)
         {
             if (IsClosed || signalingState == RTCSignalingState.closed)
             {
                 logger.LogWarning("The local description can't be set, the peer connection is closed.");
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, "The peer connection is closed.");
             }
 
-            RTCSdpType type = init?.type ??
-                (signalingState == RTCSignalingState.have_remote_offer || signalingState == RTCSignalingState.have_local_pranswer
-                    ? RTCSdpType.answer : RTCSdpType.offer);
+            RTCSdpType type = GetLocalType(init);
 
             if (type == RTCSdpType.rollback)
             {
@@ -979,19 +984,21 @@ namespace SIPSorcery.Net
             if (!allowed)
             {
                 logger.LogWarning("A local {Type} can't be set in signalling state {SignalingState} (RFC 9429 section 5.6).", type, signalingState);
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, $"A local {type} can't be set in signalling state {signalingState}.");
             }
 
             string sdp = init?.sdp;
             if (string.IsNullOrEmpty(sdp))
             {
                 sdp = (isOffer ? createOffer() : createAnswer()).sdp;
+                RecordDescriptionSdp(sdp);
             }
             else if (sdp != (isOffer ? _lastCreatedOffer : _lastCreatedAnswer)?.Sdp)
             {
+                string method = isOffer ? nameof(createOffer) : nameof(createAnswer);
                 logger.LogWarning("The local {Type} isn't the one last created by {Method}, and SDP can't be changed between the two (W3C WebRTC section 4.4.2).",
-                    type, isOffer ? nameof(createOffer) : nameof(createAnswer));
-                return SetDescriptionResultEnum.LocalDescriptionModified;
+                    type, method);
+                return DescriptionFailed(SetDescriptionResultEnum.LocalDescriptionModified, $"The {type} isn't the one last created by {method}.");
             }
 
             var description = new RTCSessionDescription { type = type, sdp = SDP.ParseSDPDescription(sdp) };
@@ -1045,15 +1052,16 @@ namespace SIPSorcery.Net
         /// 4.1.10.1): the final response's answer completes the exchange.
         /// </summary>
         internal override SetDescriptionResultEnum SetRemoteProvisionalAnswer(SDP sessionDescription)
-        {
-            if (sessionDescription == null)
+            => RecordDescription(false, RTCSdpType.pranswer, () => sessionDescription?.ToString(), () =>
             {
-                logger.LogWarning("The remote party's session description was empty.");
-                return SetDescriptionResultEnum.NoRemoteMedia;
-            }
+                if (sessionDescription == null)
+                {
+                    logger.LogWarning("The remote party's session description was empty.");
+                    return SetDescriptionResultEnum.NoRemoteMedia;
+                }
 
-            return SetRemoteDescription(RTCSdpType.pranswer, sessionDescription);
-        }
+                return SetRemoteDescription(RTCSdpType.pranswer, sessionDescription);
+            });
 
         /// <summary>
         /// Takes the provisional answer as the answer, for a SIP final response without SDP after early media.
@@ -1062,7 +1070,8 @@ namespace SIPSorcery.Net
         {
             if (signalingState == RTCSignalingState.have_remote_pranswer && _pendingRemoteDescription?.sdp != null)
             {
-                return SetRemoteDescription(RTCSdpType.answer, _pendingRemoteDescription.sdp);
+                var answer = _pendingRemoteDescription.sdp;
+                return RecordDescription(false, RTCSdpType.answer, () => answer.ToString(), () => SetRemoteDescription(RTCSdpType.answer, answer));
             }
 
             return SetDescriptionResultEnum.OK;
@@ -1075,7 +1084,7 @@ namespace SIPSorcery.Net
         {
             if (signalingState == RTCSignalingState.have_local_offer)
             {
-                Rollback();
+                RecordDescription(true, RTCSdpType.rollback, null, () => Rollback());
             }
         }
 
@@ -1119,7 +1128,7 @@ namespace SIPSorcery.Net
             else
             {
                 logger.LogWarning("A rollback can't be done in signalling state {SignalingState}, only with an offer outstanding.", signalingState);
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, $"A rollback can't be done in signalling state {signalingState}.");
             }
         }
 
@@ -1145,13 +1154,18 @@ namespace SIPSorcery.Net
         /// <returns>The result of attempting to set the remote description.</returns>
         public override SetDescriptionResultEnum SetRemoteDescription(SdpType sdpType, SDP sessionDescription)
         {
-            if (sessionDescription == null)
-            {
-                logger.LogWarning("The remote party's session description was empty.");
-                return SetDescriptionResultEnum.NoRemoteMedia;
-            }
+            var type = sdpType == SdpType.answer ? RTCSdpType.answer : RTCSdpType.offer;
 
-            return SetRemoteDescription(sdpType == SdpType.answer ? RTCSdpType.answer : RTCSdpType.offer, sessionDescription);
+            return RecordDescription(false, type, () => sessionDescription?.ToString(), () =>
+            {
+                if (sessionDescription == null)
+                {
+                    logger.LogWarning("The remote party's session description was empty.");
+                    return SetDescriptionResultEnum.NoRemoteMedia;
+                }
+
+                return SetRemoteDescription(type, sessionDescription);
+            });
         }
 
         /// <summary>
@@ -1169,6 +1183,9 @@ namespace SIPSorcery.Net
         /// <param name="init">The remote party's description, or a rollback, which has no SDP.</param>
         /// <returns><see cref="SetDescriptionResultEnum.OK"/>, or why the description couldn't be set.</returns>
         public SetDescriptionResultEnum setRemoteDescription(RTCSessionDescriptionInit init)
+            => RecordDescription(false, init.type, () => init.type == RTCSdpType.rollback ? null : init.sdp, () => SetRemoteDescription(init));
+
+        private SetDescriptionResultEnum SetRemoteDescription(RTCSessionDescriptionInit init)
         {
             // A rollback has no SDP (RFC 9429 section 4.1.10.2).
             if (init.type == RTCSdpType.rollback)
@@ -1176,7 +1193,7 @@ namespace SIPSorcery.Net
                 if (IsClosed || signalingState == RTCSignalingState.closed)
                 {
                     logger.LogWarning("The remote description can't be set, the peer connection is closed.");
-                    return SetDescriptionResultEnum.WrongSignalingState;
+                    return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, "The peer connection is closed.");
                 }
 
                 return Rollback();
@@ -1194,7 +1211,7 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogWarning(excp, "The remote party's session description could not be parsed. {ErrorMessage}", excp.Message);
-                return SetDescriptionResultEnum.Error;
+                return DescriptionFailed(SetDescriptionResultEnum.Error, $"The SDP couldn't be parsed: {excp.Message}");
             }
 
             if (remoteSdp == null)
@@ -1276,7 +1293,7 @@ namespace SIPSorcery.Net
             if (IsClosed || signalingState == RTCSignalingState.closed)
             {
                 logger.LogWarning("The remote description can't be set, the peer connection is closed.");
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, "The peer connection is closed.");
             }
 
             // RFC 9429 section 5.6: an offer in stable or have-remote-offer, and in have-local-offer too, where
@@ -1293,14 +1310,15 @@ namespace SIPSorcery.Net
             else if (!allowed)
             {
                 logger.LogWarning("A remote {Type} can't be set in signalling state {SignalingState} (RFC 9429 section 5.6).", type, signalingState);
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, $"A remote {type} can't be set in signalling state {signalingState}.");
             }
 
             // A description the parser couldn't read all of is rejected whole (RFC 9429 section 5.8).
             if (remoteSdp.Unreadable?.Count > 0)
             {
-                logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", string.Join(" ", remoteSdp.Unreadable));
-                return SetDescriptionResultEnum.MalformedDescription;
+                string unreadable = string.Join(" ", remoteSdp.Unreadable);
+                logger.LogWarning("The remote party's session description is rejected, part of it couldn't be read: {Unreadable}", unreadable);
+                return DescriptionFailed(SetDescriptionResultEnum.MalformedDescription, unreadable);
             }
 
             // The remote DTLS fingerprint is checked before any session state is updated. Once the DTLS
@@ -1328,7 +1346,7 @@ namespace SIPSorcery.Net
                     // RFC 8122 section 5: hex bytes separated by colons. SDP that isn't well formed is
                     // rejected (RFC 9429 section 5.8).
                     logger.LogWarning("The DTLS fingerprint {Fingerprint} isn't hex bytes. Remote description rejected.", remoteFingerprintAttribute.Trim());
-                    return SetDescriptionResultEnum.MalformedDescription;
+                    return DescriptionFailed(SetDescriptionResultEnum.MalformedDescription, $"The DTLS fingerprint {remoteFingerprintAttribute.Trim()} isn't hex bytes.");
                 }
 
                 logger.LogWarning("The DTLS fingerprint was invalid or not supported.");
@@ -1352,7 +1370,7 @@ namespace SIPSorcery.Net
                     if (mismatch != null)
                     {
                         logger.LogWarning("The remote party's answer is rejected, it doesn't match our offer: {Mismatch}", mismatch);
-                        return SetDescriptionResultEnum.AnswerDoesNotMatchOffer;
+                        return DescriptionFailed(SetDescriptionResultEnum.AnswerDoesNotMatchOffer, mismatch);
                     }
 
                     if (tolerated != null)
@@ -1368,7 +1386,7 @@ namespace SIPSorcery.Net
                 if (unsupported != null)
                 {
                     logger.LogWarning("The remote party's answer has a data channel on {Transport}, which isn't supported. Remote description rejected.", unsupported.Transport);
-                    return SetDescriptionResultEnum.DataChannelTransportNotSupported;
+                    return DescriptionFailed(SetDescriptionResultEnum.DataChannelTransportNotSupported, $"The answer has a data channel on {unsupported.Transport}.");
                 }
             }
 
@@ -1377,7 +1395,7 @@ namespace SIPSorcery.Net
             _isOfferRolledBackForRemoteOffer = false;
             try
             {
-                setResult = base.SetRemoteDescription(sdpType, remoteSdp);
+                setResult = SetRemoteDescriptionCore(sdpType, remoteSdp);
             }
             finally
             {
@@ -2002,17 +2020,15 @@ namespace SIPSorcery.Net
         /// <returns>OK, or why it wasn't set, as for setLocalDescription.</returns>
         public override SetDescriptionResultEnum SetLocalDescription(SdpType sdpType, SDP sessionDescription)
         {
-            var created = GetLastCreated(sdpType, sessionDescription);
+            var type = sdpType == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer;
 
-            if (created == null)
+            return RecordDescription(true, type, () => sessionDescription?.ToString(), () =>
             {
-                return SetDescriptionResultEnum.LocalDescriptionModified;
-            }
+                var created = GetLastCreated(sdpType, sessionDescription);
 
-            return SetLocalDescription(new RTCSessionDescriptionInit
-            {
-                type = sdpType == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer,
-                sdp = created.Sdp,
+                return created == null
+                    ? SetDescriptionResultEnum.LocalDescriptionModified
+                    : SetLocalDescription(new RTCSessionDescriptionInit { type = type, sdp = created.Sdp });
             });
         }
 

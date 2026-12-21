@@ -708,8 +708,31 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Raised once a remote description has been applied, with the description, after the
         /// formats-negotiated events. Not raised for a description that fails, which changes nothing.
+        /// For a peer connection it's raised before the description is finished with: the signalling
+        /// state, the header extension IDs and the track events come after. OnDescriptionSet comes last.
         /// </summary>
         public event Action<SDP> OnRemoteDescriptionChanged;
+
+        /// <summary>
+        /// Raised once for each description set on the session, local or remote, offer, answer, provisional
+        /// answer or rollback, whether it succeeded or failed, as the last thing the call does: for a peer
+        /// connection, after its signalling state change and track events. The record has the SDP, the result,
+        /// the negotiator's decision for each of a remote description's m-lines, and the streams before and after.
+        /// </summary>
+        /// <remarks>
+        /// The record is built only when the event has a handler. It isn't raised for a call that throws. An
+        /// exception from a handler is logged and doesn't change the call's result: the description is set by
+        /// then. A description set by a handler of an event the call raises is recorded first, as its call ends
+        /// first (<see cref="SdpDescriptionRecord.Sequence"/>).
+        /// </remarks>
+        [Experimental(ExperimentalDiagnostics.MediaSnapshot, UrlFormat = ExperimentalDiagnostics.UrlFormat)]
+        public event Action<SdpDescriptionRecord> OnDescriptionSet
+        {
+            add => _descriptionRecorder.DescriptionSet += value;
+            remove => _descriptionRecorder.DescriptionSet -= value;
+        }
+
+        private readonly SdpDescriptionRecorder _descriptionRecorder = new SdpDescriptionRecorder();
 
         /// <summary>
         /// Creates a new RTP session. The synchronisation source and sequence number are initialised to
@@ -1410,8 +1433,9 @@ namespace SIPSorcery.Net
                 return created;
             }
 
-            logger.LogWarning("The local {SdpType} isn't the one last created by {Method}, so it can't be set.",
-                sdpType, sdpType == SdpType.offer ? nameof(CreateOffer) : nameof(CreateAnswer));
+            string method = sdpType == SdpType.offer ? nameof(CreateOffer) : nameof(CreateAnswer);
+            logger.LogWarning("The local {SdpType} isn't the one last created by {Method}, so it can't be set.", sdpType, method);
+            DescriptionFailed(SetDescriptionResultEnum.LocalDescriptionModified, $"The {sdpType} isn't the one last created by {method}.");
             return null;
         }
 
@@ -1561,6 +1585,10 @@ namespace SIPSorcery.Net
         /// offer or answer last created, which changes nothing. An answer completes the exchange, after which
         /// neither the offer nor the answer created before it can be set.</returns>
         public virtual SetDescriptionResultEnum SetLocalDescription(SdpType sdpType, SDP sessionDescription)
+            => RecordDescription(true, sdpType == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer,
+                () => sessionDescription?.ToString(), () => SetCreatedDescription(sdpType, sessionDescription));
+
+        private SetDescriptionResultEnum SetCreatedDescription(SdpType sdpType, SDP sessionDescription)
         {
             var created = GetLastCreated(sdpType, sessionDescription);
 
@@ -1720,12 +1748,22 @@ namespace SIPSorcery.Net
                 throw new ArgumentNullException("sessionDescription", "The session description cannot be null for SetRemoteDescription.");
             }
 
+            return RecordDescription(false, sdpType == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer,
+                () => sessionDescription.ToString(), () => SetRemoteDescriptionCore(sdpType, sessionDescription));
+        }
+
+        /// <summary>
+        /// Sets a remote description as <see cref="SetRemoteDescription(SdpType, SDP)"/> does, for a caller that
+        /// raises <see cref="OnDescriptionSet"/> itself.
+        /// </summary>
+        private protected SetDescriptionResultEnum SetRemoteDescriptionCore(SdpType sdpType, SDP sessionDescription)
+        {
             if (sdpType == SdpType.answer && _lastCreatedOffer != null && !_isLocalOfferSet)
             {
                 // An offer was created since the last exchange but none was set, so the answer is to an offer
                 // the session hasn't made its own: creating an offer changes nothing until it's set.
                 logger.LogWarning("The remote answer can't be set: no offer has been set with {Method} since the last exchange.", nameof(SetLocalDescription));
-                return SetDescriptionResultEnum.WrongSignalingState;
+                return DescriptionFailed(SetDescriptionResultEnum.WrongSignalingState, "No offer has been set since the last exchange.");
             }
 
             // Negotiate, then apply (docs/sdp-negotiation-refactor.md, section 2.1). Everything that can make
@@ -1740,14 +1778,16 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception negotiating the remote {SdpType}. {ErrorMessage}", sdpType, excp.Message);
-                return SetDescriptionResultEnum.Error;
+                return DescriptionFailed(SetDescriptionResultEnum.Error, excp.Message);
             }
 
             if (!negotiation.Succeeded)
             {
                 logger.LogWarning("Remote {SdpType} rejected with {Result}: {Reason}", sdpType, negotiation.Result, negotiation.FailureReason);
-                return negotiation.Result;
+                return DescriptionFailed(negotiation.Result, negotiation.FailureReason);
             }
+
+            _descriptionRecorder.SetNegotiation(negotiation);
 
             if (sdpType == SdpType.answer)
             {
@@ -1765,8 +1805,25 @@ namespace SIPSorcery.Net
                 // Nothing the remote party sent makes applying fail: the negotiator has checked it. This is for
                 // a fault, or an exception from an application's handler for one of the events raised.
                 logger.LogError(excp, "Exception in RTPSession SetRemoteDescription. {ErrorMessage}.", excp.Message);
-                return SetDescriptionResultEnum.Error;
+                return DescriptionFailed(SetDescriptionResultEnum.Error, excp.Message);
             }
+        }
+
+        /// <summary>
+        /// Sets a description and raises <see cref="OnDescriptionSet"/> for it: each public and internal way of
+        /// setting one goes through this once (<see cref="SdpDescriptionRecorder.Record"/>).
+        /// </summary>
+        private protected SetDescriptionResultEnum RecordDescription(bool isLocal, RTCSdpType type, Func<string> getSdp,
+            Func<SetDescriptionResultEnum> set) => _descriptionRecorder.Record(this, isLocal, type, getSdp, set);
+
+        /// <summary>The SDP of the description being set, for its record, where the call worked it out.</summary>
+        private protected void RecordDescriptionSdp(string sdp) => _descriptionRecorder.SetSdp(sdp);
+
+        /// <summary>Notes why the description being set fails, for its record, and returns the result.</summary>
+        private protected SetDescriptionResultEnum DescriptionFailed(SetDescriptionResultEnum result, string reason)
+        {
+            _descriptionRecorder.SetFailureReason(reason);
+            return result;
         }
 
         /// <summary>
@@ -1808,7 +1865,7 @@ namespace SIPSorcery.Net
                 if (stream == null || changed)
                 {
                     logger.LogError("The {MediaType} stream {Index} changed while the remote {SdpType} was being negotiated.", media.Kind, media.StreamIndex, sdpType);
-                    return SetDescriptionResultEnum.Error;
+                    return DescriptionFailed(SetDescriptionResultEnum.Error, $"The {media.Kind} stream {media.StreamIndex} changed while the description was being negotiated.");
                 }
 
                 streams.Add(stream);

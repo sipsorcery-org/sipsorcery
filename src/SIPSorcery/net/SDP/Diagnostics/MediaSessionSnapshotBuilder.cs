@@ -137,7 +137,7 @@ namespace SIPSorcery.Net
             return null;
         }
 
-        private static IReadOnlyList<FormatSnapshot> BuildFormats(List<SDPAudioVideoMediaFormat> formats, SDPAudioVideoMediaFormat[] remoteFormats)
+        internal static IReadOnlyList<FormatSnapshot> BuildFormats(List<SDPAudioVideoMediaFormat> formats, SDPAudioVideoMediaFormat[] remoteFormats)
             => formats?.ToArray().Select(x => BuildFormat(x, remoteFormats)).ToArray();
 
         private static FormatSnapshot BuildFormat(SDPAudioVideoMediaFormat format, SDPAudioVideoMediaFormat[] remoteFormats)

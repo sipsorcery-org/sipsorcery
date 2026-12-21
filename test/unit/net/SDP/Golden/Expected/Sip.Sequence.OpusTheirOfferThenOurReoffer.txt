@@ -14,6 +14,7 @@ audio[0] mid none, local SendRecv, remote none
 
 ## their offer: Opus minptime=10;useinbandfec=1
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 111 0 101, telephone-event 101 offered 0, to 192.0.2.90:40000 control 192.0.2.90:40001
 remote description event: raised
 remote description: version 7300, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

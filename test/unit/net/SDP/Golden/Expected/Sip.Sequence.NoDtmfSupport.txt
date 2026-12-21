@@ -29,6 +29,7 @@ standards: no conflict found
 
 ## their offer: PCMU and telephone-event
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0, telephone-event 0 offered 0, to 192.0.2.10:20002 control 192.0.2.10:20003
 remote description event: raised
 remote description: version 0, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

@@ -14,6 +14,7 @@ audio[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] accepted, mid none, local SendRecv, remote SendRecv, formats 0 101, theirs 0, telephone-event 101 offered 0, sdes unchanged takes keys incomplete, to 192.0.2.10:20030 control 192.0.2.10:20031
 remote description event: raised
 remote description: version 0, renegotiation needed: no
 audio[0] mid none, local SendRecv, remote SendRecv

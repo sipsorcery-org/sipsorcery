@@ -23,6 +23,7 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] rejected (AudioIncompatible), mid 0, local Inactive (was SendRecv), remote Inactive, formats 0 8 9 101, theirs 111, closes rtcp
 remote description event: raised
 remote description: version 0, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer

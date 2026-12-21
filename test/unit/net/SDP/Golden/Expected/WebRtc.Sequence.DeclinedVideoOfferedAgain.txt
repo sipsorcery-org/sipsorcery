@@ -23,6 +23,8 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 8 101, telephone-event 101 offered 0, to 127.0.0.1:40000 control 127.0.0.1:40000
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 97, to 127.0.0.1:40002 control 127.0.0.1:40002
 remote description event: raised
 remote description: version 1, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
@@ -88,6 +90,8 @@ standards: no conflict found
 
 ## their re-offer: video port 0, out of the bundle
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 8 101, telephone-event 101 offered 0
+m-line 1: video[0] declined, mid 1, local Inactive (was SendRecv), remote Inactive, formats 97, closes rtcp
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: current answer, remote description: pending offer
@@ -143,6 +147,8 @@ standards: no conflict found
 
 ## their re-offer: video again
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 8 101, telephone-event 101 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 97
 remote description event: raised
 remote description: version 3, renegotiation needed: no
 signalling state: have_remote_offer, local description: current answer, remote description: pending offer

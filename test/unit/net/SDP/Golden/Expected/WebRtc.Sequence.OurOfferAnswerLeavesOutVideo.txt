@@ -79,6 +79,7 @@ standards: no conflict found
 
 ## their answer: no video section
 result: AnswerDoesNotMatchOffer
+reason: The answer has 1 m-lines, our offer 2.
 remote description event: not raised
 remote description: none, renegotiation needed: yes
 signalling state: have_local_offer, local description: pending offer, remote description: none

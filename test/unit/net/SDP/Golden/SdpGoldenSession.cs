@@ -3,9 +3,11 @@
 //
 // Description: Drives an RTPSession (SIP) or RTCPeerConnection (WebRTC) through
 // an offer/answer sequence for a golden test, writing each step to a transcript:
-// the result of setting a remote description, whether the session raised its
-// remote description event, the state it's left in, and each SDP we generate,
-// with the standards checks of section 1.6 of docs/sdp-negotiation-refactor.md.
+// the result of setting a remote description and what it decided per m-line,
+// whether the session raised its remote description event, the state it's left
+// in, and each SDP we generate, with the standards checks of section 1.6 of
+// docs/sdp-negotiation-refactor.md. Each description set is checked to raise
+// one OnDescriptionSet record that agrees with the call.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -23,6 +25,8 @@ using System.Linq;
 using SIPSorcery.SIP.App;
 using Xunit;
 
+#pragma warning disable SIPSORCERY002
+
 namespace SIPSorcery.Net.UnitTests.Golden
 {
     /// <summary>
@@ -37,6 +41,15 @@ namespace SIPSorcery.Net.UnitTests.Golden
         private SDP _lastLocal;
         private SetDescriptionResultEnum? _lastRemoteOfferResult;
 
+        /// <summary>
+        /// Each record the session raised, with how many signalling state changes had been raised and the
+        /// signalling state when it was.
+        /// </summary>
+        private readonly List<(SdpDescriptionRecord Record, int SignallingChanges, RTCSignalingState? State)> _records =
+            new List<(SdpDescriptionRecord, int, RTCSignalingState?)>();
+
+        private int _signallingChanges;
+
         public RTPSession Session { get; }
 
         private RTCPeerConnection PeerConnection => Session as RTCPeerConnection;
@@ -47,6 +60,12 @@ namespace SIPSorcery.Net.UnitTests.Golden
         {
             Session = session;
             Session.OnRemoteDescriptionChanged += _ => _remoteDescriptionChanges++;
+            Session.OnDescriptionSet += record => _records.Add((record, _signallingChanges, PeerConnection?.signalingState));
+
+            if (IsWebRtc)
+            {
+                PeerConnection.onsignalingstatechange += () => _signallingChanges++;
+            }
             _transcript = new SdpGoldenTranscript($"{title} ({(IsWebRtc ? "RTCPeerConnection" : "RTPSession")})");
             _transcript.Step("start");
             _transcript.Block(SdpGolden.Snapshot(Session));
@@ -80,6 +99,7 @@ namespace SIPSorcery.Net.UnitTests.Golden
             var streamsBefore = SessionState.Capture(Session, ids);
             var changes = _remoteDescriptionChanges;
             var stateBefore = PeerConnection?.signalingState;
+            int records = _records.Count;
 
             var result = IsWebRtc
                 ? PeerConnection.setRemoteDescription(new RTCSessionDescriptionInit
@@ -96,8 +116,10 @@ namespace SIPSorcery.Net.UnitTests.Golden
             }
 
             var after = SdpGolden.Snapshot(Session);
+            var record = TakeRecord(records, false, IsWebRtc ? webRtcType : ToWebRtc(type), result, heading, before, after);
 
             _transcript.Line($"result: {result}");
+            Decisions(record);
             _transcript.Line($"remote description event: {(_remoteDescriptionChanges > changes ? "raised" : "not raised")}");
             _transcript.Block(after);
 
@@ -264,10 +286,15 @@ namespace SIPSorcery.Net.UnitTests.Golden
                 return null;
             }
 
+            var before = SdpGolden.Snapshot(Session);
+            int records = _records.Count;
             var result = Session.SetLocalDescription(type, sdp);
+            var record = TakeRecord(records, true, ToWebRtc(type), result, $"local {type}", before, SdpGolden.Snapshot(Session));
+
             if (result != SetDescriptionResultEnum.OK)
             {
                 _transcript.Line($"local description: {result}");
+                Decisions(record);
             }
 
             return sdp.ToString();
@@ -275,10 +302,15 @@ namespace SIPSorcery.Net.UnitTests.Golden
 
         private void SetLocal(RTCSessionDescriptionInit init)
         {
+            var before = SdpGolden.Snapshot(Session);
+            int records = _records.Count;
             var result = PeerConnection.setLocalDescription(init).Result;
+            var record = TakeRecord(records, true, init.type, result, $"local {init.type}", before, SdpGolden.Snapshot(Session));
+
             if (result != SetDescriptionResultEnum.OK)
             {
                 _transcript.Line($"local description: {result}");
+                Decisions(record);
             }
 
             _transcript.Line($"signalling state: {PeerConnection.signalingState}");
@@ -293,10 +325,13 @@ namespace SIPSorcery.Net.UnitTests.Golden
             _transcript.Step(heading);
 
             var before = SdpGolden.Snapshot(Session);
+            int records = _records.Count;
             var result = PeerConnection.setLocalDescription(new RTCSessionDescriptionInit { type = RTCSdpType.rollback }).Result;
             var after = SdpGolden.Snapshot(Session);
+            var record = TakeRecord(records, true, RTCSdpType.rollback, result, heading, before, after);
 
             _transcript.Line($"result: {result}");
+            Decisions(record);
             _transcript.Block(after);
 
             var marks = SdpGolden.CheckSignalling(PeerConnection);
@@ -312,6 +347,51 @@ namespace SIPSorcery.Net.UnitTests.Golden
 
             return result;
         }
+
+        /// <summary>
+        /// The one record a description set raised, checked against the call: its side, type and result, its
+        /// snapshots against the session's before and after, its number, and for a peer connection that it
+        /// came after the call's signalling state changes.
+        /// </summary>
+        private SdpDescriptionRecord TakeRecord(int recordsBefore, bool isLocal, RTCSdpType type, SetDescriptionResultEnum result,
+            string what, string before, string after)
+        {
+            Assert.True(_records.Count == recordsBefore + 1, $"{what}: {_records.Count - recordsBefore} description records raised, not one.");
+
+            var (record, signallingChanges, state) = _records[recordsBefore];
+
+            Assert.True(record.IsLocal == isLocal, $"{what}: the record is {(record.IsLocal ? "local" : "remote")}.");
+            Assert.True(record.Type == type, $"{what}: the record's type is {record.Type}.");
+            Assert.True(record.Result == result, $"{what}: the record's result is {record.Result}, the call's {result}.");
+            Assert.True(record.Sequence == _records.Count, $"{what}: the record's number is {record.Sequence}, not {_records.Count}.");
+            Assert.True(type == RTCSdpType.rollback ? record.Sdp == null : !string.IsNullOrEmpty(record.Sdp), $"{what}: the record's SDP is {record.Sdp ?? "null"}.");
+            Assert.True(result == SetDescriptionResultEnum.OK || record.Media.Count == 0, $"{what}: a failure has decisions.");
+            Assert.True(!isLocal || record.Media.Count == 0, $"{what}: a local description has decisions.");
+            Assert.Equal(before, SdpGolden.Snapshot(record.Before));
+            Assert.Equal(after, SdpGolden.Snapshot(record.After));
+
+            if (IsWebRtc)
+            {
+                // W3C WebRTC section 4.4.1.4: the record is raised last, after the change of signalling state.
+                Assert.True(signallingChanges == _signallingChanges, $"{what}: a signalling state change was raised after the record.");
+                Assert.True(state == PeerConnection.signalingState, $"{what}: the record was raised in {state}, not {PeerConnection.signalingState}.");
+            }
+
+            return record;
+        }
+
+        /// <summary>A record's failure reason and decisions, under the line with its result.</summary>
+        private void Decisions(SdpDescriptionRecord record)
+        {
+            var decisions = SdpGolden.Decisions(record);
+
+            if (decisions.Length > 0)
+            {
+                _transcript.Block(decisions);
+            }
+        }
+
+        private static RTCSdpType ToWebRtc(SdpType type) => type == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer;
 
         private static bool IsStreamIncompatible(SetDescriptionResultEnum result)
             => result == SetDescriptionResultEnum.AudioIncompatible ||

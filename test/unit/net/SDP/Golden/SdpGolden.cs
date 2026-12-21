@@ -132,9 +132,13 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// The negotiated state of a session's streams, one block per stream, from the session's
         /// <see cref="MediaSessionSnapshot"/>, so the transcripts pin the snapshot too.
         /// </summary>
-        public static string Snapshot(RTPSession session)
+        public static string Snapshot(RTPSession session) => Snapshot(session.GetMediaSnapshot());
+
+        /// <summary>
+        /// A snapshot's streams, one block per stream.
+        /// </summary>
+        public static string Snapshot(MediaSessionSnapshot snapshot)
         {
-            var snapshot = session.GetMediaSnapshot();
             var builder = new StringBuilder();
 
             builder.Append("remote description: ")
@@ -241,6 +245,116 @@ namespace SIPSorcery.Net.UnitTests.Golden
             MediaStreamSecurity.Srtp => "srtp",
             _ => "waiting for keys",
         };
+
+        /// <summary>
+        /// What a description set decided, for the lines under its result: why it failed, and for a remote
+        /// description each m-line's decision and the streams an answer left out. Empty if there's nothing.
+        /// </summary>
+        public static string Decisions(SdpDescriptionRecord record)
+        {
+            var builder = new StringBuilder();
+
+            if (record.FailureReason != null)
+            {
+                builder.Append("reason: ").Append(record.FailureReason).Append('\n');
+            }
+
+            foreach (var media in record.Media)
+            {
+                builder.Append("m-line ").Append(media.MLineIndex).Append(": ")
+                    .Append(media.Kind).Append('[').Append(media.StreamIndex).Append("] ").Append(media.Outcome.ToString().ToLowerInvariant());
+
+                if (media.RejectReason != null)
+                {
+                    builder.Append(" (").Append(media.RejectReason).Append(')');
+                }
+
+                if (media.IsNewStream)
+                {
+                    builder.Append(", new stream");
+                }
+
+                if (media.CreatesPlaceholderTrack)
+                {
+                    builder.Append(", placeholder track");
+                }
+
+                builder.Append(", mid ").Append(media.Mid ?? "none")
+                    .Append(", local ").Append(media.LocalStatus);
+
+                if (media.LocalStatusBeforeAnswer != null)
+                {
+                    builder.Append(" (was ").Append(media.LocalStatusBeforeAnswer).Append(')');
+                }
+
+                builder.Append(", remote ").Append(media.RemoteStatus);
+
+                var ours = media.LocalFormats?.Select(x => x.PayloadType).ToArray();
+                builder.Append(", formats ").Append(ours == null ? "none" : ours.Length == 0 ? "empty" : string.Join(" ", ours));
+
+                if (ours == null || !ours.SequenceEqual(media.RemotePayloadTypes))
+                {
+                    builder.Append(", theirs ").Append(media.RemotePayloadTypes.Count == 0 ? "empty" : string.Join(" ", media.RemotePayloadTypes));
+                }
+
+                if (media.TelephoneEventPayloadType != null || media.OfferedTelephoneEventPayloadType != null)
+                {
+                    builder.Append(", telephone-event ").Append(media.TelephoneEventPayloadType?.ToString() ?? "unchanged")
+                        .Append(" offered ").Append(media.OfferedTelephoneEventPayloadType?.ToString() ?? "unchanged");
+                }
+
+                if (media.Fec != null)
+                {
+                    builder.Append(", fec RED ").Append(media.Fec.RedPayloadType).Append(" ULPFEC ").Append(media.Fec.UlpfecPayloadType)
+                        .Append(" media ").Append(media.Fec.MediaPayloadType);
+                }
+
+                var crypto = media.Crypto;
+                if (crypto != null)
+                {
+                    builder.Append(", sdes ").Append(crypto.Outcome.ToString().ToLowerInvariant());
+
+                    if (crypto.UsesSecureProfile)
+                    {
+                        builder.Append(" savp");
+                    }
+
+                    if (crypto.TakesRemoteKeys)
+                    {
+                        builder.Append(" takes keys");
+                    }
+
+                    if (crypto.KeysComplete != null)
+                    {
+                        builder.Append(crypto.KeysComplete.Value ? " complete" : " incomplete");
+                    }
+
+                    if (crypto.CryptoSuite != null)
+                    {
+                        builder.Append(' ').Append(crypto.CryptoSuite);
+                    }
+                }
+
+                if (media.ClosesRtcp)
+                {
+                    builder.Append(", closes rtcp");
+                }
+
+                if (media.Destination != null || media.ControlDestination != null)
+                {
+                    builder.Append(", to ").Append(media.Destination ?? "unchanged").Append(" control ").Append(media.ControlDestination ?? "unchanged");
+                }
+
+                builder.Append('\n');
+            }
+
+            foreach (var omitted in record.Omitted)
+            {
+                builder.Append("left out: ").Append(omitted.Kind).Append('[').Append(omitted.StreamIndex).Append("], taken as declined\n");
+            }
+
+            return builder.ToString();
+        }
 
         public static string FormatList(IEnumerable<FormatSnapshot> formats)
             => formats == null ? "none" : formats.Any() ? string.Join("; ", formats.Select(FormatOne)) : "empty";

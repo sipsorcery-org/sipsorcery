@@ -23,6 +23,9 @@ video[0] mid none, local SendRecv, remote none
 
 ## their offer
 result: OK
+m-line 0: audio[0] accepted, mid 0, local SendRecv, remote SendRecv, formats 0 101, theirs 0, telephone-event 101 offered 0
+m-line 1: video[0] accepted, mid 1, local SendRecv, remote SendRecv, formats 96
+m-line 2: video[1] accepted, new stream, placeholder track, mid 2, local RecvOnly, remote SendOnly, formats 96
 remote description event: raised
 remote description: version 2, renegotiation needed: no
 signalling state: have_remote_offer, local description: none, remote description: pending offer
