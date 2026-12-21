@@ -345,5 +345,100 @@ namespace SIPSorcery.Media.UnitTests
             Assert.Equal(pcm, encoder.DecodeAudio(encoder.EncodeAudio(pcm, littleEndian), littleEndian));
             Assert.Equal(pcm.Take(2), encoder.DecodeAudio(encoder.EncodeAudio(pcm, bigEndian).Take(5).ToArray(), bigEndian));
         }
+
+        /// <summary>
+        /// Five G.729 frames of a voiced sound with the fourth lost. The expected samples are what the
+        /// ITU-T reference decoder (G.729 Annex C) makes up for it from the frames before.
+        /// </summary>
+        [Fact]
+        public void G729ConcealsLikeTheReferenceDecoderUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var packets = SIPSorcery.Sys.TypeExtensions.ParseHexStr(
+                "23BF8E4000FACB6DC27D" +
+                "703B49EB96359DA3532C" +
+                "60BE8CF20C55AF7001E9" +
+                "7833D959B6B9313B4EA1" +
+                "60F78BC0510D70D6C42F");
+            var expected = new short[]
+            {
+                -3718, -1998, -541, 449, -40, -14, -117, 1703, 2582, 1782, 5200, 4471, 1950, 1780, -8029, -9016,
+                -4723, -3172, -723, 637, 1147, 715, 756, 1146, 2411, 3491, 2966, 1962, 2824, 2190, 4908, 2916,
+                -6655, -5398, -4130, -3646, -1721, -592, 495, 52, -227, 159, 1021, 2124, 2387, 1575, 3921, 2993,
+                1304, 998, -6047, -7113, -3683, -2664, -683, 477, 898, 779, 736, 1129, 1906, 2820, 2259, 1577,
+                2180, 1620, 3813, 2018, -5022, -4376, -3099, -2932, -1288, -462, 359, 102, -276, 240, 1060, 1879,
+            };
+
+            var encoder = new AudioEncoder();
+            var format = new AudioFormat(SDPWellKnownMediaFormatsEnum.G729);
+            for (int frame = 0; frame < 3; frame++)
+            {
+                Assert.Equal(80, encoder.DecodeAudio(packets.Skip(frame * 10).Take(10).ToArray(), format).Length);
+            }
+            var concealed = new short[80];
+            Assert.True(encoder.TryConcealAudio(format, concealed));
+            Assert.Equal(80, encoder.DecodeAudio(packets.Skip(40).Take(10).ToArray(), format).Length);
+
+            for (int i = 0; i < expected.Length; i++)
+            {
+                // One step of tolerance, as the last bits of a float may change with the platform.
+                Assert.InRange(concealed[i], expected[i] - 1, expected[i] + 1);
+            }
+            Assert.Throws<ArgumentException>(() => encoder.TryConcealAudio(format, new short[100]));
+        }
+
+        /// <summary>
+        /// A lost OPUS packet of a steady tone is made up by the decoder's concealment, which
+        /// carries the tone on rather than leaving silence, and the packets after it still decode.
+        /// </summary>
+        [Fact]
+        public void OpusConcealsALostPacketUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var sender = new AudioEncoder(includeOpus: true);
+            var receiver = new AudioEncoder(includeOpus: true);
+            var format = AudioCommonlyUsedFormats.OpusWebRTC;
+            var tone = CreateSineWavePcm(SAMPLES_PER_FRAME * 12, OPUS_CLOCK_RATE, 300);
+            var packets = Enumerable.Range(0, 12)
+                .Select(i => sender.EncodeAudio(tone.Skip(i * SAMPLES_PER_FRAME).Take(SAMPLES_PER_FRAME).ToArray(), format))
+                .ToList();
+
+            for (int i = 0; i < 8; i++)
+            {
+                receiver.DecodeAudio(packets[i], format);
+            }
+            var concealed = new short[SAMPLES_PER_FRAME];
+            Assert.True(receiver.TryConcealAudio(format, concealed));
+            var after = receiver.DecodeAudio(packets[9], format);
+
+            double Rms(IEnumerable<short> samples) => Math.Sqrt(samples.Select(s => (double)s * s).Average());
+            double level = Rms(tone);
+            logger.LogDebug("Tone {Level:F0}, concealed {Concealed:F0}, next packet {After:F0}.", level, Rms(concealed), Rms(after));
+            Assert.True(Rms(concealed.Take(SAMPLES_PER_FRAME / 2)) > level * 0.5, "The concealment is close to silent.");
+            Assert.Equal(SAMPLES_PER_FRAME, after.Length);
+            Assert.True(Rms(after) > level * 0.5);
+            Assert.Throws<ArgumentException>(() => receiver.TryConcealAudio(format, new short[100]));
+        }
+
+        /// <summary>
+        /// The codecs without a concealment of their own say so, and leave the output alone.
+        /// </summary>
+        [Theory]
+        [InlineData(SDPWellKnownMediaFormatsEnum.PCMU)]
+        [InlineData(SDPWellKnownMediaFormatsEnum.PCMA)]
+        [InlineData(SDPWellKnownMediaFormatsEnum.G722)]
+        public void ConcealIsFalseWithoutACodecConcealmentUnitTest(SDPWellKnownMediaFormatsEnum codec)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var output = Enumerable.Repeat((short)7, 160).ToArray();
+            Assert.False(new AudioEncoder().TryConcealAudio(new AudioFormat(codec), output));
+            Assert.All(output, s => Assert.Equal(7, s));
+        }
     }
 }
