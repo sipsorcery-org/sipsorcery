@@ -132,7 +132,8 @@ namespace SIPSorcery.Media
             return _cutoff * sinc * window;
         }
 
-        private static float Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+        /// <summary>The sum of the products of two spans of the same length.</summary>
+        internal static float Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
         {
             int i = 0;
             float sum = 0;
