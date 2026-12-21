@@ -2,7 +2,8 @@
 * Filename: RTCPTWCCFeedback.cs
 *
 * Description:
-* Transport Wide Congestion Control (TWCC) Feedback Packet
+* Transport Wide Congestion Control (TWCC) Feedback Packet, as libwebrtc and the
+* browsers send it: draft-holmer-rmcat-transport-wide-cc-extensions-01 section 3.1.
 *         0                   1                   2                   3
 *         0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -12,27 +13,27 @@
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 *        |                     SSRC of media source                      |
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-* TWCC   |           Base Sequence Number         | Packet Status Count  |
+* TWCC   |      base sequence number     |      packet status count      |
 * header +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-*        |                  Reference Time (24 bits)   | Fbk pkt cnt (8 bits)|
+*        |                 reference time                | fb pkt. count |
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-*        |                                                               |
-*        |             Packet Status Chunks (variable)                 |
-*        |                                                               |
+*        |          packet chunk         |         packet chunk          |
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-*        |                                                               |
-*        |               Receive Delta(s) (variable)                     |
-*        |                                                               |
+*        .                                                               .
 *        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-*
+*        |         packet chunk          |  recv delta   |  recv delta   |
+*        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+*        .                                                               .
+*        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 *
 * Author:        Sean Tearney
 * Date:          2025 - 02 - 22
 *
 * License:       BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
-* 
+*
 * Change Log:
 *   2025-02-20  Initial creation.
+*   2026-12-21  Chunks, symbols and deltas read and written as the draft has them, and padded to 32 bits.
 */
 using System;
 using System.Buffers.Binary;
@@ -41,11 +42,22 @@ using System.Linq;
 
 namespace SIPSorcery.Net
 {
+    /// <summary>
+    /// A packet's status symbol in a TWCC feedback message (draft-holmer-rmcat-transport-wide-cc-extensions-01
+    /// section 3.1.1).
+    /// </summary>
     public enum TWCCPacketStatusType
     {
+        /// <summary>The packet hasn't arrived.</summary>
         NotReceived = 0,
+
+        /// <summary>The packet arrived, with a receive delta of 0 to 63.75 ms, sent in one byte.</summary>
         ReceivedSmallDelta = 1,
+
+        /// <summary>The packet arrived, with a negative receive delta or one over 63.75 ms, sent in two bytes.</summary>
         ReceivedLargeDelta = 2,
+
+        /// <summary>Reserved by the draft.</summary>
         Reserved = 3
     }
 
@@ -55,65 +67,68 @@ namespace SIPSorcery.Net
     public class TWCCPacketStatus
     {
         /// <summary>
-        /// The RTP sequence number for this packet.
+        /// The packet's transport-wide sequence number.
         /// </summary>
         public ushort SequenceNumber { get; set; }
+
         /// <summary>
         /// The reception status.
         /// </summary>
         public TWCCPacketStatusType Status { get; set; }
+
         /// <summary>
-        /// The receive time delta in (raw) units (typically 250 µs per unit). Null if not received.
+        /// The packet's receive delta in microseconds, a multiple of <see cref="RTCPTWCCFeedback.DeltaScale"/>: from
+        /// the reference time for the first packet received, and from the packet received before it for the others.
+        /// Null if the packet wasn't received.
         /// </summary>
         public int? Delta { get; set; }
     }
 
     /// <summary>
-    /// Parser and serializer for RTCP TWCC feedback messages as per RFC 8888.
-    /// 
-    /// Format:
-    /// 
-    ///   0                   1                   2                   3
-    ///   0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |V=2|P|   FMT=15  |       PT=205      |          length             |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |                      SSRC of packet sender                    |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |                      SSRC of media source                     |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |      Base Sequence Number     |    Packet Status Count        |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |                      Reference Time                           |
-    ///  |                 (24 bits)       | FB Packet Count (8 bits)      |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |                                                               |
-    ///  |             Packet Status Chunks (variable length)            |
-    ///  |                                                               |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    ///  |                                                               |
-    ///  |                Receive Delta Values (variable length)         |
-    ///  |                                                               |
-    ///  +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-    /// 
-    /// Packet Status Chunks are 16-bit fields and come in two flavors:
-    /// 
-    /// 1. **Run Length Chunk** (when the two MSB are 00):
-    ///    - Bits 15–14: Type (00)
-    ///    - Bits 13–12: Packet Status Symbol (0–3)
-    ///    - Bits 11–0 : Run Length (number of consecutive packets with that symbol)
-    /// 
-    /// 2. **Status Vector Chunk** (when the two MSB are 10 or 11):
-    ///    - Bits 15–14: Type (10 for two-bit symbols, 11 for one-bit symbols)
-    ///    - Bits 13–0 : For two-bit mode: seven 2-bit symbols; for one-bit mode: fourteen 1-bit symbols.
-    ///      In one-bit mode, a bit value of 0 means packet not received; a value of 1 means received (assumed small delta).
-    /// 
-    /// For every packet marked as received (i.e. status of ReceivedSmallDelta or ReceivedLargeDelta),
-    /// a delta field is present in the delta section. For small delta the field is 1 byte (signed),
-    /// for large delta it is 2 bytes (signed, network order).
+    /// Parser and serializer for RTCP transport-wide congestion control feedback messages
+    /// (draft-holmer-rmcat-transport-wide-cc-extensions-01 section 3.1), the feedback libwebrtc and the browsers
+    /// send and expect for the transport-wide sequence number header extension (<see cref="TransportWideCCExtension"/>).
+    /// RFC 8888 is a different message.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Packet status chunks are 16-bit fields of two kinds (section 3.1.3 and 3.1.4):
+    /// </para>
+    /// <list type="bullet">
+    /// <item>A run length chunk (first bit 0): a 2-bit status symbol, then a 13-bit count of the packets that all
+    /// have it.</item>
+    /// <item>A status vector chunk (first bit 1): if the second bit is 0, fourteen 1-bit symbols (0 not received, 1
+    /// received with a small delta); if it's 1, seven 2-bit symbols.</item>
+    /// </list>
+    /// <para>
+    /// Each received packet has a receive delta in 250 µs units: one unsigned byte for a small delta, two bytes
+    /// signed for a large or negative one. The reference time is a 24-bit signed count of 64 ms units, in the
+    /// clock of the feedback's sender.
+    /// </para>
+    /// </remarks>
     public class RTCPTWCCFeedback
     {
+        /// <summary>
+        /// The receive delta unit in microseconds.
+        /// </summary>
+        internal const int DELTA_TICK_MICROSECONDS = 250;
+
+        /// <summary>
+        /// The reference time unit in microseconds.
+        /// </summary>
+        internal const int REFERENCE_TIME_TICK_MICROSECONDS = 64000;
+
+        /// <summary>
+        /// The most packets a run length chunk can describe.
+        /// </summary>
+        private const int MAX_RUN_LENGTH = 0x1FFF;
+
+        /// <summary>
+        /// The bytes before the packet status chunks: the RTCP header, the two SSRCs, the base sequence number and
+        /// status count, and the reference time and feedback packet count.
+        /// </summary>
+        internal const int FIXED_LENGTH = RTCPHeader.HEADER_BYTES_LENGTH + 4 + 4 + 2 + 2 + 4;
+
         public RTCPHeader Header { get; private set; }
         public uint SenderSSRC { get; private set; }
         public uint MediaSSRC { get; private set; }
@@ -129,12 +144,12 @@ namespace SIPSorcery.Net
         public ushort PacketStatusCount { get; private set; }
 
         /// <summary>
-        /// 24-bit reference time (in 1/64 seconds) from the top 24 bits of this 32-bit word.
+        /// The 24-bit reference time, in multiples of 64 ms. The first received packet's receive delta is from it.
         /// </summary>
         public uint ReferenceTime { get; private set; }
 
         /// <summary>
-        /// Feedback packet count (the lower 8 bits of the 32-bit word containing ReferenceTime).
+        /// Feedback packet count: the sender of the feedback counts the messages it sends, so lost ones can be told.
         /// </summary>
         public byte FeedbackPacketCount { get; private set; }
 
@@ -144,379 +159,340 @@ namespace SIPSorcery.Net
         public List<TWCCPacketStatus> PacketStatuses { get; private set; } = new List<TWCCPacketStatus>();
 
         /// <summary>
-        /// The resolution multiplier for delta values (e.g. 250 µs per unit).
+        /// The receive delta unit in microseconds, 250. The deltas in <see cref="PacketStatuses"/> are in
+        /// microseconds.
         /// </summary>
-        public int DeltaScale { get; set; } = 250;
+        public int DeltaScale { get; set; } = DELTA_TICK_MICROSECONDS;
 
         /// <summary>
-        /// Constructs a TWCC feedback message from the raw RTCP packet.
+        /// Creates a feedback message to send.
         /// </summary>
-        /// <param name="packet">The complete RTCP TWCC feedback packet.</param>
+        /// <param name="senderSsrc">The SSRC of the feedback's sender.</param>
+        /// <param name="mediaSsrc">The SSRC of a media source the feedback is about. The feedback covers every packet
+        /// on the transport with a transport-wide sequence number, whatever its source.</param>
+        /// <param name="baseSequenceNumber">The transport-wide sequence number of the first packet.</param>
+        /// <param name="referenceTime">The reference time in 64 ms units. Only its lowest 24 bits are sent.</param>
+        /// <param name="feedbackPacketCount">The feedback message's count.</param>
+        /// <param name="packetStatuses">A status for each packet from the base sequence number on. A received
+        /// packet's delta is in microseconds and is sent in 250 µs units; whether it's small or large is worked out
+        /// from it.</param>
+        public RTCPTWCCFeedback(uint senderSsrc, uint mediaSsrc, ushort baseSequenceNumber, uint referenceTime,
+            byte feedbackPacketCount, List<TWCCPacketStatus> packetStatuses)
+        {
+            if (packetStatuses == null)
+            {
+                throw new ArgumentNullException(nameof(packetStatuses));
+            }
+
+            if (packetStatuses.Count > ushort.MaxValue)
+            {
+                throw new ArgumentException($"A TWCC feedback message can't describe more than {ushort.MaxValue} packets.", nameof(packetStatuses));
+            }
+
+            Header = new RTCPHeader(RTCPFeedbackTypesEnum.TWCC);
+            SenderSSRC = senderSsrc;
+            MediaSSRC = mediaSsrc;
+            BaseSequenceNumber = baseSequenceNumber;
+            ReferenceTime = referenceTime & 0xFFFFFF;
+            FeedbackPacketCount = feedbackPacketCount;
+            PacketStatuses = packetStatuses;
+            PacketStatusCount = (ushort)packetStatuses.Count;
+        }
+
         /// <summary>
-        /// Parses a TWCC feedback packet from the given byte array.
+        /// Parses a TWCC feedback packet: the RTCP packet at the start of the given bytes, which may be followed
+        /// by more of a compound packet.
         /// </summary>
+        /// <param name="packet">The bytes, starting with the RTCP header.</param>
+        /// <exception cref="ArgumentException">The packet is too short for its contents or has a reserved status
+        /// symbol.</exception>
         public RTCPTWCCFeedback(byte[] packet)
-        {
-            ValidatePacket(packet);
-
-            // Parse the RTCP header.
-            Header = new RTCPHeader(packet);
-            int offset = RTCPHeader.HEADER_BYTES_LENGTH;
-
-            // Parse sender and media SSRCs
-            SenderSSRC = ReadUInt32(packet, ref offset);
-            MediaSSRC = ReadUInt32(packet, ref offset);
-
-            // Parse Base Sequence Number and Packet Status Count
-            BaseSequenceNumber = ReadUInt16(packet, ref offset);
-            PacketStatusCount = ReadUInt16(packet, ref offset);
-
-            // Parse Reference Time and Feedback Packet Count
-            ReferenceTime = ParseReferenceTime(packet, ref offset, out byte fbCount);
-            FeedbackPacketCount = fbCount;
-
-            // Parse status chunks
-            var statusSymbols = ParseStatusChunks(packet, ref offset);
-
-            // Parse delta values with validation
-            var (deltaValues, lastOffset) = ParseDeltaValues(packet, offset, statusSymbols);
-
-            // Build final packet status list
-            BuildPacketStatusList(statusSymbols, deltaValues);
-            
-        }
-
-        private void ParseRunLengthChunk(ushort chunk, List<TWCCPacketStatusType> statusSymbols, ref int remainingStatuses)
-        {
-            // The status bits might be reversed from what we expect
-            int statusBits = (chunk >> 12) & 0x3;
-            TWCCPacketStatusType symbol;
-
-            switch (statusBits)
-            {
-                case 0: // 00
-                    symbol = TWCCPacketStatusType.NotReceived;
-                    break;
-                case 1: // 01
-                    symbol = TWCCPacketStatusType.ReceivedSmallDelta;
-                    break;
-                case 2: // 10
-                    symbol = TWCCPacketStatusType.ReceivedSmallDelta; // Changed from Large to Small
-                    break;
-                case 3: // 11
-                    symbol = TWCCPacketStatusType.ReceivedLargeDelta;
-                    break;
-                default:
-                    throw new ArgumentException($"Invalid status bits: {statusBits}");
-            }
-
-            ushort runLength = (ushort)(chunk & 0x0FFF);
-            
-            runLength = (ushort)Math.Min(runLength, remainingStatuses);
-            for (int i = 0; i < runLength; i++)
-            {
-                statusSymbols.Add(symbol);
-            }
-            remainingStatuses -= runLength;
-        }
-
-        private void ValidatePacket(byte[] packet)
         {
             if (packet == null)
             {
                 throw new ArgumentNullException(nameof(packet));
             }
 
-            if (packet.Length < (RTCPHeader.HEADER_BYTES_LENGTH + 12))
+            if (packet.Length < FIXED_LENGTH)
             {
                 throw new ArgumentException("Packet too short to be a valid TWCC feedback message.");
             }
-        }
 
-        private uint ParseReferenceTime(byte[] packet, ref int offset, out byte fbCount)
-        {
-            if (offset + 4 > packet.Length)
+            Header = new RTCPHeader(packet);
+
+            // The feedback ends where its RTCP header's length says, less any padding (RFC 3550 section 6.4.1).
+            int end = (Header.Length + 1) * 4;
+            if (end > packet.Length || end < FIXED_LENGTH)
             {
-                throw new ArgumentException("Packet truncated at reference time.");
+                throw new ArgumentException("TWCC feedback length is outside the packet.");
             }
 
-            byte b1 = packet[offset++];
-            byte b2 = packet[offset++];
-            byte b3 = packet[offset++];
-            fbCount = packet[offset++];
-            return (uint)((b1 << 16) | (b2 << 8) | b3);
-        }
-
-        private List<TWCCPacketStatusType> ParseStatusChunks(byte[] packet, ref int offset)
-        {
-            var statusSymbols = new List<TWCCPacketStatusType>();
-            int remainingStatuses = PacketStatusCount;
-
-            while (remainingStatuses > 0)
+            if (Header.PaddingFlag == 1)
             {
-                if (offset + 2 > packet.Length)
+                int padding = packet[end - 1];
+                if (padding == 0 || end - padding < FIXED_LENGTH)
                 {
-                    throw new ArgumentException($"Packet truncated during status chunk parsing. Expected {remainingStatuses} more statuses.");
+                    throw new ArgumentException("TWCC feedback padding is invalid.");
+                }
+                end -= padding;
+            }
+
+            int offset = RTCPHeader.HEADER_BYTES_LENGTH;
+            SenderSSRC = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(offset));
+            MediaSSRC = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(offset + 4));
+            BaseSequenceNumber = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(offset + 8));
+            PacketStatusCount = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(offset + 10));
+            uint referenceTimeAndCount = BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(offset + 12));
+            ReferenceTime = referenceTimeAndCount >> 8;
+            FeedbackPacketCount = (byte)referenceTimeAndCount;
+            offset = FIXED_LENGTH;
+
+            var symbols = new List<TWCCPacketStatusType>(PacketStatusCount);
+            while (symbols.Count < PacketStatusCount)
+            {
+                if (offset + 2 > end)
+                {
+                    throw new ArgumentException($"TWCC feedback truncated in its packet status chunks, {PacketStatusCount - symbols.Count} statuses short.");
                 }
 
-                ushort chunk = ReadUInt16(packet, ref offset);
-                int chunkType = chunk >> 14;
+                ushort chunk = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(offset));
+                offset += 2;
+                ReadChunk(chunk, symbols, PacketStatusCount - symbols.Count);
+            }
 
-                switch (chunkType)
+            PacketStatuses = new List<TWCCPacketStatus>(symbols.Count);
+            ushort sequenceNumber = BaseSequenceNumber;
+            foreach (var symbol in symbols)
+            {
+                int? delta = null;
+
+                switch (symbol)
                 {
-                    case 0: // Run Length Chunk
-                        ParseRunLengthChunk(chunk, statusSymbols, ref remainingStatuses);
+                    case TWCCPacketStatusType.ReceivedSmallDelta:
+                        if (offset + 1 > end)
+                        {
+                            throw new ArgumentException("TWCC feedback truncated in its receive deltas.");
+                        }
+                        delta = packet[offset] * DELTA_TICK_MICROSECONDS;
+                        offset += 1;
                         break;
-                    case 2: // Two-bit Status Vector
-                        ParseTwoBitStatusVector(chunk, statusSymbols, ref remainingStatuses);
+
+                    case TWCCPacketStatusType.ReceivedLargeDelta:
+                        if (offset + 2 > end)
+                        {
+                            throw new ArgumentException("TWCC feedback truncated in its receive deltas.");
+                        }
+                        delta = BinaryPrimitives.ReadInt16BigEndian(packet.AsSpan(offset)) * DELTA_TICK_MICROSECONDS;
+                        offset += 2;
                         break;
-                    case 3: // One-bit Status Vector
-                        ParseOneBitStatusVector(chunk, statusSymbols, ref remainingStatuses);
-                        break;
+
+                    case TWCCPacketStatusType.Reserved:
+                        throw new ArgumentException("TWCC feedback has a reserved packet status symbol.");
                 }
-            }
-
-            return statusSymbols;
-        }
-
-
-        private void ParseTwoBitStatusVector(ushort chunk, List<TWCCPacketStatusType> statusSymbols, ref int remainingStatuses)
-        {
-            int symbolsToRead = Math.Min(7, remainingStatuses);
-            for (int i = 0; i < symbolsToRead; i++)
-            {
-                int shift = 12 - (2 * i);
-                int symVal = (chunk >> shift) & 0x3;
-                statusSymbols.Add((TWCCPacketStatusType)symVal);
-            }
-            remainingStatuses -= symbolsToRead;
-        }
-
-        private void ParseOneBitStatusVector(ushort chunk, List<TWCCPacketStatusType> statusSymbols, ref int remainingStatuses)
-        {
-            int symbolsToRead = Math.Min(14, remainingStatuses);
-            for (int i = 0; i < symbolsToRead; i++)
-            {
-                int shift = 13 - i;
-                int bit = (chunk >> shift) & 0x1;
-                statusSymbols.Add(bit == 0 ? TWCCPacketStatusType.NotReceived : TWCCPacketStatusType.ReceivedSmallDelta);
-            }
-            remainingStatuses -= symbolsToRead;
-        }
-
-        private (List<int> deltaValues, int lastOffset) ParseDeltaValues(byte[] packet, int offset, List<TWCCPacketStatusType> statusSymbols)
-        {
-            var deltaValues = new List<int>();
-            int expectedDeltaCount = statusSymbols.Count(s =>
-                s == TWCCPacketStatusType.ReceivedSmallDelta ||
-                s == TWCCPacketStatusType.ReceivedLargeDelta);
-
-            foreach (var status in statusSymbols)
-            {
-                if (status == TWCCPacketStatusType.NotReceived || status == TWCCPacketStatusType.Reserved)
-                {
-                    deltaValues.Add(0);
-                    continue;
-                }
-
-                // Check if we have enough data for the delta
-                int deltaSize = status == TWCCPacketStatusType.ReceivedSmallDelta ? 1 : 2;
-                if (offset + deltaSize > packet.Length)
-                {
-                    // Instead of throwing, we'll add a special value to indicate truncation
-                    deltaValues.Add(int.MinValue);
-                    break;
-                }
-
-                if (status == TWCCPacketStatusType.ReceivedSmallDelta)
-                {
-                    deltaValues.Add((sbyte)packet[offset] * DeltaScale);
-                    offset += 1;
-                }
-                else // ReceivedLargeDelta
-                {
-                    short rawDelta = (short)((packet[offset] << 8) | packet[offset + 1]);
-                    deltaValues.Add(rawDelta * DeltaScale);
-                    offset += 2;
-                }
-            }
-
-            return (deltaValues, offset);
-        }
-
-        private void BuildPacketStatusList(List<TWCCPacketStatusType> statusSymbols, List<int> deltaValues)
-        {
-            PacketStatuses = new List<TWCCPacketStatus>();
-            ushort seq = BaseSequenceNumber;
-
-            for (int i = 0; i < statusSymbols.Count; i++)
-            {
-                int? delta = deltaValues[i] == int.MinValue ? null :
-                            (statusSymbols[i] == TWCCPacketStatusType.NotReceived ||
-                             statusSymbols[i] == TWCCPacketStatusType.Reserved) ? null : deltaValues[i];
 
                 PacketStatuses.Add(new TWCCPacketStatus
                 {
-                    SequenceNumber = seq++,
-                    Status = statusSymbols[i],
+                    SequenceNumber = sequenceNumber++,
+                    Status = symbol,
                     Delta = delta
                 });
             }
         }
 
         /// <summary>
-        /// Serializes this TWCC feedback message to a byte array.
-        /// Note: The serialization logic rebuilds the packet status chunks from the PacketStatuses list.
-        /// This implements the run-length chunk when possible and defaults to two-bit
-        /// status vector chunks if a run-length encoding isn’t efficient.
+        /// Adds the statuses a packet status chunk has, no more than the ones still to come.
+        /// </summary>
+        private static void ReadChunk(ushort chunk, List<TWCCPacketStatusType> symbols, int remaining)
+        {
+            if ((chunk & 0x8000) == 0)
+            {
+                // Run length chunk: |0| S (2) | run length (13) |
+                var symbol = (TWCCPacketStatusType)((chunk >> 13) & 0x3);
+                int runLength = Math.Min(chunk & MAX_RUN_LENGTH, remaining);
+                for (int i = 0; i < runLength; i++)
+                {
+                    symbols.Add(symbol);
+                }
+            }
+            else if ((chunk & 0x4000) == 0)
+            {
+                // Status vector chunk of fourteen 1-bit symbols: |1|0| symbols (14) |
+                int count = Math.Min(14, remaining);
+                for (int i = 0; i < count; i++)
+                {
+                    symbols.Add(((chunk >> (13 - i)) & 0x1) == 0 ? TWCCPacketStatusType.NotReceived : TWCCPacketStatusType.ReceivedSmallDelta);
+                }
+            }
+            else
+            {
+                // Status vector chunk of seven 2-bit symbols: |1|1| symbols (14) |
+                int count = Math.Min(7, remaining);
+                for (int i = 0; i < count; i++)
+                {
+                    symbols.Add((TWCCPacketStatusType)((chunk >> (12 - 2 * i)) & 0x3));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Serializes this TWCC feedback message. Each received packet's status is set from its delta, small if
+        /// it's 0 to 63.75 ms, large otherwise. Statuses the same for a run of 14 or more packets (7 for large
+        /// deltas) go in a run length chunk, the rest in status vectors: 1-bit ones where the next fourteen have no
+        /// large delta. The message is padded to a 32-bit boundary, with the padding bit set (RFC 3550 section
+        /// 6.4.1).
         /// </summary>
         /// <returns>The serialized RTCP TWCC feedback packet.</returns>
+        /// <exception cref="ArgumentException">A received packet's delta is missing, or out of range for two bytes
+        /// of 250 µs units.</exception>
         public byte[] GetBytes()
         {
-            // Build a list of TWCCPacketStatusType from PacketStatuses.
-            List<TWCCPacketStatusType> symbols = PacketStatuses.Select(ps => ps.Status).ToList();
+            int count = PacketStatuses.Count;
+            var symbols = new TWCCPacketStatusType[count];
+            var deltaTicks = new int[count];
+            int deltaBytes = 0;
 
-            // Reconstruct packet status chunks.
-            List<ushort> chunks = new List<ushort>();
-            int i = 0;
-            while (i < symbols.Count)
+            for (int i = 0; i < count; i++)
             {
-                // Try to use run-length chunk: count how many consecutive statuses are identical.
-                int runLength = 1;
-                TWCCPacketStatusType current = symbols[i];
-                while (i + runLength < symbols.Count && symbols[i + runLength] == current && runLength < 0x0FFF)
+                var status = PacketStatuses[i];
+                if (status.Status == TWCCPacketStatusType.ReceivedSmallDelta || status.Status == TWCCPacketStatusType.ReceivedLargeDelta)
                 {
-                    runLength++;
-                }
-                if (runLength >= 2)
-                {
-                    // Build run-length chunk.
-                    // Currently:
-                    // ushort chunk = (ushort)(((int)current & 0x3) << 12);
-
-                    // Need to modify to use correct status bit mapping:
-                    ushort statusBits;
-                    switch (current)
+                    if (!status.Delta.HasValue)
                     {
-                        case TWCCPacketStatusType.NotReceived:
-                            statusBits = 0; // 00
-                            break;
-                        case TWCCPacketStatusType.ReceivedSmallDelta:
-                            statusBits = 1; // 01 for small delta
-                                            // Note: status 10 (2) also means small delta
-                            break;
-                        case TWCCPacketStatusType.ReceivedLargeDelta:
-                            statusBits = 3; // 11 for large delta
-                            break;
-                        default:
-                            statusBits = 0;
-                            break;
+                        throw new ArgumentException($"TWCC packet {status.SequenceNumber} is received but has no delta.");
                     }
 
-                    ushort chunk = (ushort)(statusBits << 12);
-                    chunk |= (ushort)(runLength & 0x0FFF);
-                    chunks.Add(chunk);
-                    i += runLength;
+                    int ticks = (int)Math.Round(status.Delta.Value / (double)DeltaScale);
+                    if (ticks < short.MinValue || ticks > short.MaxValue)
+                    {
+                        throw new ArgumentException($"TWCC packet {status.SequenceNumber}'s delta of {status.Delta.Value} µs is too large to send.");
+                    }
+
+                    deltaTicks[i] = ticks;
+                    symbols[i] = ticks >= 0 && ticks <= byte.MaxValue ? TWCCPacketStatusType.ReceivedSmallDelta : TWCCPacketStatusType.ReceivedLargeDelta;
+                    deltaBytes += symbols[i] == TWCCPacketStatusType.ReceivedSmallDelta ? 1 : 2;
                 }
                 else
                 {
-                    // Otherwise, pack into a two-bit status vector chunk.
-                    int count = Math.Min(7, symbols.Count - i);
-                    ushort chunk = 0x8000; // Set top bits to 10 for vector chunk
-
-                    for (int j = 0; j < count; j++)
-                    {
-                        // Convert status to correct bit pattern
-                        ushort statusBits;
-                        switch (symbols[i + j])
-                        {
-                            case TWCCPacketStatusType.NotReceived:
-                                statusBits = 0;
-                                break;
-                            case TWCCPacketStatusType.ReceivedSmallDelta:
-                                statusBits = 1;
-                                break;
-                            case TWCCPacketStatusType.ReceivedLargeDelta:
-                                statusBits = 3;
-                                break;
-                            default:
-                                statusBits = 0;
-                                break;
-                        }
-
-                        chunk |= (ushort)(statusBits << (12 - 2 * j));
-                    }
-                    chunks.Add(chunk);
-                    i += count;
+                    symbols[i] = TWCCPacketStatusType.NotReceived;
                 }
             }
 
-            // Build the delta values array.
-            List<byte> deltaBytes = new List<byte>();
-            foreach (var ps in PacketStatuses)
-            {
-                if (ps.Status == TWCCPacketStatusType.ReceivedSmallDelta)
-                {
-                    // Delta was stored already scaled; convert back to raw units.
-                    sbyte delta = (sbyte)(ps.Delta.HasValue ? ps.Delta.Value / DeltaScale : 0);
-                    deltaBytes.Add((byte)delta);
-                }
-                else if (ps.Status == TWCCPacketStatusType.ReceivedLargeDelta)
-                {
-                    if (!ps.Delta.HasValue)
-                    {
-                        ps.Delta = 0;
-                        //throw new ApplicationException("Missing delta for a large delta packet.");
-                    }
-                    short delta = (short)(ps.Delta.Value / DeltaScale);
-                    byte high = (byte)(delta >> 8);
-                    byte low = (byte)(delta & 0xFF);
-                    deltaBytes.Add(high);
-                    deltaBytes.Add(low);
-                }
-                // For not received or reserved, no delta bytes are added.
-            }
+            var chunks = WriteChunks(symbols);
 
-            // Calculate fixed part length.
-            int fixedPart = RTCPHeader.HEADER_BYTES_LENGTH + 4 + 4 + 2 + 2 + 4; // header, two SSRCs, Base Seq, Status Count, RefTime+FbkCnt
-            int chunksPart = chunks.Count * 2;
-            int deltasPart = deltaBytes.Count;
-            int totalLength = fixedPart + chunksPart + deltasPart;
+            int unpaddedLength = FIXED_LENGTH + chunks.Count * 2 + deltaBytes;
+            int padding = (4 - unpaddedLength % 4) % 4;
+            int totalLength = unpaddedLength + padding;
             byte[] buffer = new byte[totalLength];
 
-            // Write header (we update length later).
-            Buffer.BlockCopy(Header.GetBytes(), 0, buffer, 0, RTCPHeader.HEADER_BYTES_LENGTH);
+            // The header: V=2, the padding bit, FMT=15 and PT=205 (RTPFB), and the length in 32-bit words less one.
+            buffer[0] = (byte)(0x80 | (padding > 0 ? 0x20 : 0x00) | (int)RTCPFeedbackTypesEnum.TWCC);
+            buffer[1] = (byte)RTCPReportTypesEnum.RTPFB;
+            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(2), (ushort)(totalLength / 4 - 1));
+
             int offset = RTCPHeader.HEADER_BYTES_LENGTH;
+            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset), SenderSSRC);
+            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset + 4), MediaSSRC);
+            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(offset + 8), BaseSequenceNumber);
+            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(offset + 10), (ushort)count);
+            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset + 12), ((ReferenceTime & 0xFFFFFF) << 8) | FeedbackPacketCount);
+            offset = FIXED_LENGTH;
 
-            // Write Sender and Media SSRC.
-            WriteUInt32(buffer, ref offset, SenderSSRC);
-            WriteUInt32(buffer, ref offset, MediaSSRC);
-
-            // Write Base Sequence Number and Packet Status Count.
-            WriteUInt16(buffer, ref offset, BaseSequenceNumber);
-            WriteUInt16(buffer, ref offset, PacketStatusCount);
-
-            // Build the 32-bit word for ReferenceTime and FeedbackPacketCount.
-            uint refTimeAndCount = (ReferenceTime << 8) | FeedbackPacketCount;
-            WriteUInt32(buffer, ref offset, refTimeAndCount);
-
-            // Write packet status chunks.
             foreach (ushort chunk in chunks)
             {
-                WriteUInt16(buffer, ref offset, chunk);
+                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(offset), chunk);
+                offset += 2;
             }
 
-            // Write delta values.
-            foreach (byte b in deltaBytes)
+            for (int i = 0; i < count; i++)
             {
-                buffer[offset++] = b;
+                if (symbols[i] == TWCCPacketStatusType.ReceivedSmallDelta)
+                {
+                    buffer[offset++] = (byte)deltaTicks[i];
+                }
+                else if (symbols[i] == TWCCPacketStatusType.ReceivedLargeDelta)
+                {
+                    BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(offset), (short)deltaTicks[i]);
+                    offset += 2;
+                }
             }
 
-            // Update the header length (in 32-bit words minus one).
-            Header.SetLength((ushort)(totalLength / 4 - 1));
-            Buffer.BlockCopy(Header.GetBytes(), 0, buffer, 0, RTCPHeader.HEADER_BYTES_LENGTH);
+            if (padding > 0)
+            {
+                // The padding's last byte is its length, including itself.
+                buffer[totalLength - 1] = (byte)padding;
+            }
+
+            Header = new RTCPHeader(buffer);
+            PacketStatusCount = (ushort)count;
 
             return buffer;
+        }
+
+        /// <summary>
+        /// The packet status chunks for the given symbols.
+        /// </summary>
+        private static List<ushort> WriteChunks(TWCCPacketStatusType[] symbols)
+        {
+            var chunks = new List<ushort>();
+            int i = 0;
+
+            while (i < symbols.Length)
+            {
+                var symbol = symbols[i];
+                int run = 1;
+                while (i + run < symbols.Length && symbols[i + run] == symbol && run < MAX_RUN_LENGTH)
+                {
+                    run++;
+                }
+
+                // A run length chunk is worth it where a status vector would hold no more: fourteen 1-bit symbols,
+                // or seven 2-bit ones. One at the end of the statuses saves nothing but is just as good.
+                int vectorCapacity = symbol == TWCCPacketStatusType.ReceivedLargeDelta ? 7 : 14;
+                if (run >= vectorCapacity || i + run == symbols.Length)
+                {
+                    chunks.Add((ushort)(((int)symbol << 13) | run));
+                    i += run;
+                    continue;
+                }
+
+                int oneBitCount = Math.Min(14, symbols.Length - i);
+                bool fitsOneBit = true;
+                for (int j = 0; j < oneBitCount; j++)
+                {
+                    if (symbols[i + j] == TWCCPacketStatusType.ReceivedLargeDelta)
+                    {
+                        fitsOneBit = false;
+                        break;
+                    }
+                }
+
+                if (fitsOneBit)
+                {
+                    ushort chunk = 0x8000;
+                    for (int j = 0; j < oneBitCount; j++)
+                    {
+                        if (symbols[i + j] == TWCCPacketStatusType.ReceivedSmallDelta)
+                        {
+                            chunk |= (ushort)(1 << (13 - j));
+                        }
+                    }
+                    chunks.Add(chunk);
+                    i += oneBitCount;
+                }
+                else
+                {
+                    int twoBitCount = Math.Min(7, symbols.Length - i);
+                    ushort chunk = 0xC000;
+                    for (int j = 0; j < twoBitCount; j++)
+                    {
+                        chunk |= (ushort)((int)symbols[i + j] << (12 - 2 * j));
+                    }
+                    chunks.Add(chunk);
+                    i += twoBitCount;
+                }
+            }
+
+            return chunks;
         }
 
         public override string ToString()
@@ -524,37 +500,7 @@ namespace SIPSorcery.Net
             var packetStatusInfo = string.Join(", ", PacketStatuses.Select(ps =>
                 $"Seq:{ps.SequenceNumber}({ps.Status}{(ps.Delta.HasValue ? $",Δ:{ps.Delta.Value}" : "")})"));
 
-            return $"TWCC Feedback: SenderSSRC={SenderSSRC}, MediaSSRC={MediaSSRC}, BaseSeq={BaseSequenceNumber}, StatusCount={PacketStatusCount}, RefTime={ReferenceTime} (1/64 sec), FbkPktCount={FeedbackPacketCount}, PacketStatuses=[{packetStatusInfo}]";
+            return $"TWCC Feedback: SenderSSRC={SenderSSRC}, MediaSSRC={MediaSSRC}, BaseSeq={BaseSequenceNumber}, StatusCount={PacketStatusCount}, RefTime={ReferenceTime} (64 ms), FbkPktCount={FeedbackPacketCount}, PacketStatuses=[{packetStatusInfo}]";
         }
-
-        #region Helper Methods
-
-        private uint ReadUInt32(byte[] buffer, ref int offset)
-        {
-            uint value = BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(offset));
-            offset += 4;
-            return value;
-        }
-
-        private ushort ReadUInt16(byte[] buffer, ref int offset)
-        {
-            ushort value = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(offset));
-            offset += 2;
-            return value;
-        }
-
-        private void WriteUInt32(byte[] buffer, ref int offset, uint value)
-        {
-            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset), value);
-            offset += 4;
-        }
-
-        private void WriteUInt16(byte[] buffer, ref int offset, ushort value)
-        {
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(offset), value);
-            offset += 2;
-        }
-
-        #endregion
     }
 }

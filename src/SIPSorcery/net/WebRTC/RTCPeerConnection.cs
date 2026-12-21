@@ -1383,16 +1383,19 @@ namespace SIPSorcery.Net
             {
                 var trackEvents = ProcessRemoteTracks();
 
-                // Offers made here always have the MID header extension, and answers have it when the
-                // offer did, so it's negotiated for each m= section that has it in the remote description.
+                // Offers made here always have the MID and transport-wide sequence number header extensions,
+                // and answers have them when the offer did, so they're negotiated for each m= section that has
+                // them in the remote description.
                 foreach (var audioStream in AudioStreamList)
                 {
                     audioStream.UpdateMidHeaderExtension();
+                    audioStream.UpdateTransportWideCCHeaderExtension();
                 }
 
                 foreach (var videoStream in VideoStreamList)
                 {
                     videoStream.UpdateMidHeaderExtension();
+                    videoStream.UpdateTransportWideCCHeaderExtension();
                 }
 
                 string remoteIceUser = remoteSdp.IceUfrag;

@@ -49,6 +49,14 @@ namespace SIPSorcery.BrowserTests
 
     public sealed record BrowserPair(BrowserCandidate Local, BrowserCandidate Remote);
 
+    /// <summary>
+    /// The browser's bandwidth estimate for what it sends (the selected candidate pair's
+    /// availableOutgoingBitrate, null where the browser doesn't give it), in bits per second, and what
+    /// its video senders aim for and have sent.
+    /// </summary>
+    public sealed record BrowserBandwidth(double? AvailableOutgoingBitrate, double? TargetBitrate, long VideoBytesSent,
+        int? FrameWidth, string? Limitation);
+
     /// <summary>A data channel's error event (W3C RTCErrorEvent): the message, errorDetail and sctpCauseCode.</summary>
     public sealed record BrowserChannelError(string? Message, string? Detail, int? SctpCauseCode);
 
@@ -119,6 +127,12 @@ Promise.resolve()
 
         /// <summary>Adds a video track, optionally limited to some codecs (mime types). Returns its id.</summary>
         public int AddVideo(params string[] codecs) => Call<int>("addVideo", (object?)(codecs.Length > 0 ? codecs : null));
+
+        /// <summary>
+        /// Adds a video track of random pixels, which no encoder can compress, so the browser sends as much as its
+        /// bandwidth estimate allows.
+        /// </summary>
+        public int AddNoiseVideo(int width, int height) => Call<int>("addVideo", null, new { width, height, noise = true });
 
         public void RemoveTrack(int trackId) => Call("removeTrack", trackId);
 
@@ -197,6 +211,8 @@ Promise.resolve()
         public BrowserState State() => Call<BrowserState>("state");
 
         public IReadOnlyList<BrowserRtp> Rtp() => Call<List<BrowserRtp>>("rtp");
+
+        public BrowserBandwidth Bandwidth() => Call<BrowserBandwidth>("bandwidth");
 
         public BrowserPair? SelectedPair()
         {

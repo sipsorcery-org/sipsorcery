@@ -115,6 +115,10 @@ namespace SIPSorcery.Net
         /// <summary>The ID of the MID header extension in the remote description's m-line, or 0.</summary>
         public int RemoteMidHeaderExtensionId { get; set; }
 
+        /// <summary>The ID of the transport-wide sequence number header extension in the remote description's
+        /// m-line, or 0.</summary>
+        public int RemoteTransportWideCCHeaderExtensionId { get; set; }
+
         public static SdpBuildStream Take(MediaStream stream, int rtpPort) => Take(stream, stream.LocalTrack, rtpPort);
 
         /// <summary>
@@ -145,6 +149,7 @@ namespace SIPSorcery.Net
                 LocalHeaderExtensions = track.HeaderExtensions?.Values.ToList(),
                 RemoteHeaderExtensions = stream.RemoteTrack?.HeaderExtensions?.Values.ToList(),
                 RemoteMidHeaderExtensionId = stream.RemoteMidHeaderExtensionId,
+                RemoteTransportWideCCHeaderExtensionId = stream.RemoteTransportWideCCHeaderExtensionId,
             };
         }
     }

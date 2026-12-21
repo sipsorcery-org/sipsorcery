@@ -115,9 +115,8 @@ namespace SIPSorcery.Net
                             var typ = RTCPHeader.ParseFeedbackType(buffer);
                             switch (typ) {
                                 case RTCPFeedbackTypesEnum.TWCC:
-                                    TWCCFeedback = new RTCPTWCCFeedback(buffer);
-                                    int twccFeedbackLength = (TWCCFeedback.Header.Length + 1) * 4;
-                                    offset += twccFeedbackLength;
+                                    TWCCFeedback = ParseTWCCFeedback(buffer) ?? TWCCFeedback;
+                                    offset += FeedbackLength(buffer);
                                     break;
                                 default:
                                     AddFeedback(new RTCPFeedback(buffer));
@@ -165,6 +164,11 @@ namespace SIPSorcery.Net
                 {
                     compoundBuffer.AddRange(feedback.GetBytes());
                 }
+            }
+
+            if (TWCCFeedback != null)
+            {
+                compoundBuffer.AddRange(TWCCFeedback.GetBytes());
             }
 
             if (Bye != null)
@@ -250,6 +254,24 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Parses the TWCC feedback at the start of the buffer. One that can't be read is left out, so the rest of
+        /// the compound packet is still read: the RTCP header's length says where it ends.
+        /// </summary>
+        /// <returns>The feedback, or null if it can't be read.</returns>
+        private static RTCPTWCCFeedback ParseTWCCFeedback(byte[] buffer)
+        {
+            try
+            {
+                return new RTCPTWCCFeedback(buffer);
+            }
+            catch (ArgumentException ex)
+            {
+                logger.LogDebug("RTCP TWCC feedback could not be read, it was ignored. {ErrorMessage}", ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
         /// Creates a new RTCP compound packet from a serialised buffer.
         /// </summary>
         /// <param name="packet"></param>
@@ -319,9 +341,8 @@ namespace SIPSorcery.Net
                                     break;
                                 case RTCPFeedbackTypesEnum.TWCC:
                                     {
-                                        rtcpCompoundPacket.TWCCFeedback = new RTCPTWCCFeedback(buffer);
-                                        int twccFeedbackLength = (rtcpCompoundPacket.TWCCFeedback != null) ? rtcpCompoundPacket.TWCCFeedback.GetBytes().Length : Int32.MaxValue;
-                                        offset += twccFeedbackLength;
+                                        rtcpCompoundPacket.TWCCFeedback = ParseTWCCFeedback(buffer) ?? rtcpCompoundPacket.TWCCFeedback;
+                                        offset += FeedbackLength(buffer);
                                     }
                                     break;
                             }
