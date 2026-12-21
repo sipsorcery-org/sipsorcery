@@ -20,6 +20,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
@@ -35,9 +36,10 @@ namespace SIPSorcery.SIP.App
     ///    13.2.1 and 14),
     ///  - an UPDATE with an offer, answered in its 2xx (RFC 3311).
     ///
-    /// Only one offer can be outstanding (RFC 3264 section 4), so the last request from each end is kept to tell
-    /// when a new one crosses it. Whether it's still outstanding is its transaction's state, so there's nothing to
-    /// reset when one fails or times out.
+    /// They go one at a time (RFC 3261 section 14.1, RFC 3264 section 4), so the request in progress from each end
+    /// is kept. One from the far end that crosses ours is turned down with a 491, and ours is sent once more if that's
+    /// what it gets. A re-INVITE with an offer that the application asks for in the meantime waits for its turn, the
+    /// others aren't sent.
     /// </summary>
     internal sealed class SIPSessionModifier
     {
@@ -62,7 +64,7 @@ namespace SIPSorcery.SIP.App
         private readonly SIPEndPoint _outboundProxy;
 
         /// <summary>
-        /// The last re-INVITE or UPDATE we sent.
+        /// The re-INVITE or UPDATE we've sent, until its response has been dealt with or it has failed.
         /// </summary>
         private SIPTransaction _ourRequest;
 
@@ -70,6 +72,29 @@ namespace SIPSorcery.SIP.App
         /// The last re-INVITE or UPDATE from the far end that we took.
         /// </summary>
         private SIPTransaction _theirRequest;
+
+        /// <summary>
+        /// The call that has a re-INVITE with an offer to send once the change in progress is done, or null. Its
+        /// offer is made when it's sent, so it has every change made to the media session by then.
+        /// </summary>
+        private SIPDialogue _waitingReInvite;
+
+        /// <summary>
+        /// The call that has a request to send again after it crossed one from the far end, until it's sent, or null.
+        /// </summary>
+        private SIPDialogue _glareWait;
+
+        /// <summary>
+        /// 1 while a request of ours is being made and isn't in <see cref="_ourRequest"/> yet. The application and
+        /// the transport's threads can both have one to send.
+        /// </summary>
+        private int _isSending;
+
+        /// <summary>
+        /// The dialogue's SDP before our outstanding offer, to put back if the offer comes to nothing. Null once
+        /// it's answered.
+        /// </summary>
+        private string _sdpBeforeOffer;
 
         internal SIPSessionModifier(SIPUserAgent userAgent, SIPTransport transport, SIPEndPoint outboundProxy)
         {
@@ -81,8 +106,8 @@ namespace SIPSorcery.SIP.App
         #region State of the exchanges.
 
         /// <summary>
-        /// Our last request in the current call, or null. One from a call that has ended, maybe never answered, has
-        /// no bearing on this one.
+        /// Our request that's in progress in the current call, or null. One from a call that has ended, maybe never
+        /// answered, has no bearing on this one.
         /// </summary>
         private SIPTransaction OurRequest => InCurrentCall(_ourRequest);
 
@@ -95,8 +120,6 @@ namespace SIPSorcery.SIP.App
             transaction != null && transaction.TransactionRequest.Header.CallId == _userAgent.Dialogue?.CallId ? transaction : null;
 
         private static bool HasSdp(SIPMessageBase message) => !string.IsNullOrWhiteSpace(message.Body);
-
-        private static bool IsReInviteWithOffer(SIPRequest request) => request.Method == SIPMethodsEnum.INVITE && HasSdp(request);
 
         /// <summary>
         /// Whether a transaction hasn't had its final response yet.
@@ -118,7 +141,21 @@ namespace SIPSorcery.SIP.App
         /// <summary>
         /// Whether we've sent an offer that hasn't been answered.
         /// </summary>
-        private bool IsOurOfferPending => (OurRequest is { } ours && IsPending(ours) && HasSdp(ours.TransactionRequest)) || IsAnswerInAckPending;
+        private bool IsOurOfferPending => (OurRequest is { } ours && HasSdp(ours.TransactionRequest)) || IsAnswerInAckPending;
+
+        /// <summary>
+        /// Whether a re-INVITE of ours has to wait: an INVITE is in progress either way, theirs until its ACK, or an
+        /// UPDATE is, or we're waiting to try a request again (RFC 3261 section 14.1, RFC 3264 section 4).
+        /// </summary>
+        private bool IsReInviteBlocked =>
+            OurRequest != null ||
+            (TheirRequest is { } theirs && (IsPending(theirs) || theirs is UASInviteTransaction { TransactionState: SIPTransactionStatesEnum.Completed })) ||
+            IsWaitingToTryAgain;
+
+        /// <summary>
+        /// Whether a request of ours in the current call got a 491 and hasn't been sent again yet.
+        /// </summary>
+        private bool IsWaitingToTryAgain => _glareWait is { } dialogue && dialogue == _userAgent.Dialogue;
 
         /// <summary>
         /// Whether a request is in the user agent's current call, and not one that has ended or one being
@@ -134,20 +171,94 @@ namespace SIPSorcery.SIP.App
         #region Requests we send.
 
         /// <summary>
-        /// Sends a re-INVITE request to the remote call party with the supplied SDP offer, which is set as the
-        /// media session's own offer once it can be sent.
+        /// Sends a re-INVITE that offers the media session as it is now, or once the change in progress is done. See
+        /// <see cref="SIPUserAgent.SendReInvite"/>.
         /// </summary>
-        internal bool SendReInvite(SDP offer)
+        /// <param name="isGlareRetry">True if this is the second attempt, after the first crossed a request from
+        /// the far end.</param>
+        internal bool SendReInvite(bool isGlareRetry = false)
         {
             var dialogue = _userAgent.Dialogue;
 
-            if (dialogue == null)
+            if (dialogue == null || _userAgent.MediaSession == null)
             {
-                logger.LogWarning("No dialog available, re-INVITE request cannot be sent.");
+                logger.LogWarning("No call is up, so a re-INVITE can't be sent.");
                 return false;
             }
 
-            return SendOffer(dialogue, SIPMethodsEnum.INVITE, offer, false);
+            // Set before it's tried, so whatever is in the way finds it if it finishes in between.
+            Interlocked.Exchange(ref _waitingReInvite, dialogue);
+            bool isMade = TrySendWaitingReInvite(dialogue, isGlareRetry);
+
+            if (_waitingReInvite == dialogue)
+            {
+                logger.LogDebug("A change to the session is already in progress, the re-INVITE will be sent once it's done.");
+            }
+
+            return isMade;
+        }
+
+        private bool TakeWaitingReInvite(SIPDialogue dialogue) => Interlocked.CompareExchange(ref _waitingReInvite, null, dialogue) == dialogue;
+
+        /// <summary>
+        /// Sends the waiting re-INVITE unless it still has to wait.
+        /// </summary>
+        /// <returns>False if its offer couldn't be made or set.</returns>
+        private bool TrySendWaitingReInvite(SIPDialogue dialogue, bool isGlareRetry)
+        {
+            bool isMade = true;
+
+            // One thread sends at a time. Another's request that comes to wait meanwhile is found by the next time
+            // round, or once the one just sent is answered.
+            while (_waitingReInvite == dialogue && !IsReInviteBlocked && Interlocked.CompareExchange(ref _isSending, 1, 0) == 0)
+            {
+                try
+                {
+                    // Another thread's may have gone since the check above.
+                    if (!IsReInviteBlocked && TakeWaitingReInvite(dialogue))
+                    {
+                        isMade = SendOffer(dialogue, SIPMethodsEnum.INVITE, isGlareRetry);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isSending, 0);
+                }
+            }
+
+            return isMade;
+        }
+
+        /// <summary>
+        /// Sends the re-INVITE that has been waiting for a change to the session to be done, if there is one and
+        /// there's nothing else to wait for. Called when an exchange, ours or the far end's, is over.
+        /// </summary>
+        private void SendWaitingReInvite()
+        {
+            var dialogue = _waitingReInvite;
+
+            if (dialogue == null)
+            {
+                return;
+            }
+            else if (_userAgent.MediaSession == null || _userAgent.Dialogue != dialogue || _userAgent.TransferringCallID == dialogue.CallId)
+            {
+                // The call has ended, or a transfer is replacing it. If the transfer fails the call is taken off
+                // hold, with a re-INVITE that has whatever this one would have had.
+                TakeWaitingReInvite(dialogue);
+            }
+            else
+            {
+                try
+                {
+                    TrySendWaitingReInvite(dialogue, false);
+                }
+                catch (Exception excp)
+                {
+                    logger.LogError(excp, "Exception sending the re-INVITE that was waiting. {ErrorMessage}", excp.Message);
+                    _userAgent.RaiseSessionChangeException(dialogue, excp);
+                }
+            }
         }
 
         /// <summary>
@@ -165,10 +276,8 @@ namespace SIPSorcery.SIP.App
                 logger.LogWarning("No call is up, so a re-INVITE can't be sent.");
                 return false;
             }
-            else if (IsPending(OurRequest) || IsPending(TheirRequest) ||
-                TheirRequest is UASInviteTransaction { TransactionState: SIPTransactionStatesEnum.Completed })
+            else if (IsReInviteBlocked || _isSending != 0)
             {
-                // RFC 3261 section 14.1: not while an INVITE is in progress either way, theirs until its ACK.
                 logger.LogWarning("A change to the session is already in progress, so a re-INVITE without an offer isn't sent.");
                 return false;
             }
@@ -196,7 +305,7 @@ namespace SIPSorcery.SIP.App
                 logger.LogWarning("The far end's Allow header doesn't list UPDATE, so one isn't sent. A re-INVITE can be.");
                 return false;
             }
-            else if (IsPending(OurRequest) || IsPending(TheirRequest) || IsAnswerInAckPending)
+            else if (OurRequest != null || _isSending != 0 || IsPending(TheirRequest) || IsAnswerInAckPending || IsWaitingToTryAgain)
             {
                 // RFC 3311 section 5.1: no offer while one either way hasn't been answered. A re-INVITE of ours
                 // without one counts too, as the far end's offer is on its way.
@@ -204,7 +313,7 @@ namespace SIPSorcery.SIP.App
                 return false;
             }
 
-            return SendOffer(dialogue, SIPMethodsEnum.UPDATE, _userAgent.MediaSession.CreateOffer(null), isGlareRetry);
+            return SendOffer(dialogue, SIPMethodsEnum.UPDATE, isGlareRetry);
         }
 
         /// <summary>
@@ -215,10 +324,12 @@ namespace SIPSorcery.SIP.App
             _userAgent.RemoteAllowHeader?.Split(',').Any(x => x.Trim().Equals(nameof(SIPMethodsEnum.UPDATE), StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
-        /// Sets an offer as the media session's own and sends it in a re-INVITE or an UPDATE.
+        /// Offers the media session as it is now in a re-INVITE or an UPDATE.
         /// </summary>
-        private bool SendOffer(SIPDialogue dialogue, SIPMethodsEnum method, SDP offer, bool isGlareRetry)
+        private bool SendOffer(SIPDialogue dialogue, SIPMethodsEnum method, bool isGlareRetry)
         {
+            var offer = _userAgent.MediaSession.CreateOffer(null);
+
             if (offer == null)
             {
                 logger.LogWarning("No offer could be created, the {Method} request cannot be sent.", method);
@@ -232,7 +343,7 @@ namespace SIPSorcery.SIP.App
                 return false;
             }
 
-            dialogue.SDP = offer.ToString();
+            SetDialogueOffer(dialogue, offer);
             Send(CreateRequest(dialogue, method, dialogue.SDP), isGlareRetry);
             return true;
         }
@@ -362,11 +473,27 @@ namespace SIPSorcery.SIP.App
             catch (Exception excp)
             {
                 logger.LogError(excp, "Exception handling the response to our {Method} request. {ErrorMessage}", transaction.TransactionRequest.Method, excp.Message);
+
+                if (HasSdp(transaction.TransactionRequest) && IsForCurrentCall(transaction.TransactionRequest))
+                {
+                    RollbackLocalOffer(dialogue);
+                }
+
                 _userAgent.RaiseSessionChangeException(dialogue, excp);
+            }
+            finally
+            {
+                OurRequestDone(transaction);
+                SendWaitingReInvite();
             }
 
             return SocketError.Success;
         }
+
+        /// <summary>
+        /// A request of ours isn't in progress any more, unless it was sent again: with credentials, or over UDP.
+        /// </summary>
+        private void OurRequestDone(SIPTransaction transaction) => Interlocked.CompareExchange(ref _ourRequest, null, transaction);
 
         /// <summary>
         /// Sets the far end's answer to the offer in our re-INVITE or UPDATE.
@@ -376,10 +503,7 @@ namespace SIPSorcery.SIP.App
             var mediaSession = _userAgent.MediaSession;
             var dialogue = _userAgent.Dialogue;
 
-            if (request.Method == SIPMethodsEnum.UPDATE)
-            {
-                RefreshRemoteTarget(dialogue, response);
-            }
+            RefreshRemoteTarget(dialogue, response);
 
             var setDescriptionResult = _userAgent.SetRemoteSdp(SdpType.answer, response.Body);
 
@@ -387,6 +511,7 @@ namespace SIPSorcery.SIP.App
             {
                 // Update the remote party's SDP.
                 dialogue.RemoteSDP = response.Body;
+                _sdpBeforeOffer = null;
 
                 // Starts the media streams that aren't yet, one for video we've added and the far end accepted say.
                 await mediaSession.Start().ConfigureAwait(false);
@@ -396,7 +521,7 @@ namespace SIPSorcery.SIP.App
                 // The session carries on as it was before the request: a failed description changes nothing, and
                 // our offer is withdrawn. It's up to the application whether to try again or hang up.
                 logger.LogWarning("The answer to our {Method} could not be used, {SetDescriptionResult}. The session is unchanged.", request.Method, setDescriptionResult);
-                RollbackLocalOffer();
+                RollbackLocalOffer(dialogue);
             }
         }
 
@@ -529,17 +654,23 @@ namespace SIPSorcery.SIP.App
         private void RequestRejected(SIPRequest request, SIPResponse response, bool isGlareRetry)
         {
             logger.LogWarning("{Method} request failed with response {ShortDescription}.", request.Method, response.ShortDescription);
-            RollbackLocalOffer();
 
-            if (IsReInviteWithOffer(request) || !IsForCurrentCall(request))
+            if (!IsForCurrentCall(request))
             {
-                // For a re-INVITE with an offer it's up to the application what to do next.
+                // The media session is, or is about to be, another call's.
                 return;
+            }
+
+            var dialogue = _userAgent.Dialogue;
+
+            if (HasSdp(request))
+            {
+                RollbackLocalOffer(dialogue);
             }
 
             if (response.Status == SIPResponseStatusCodesEnum.RequestPending && !isGlareRetry)
             {
-                _ = RetryAfterGlareAsync(_userAgent.Dialogue, request.Method);
+                _ = RetryAfterGlareAsync(dialogue, request);
             }
             else if (response.Status == SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist)
             {
@@ -562,26 +693,33 @@ namespace SIPSorcery.SIP.App
         private void RequestFailed(SIPTransaction transaction, SocketError failureReason, SIPRequest udpRetry, bool isGlareRetry)
         {
             var request = transaction.TransactionRequest;
+            var dialogue = _userAgent.Dialogue;
 
-            if (_userAgent.Dialogue == null)
-            {
-                return;
-            }
-            else if (udpRetry != null && UdpRequestSizeLimit.IsRefusedConnection(transaction, failureReason))
+            if (dialogue != null && dialogue.CallId == request.Header.CallId &&
+                udpRetry != null && UdpRequestSizeLimit.IsRefusedConnection(transaction, failureReason))
             {
                 logger.LogWarning("The TCP connection for the {Method} to {Uri} failed with {FailureReason}, retrying it over UDP.", request.Method, request.URI, failureReason);
                 Send(UdpRequestSizeLimit.GetUdpRetry(udpRetry), _outboundProxy, null, isGlareRetry);
             }
-            else if (!IsReInviteWithOffer(request) && IsForCurrentCall(request))
+            else if (IsForCurrentCall(request))
             {
                 logger.LogWarning("{Method} request failed with {FailureReason}.", request.Method, failureReason);
-                RollbackLocalOffer();
 
-                if (transaction.HasTimedOut)
+                if (HasSdp(request))
+                {
+                    RollbackLocalOffer(dialogue);
+                }
+
+                // An INVITE that got a provisional response hasn't timed out as RFC 3261 section 17.1.1.2 has it: the
+                // far end is there, and its user may still be deciding.
+                if (transaction.HasTimedOut && (request.Method != SIPMethodsEnum.INVITE || transaction.TransactionState == SIPTransactionStatesEnum.Calling))
                 {
                     HangupUnanswered(request);
                 }
             }
+
+            OurRequestDone(transaction);
+            SendWaitingReInvite();
         }
 
         /// <summary>
@@ -606,8 +744,13 @@ namespace SIPSorcery.SIP.App
         /// dialog's Call-ID waits longer than the other, so the two don't cross again (RFC 3261 section 14.1, RFC
         /// 3311 section 5.3).
         /// </summary>
-        private async Task RetryAfterGlareAsync(SIPDialogue dialogue, SIPMethodsEnum method)
+        /// <param name="dialogue">The call the request is in.</param>
+        /// <param name="request">The request that got the 491. One with an offer is sent again with a new one.</param>
+        private async Task RetryAfterGlareAsync(SIPDialogue dialogue, SIPRequest request)
         {
+            var method = request.Method;
+            _glareWait = dialogue;
+
             try
             {
                 // In units of 10ms: 2.1 to 4 seconds for the end that made the Call-ID, 0 to 2 for the other.
@@ -615,6 +758,8 @@ namespace SIPSorcery.SIP.App
 
                 logger.LogDebug("Our {Method} crossed a request from the far end, trying again in {Delay}ms.", method, delay);
                 await Task.Delay(delay).ConfigureAwait(false);
+
+                Interlocked.CompareExchange(ref _glareWait, null, dialogue);
 
                 if (_userAgent.Dialogue != dialogue || dialogue.DialogueState != SIPDialogueStateEnum.Confirmed)
                 {
@@ -624,9 +769,14 @@ namespace SIPSorcery.SIP.App
                 {
                     SendUpdate(isGlareRetry: true);
                 }
-                else
+                else if (!HasSdp(request))
                 {
                     SendReInviteWithoutOffer(isGlareRetry: true);
+                }
+                else
+                {
+                    // One that has come to wait since is a new change, which can be tried again too.
+                    SendReInvite(isGlareRetry: !TakeWaitingReInvite(dialogue));
                 }
             }
             catch (Exception excp)
@@ -634,9 +784,26 @@ namespace SIPSorcery.SIP.App
                 logger.LogError(excp, "Exception trying our {Method} again. {ErrorMessage}", method, excp.Message);
                 _userAgent.RaiseSessionChangeException(dialogue, excp);
             }
+            finally
+            {
+                SendWaitingReInvite();
+            }
         }
 
-        private void RollbackLocalOffer() => (_userAgent.MediaSession as RTPSession)?.RollbackLocalOffer();
+        /// <summary>
+        /// Withdraws our outstanding offer: the session goes on as it was before (RFC 3261 section 14.1). Does
+        /// nothing if the offer has been answered.
+        /// </summary>
+        private void RollbackLocalOffer(SIPDialogue dialogue)
+        {
+            (_userAgent.MediaSession as RTPSession)?.RollbackLocalOffer();
+
+            if (_sdpBeforeOffer != null)
+            {
+                dialogue.SDP = _sdpBeforeOffer;
+                _sdpBeforeOffer = null;
+            }
+        }
 
         #endregion
 
@@ -655,14 +822,45 @@ namespace SIPSorcery.SIP.App
             var request = transaction.TransactionRequest;
             bool isForTransferringCall = request.Header.CallId == _userAgent.TransferringCallID;
 
-            if (!isForTransferringCall && IsCrossingOurs(HasSdp(request)))
+            if (!isForTransferringCall && (OurRequest != null || _isSending != 0 || IsAnswerInAckPending))
             {
                 logger.LogDebug("Re-INVITE request crossed ours, rejecting it.");
                 transaction.SendFinalResponse(SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.RequestPending, null));
                 return;
             }
+            else if (!isForTransferringCall && TheirRequest is { } theirs && IsPending(theirs))
+            {
+                transaction.SendFinalResponse(CreateTooSoonResponse(request, theirs));
+                return;
+            }
 
             _theirRequest = transaction;
+            bool isOfferInOk = false;
+
+            transaction.OnAckReceived += async (localEP, remoteEP, tx, ack) =>
+            {
+                if (isOfferInOk)
+                {
+                    await AnswerInAckReceived(ack).ConfigureAwait(false);
+                }
+
+                SendWaitingReInvite();
+                return SocketError.Success;
+            };
+
+            transaction.UASInviteTransactionFailed += (tx, reason) =>
+            {
+                if (isOfferInOk && IsForCurrentCall(request))
+                {
+                    // RFC 3261 section 13.3.1.4.
+                    logger.LogWarning("The ACK with the answer to our offer didn't arrive, hanging up.");
+                    _userAgent.Hangup();
+                }
+
+                // Its state isn't final until after this.
+                Interlocked.CompareExchange(ref _theirRequest, null, transaction);
+                SendWaitingReInvite();
+            };
 
             SDP offer = HasSdp(request) ? SDP.ParseSDPDescription(request.Body) : null;
 
@@ -673,7 +871,9 @@ namespace SIPSorcery.SIP.App
             }
             else if (!HasSdp(request))
             {
-                SendOfferInOk(transaction);
+                var ourOffer = CreateOfferForOk(request);
+                isOfferInOk = ourOffer != null;
+                transaction.SendFinalResponse(isOfferInOk ? CreateOkResponse(transaction, ourOffer) : SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.InternalServerError, null));
             }
             else
             {
@@ -690,6 +890,7 @@ namespace SIPSorcery.SIP.App
 
                     SetDialogueSdp(dialogue, result.Answer, request.Body);
                     dialogue.RemoteCSeq = request.Header.CSeq;
+                    RefreshRemoteTarget(dialogue, request);
 
                     transaction.SendFinalResponse(CreateOkResponse(transaction, result.Answer));
 
@@ -703,23 +904,11 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Whether a re-INVITE from the far end crosses a request of ours, or our offer in the 2xx to its last one,
-        /// and has to be turned down with a 491 (RFC 3261 section 14.2, RFC 3264 section 4).
+        /// Makes and sets our offer for the 2xx to a re-INVITE without one. The ACK has the answer.
         /// </summary>
-        /// <remarks>
-        /// Two re-INVITEs that both have an offer are left to the media session, as they always have been: a 491
-        /// for each would lose both ends' change, since neither would be tried again.
-        /// </remarks>
-        private bool IsCrossingOurs(bool hasOffer) =>
-            IsAnswerInAckPending ||
-            (OurRequest is { } ours && IsPending(ours) && !(hasOffer && IsReInviteWithOffer(ours.TransactionRequest)));
-
-        /// <summary>
-        /// Sends our offer in the 2xx to a re-INVITE without one, and waits for the ACK with the answer.
-        /// </summary>
-        private void SendOfferInOk(UASInviteTransaction transaction)
+        /// <returns>The offer, or null if it couldn't be made or set.</returns>
+        private SDP CreateOfferForOk(SIPRequest request)
         {
-            var request = transaction.TransactionRequest;
             var mediaSession = _userAgent.MediaSession;
             var dialogue = _userAgent.Dialogue;
 
@@ -733,33 +922,20 @@ namespace SIPSorcery.SIP.App
             if (setLocalResult != SetDescriptionResultEnum.OK)
             {
                 logger.LogWarning("Our offer for the re-INVITE request couldn't be set, {SetLocalResult}.", setLocalResult);
-                transaction.SendFinalResponse(SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.InternalServerError, null));
-                return;
+                return null;
             }
 
-            dialogue.SDP = offer.ToString();
+            SetDialogueOffer(dialogue, offer);
             dialogue.RemoteCSeq = request.Header.CSeq;
             RefreshRemoteTarget(dialogue, request);
 
-            transaction.OnAckReceived += (localEP, remoteEP, tx, ack) => AnswerInAckReceived(ack);
-            transaction.UASInviteTransactionFailed += (tx, reason) =>
-            {
-                if (IsForCurrentCall(request))
-                {
-                    // RFC 3261 section 13.3.1.4.
-                    logger.LogWarning("The ACK with the answer to our offer didn't arrive, hanging up.");
-                    RollbackLocalOffer();
-                    _userAgent.Hangup();
-                }
-            };
-
-            transaction.SendFinalResponse(CreateOkResponse(transaction, offer));
+            return offer;
         }
 
         /// <summary>
         /// Sets the answer in the ACK for our 2xx, which had the offer.
         /// </summary>
-        private async Task<SocketError> AnswerInAckReceived(SIPRequest ack)
+        private async Task AnswerInAckReceived(SIPRequest ack)
         {
             var dialogue = _userAgent.Dialogue;
 
@@ -768,7 +944,7 @@ namespace SIPSorcery.SIP.App
                 if (!IsForCurrentCall(ack))
                 {
                     logger.LogDebug("ACK received for a call that has ended or is being transferred, disregarding.");
-                    return SocketError.Success;
+                    return;
                 }
 
                 var mediaSession = _userAgent.MediaSession;
@@ -777,6 +953,7 @@ namespace SIPSorcery.SIP.App
                 if (setRemoteResult == SetDescriptionResultEnum.OK)
                 {
                     dialogue.RemoteSDP = ack.Body;
+                    _sdpBeforeOffer = null;
 
                     // The far end asked for this exchange, so its answer can be what puts us on or off hold.
                     _userAgent.CheckRemotePartyHoldCondition(mediaSession.RemoteDescription);
@@ -786,17 +963,15 @@ namespace SIPSorcery.SIP.App
                 else
                 {
                     logger.LogWarning("The answer in the ACK could not be used, {SetRemoteResult}. The session is unchanged.", setRemoteResult);
-                    RollbackLocalOffer();
+                    RollbackLocalOffer(dialogue);
                 }
             }
             catch (Exception excp)
             {
                 logger.LogError(excp, "MediaSession can't process the answer in the ACK. {ErrorMessage}", excp.Message);
-                RollbackLocalOffer();
+                RollbackLocalOffer(dialogue);
                 _userAgent.RaiseSessionChangeException(dialogue, excp);
             }
-
-            return SocketError.Success;
         }
 
         /// <summary>
@@ -822,11 +997,7 @@ namespace SIPSorcery.SIP.App
                 }
                 else if (hasOffer && !isForTransferringCall && TheirRequest is { } theirs && IsPending(theirs))
                 {
-                    // One the application is handling: UPDATEs and the other re-INVITEs are answered as they arrive.
-                    logger.LogDebug("UPDATE request received before the last {Method} was answered, rejecting it.", theirs.TransactionRequest.Method);
-                    var tooSoonResponse = CreateUpdateResponse(request, SIPResponseStatusCodesEnum.InternalServerError);
-                    tooSoonResponse.Header.RetryAfter = Crypto.GetRandomInt(0, MAX_RETRY_AFTER_SECONDS).ToString();
-                    transaction.SendResponse(tooSoonResponse);
+                    transaction.SendResponse(CreateTooSoonResponse(request, theirs));
                     return;
                 }
 
@@ -888,6 +1059,24 @@ namespace SIPSorcery.SIP.App
 
                 _userAgent.RaiseSessionChangeException(dialogue, excp);
             }
+            finally
+            {
+                SendWaitingReInvite();
+            }
+        }
+
+        /// <summary>
+        /// The response to a re-INVITE or UPDATE that came before the far end's last one was answered: one the
+        /// application is handling, as the others are answered when they arrive (RFC 3261 section 14.2, RFC 3311
+        /// section 5.2).
+        /// </summary>
+        private static SIPResponse CreateTooSoonResponse(SIPRequest request, SIPTransaction unanswered)
+        {
+            logger.LogDebug("{Method} request received before the last {LastMethod} was answered, rejecting it.", request.Method, unanswered.TransactionRequest.Method);
+            var response = SIPResponse.GetResponse(request, SIPResponseStatusCodesEnum.InternalServerError, null);
+            response.Header.Allow = ALLOWED_METHODS;
+            response.Header.RetryAfter = Crypto.GetRandomInt(0, MAX_RETRY_AFTER_SECONDS).ToString();
+            return response;
         }
 
         private static SDP ParseOffer(string body)
@@ -1003,6 +1192,12 @@ namespace SIPSorcery.SIP.App
             {
                 mediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, holdStatus);
             }
+        }
+
+        private void SetDialogueOffer(SIPDialogue dialogue, SDP offer)
+        {
+            _sdpBeforeOffer = dialogue.SDP;
+            dialogue.SDP = offer.ToString();
         }
 
         private static void SetDialogueSdp(SIPDialogue dialogue, SDP ours, string theirs)

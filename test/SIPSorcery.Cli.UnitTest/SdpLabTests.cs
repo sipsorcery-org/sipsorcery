@@ -392,8 +392,23 @@ public class SdpLabTests
     {
         if (protocol == ProtocolType.Udp)
         {
-            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            return ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            // SIP listens on TCP too, where Windows can have the same port reserved.
+            for (var i = 0; ; i++)
+            {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+                var udpPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+
+                try
+                {
+                    var tcp = new TcpListener(IPAddress.Any, udpPort);
+                    tcp.Start();
+                    tcp.Stop();
+                    return udpPort;
+                }
+                catch (SocketException) when (i < 20)
+                {
+                }
+            }
         }
 
         var listener = new TcpListener(IPAddress.Loopback, 0);

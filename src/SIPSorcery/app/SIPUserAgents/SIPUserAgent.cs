@@ -1299,7 +1299,7 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Send a re-INVITE request to put the remote call party on hold.
+        /// Send a re-INVITE request to put the remote call party on hold. It's sent as <see cref="SendReInvite"/>'s is.
         /// </summary>
         public void PutOnHold()
         {
@@ -1312,7 +1312,7 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Send a re-INVITE request to take the remote call party on hold.
+        /// Send a re-INVITE request to take the remote call party off hold. It's sent as <see cref="SendReInvite"/>'s is.
         /// </summary>
         public void TakeOffHold()
         {
@@ -1321,7 +1321,7 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Send a re-INVITE request to add video media stream.
+        /// Send a re-INVITE request to add video media stream. It's sent as <see cref="SendReInvite"/>'s is.
         /// </summary>
         public void AddVideo()
         {
@@ -1329,20 +1329,18 @@ namespace SIPSorcery.SIP.App
             if (MediaSession.HasVideo)
             {
                 MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, GetStreamStatusForOnHoldState());
-                var sdp = MediaSession.CreateOffer(null);
-                _sessionModifier.SendReInvite(sdp);
+                _sessionModifier.SendReInvite();
             }
         }
 
         public void RemoveVideo()
         {
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.RecvOnly);
-            var sdp = MediaSession.CreateOffer(null);
-            _sessionModifier.SendReInvite(sdp);
+            _sessionModifier.SendReInvite();
         }
 
         /// <summary>
-        /// Send a re-INVITE request to add text media stream.
+        /// Send a re-INVITE request to add text media stream. It's sent as <see cref="SendReInvite"/>'s is.
         /// </summary>
         public void AddText()
         {
@@ -1350,16 +1348,14 @@ namespace SIPSorcery.SIP.App
             if (MediaSession.HasText)
             {
                 MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, GetStreamStatusForOnHoldState());
-                var sdp = MediaSession.CreateOffer(null);
-                _sessionModifier.SendReInvite(sdp);
+                _sessionModifier.SendReInvite();
             }
         }
 
         public void RemoveText()
         {
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, MediaStreamStatusEnum.RecvOnly);
-            var sdp = MediaSession.CreateOffer(null);
-            _sessionModifier.SendReInvite(sdp);
+            _sessionModifier.SendReInvite();
         }
 
         /// <summary>
@@ -1368,21 +1364,21 @@ namespace SIPSorcery.SIP.App
         /// carries, or after a change of network (<see cref="SIPTransport.NetworkChanged"/>), so the far
         /// end learns the address the call's media now comes from. Its Contact is the address it's sent
         /// from, so the far end sends the call's requests there from then on (a target refresh, RFC 3261
-        /// section 12.2). The answer is applied as any re-INVITE's is; if the far end turns it down the
-        /// call goes on as it was (section 14.1).
+        /// section 12.2). The answer is applied as any re-INVITE's is.
+        ///
+        /// While another change to the session is in progress, started by either end, the re-INVITE waits until
+        /// that's done (section 14.1). Its offer is made when it's sent, so one re-INVITE has every change made
+        /// to the media session in the meantime.
+        ///
+        /// If the far end turns it down the call goes on as it was, unless its response is that it doesn't have
+        /// the call (481) or that the request timed out (408). Either of those ends the call, as does no response
+        /// at all. One that crosses a request from the far end (491) is tried once more after a few seconds.
         /// </summary>
-        /// <returns>True if the re-INVITE was sent. False if there's no call to send it on, or no offer
-        /// could be made or set.</returns>
+        /// <returns>True if the re-INVITE was sent, or will be when the change in progress is done. False if
+        /// there's no call to send it on, or no offer could be made or set.</returns>
         public bool SendReInvite()
         {
-            if (m_sipDialogue == null || MediaSession == null)
-            {
-                logger.LogWarning("No call is up, so a re-INVITE can't be sent.");
-                return false;
-            }
-
-            var sdp = MediaSession.CreateOffer(null);
-            return _sessionModifier.SendReInvite(sdp);
+            return _sessionModifier.SendReInvite();
         }
 
         /// <summary>
@@ -1431,8 +1427,7 @@ namespace SIPSorcery.SIP.App
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, streamStatus);
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, streamStatus);
 
-            var sdp = MediaSession.CreateOffer(null);
-            _sessionModifier.SendReInvite(sdp);
+            _sessionModifier.SendReInvite();
         }
 
         /// <summary>
