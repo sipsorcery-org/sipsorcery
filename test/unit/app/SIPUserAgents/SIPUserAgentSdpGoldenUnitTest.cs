@@ -85,7 +85,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 int cseq = 1;
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: hold (sendonly)", SdpCorpus.AsteriskHoldOffer);
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: no codec in common", SdpCorpus.AudioOfferNoCommonCodec);
-                await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: no SDP", null);
+                await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: no SDP, our offer in the 200", null, ackSdp: SdpCorpus.AsteriskHoldOffer + "m=video 0 RTP/AVP 96\r\n");
                 await ReInviteAsync(transcript, agent, channel, channelEndPoint, mediaSession, ++cseq, "re-INVITE: resume (sendrecv)", SdpCorpus.AsteriskResumeOffer);
 
                 SdpGolden.AssertMatches("SipUserAgent.IncomingCallReInvites", transcript.ToString());
@@ -192,7 +192,7 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         private async Task ReInviteAsync(SdpTranscript transcript, SIPUserAgent agent, RecordingMockSIPChannel channel,
-            IPEndPoint channelEndPoint, RTPSession mediaSession, int cseq, string heading, string sdp)
+            IPEndPoint channelEndPoint, RTPSession mediaSession, int cseq, string heading, string sdp, string ackSdp = null)
         {
             transcript.Step(heading);
 
@@ -203,6 +203,21 @@ namespace SIPSorcery.SIP.App.UnitTests
             Inject(channel, channelEndPoint, reInvite);
 
             var status = await RecordResponseAsync(transcript, channel, reInvite.Header.CallId, cseq);
+
+            if (ackSdp != null)
+            {
+                Assert.Equal(200, status);
+                Inject(channel, channelEndPoint, CreateAck(reInvite, agent.Dialogue.LocalTag, channelEndPoint, ackSdp));
+
+                for (int i = 0; i < WAIT_TIMEOUT_MILLISECONDS / 50 && agent.Dialogue.RemoteSDP != ackSdp; i++)
+                {
+                    await Task.Delay(50);
+                }
+
+                transcript.Step("ACK: Asterisk's answer (sendonly, no video)");
+                Assert.Equal(ackSdp, agent.Dialogue.RemoteSDP);
+            }
+
             var after = SdpTranscript.Snapshot(mediaSession);
             transcript.Block(after);
 

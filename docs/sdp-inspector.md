@@ -818,6 +818,9 @@ sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes
   too (the lab keeps a flag); and with no direction on `RTCRtpTransceiver` (2.4), a direction is
   set on the first stream of a kind (`SetMediaStreamStatus`), so a second audio stream can't be
   held on its own.
+  *Since done in the user agent:* `SendReInviteWithoutOffer`, `SendUpdate` and answering both, in
+  `SIPSessionModifier`, and `OnCallHungup`'s doc says it's raised for either end's hang-up. The lab's
+  controls for them are still to come.
 - **The page.** `lab.js` (178 lines) connects when `/lab` answers, takes the lines and the state
   from an `EventSource` (batched on a timer, not a frame: a tab that isn't showing has none), draws
   the controls from the state's list of what can be done now, and posts actions. A waiting offer or

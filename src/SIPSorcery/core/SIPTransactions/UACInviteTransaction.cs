@@ -356,9 +356,18 @@ namespace SIPSorcery.SIP
         /// <param name="contentType">The optional content type.</param>
         public void AckAnswer(SIPResponse sipResponse, string  content, string contentType)
         {
+            _ = AckAnswerAsync(sipResponse, content, contentType);
+        }
+
+        /// <summary>
+        /// Sends the ACK as <see cref="AckAnswer"/> does, for a caller that has to know when it's gone: to send a
+        /// BYE after it, say.
+        /// </summary>
+        internal Task<SocketError> AckAnswerAsync(SIPResponse sipResponse, string content, string contentType)
+        {
             AckRequest = GetAcknowledgeRequest(sipResponse, SIPMethodsEnum.ACK, sipResponse.Header.CSeq, content, contentType);
             UpdateTransactionState(SIPTransactionStatesEnum.Confirmed);
-            SendRequestAsync(AckRequest).ConfigureAwait(false);
+            return SendRequestAsync(AckRequest);
         }
         
     }

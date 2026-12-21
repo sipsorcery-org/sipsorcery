@@ -110,7 +110,7 @@ export function renderLab(el, state) {
     body += `<p class="lab-call"><b>Call ${esc(CALL_STATES[call.state] ?? call.state)}</b>${call.remote ? ` <span class="mono">${esc(call.remote)}</span>` : ""}`
       + chips.map((c) => ` <span class="badge info">${esc(c)}</span>`).join("") + `</p>`;
     body += all.length ? controlsHtml(all, busy) : `<p class="none">The controls come when the call is up.</p>`;
-    body += `<p class="note">SIPUserAgent can't send a re-INVITE without an offer, or UPDATE: when they send one, the trace says so.</p>`;
+    body += `<p class="note">There's no control yet for a re-INVITE without an offer, or for an UPDATE: when they send one, the trace says so.</p>`;
   }
 
   el.innerHTML = `<h2 class="card-h">Lab · ${esc(state.mode === "loopback" ? "loopback" : "SIP")}${busy ? ` <span class="badge info">working…</span>` : ""}</h2>`
