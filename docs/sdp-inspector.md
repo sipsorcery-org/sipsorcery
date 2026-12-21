@@ -10,8 +10,8 @@ says so.
 and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, both marked
 `SIPSORCERY002` as open question 1 suggests. [4.1](#41-a-snapshot-of-the-streams-step-0) and
 [4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Step 2,
-`sipsorcery sdp explain`, is done; its [step](#6-steps) says where it differs. Steps 3 to 8
-aren't started.
+`sipsorcery sdp explain`, and step 3, the trace and the read-only page (`sipsorcery sdp view`),
+are done; their [steps](#6-steps) say where they differ. Steps 4 to 8 aren't started.
 
 ## Summary
 
@@ -702,6 +702,62 @@ view` serving the page (~150), and the page read only: exchanges, the grid, and 
 `sdpHtml`, `wasText`), moved into a module both can load. `sdp explain --open` shows its result
 in the page.
 
+**As built** (step 3). Where it differs from the above:
+
+- **The trace** is JSON lines: a `header` (`format` `sipsorcery-sdp-trace`, `version` 1, `tool`,
+  `library`, `at`, `redacted`, `ours` with the session type and the profile as JSON, and `theirs`
+  with a name), then `description` (the library's `SdpDescriptionRecord` without its before and
+  after, plus the step's `label`, its `source` file and its `marks`), `snapshot` (`cause` `start`,
+  `description` or `state`, with the description's `sequence`, and the `MediaSessionSnapshot`) and
+  `note` events. `observed`, `peer` and `transport` events, and a description's SIP message, come
+  with the steps that have them. The reader takes any version up to its own and keeps events it
+  doesn't know. Writer 247 lines, reader 120, redactor 246.
+- **Redaction** is by default; `--unredacted` leaves the trace as it was. Addresses become
+  192.0.2.N, then 198.51.100.N and 203.0.113.N, and IPv6 ones `2001:db8::N`, the same stand-in for
+  the same address through the trace (the unspecified and loopback addresses stay). An `ice-ufrag`
+  becomes `ufragN` (a candidate's too), an `ice-pwd` `redactedpasswordNNNNNNNN`, a fingerprint
+  zero bytes with a count at the end, an SDES key zero bytes of the same length with a count, a
+  CNAME `cnameN`, a named o= user `userN`, a SIP URI's user part goes, and `e=`, `p=`, `u=` and `k=`
+  lines say `redacted`. Each keeps its shape, so a redacted SDP still parses and explains as the
+  original did: the tests check that.
+- **`sdp view <trace>`** serves the page on `http://localhost:8090/` (`--port`), from files
+  embedded in the CLI, with the trace at `/trace.jsonl`, and opens a browser (`--no-open` not to);
+  `HttpListener`, GET only, a `default-src 'self'` content security policy, and nothing but the
+  page's own files. The page can also open a trace file, or take one dropped on it, so it works
+  saved. `sdp explain` gained `--trace <file>`, `--open` (serve its trace in the page until Ctrl+C),
+  `--port` and `--unredacted`. `SdpViewCommand` 143 lines, `SdpViewServer` 205; `SdpExplainCommand`
+  went from 337 to 430. Explaining now logs only errors (`-v` for all): closing a SIP session sends
+  an RTCP BYE that a loopback socket can't, and the warning was noise.
+- **The SDP diff** is `sdpdiff.js` in the softphone's `desktop/wwwroot`, which all three softphone
+  builds take whole, and the CLI embeds it from there. `lineKey`, `keyed`, `sdpHtml` and `wasText`
+  moved unchanged from `streams.js` (631 lines to 576); `sections()` is new, to diff one m-line
+  against the same m-line before.
+- **The page** is `index.html` 59 lines, `styles.css` 154, `model.js` 266 (no DOM, so Node tests
+  it) and `inspector.js` 415. Exchanges group the descriptions: an offer starts one, the other
+  side's provisional and final answers join it, a rollback or a refused offer closes it, and an
+  answer with no offer open is one of its own. The grid has a row per stream (kind and index, as
+  the library numbers them, ordered by m-line) and one for the data channels. A cell is the
+  stream after the exchange: ⇄, →, ← or ◦ from the two directions, ✕ rejected, … our offer not
+  answered yet, – our track in no m-line of the negotiation; the format sent; a dot when the
+  directions, the format sent, the agreed formats or the telephone-event type changed; and badges
+  from the library's decision (declined, placeholder track, rejected). The detail has **State**
+  (the agreed layer, the session's and the peer connection's state), **SDP** (the stream's m-line
+  in the offer and the answer, each against the same side's previous SDP, the session lines and
+  the other m-lines folded), **Decision** (the library's record) and **Extensions** (each side's
+  extmap IDs, and what the library sends and reads). The observed and peer layers, and Rx/Tx, wait
+  for steps 5 and 6; the marks are those `sdp explain` found.
+- **Testing.** `SdpTraceTests` (506 lines): for eight SDPs (WebRTC, SDES, SIP, and our offer with
+  their answer), the addresses, ICE credentials, fingerprints, keys and CNAMEs of the unredacted
+  trace, found by the SDPs' structure and not the redactor's patterns, appear nowhere in the
+  redacted one, and the redacted SDPs explain as the originals did; the corpus's addresses are
+  moved out of the documentation ranges first, as those are the stand-ins. Then one stand-in per
+  address through a hold and resume, the events' order, the reader's errors, `--trace`, and the
+  server (the page's files, the trace, 404, 405). `SdpPageTests` runs 26 Node tests
+  (`test/SIPSorcery.Cli.UnitTest/SdpPage/*.test.mjs`) on the files the CLI embeds, with traces it
+  writes first, and passes with a note where Node isn't installed. The `test/browser` smoke test
+  is step 5's, as section 7 has it; this step's page was checked by hand in a browser with a hold
+  and resume, Safari's offer with a data channel, Chrome's answer to our offer and a refused offer.
+
 **Step 4 – `sdp lab`: loopback and SIP.** A session host that owns one or two sessions and
 writes the trace as it goes (~300), the controls over a WebSocket (~200), the SIP mode on
 `SIPUserAgent` with hold, resume, add and remove, re-INVITE without SDP and UPDATE (~350),
@@ -737,8 +793,8 @@ gets a Save trace button.
   rejected and failed line.
 - **Step 2**, in `test/SIPSorcery.Cli.UnitTest` with `SdpCorpus` linked in as the checks are:
   every corpus entry through `sdp explain --json` gives the same decisions and marks as its
-  golden transcript. Redaction tests: no address, ufrag, password, key or
-  fingerprint from the input survives in a redacted trace.
+  golden transcript. Redaction tests (step 3's, with the redactor): no address, ufrag, password,
+  key or fingerprint from the input survives in a redacted trace.
 - **Steps 3 to 5**: a smoke test in `test/browser` that opens the page, runs one renegotiation
   in browser mode, and reads the grid's cells back through the DOM. The page's modules get a few
   unit tests for the SDP diff and the cell rules, run with Node where it's installed.

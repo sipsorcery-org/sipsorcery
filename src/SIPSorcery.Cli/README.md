@@ -663,6 +663,31 @@ sipsorcery sdp profiles sip-audio-sdes > my-session.json               # a prese
 - **Exit.** 0 when every description was accepted with no mark, 1 when one was refused or a mark was
   found, 2 for no SDP, a file that can't be read, or a profile that isn't one.
 
+### The SDP inspector page
+
+`sdp explain --trace` writes what it did as a **trace**, JSON lines: each description, the library's
+decision for each m-line, the state the streams were left in, and the marks. `sdp view` shows a trace
+in a page in the browser: the offers and answers down the side, a grid of each stream after each
+exchange (⇄ both ways, → we send only, ← we receive only, ◦ neither, ✕ rejected, with the format sent
+and a dot where it changed), and the picked cell's state, SDP (marked against the same side's
+previous SDP), decision and header extensions.
+
+```bash
+sipsorcery sdp explain offer.sdp hold.sdp resume.sdp --profile sip-av --trace call.jsonl
+sipsorcery sdp view call.jsonl                                         # serves the page, and opens it
+sipsorcery sdp explain offer.sdp --profile webrtc-av --open            # both at once, with no file
+```
+
+- **Redacted.** A trace is redacted unless `--unredacted` is given, so it can go into a public issue:
+  addresses become documentation addresses (192.0.2.N and so on, the same one for the same address
+  throughout), and ICE credentials, fingerprints, SDES keys and CNAMEs become stand-ins of the same
+  shape. A redacted SDP still explains as the original did.
+- **The page** is served on `http://localhost:8090/` (`--port` for another) until Ctrl+C, from files
+  in the CLI: it loads nothing from anywhere else. `--no-open` serves it without opening a browser.
+  The page's Open trace button and Save trace link open and save trace files, so a trace from an
+  issue can be looked at with any `sdp view`.
+- **Exit.** `sdp view` exits 2 for a file that isn't a trace, and 4 when the port is in use.
+
 ## Exit codes
 
 | Code | Meaning |

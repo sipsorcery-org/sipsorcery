@@ -21,6 +21,7 @@
 // History:
 // 10 Dec 2026  Aaron Clauson   Created, as the unit tests' SdpGoldenSession.cs.
 // 21 Dec 2026  Aaron Clauson   Moved to the CLI for sdp explain; checks the far end's SDP too.
+// 21 Dec 2026  Aaron Clauson   Each step keeps the library's record of its description, for a trace.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -131,6 +132,7 @@ namespace SIPSorcery.Cli.Commands.Sdp
 
             _transcript.Line($"result: {result}");
             step.Result = result;
+            step.Record = record;
             Decisions(step, record);
             bool raised = _remoteDescriptionChanges > changes;
             step.RemoteDescriptionEvent = raised;
@@ -323,6 +325,7 @@ namespace SIPSorcery.Cli.Commands.Sdp
             var result = Session.SetLocalDescription(type, sdp);
             var record = TakeRecord(records, true, ToWebRtc(type), result, $"local {type}", before, SdpTranscript.Snapshot(Session));
             step.Result = result;
+            step.Record = record;
             step.Snapshot = record?.After;
 
             if (result != SetDescriptionResultEnum.OK)
@@ -345,6 +348,7 @@ namespace SIPSorcery.Cli.Commands.Sdp
             var result = pc.setLocalDescription(init).Result;
             var record = TakeRecord(records, true, init.type, result, $"local {init.type}", before, SdpTranscript.Snapshot(Session));
             step.Result = result;
+            step.Record = record;
             step.Snapshot = record?.After;
 
             if (result != SetDescriptionResultEnum.OK)
@@ -375,6 +379,7 @@ namespace SIPSorcery.Cli.Commands.Sdp
 
             _transcript.Line($"result: {result}");
             step.Result = result;
+            step.Record = record;
             Decisions(step, record);
             _transcript.Block(after);
             step.Snapshot = record?.After ?? Session.GetMediaSnapshot();
@@ -559,5 +564,11 @@ namespace SIPSorcery.Cli.Commands.Sdp
 
         /// <summary>The standards marks.</summary>
         public List<string> Marks { get; } = new List<string>();
+
+        /// <summary>
+        /// The library's record of the description the step set, with its SDP as it was, for a trace. Internal, so
+        /// the step's JSON leaves it out.
+        /// </summary>
+        internal SdpDescriptionRecord? Record { get; set; }
     }
 }

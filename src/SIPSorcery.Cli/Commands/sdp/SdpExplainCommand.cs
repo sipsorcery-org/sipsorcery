@@ -16,6 +16,7 @@
 //
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 2.
+// 21 Dec 2026  Aaron Clauson   The trace: --trace, and --open for the page (step 3).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -23,6 +24,7 @@
 
 using System.CommandLine;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using System.Text.Json.Serialization;
 using SIPSorcery.Net;
 using SIPSorcery.SIP.App;
@@ -33,6 +35,24 @@ namespace SIPSorcery.Cli.Commands.Sdp;
 /// One description from the far end, and where it came from.
 /// </summary>
 internal sealed record SdpInput(string Name, string Sdp);
+
+/// <summary>
+/// Where sdp explain's trace goes: a file, the page, or both.
+/// </summary>
+internal sealed class SdpTraceOptions
+{
+    /// <summary>The file to write the trace to, or null for none.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>Whether to show the trace in the inspector page, served until cancelled.</summary>
+    public bool Open { get; init; }
+
+    /// <summary>The page's localhost port.</summary>
+    public int Port { get; init; } = SdpViewServer.DEFAULT_PORT;
+
+    /// <summary>Whether to leave the trace as it is, addresses, ICE credentials and keys included.</summary>
+    public bool Unredacted { get; init; }
+}
 
 /// <summary>
 /// What sdp explain made of a sequence. With --json, all but the transcript is written.
@@ -98,6 +118,25 @@ public sealed class SdpExplainCommand : CommandBase
             Description = "Make the first offer: the first SDP is their answer to it, and any after are their re-offers."
         };
 
+        var traceOption = new Option<string?>("--trace")
+        {
+            Description = "Also write the trace to this file, for \"sipsorcery sdp view\" or an issue: JSON lines, redacted " +
+                          "unless --unredacted."
+        };
+
+        var openOption = new Option<bool>("--open")
+        {
+            Description = "Also show the trace in the inspector page, served on localhost until Ctrl+C."
+        };
+
+        var portOption = SdpViewCommand.CreatePortOption();
+
+        var unredactedOption = new Option<bool>("--unredacted")
+        {
+            Description = "Leave the trace as it is: by default its addresses, ICE credentials, fingerprints, keys and " +
+                          "CNAMEs are replaced, the same way throughout."
+        };
+
         var command = new Command("explain",
             "Set the far end's SDP on a session made from a profile and show what SIPSorcery makes of it: each m-line's " +
             "decision, our answer, each stream's state and the standards checks. Offline: nothing is sent. Exits 0 when " +
@@ -105,21 +144,37 @@ public sealed class SdpExplainCommand : CommandBase
         command.Arguments.Add(sdpArg);
         command.Options.Add(profileOption);
         command.Options.Add(weOfferOption);
+        command.Options.Add(traceOption);
+        command.Options.Add(openOption);
+        command.Options.Add(portOption);
+        command.Options.Add(unredactedOption);
         command.Options.Add(JsonOption);
         command.Options.Add(VerboseOption);
 
-        command.SetAction((parseResult, cancellationToken) =>
+        command.SetAction(async (parseResult, cancellationToken) =>
         {
-            using var loggerFactory = InitLogging(parseResult.GetValue(VerboseOption));
+            // The transcript says what the library's warnings would (a missing fingerprint, a refused offer), and
+            // closing a SIP session sends an RTCP BYE that a loopback socket can't, so only errors are logged.
+            using var loggerFactory = InitLogging(parseResult.GetValue(VerboseOption), LogLevel.Error);
 
-            return Task.FromResult(Run(
+            var trace = new SdpTraceOptions
+            {
+                Path = parseResult.GetValue(traceOption),
+                Open = parseResult.GetValue(openOption),
+                Port = parseResult.GetValue(portOption),
+                Unredacted = parseResult.GetValue(unredactedOption),
+            };
+
+            return await RunAsync(
                 parseResult.GetValue(sdpArg) ?? Array.Empty<string>(),
                 parseResult.GetValue(profileOption),
                 parseResult.GetValue(weOfferOption),
                 parseResult.GetValue(JsonOption),
+                trace,
                 Console.IsInputRedirected ? Console.In : null,
                 Console.Out,
-                Console.Error));
+                Console.Error,
+                cancellationToken);
         });
 
         return command;
@@ -137,6 +192,14 @@ public sealed class SdpExplainCommand : CommandBase
     /// <param name="stderr">Where notes and errors go.</param>
     internal static int Run(IReadOnlyList<string> paths, string? profileName, bool weOffer, bool asJson,
         TextReader? stdin, TextWriter stdout, TextWriter stderr)
+        => RunAsync(paths, profileName, weOffer, asJson, null, stdin, stdout, stderr, CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// The verb, with its trace: written to a file, shown in the page, or both. Showing it serves the page until
+    /// <paramref name="ct"/> is cancelled.
+    /// </summary>
+    internal static async Task<int> RunAsync(IReadOnlyList<string> paths, string? profileName, bool weOffer, bool asJson,
+        SdpTraceOptions? trace, TextReader? stdin, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         List<SdpInput> inputs;
 
@@ -185,6 +248,36 @@ public sealed class SdpExplainCommand : CommandBase
         else
         {
             stdout.Write(explanation.Transcript);
+        }
+
+        if (trace != null && (trace.Path != null || trace.Open))
+        {
+            var text = SdpTraceWriter.ForExplanation(profile, inputs, explanation, !trace.Unredacted, DateTime.UtcNow);
+
+            if (trace.Path != null)
+            {
+                try
+                {
+                    File.WriteAllText(trace.Path, text);
+                    stderr.WriteLine($"Wrote the trace{(trace.Unredacted ? ", unredacted," : string.Empty)} to {trace.Path}.");
+                }
+                catch (Exception excp) when (excp is IOException || excp is UnauthorizedAccessException)
+                {
+                    stderr.WriteLine($"Couldn't write the trace: {excp.Message}");
+                    return ExitCodes.InvalidArgument;
+                }
+            }
+
+            if (trace.Open)
+            {
+                var name = trace.Path != null ? Path.GetFileName(trace.Path) : "sdp-explain.jsonl";
+                int served = await SdpViewCommand.ServeAsync(text, name, trace.Port, true, stderr, ct);
+
+                if (served != ExitCodes.Ok)
+                {
+                    return served;
+                }
+            }
         }
 
         return explanation.ExitCode;
