@@ -9,11 +9,17 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -26,11 +32,17 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: 127.0.0.1:40000, control: 127.0.0.1:40000
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 97 VP8/90000 fb []
   send: 97 VP8/90000 fb []
   security: waiting for keys, fec: off, rtcp: open
   destination: 127.0.0.1:40002, control: 127.0.0.1:40002
+  remote m-line: 1
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 standards: no conflict found
 
 ## our answer

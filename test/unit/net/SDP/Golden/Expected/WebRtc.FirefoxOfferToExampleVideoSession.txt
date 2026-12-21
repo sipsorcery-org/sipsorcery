@@ -9,11 +9,17 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 98 VP9/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1 fb [nack, nack pli, ccm fir, transport-cc]; 102 H265/90000 fb [nack, nack pli, ccm fir, transport-cc]
   send: 98 VP9/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -27,12 +33,23 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 9 G722/8000/1
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 3, on our track none, sent with 3
+  extension not known: a=extmap:2/recvonly urn:ietf:params:rtp-hdrext:csrc-audio-level
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 121 VP9/90000 fb [nack, nack pli, ccm fir, transport-cc]; 126 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   their fmtp: 121 max-fs=12288;max-fr=60; 126 profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1
   send: 121 VP9/90000 fmtp max-fs=12288;max-fr=60 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 3, on our track none, sent with 3
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 4, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 7, on our track none, sent with 7
+  extension not known: a=extmap:5 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer

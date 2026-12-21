@@ -2382,29 +2382,47 @@ namespace SIPSorcery.Net
                 throw new ApplicationException($"Cannot get the {MediaType} sending format, missing either local or remote {MediaType} track.");
             }
 
-            IEnumerable<SDPAudioVideoMediaFormat> formats = LocalTrack == null
-                ? RemoteTrack.Capabilities
-                : RemoteTrack == null
-                    ? LocalTrack.Capabilities
-                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(RemoteTrack.Capabilities, LocalTrack.Capabilities);
+            if (!TryGetSendingFormat(out var format))
+            {
+                throw new ApplicationException($"No compatible sending format could be found for media {MediaType}.");
+            }
+            return format;
+        }
+
+        /// <summary>
+        /// The format <see cref="GetSendingFormat"/> gives, without throwing: false if the stream has no track or
+        /// no format in common. Changes nothing.
+        /// </summary>
+        internal bool TryGetSendingFormat(out SDPAudioVideoMediaFormat format)
+        {
+            var localTrack = LocalTrack;
+            var remoteTrack = RemoteTrack;
+            format = SDPAudioVideoMediaFormat.Empty;
+
+            if (localTrack == null && remoteTrack == null)
+            {
+                return false;
+            }
+
+            IEnumerable<SDPAudioVideoMediaFormat> formats = localTrack == null
+                ? remoteTrack.Capabilities
+                : remoteTrack == null
+                    ? localTrack.Capabilities
+                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteTrack.Capabilities, localTrack.Capabilities);
 
             if (MediaType == SDPMediaTypesEnum.video)
             {
                 formats = formats?.Where(x => x.IsVideoMediaCodec);
             }
-            else if (MediaType == SDPMediaTypesEnum.audio && LocalTrack != null && RemoteTrack != null)
+            else if (MediaType == SDPMediaTypesEnum.audio && localTrack != null && remoteTrack != null)
             {
                 formats = formats?.Where(x => x.ID != NegotiatedRtpEventPayloadID);
             }
 
-            var format = formats == null
+            format = formats == null
                 ? SDPAudioVideoMediaFormat.Empty
                 : formats.DefaultIfEmpty(SDPAudioVideoMediaFormat.Empty).First();
-            if (format.IsEmpty())
-            {
-                throw new ApplicationException($"No compatible sending format could be found for media {MediaType}.");
-            }
-            return format;
+            return !format.IsEmpty();
         }
 
         /// <summary>

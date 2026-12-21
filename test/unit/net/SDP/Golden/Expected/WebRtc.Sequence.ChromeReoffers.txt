@@ -9,11 +9,17 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -27,12 +33,25 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]
   their fmtp: 102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
   send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  extension urn:3gpp:video-orientation: theirs 13, on our track none, sent no
+  extension not known: a=extmap:14 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer
@@ -103,12 +122,25 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]
   their fmtp: 102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
   send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  extension urn:3gpp:video-orientation: theirs 13, on our track none, sent no
+  extension not known: a=extmap:14 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer
@@ -179,12 +211,25 @@ audio[0] mid 0, local RecvOnly, remote SendOnly
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0, ours before the answer SendRecv
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]
   their fmtp: 102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
   send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  extension urn:3gpp:video-orientation: theirs 13, on our track none, sent no
+  extension not known: a=extmap:14 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer
@@ -255,12 +300,25 @@ audio[0] mid 0, local SendRecv, remote SendRecv
   send: 9 G722/8000
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 0
+  extension urn:ietf:params:rtp-hdrext:ssrc-audio-level: theirs 1, on our track none, sent no
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  ssrc: ours set, theirs in their SDP 1, received none
 video[0] mid 1, local SendRecv, remote SendRecv
   agreed: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]; 102 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [transport-cc, ccm fir, nack, nack pli]
   their fmtp: 102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f
   send: 96 VP8/90000 fb [transport-cc, ccm fir, nack, nack pli]
   security: waiting for keys, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: 1
+  extension http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time: theirs 2, on our track none, sent no
+  extension http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01: theirs 3, on our track none, sent with 3
+  extension urn:ietf:params:rtp-hdrext:sdes:mid: theirs 4, on our track none, sent with 4
+  extension urn:3gpp:video-orientation: theirs 13, on our track none, sent no
+  extension not known: a=extmap:14 urn:ietf:params:rtp-hdrext:toffset
+  ssrc: ours set, theirs in their SDP 2, received none
 standards: no conflict found
 
 ## our answer

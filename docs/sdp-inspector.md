@@ -6,7 +6,9 @@ itself comes second. It was written on 21 December 2026 from master at `e08bec77
 are as of that commit. Where something was found by reading the code and not by running it, it
 says so.
 
-**Where it's got to** (21 December 2026): planned, nothing started.
+**Where it's got to** (21 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`,
+marked `SIPSORCERY002` as open question 1 suggests), is done; [4.1](#41-a-snapshot-of-the-streams-step-0)
+says where it differs from the sketch. Steps 1 to 8 aren't started.
 
 ## Summary
 
@@ -435,6 +437,29 @@ The names are a sketch. `RTPSession.GetMediaSnapshot()` returns one, built by an
 `MediaSessionSnapshotBuilder` that reads the internal members directly; `RTCPeerConnection`
 overrides it to add the session-level part and the data channels. The sending format is worked
 out by a new internal `TryGetSendingFormat()` that doesn't throw and creates nothing.
+
+**As built** (step 0). The types are in `net/SDP/Diagnostics/MediaSessionSnapshot.cs`, the builder
+beside them, and what only a stream can see in a new partial, `MediaStream.Snapshot.cs`. Where it
+differs from the sketch:
+
+- A peer connection's part is a `PeerConnectionSnapshot` (signalling state, the four descriptions'
+  types, ICE and connection states, `IsDtlsClient`, DTLS complete, SCTP state and max message
+  size, the data channels), null for a plain `RTPSession`. So no `IsWebRtc`, and the builder reads
+  the peer connection itself rather than `RTCPeerConnection` overriding the method.
+- No `BundleGroup`: it's in the SDP, which the inspector has. No `LocalRtpPort` yet.
+- A header extension has `RemoteId`, `LocalTrackId`, `SendId` and `IsSentNow`, not `OurId`,
+  `Writes` and `Reads`. A plain `RTPSession` doesn't keep its last local description, and the IDs
+  of the MID and transport-wide sequence number in our SDP aren't kept per stream, so our IDs are
+  read from our SDP; the snapshot says what the stream does. Every extension with a `RemoteId` is
+  read from packets, so there's no `Reads`. The MID's `IsSentNow` turns false once a receiver
+  report covers our SSRC.
+- `Security` is an enum (plain, plain agreed by best-effort SDES, SRTP, waiting for keys); how the
+  keys are exchanged is the session's `SecureMediaOption`. The CNAME is the session's.
+- Added: each stream's `RemoteMLineIndex` (the session matches the n-th stream of a kind to the
+  n-th m-line of that kind), `IsNackAgreed` and `CanRequestKeyFrame`, and `RemoteSsrc` is null
+  until a packet arrives. A stream with neither a local nor a remote track (a peer connection's
+  primary audio stream before it has one) isn't listed.
+- The golden transcripts print a `remote m-line:` line as well as the `extension` and `ssrc:` lines.
 
 ### 4.2 A record per description (step 1)
 

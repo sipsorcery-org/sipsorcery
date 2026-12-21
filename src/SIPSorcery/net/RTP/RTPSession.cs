@@ -22,6 +22,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Text;
@@ -3088,6 +3089,17 @@ namespace SIPSorcery.Net
 
             return rtpChannel;
         }
+
+        /// <summary>
+        /// Takes a read-only copy of what the offers and answers so far have agreed for the session's media
+        /// streams, and how they stand now: directions, formats, the sending format, header extensions,
+        /// SSRCs, destinations and security, and for a peer connection its signalling and data channels.
+        /// For diagnostics, such as the SDP inspector; taking one changes nothing.
+        /// </summary>
+        /// <returns>The snapshot. It holds only values, so it doesn't change after it's taken.</returns>
+        [Experimental(ExperimentalDiagnostics.MediaSnapshot, UrlFormat = ExperimentalDiagnostics.UrlFormat)]
+        public MediaSessionSnapshot GetMediaSnapshot()
+            => MediaSessionSnapshotBuilder.Build(this, rtpSessionConfig.RtpSecureMediaOption);
 
         /// <summary>
         /// Gets the media streams available in this session. Will only be audio, video or both.

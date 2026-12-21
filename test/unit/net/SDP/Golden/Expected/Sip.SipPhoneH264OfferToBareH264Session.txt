@@ -8,11 +8,17 @@ audio[0] mid none, local SendRecv, remote none
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote none
   agreed: 100 H264/90000 fb [nack, nack pli, ccm fir, transport-cc]
   send: 100 H264/90000 fb [nack, nack pli, ccm fir, transport-cc]
   security: plain, fec: off, rtcp: open
   destination: none, control: none
+  remote m-line: none
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 
 ## their offer
 result: OK
@@ -25,12 +31,18 @@ audio[0] mid none, local SendRecv, remote SendRecv
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.95:40010, control: 192.0.2.95:40011
+  remote m-line: 0
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 video[0] mid none, local SendRecv, remote SendRecv
   agreed: 99 H264/90000 fmtp packetization-mode=1;profile-level-id=42801F fb []
   their fmtp: 99 profile-level-id=42801F; packetization-mode=1; sprop-parameter-sets=Z0KAH9oCgPZA,aM4G4g==; max-mbps=108000; max-fs=3600
   send: 99 H264/90000 fmtp profile-level-id=42801F; packetization-mode=1; sprop-parameter-sets=Z0KAH9oCgPZA,aM4G4g==; max-mbps=108000; max-fs=3600 fb []
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.95:40012, control: 192.0.2.95:40013
+  remote m-line: 1
+  extensions: none
+  ssrc: ours set, theirs in their SDP 0, received none
 standards: no conflict found
 
 ## our answer
