@@ -405,7 +405,7 @@ namespace SIPSorcery.Net
                     false => DEFAULT_AUDIO_SAMPLE_DURATION_MILLISECONDS
                 };
 
-                OnAudioFrameReceived?.Invoke(new EncodedAudioFrame(Index, format.ToAudioFormat(), durationMilliseconds, rtpPacket.Payload));
+                OnAudioFrameReceived?.Invoke(new EncodedAudioFrame(Index, format.ToAudioFormat(), durationMilliseconds, rtpPacket.Payload, rtpPacket.Header.Timestamp));
             }
 
             RaiseOnRtpPacketReceivedByIndex(remoteEndPoint, rtpPacket);

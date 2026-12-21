@@ -88,24 +88,56 @@ namespace SIPSorcery.Net
             return ToSeconds(to) - ToSeconds(from);
         }
 
+        /// <summary>
+        /// Gets the UTC time of an NTP timestamp.
+        /// </summary>
+        /// <param name="timestamp">The NTP timestamp to convert.</param>
+        /// <returns>The time, in UTC, to the nearest tick. As in RFC 4330 section 3, a timestamp with the top bit
+        /// of its seconds clear is taken to be in the era that starts in February 2036, when the seconds field
+        /// wraps, so timestamps from 1968 to 2104 convert.</returns>
         public static DateTime GetDatetime(ulong timestamp) {
-            var epochStart = new DateTime(1900, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc);
-            var millis = ((double)GetFraction(timestamp) * 1000 / FRACTIONS_PER_SECOND);
-            var time = epochStart + TimeSpan.FromSeconds(GetSeconds(timestamp)) + TimeSpan.FromMilliseconds(millis);
-            return time;
+            var seconds = GetSeconds(timestamp);
+            var eraStart = (seconds & 0x80000000) == 0 ? Era1Start : Era0Start;
+            var fractionTicks = (long)Math.Round(GetFraction(timestamp) * TimeSpan.TicksPerSecond / FRACTIONS_PER_SECOND);
+            return eraStart.AddTicks(seconds * TimeSpan.TicksPerSecond + fractionTicks);
         }
 
+        private static readonly DateTime Era0Start = new DateTime(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        private static readonly DateTime Era1Start = new DateTime(2036, 2, 7, 6, 28, 16, DateTimeKind.Utc);
+
+        /// <summary>
+        /// Gets the NTP timestamp of an RTP timestamp, from an NTP and an RTP timestamp for the same instant, such
+        /// as an RTCP sender report's (RFC 3550 section 6.4.1).
+        /// </summary>
+        /// <param name="lastTimestampPair">The NTP and RTP timestamps of one instant.</param>
+        /// <param name="currentRtpTimestamp">The RTP timestamp to get the NTP timestamp of. It can be before or after
+        /// the pair's, by up to 2^31 units, so a frame captured just before a sender report was sent gets an earlier
+        /// time, and a timestamp across the wrap of the 32 bit RTP timestamp gets the right one.</param>
+        /// <param name="clockrate">The RTP clock rate of the timestamps.</param>
+        /// <returns>The NTP timestamp. It wraps at the end of an NTP era, as the timestamps in the era after
+        /// February 2036 do.</returns>
         public static ulong InterpolateNtpTime(TimestampPair lastTimestampPair, uint currentRtpTimestamp, int clockrate)
         {
-            var diff = currentRtpTimestamp - lastTimestampPair.RtpTimestamp;
-            var diffTime = diff / (double)clockrate;
-            var seconds = Math.Truncate(diffTime);
-            var fractionalPart = (diffTime - seconds);
+            if (lastTimestampPair == null)
+            {
+                throw new ArgumentNullException(nameof(lastTimestampPair));
+            }
 
-            var withSeconds = AddSeconds(lastTimestampPair.NtpTimestamp, (uint)seconds);
-            return AddFraction(withSeconds, fractionalPart);
+            if (clockrate <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(clockrate), "The RTP clock rate must be more than zero.");
+            }
+
+            // RFC 3550 section 5.1: RTP timestamps wrap, so the difference is taken in 32 bits and read as signed.
+            var elapsedSeconds = unchecked((int)(currentRtpTimestamp - lastTimestampPair.RtpTimestamp)) / (double)clockrate;
+
+            return unchecked(lastTimestampPair.NtpTimestamp + (ulong)(long)Math.Round(elapsedSeconds * FRACTIONS_PER_SECOND));
         }
 
+        /// <summary>
+        /// Gets the UTC time of an RTP timestamp, from an NTP and an RTP timestamp for the same instant, as
+        /// <see cref="InterpolateNtpTime(TimestampPair, uint, int)"/> and <see cref="GetDatetime(ulong)"/> do.
+        /// </summary>
         public static DateTime InterpolateDatetime(TimestampPair lastTimestampPair, uint currentRtpTimestamp, int clockrate) {
             var time = InterpolateNtpTime(lastTimestampPair, currentRtpTimestamp, clockrate);
             return GetDatetime(time);

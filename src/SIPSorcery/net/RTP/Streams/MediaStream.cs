@@ -2407,6 +2407,30 @@ namespace SIPSorcery.Net
             return format;
         }
 
+        /// <summary>
+        /// Gets the time on the remote party's clock that an RTP timestamp it sent on this stream stands for, from the
+        /// last RTCP sender report it sent for the stream (RFC 3550 section 6.4.1). The remote party stamps all its
+        /// streams with the same CNAME from one clock, so to play its audio and video in sync, play together what it
+        /// sent for the same time.
+        /// </summary>
+        /// <param name="rtpTimestamp">The RTP timestamp of a packet or frame received on this stream, such as the one
+        /// <see cref="RTPSession.OnVideoFrameReceived"/> gives, or
+        /// <see cref="SIPSorceryMedia.Abstractions.EncodedAudioFrame.RtpTimestamp"/>.</param>
+        /// <returns>The remote party's time for the timestamp, in UTC, or null until the source this stream is
+        /// receiving has sent a sender report. It is on the remote party's clock, which needn't agree with ours, and
+        /// is only as good as the remote party's sender reports.</returns>
+        public DateTime? GetRemoteWallclockTime(uint rtpTimestamp)
+        {
+            var rtcpSession = RtcpSession;
+
+            if (rtcpSession != null && rtcpSession.TryGetRemoteNtpTimestamp(rtpTimestamp, out var ntpTimestamp))
+            {
+                return Ntp64Timestamp.GetDatetime(ntpTimestamp);
+            }
+
+            return null;
+        }
+
         public void ProcessHeaderExtensions(RTPHeader header, IPEndPoint remoteEndPoint)
         {
             header.GetHeaderExtensions().ToList().ForEach(rtpHeaderExtensionData =>
