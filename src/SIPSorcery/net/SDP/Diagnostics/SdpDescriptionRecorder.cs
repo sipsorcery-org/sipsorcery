@@ -11,8 +11,6 @@
 using System;
 using System.Linq;
 using System.Threading;
-using Microsoft.Extensions.Logging;
-using SIPSorcery.Sys;
 
 namespace SIPSorcery.Net
 {
@@ -30,8 +28,6 @@ namespace SIPSorcery.Net
     /// </remarks>
     internal sealed class SdpDescriptionRecorder
     {
-        private static readonly ILogger logger = LogFactory.CreateLogger<SdpDescriptionRecorder>();
-
         /// <summary>How many descriptions have been set on the session.</summary>
         private long _sequence;
 
@@ -43,8 +39,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Sets a description and raises <see cref="DescriptionSet"/> for it, as the last thing the call does. An
-        /// exception from a handler is logged and doesn't change the result: the description is set by then.
-        /// Nothing is raised for a call that throws.
+        /// exception from a handler goes to the caller, with the description set. Nothing is raised for a call
+        /// that throws.
         /// </summary>
         /// <param name="session">The session it's set on, for its snapshots.</param>
         /// <param name="isLocal">Ours, or the remote party's.</param>
@@ -77,17 +73,8 @@ namespace SIPSorcery.Net
                 _current = outer;
             }
 
-            var record = recording.Finish(result, session.GetMediaSnapshot());
-
-            try
-            {
-                DescriptionSet?.Invoke(record);
-            }
-            catch (Exception excp)
-            {
-                // The handler is an observer, and the description is set: the caller gets its result.
-                logger.LogError(excp, "Exception in a handler of {Event}. {ErrorMessage}", nameof(RTPSession.OnDescriptionSet), excp.Message);
-            }
+            // Not caught: a handler's exception goes to the application, from the call that set the description.
+            DescriptionSet?.Invoke(recording.Finish(result, session.GetMediaSnapshot()));
 
             return result;
         }

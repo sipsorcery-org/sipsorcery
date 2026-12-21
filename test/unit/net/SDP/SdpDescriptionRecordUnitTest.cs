@@ -4,8 +4,8 @@
 // Description: Unit tests for RTPSession.OnDescriptionSet: one record for each
 // description set, raised last, with the negotiator's decision per m-line, and
 // what the SDP golden transcripts don't reach: the mapping of every negotiation
-// field, provisional answers, rollbacks, handlers that throw or set a
-// description of their own, and SDES choices without their keys.
+// field, provisional answers, rollbacks, handlers that throw (to the caller) or
+// set a description of their own, and SDES choices without their keys.
 //
 // Author(s):
 // Claude Opus 5.5 (Anthropic AI assistant, model: claude-opus-5-5), commissioned by Aaron Clauson
@@ -341,10 +341,11 @@ a=sendrecv");
         }
 
         /// <summary>
-        /// A handler that throws doesn't change the result: the description is set by then.
+        /// A handler's exception goes to the application: it's thrown from the call that set the description,
+        /// which is set by then.
         /// </summary>
         [Fact]
-        public async Task AHandlerThatThrowsChangesNothing()
+        public async Task AHandlerThatThrowsReachesTheCaller()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
             logger.BeginScope(TestHelper.GetCurrentMethodName());
@@ -356,8 +357,10 @@ a=sendrecv");
             var offer = offerer.createOffer();
             await offerer.setLocalDescription(offer);
 
-            Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
+            var excp = Assert.Throws<InvalidOperationException>(() => answerer.setRemoteDescription(offer));
+            Assert.Equal("A handler that throws.", excp.Message);
             Assert.Equal(RTCSignalingState.have_remote_offer, answerer.signalingState);
+            Assert.NotNull(answerer.remoteDescription);
 
             offerer.close();
             answerer.close();

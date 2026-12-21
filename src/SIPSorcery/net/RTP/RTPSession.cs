@@ -721,9 +721,9 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <remarks>
         /// The record is built only when the event has a handler. It isn't raised for a call that throws. An
-        /// exception from a handler is logged and doesn't change the call's result: the description is set by
-        /// then. A description set by a handler of an event the call raises is recorded first, as its call ends
-        /// first (<see cref="SdpDescriptionRecord.Sequence"/>).
+        /// exception from a handler is thrown from the call that set the description, which is set by then. A
+        /// description set by a handler of an event the call raises is recorded first, as its call ends first
+        /// (<see cref="SdpDescriptionRecord.Sequence"/>).
         /// </remarks>
         [Experimental(ExperimentalDiagnostics.MediaSnapshot, UrlFormat = ExperimentalDiagnostics.UrlFormat)]
         public event Action<SdpDescriptionRecord> OnDescriptionSet

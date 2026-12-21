@@ -553,7 +553,9 @@ differs from the sketch:
   complete, the suite), null when SDES doesn't touch the stream. It never has keys. `Sdp` does have
   whatever the SDP has, keys included, and says so.
 - Omitted streams are `SdpOmittedStream` (kind and index), not plain indexes.
-- An exception from a handler is logged, as planned. The golden transcripts print each m-line's
+- An exception from a handler isn't caught: it's thrown from the call that set the description,
+  which is set by then, so the application sees it rather than a log line. The plan had it logged.
+  The golden transcripts print each m-line's
   decision and any failure reason under `result:`, and the harness checks each description set
   raises exactly one record that agrees with the call, raised after a peer connection's signalling
   state changes, with snapshots that match the session's before and after.
