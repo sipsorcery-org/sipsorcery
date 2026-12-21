@@ -490,7 +490,7 @@ namespace SIPSorcery.Net.UnitTests
                 // The remote peer goes quiet, and has been for longer than the failed timeout, so the next
                 // check on the pair (every 3 s once connected) fails it.
                 first.Answers = false;
-                var longAgo = DateTime.Now.AddSeconds(-(RtpIceChannel.FAILED_TIMEOUT_PERIOD + 1));
+                var longAgo = DateTime.UtcNow.AddSeconds(-(RtpIceChannel.FAILED_TIMEOUT_PERIOD + 1));
                 channel.NominatedEntry.LastConnectedResponseAt = longAgo;
                 channel.NominatedEntry.LastBindingRequestReceivedAt = longAgo;
 

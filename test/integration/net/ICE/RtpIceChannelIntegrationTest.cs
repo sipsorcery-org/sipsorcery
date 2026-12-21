@@ -244,7 +244,7 @@ namespace SIPSorcery.Net.IntegrationTests
 
             await Task.Delay(1000);
 
-            rtpIceChannel._checklist.Single().FirstCheckSentAt = DateTime.Now.Subtract(TimeSpan.FromSeconds(RtpIceChannel.FAILED_TIMEOUT_PERIOD));
+            rtpIceChannel._checklist.Single().FirstCheckSentAt = DateTime.UtcNow.Subtract(TimeSpan.FromSeconds(RtpIceChannel.FAILED_TIMEOUT_PERIOD));
 
             await Task.Delay(1000);
 

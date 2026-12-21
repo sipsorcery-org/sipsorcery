@@ -185,12 +185,14 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Timestamp the first connectivity check (STUN binding request) was sent at.
+        /// Timestamp the first connectivity check (STUN binding request) was sent at, in UTC. All the
+        /// entry's times are in UTC, so that a change of the local clock, such as for daylight saving,
+        /// doesn't move the ICE timeouts.
         /// </summary>
         public DateTime FirstCheckSentAt = DateTime.MinValue;
 
         /// <summary>
-        /// Timestamp the last connectivity check (STUN binding request) was sent at.
+        /// Timestamp the last connectivity check (STUN binding request) was sent at, in UTC.
         /// </summary>
         public DateTime LastCheckSentAt = DateTime.MinValue;
 
@@ -242,13 +244,13 @@ namespace SIPSorcery.Net
         public int TurnPermissionsRequestSent { get; set; } = 0;
 
         /// <summary>
-        /// This field records the time a Create Permissions response was received.
+        /// This field records the time a Create Permissions response was received, in UTC.
         /// </summary>
         public DateTime TurnPermissionsResponseAt { get; set; } = DateTime.MinValue;
 
         /// <summary>
         /// If a candidate has been nominated this field records the time the last
-        /// STUN binding response was received from the remote peer.
+        /// STUN binding response was received from the remote peer, in UTC.
         /// </summary>
         public DateTime LastConnectedResponseAt { get; set; }
 
@@ -259,7 +261,7 @@ namespace SIPSorcery.Net
         public bool IsLocalController { get; internal set; }
 
         /// <summary>
-        /// Timestamp for the most recent binding request received from the remote peer.
+        /// Timestamp for the most recent binding request received from the remote peer, in UTC.
         /// </summary>
         public DateTime LastBindingRequestReceivedAt { get; set; }
 
@@ -271,14 +273,14 @@ namespace SIPSorcery.Net
         public bool RemoteNominated { get; set; }
 
         /// <summary>
-        /// When a check of ours on this entry was last answered, whether the entry is
+        /// When a check of ours on this entry was last answered, in UTC, whether the entry is
         /// nominated or not. Compared with <see cref="LastCheckSentAt"/> it tells whether
         /// the entry still answers.
         /// </summary>
         public DateTime LastResponseAt { get; set; } = DateTime.MinValue;
 
         /// <summary>
-        /// When the first of our checks still unanswered was sent, the periodic ones on the
+        /// When the first of our checks still unanswered was sent, in UTC, the periodic ones on the
         /// nominated entry included: later checks do not move it, so an entry that has
         /// stopped answering cannot stay in grace by being checked again.
         /// </summary>
@@ -333,7 +335,7 @@ namespace SIPSorcery.Net
 
         internal void MarkCheckSent()
         {
-            var now = DateTime.Now;
+            var now = DateTime.UtcNow;
             TotalChecksSent++;
             if (UnansweredSince == DateTime.MinValue || LastResponseAt >= UnansweredSince)
             {
@@ -523,7 +525,7 @@ namespace SIPSorcery.Net
 
                 if (lifetime != null)
                 {
-                    LocalCandidate.IceServer.TurnTimeToExpiry = DateTime.Now +
+                    LocalCandidate.IceServer.TurnTimeToExpiry = DateTime.UtcNow +
                                                                TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                 }
             }
@@ -533,7 +535,7 @@ namespace SIPSorcery.Net
             }
             else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
             {
-                LastResponseAt = DateTime.Now;
+                LastResponseAt = DateTime.UtcNow;
                 ResponsesReceived++;
 
                 if (LastCheckSentAt != DateTime.MinValue && stunResponse.Header.TransactionId != null &&
@@ -545,9 +547,9 @@ namespace SIPSorcery.Net
                 if (Nominated)
                 {
                     // If the candidate has been nominated then this is a response to a periodic
-                    // check to whether the connection is still available.
-                    LastConnectedResponseAt = DateTime.Now;
-                    RequestTransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
+                    // check to whether the connection is still available. Each such check is sent with a
+                    // transaction ID of its own, so none is made ready for the next one here.
+                    LastConnectedResponseAt = DateTime.UtcNow;
                 }
                 else
                 {
@@ -579,7 +581,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogDebug("A TURN Create Permission success response was received from {RemoteEndPoint} (TxID: {TransactionId}).", remoteEndPoint, Encoding.ASCII.GetString(stunResponse.Header.TransactionId));
                 TurnPermissionsRequestSent = 1;
-                TurnPermissionsResponseAt = DateTime.Now;
+                TurnPermissionsResponseAt = DateTime.UtcNow;
 
                 //After creating permission we need to return InProgressState to Waiting to send request again
                 if (State == ChecklistEntryState.InProgress)
@@ -632,7 +634,7 @@ namespace SIPSorcery.Net
                         logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
                             error, remoteEndPoint, peer);
                     }
-                    TurnPermissionsResponseAt = DateTime.Now;
+                    TurnPermissionsResponseAt = DateTime.UtcNow;
                     TurnPermissionError = error;
                     State = ChecklistEntryState.Failed;
                 }

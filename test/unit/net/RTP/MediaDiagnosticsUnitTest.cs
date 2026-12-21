@@ -216,7 +216,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Null(before.RoundTripTime);
             Assert.False(before.Selected);
 
-            entry.FirstCheckSentAt = System.DateTime.Now;
+            entry.FirstCheckSentAt = System.DateTime.UtcNow;
             entry.MarkCheckSent();
             entry.MarkCheckSent();
             entry.BindingRequestsReceived++;

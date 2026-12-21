@@ -295,7 +295,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(new IPEndPoint(IPAddress.Parse("198.51.100.20"), 60000), server.RelayEndPoint);
             Assert.Equal(0, server.OutstandingRequestsSent);
             Assert.Equal(0, server.ErrorResponseCount);
-            Assert.True(server.TurnTimeToExpiry > DateTime.Now.AddSeconds(590) && server.TurnTimeToExpiry < DateTime.Now.AddSeconds(610));
+            Assert.True(server.TurnTimeToExpiry > DateTime.UtcNow.AddSeconds(590) && server.TurnTimeToExpiry < DateTime.UtcNow.AddSeconds(610));
         }
 
         [Fact]
@@ -454,7 +454,7 @@ namespace SIPSorcery.Net.UnitTests
 
             server.GotStunResponse(resp, new IPEndPoint(IPAddress.Parse("1.2.3.4"), 3478));
 
-            Assert.True(server.TurnTimeToExpiry > DateTime.Now.AddSeconds(290) && server.TurnTimeToExpiry < DateTime.Now.AddSeconds(310));
+            Assert.True(server.TurnTimeToExpiry > DateTime.UtcNow.AddSeconds(290) && server.TurnTimeToExpiry < DateTime.UtcNow.AddSeconds(310));
         }
 
         [Fact]
@@ -503,9 +503,9 @@ namespace SIPSorcery.Net.UnitTests
             server.ServerEndPoint = new IPEndPoint(IPAddress.Parse("1.2.3.4"), 3478);
             server.ServerReflexiveEndPoint = new IPEndPoint(IPAddress.Parse("203.0.113.10"), 50000);
             server.RelayEndPoint = new IPEndPoint(IPAddress.Parse("198.51.100.20"), 60000);
-            server.TurnTimeToExpiry = DateTime.Now.AddSeconds(600);
+            server.TurnTimeToExpiry = DateTime.UtcNow.AddSeconds(600);
             server.Nonce = Encoding.UTF8.GetBytes("n0");
-            server.LastResponseReceivedAt = DateTime.Now;
+            server.LastResponseReceivedAt = DateTime.UtcNow;
             return server;
         }
 

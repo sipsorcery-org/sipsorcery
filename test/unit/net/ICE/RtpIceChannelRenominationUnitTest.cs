@@ -347,7 +347,7 @@ namespace SIPSorcery.Net.UnitTests
         private static bool IsPastGrace(ChecklistEntry entry) =>
             entry.UnansweredSince != DateTime.MinValue &&
             entry.LastResponseAt < entry.UnansweredSince &&
-            DateTime.Now.Subtract(entry.UnansweredSince).TotalMilliseconds > 1_100;
+            DateTime.UtcNow.Subtract(entry.UnansweredSince).TotalMilliseconds > 1_100;
 
         private static async Task WaitFor(Func<bool> condition, string what)
         {

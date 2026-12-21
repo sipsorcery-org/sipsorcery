@@ -9,8 +9,8 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (20 December 2026): planned, nothing started. PR #2098 (the TURNS and STUNS
-certificate check, I4 below) is open against `RtpIceChannel.cs` and should land before step 2.
+**Where it's got to** (21 December 2026): step 0 done (I1, I2, B1 and B2 fixed in place). PR #2098,
+merged, fixed I4. Step 1 is next.
 
 ## Summary
 
@@ -157,8 +157,8 @@ The clauses were checked against the RFC text, except where marked.
 
 | # | Today | The standard | Step |
 |---|---|---|---|
-| I1 | `RefreshTurn` sends the nominated pair's CreatePermission refresh with the pair's last connectivity check transaction ID (1660, from 2653): a CreatePermission and a Binding request, to different destinations, share one ID, and successive refreshes usually do too. | RFC 8489 §5: "the client MUST choose a new transaction ID for new transactions unless the new request is bit-wise identical to the previous request and sent from the same transport address to the same IP address". | 0 |
-| I2 | The checks on the connected pair every 3 s reuse the pair's last transaction ID: `SendCheckOnConnectedPair` makes a new one only if there's none (2653). | RFC 7675 §5.1: "Each STUN binding request for consent MUST use a new STUN transaction identifier". | 0 |
+| I1 | `RefreshTurn` sends the nominated pair's CreatePermission refresh with the pair's current transaction ID (1660): the one an answered check leaves ready for the next check (IceChecklistEntry.cs:523), or the last unanswered check's. The next check for consent goes out with it, so a CreatePermission to the TURN server and a Binding request to the peer share one ID. | RFC 8489 §5: "the client MUST choose a new transaction ID for new transactions unless the new request is bit-wise identical to the previous request and sent from the same transport address to the same IP address". | 0 |
+| I2 | A check on the connected pair that isn't answered is sent again 3 s later with the same transaction ID, and so on until one is answered: `SendCheckOnConnectedPair` makes a new ID only if there's none (2653), and only an answer leaves a new one ready (IceChecklistEntry.cs:523). | RFC 7675 §5.1: "Each STUN binding request for consent MUST use a new STUN transaction identifier"; "Each STUN binding request for consent is transmitted once only." | 0 |
 | I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
 | I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (open) |
 
@@ -315,12 +315,14 @@ of `RtpIceChannel`'s lines after the step.
 each check on the connected pair gets a new one. B1: `DateTime.Now` becomes `DateTime.UtcNow`
 in the ICE files and `TurnClient`. The public `DateTime` values that come from these
 (`ChecklistEntry`'s times, `IceServer.TurnTimeToExpiry`, `IceCandidatePairStats`) become UTC: say
-so in the release notes. B2: `Send` and `RefreshTurn` read `NominatedEntry` once. Tests: a
-renomination racing `Send`; a consent check's ID differing from the last; the existing tests
-that compare times with `DateTime.Now` (IceServerUnitTest.cs:298, 457;
-ChecklistEntryUnitTest.cs:433) change to UTC. B1 is checked by review, with no `DateTime.Now`
-left in these files: a test can't change the machine's time zone, and once the code reads UTC a
-change of local time can't reach it.
+so in the release notes. B2: `Send` and `RefreshTurn` read `NominatedEntry` once. An answer
+on the nominated pair no longer leaves a transaction ID ready for the next check, which was what
+the permission refresh took. Tests (`RtpIceChannelTransactionIdUnitTest`): a renomination racing
+`Send`; unanswered consent checks each with an ID of their own; a late answer to an earlier one
+still counting; the permission refresh's ID on no check. The existing tests that compare times
+with `DateTime.Now` (IceServerUnitTest.cs:298, 457; ChecklistEntryUnitTest.cs:433) change to UTC.
+B1 is checked by review, with no `DateTime.Now` left in these files: a test can't change the
+machine's time zone, and once the code reads UTC a change of local time can't reach it.
 
 **Step 1 – pin today's traffic.** About 230 ICE tests exist (section 4), but none records the
 whole conversation with a TURN server, and the TURN steps change who sends what and when. So a

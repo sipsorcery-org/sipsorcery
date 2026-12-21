@@ -226,7 +226,9 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// A binding success response for an already-nominated pair is treated as a keep-alive: it records the
-        /// connected-response time and rotates the request transaction id rather than changing state.
+        /// connected-response time rather than changing state. The request transaction id is left as it is:
+        /// each keep-alive check is sent with an id of its own (RFC 7675 Section 5.1), so none is made ready
+        /// here, where it used to be, and then reused by a TURN permission refresh.
         /// </summary>
         [Fact]
         public void GotStunResponse_BindingSuccess_Nominated_UpdatesKeepAlive()
@@ -242,7 +244,7 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(ChecklistEntryState.Succeeded, entry.State); // unchanged.
             Assert.True(entry.LastConnectedResponseAt > DateTime.MinValue);
-            Assert.NotEqual("original-txn", entry.RequestTransactionID); // rotated.
+            Assert.Equal("original-txn", entry.RequestTransactionID); // not rotated.
         }
 
         /// <summary>
@@ -274,7 +276,7 @@ namespace SIPSorcery.Net.UnitTests
             var entry = Entry();
             entry.State = ChecklistEntryState.InProgress;
             entry.Nominated = true;
-            entry.FirstCheckSentAt = DateTime.Now;
+            entry.FirstCheckSentAt = DateTime.UtcNow;
             entry.ChecksSent = 2;
 
             var response = Response(STUNMessageTypesEnum.BindingErrorResponse);
@@ -351,7 +353,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var entry = Entry();
             entry.State = ChecklistEntryState.InProgress;
-            entry.FirstCheckSentAt = DateTime.Now;
+            entry.FirstCheckSentAt = DateTime.UtcNow;
 
             entry.GotStunResponse(Response(STUNMessageTypesEnum.CreatePermissionSuccessResponse), RemoteEp());
 
@@ -452,7 +454,7 @@ namespace SIPSorcery.Net.UnitTests
             BinaryPrimitives.WriteUInt32BigEndian(lifetime, 600);
             resp.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, lifetime));
 
-            var before = DateTime.Now;
+            var before = DateTime.UtcNow;
             entry.GotStunResponse(resp, RemoteEp());
 
             // Expiry should be roughly now + 600s.
