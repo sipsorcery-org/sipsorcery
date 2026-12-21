@@ -844,7 +844,7 @@ namespace SIPSorcery.Net
         {
             if (!_closed && IceGatheringState == RTCIceGatheringState.@new)
             {
-                _startedGatheringAt = DateTime.Now;
+                _startedGatheringAt = DateTime.UtcNow;
 
                 // Start listening on the UDP socket.
                 base.Start();
@@ -1063,7 +1063,7 @@ namespace SIPSorcery.Net
                 // preserved since the DTLS negotiation will sill need to check the certificate fingerprint in
                 // supplied by the remote offer.
 
-                _checklistStartedAt = DateTime.Now;
+                _checklistStartedAt = DateTime.UtcNow;
 
                 // Once the remote party's ICE credentials are known connection checking can 
                 // commence immediately as candidates trickle in.
@@ -1444,7 +1444,7 @@ namespace SIPSorcery.Net
         private void RestartChecks()
         {
             ResetChecklist();
-            _checklistStartedAt = DateTime.Now;
+            _checklistStartedAt = DateTime.UtcNow;
 
             if (IceGatheringState != RTCIceGatheringState.@new && !_closed)
             {
@@ -1686,27 +1686,34 @@ namespace SIPSorcery.Net
                 {
                     return;
                 }
-                if (relayServer.TurnTimeToExpiry.Subtract(DateTime.Now) <= TimeSpan.FromMinutes(1))
+                if (relayServer.TurnTimeToExpiry.Subtract(DateTime.UtcNow) <= TimeSpan.FromMinutes(1))
                 {
                     logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", relayServer._uri);
                     relayServer.Error = SendTurnRefreshRequest(relayServer);
                 }
 
-                if (NominatedEntry.TurnPermissionsRequestSent >= IceServer.MAX_REQUESTS)
+                // The pair is read once: a renomination while this runs moves NominatedEntry, and
+                // the permission and channel are refreshed for the pair the allocation was found for.
+                if (nominatedEntry.TurnPermissionsRequestSent >= IceServer.MAX_REQUESTS)
                 {
-                    logger.LogWarning("ICE RTP channel failed to get a Create Permissions response from {IceServerUri} after {TurnPermissionsRequestSent} attempts.", NominatedEntry.LocalCandidate.IceServer._uri, NominatedEntry.TurnPermissionsRequestSent);
+                    logger.LogWarning("ICE RTP channel failed to get a Create Permissions response from {IceServerUri} after {TurnPermissionsRequestSent} attempts.", relayServer._uri, nominatedEntry.TurnPermissionsRequestSent);
                 }
-                else if (NominatedEntry.TurnPermissionsRequestSent != 1 || NominatedEntry.TurnPermissionsResponseAt == DateTime.MinValue || DateTime.Now.Subtract(NominatedEntry.TurnPermissionsResponseAt).TotalSeconds >
+                else if (nominatedEntry.TurnPermissionsRequestSent != 1 || nominatedEntry.TurnPermissionsResponseAt == DateTime.MinValue || DateTime.UtcNow.Subtract(nominatedEntry.TurnPermissionsResponseAt).TotalSeconds >
                          REFRESH_PERMISSION_PERIOD)
                 {
-                    // Send Create Permissions request to TURN server for remote candidate.
-                    NominatedEntry.TurnPermissionsRequestSent++;
+                    // Send Create Permissions request to TURN server for remote candidate. It's a new
+                    // transaction, so it has a transaction ID of its own (RFC 8489 Section 5), not the ID
+                    // of a connectivity check on the pair. The pair keeps the ID with its recent ones, so
+                    // that the server's answer is matched to the pair, which records the permission.
+                    var transactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
+                    nominatedEntry.RequestTransactionID = transactionID;
+                    nominatedEntry.TurnPermissionsRequestSent++;
                     logger.LogDebug("ICE RTP channel sending TURN permissions request {TurnPermissionsRequestSent} to server {IceServerUri} for peer {RemoteCandidate} (TxID: {RequestTransactionID}).",
-                        NominatedEntry.TurnPermissionsRequestSent, NominatedEntry.LocalCandidate.IceServer._uri, NominatedEntry.RemoteCandidate.DestinationEndPoint, NominatedEntry.RequestTransactionID);
-                    SendTurnCreatePermissionsRequest(NominatedEntry.RequestTransactionID, NominatedEntry.LocalCandidate.IceServer, NominatedEntry.RemoteCandidate.DestinationEndPoint);
+                        nominatedEntry.TurnPermissionsRequestSent, relayServer._uri, nominatedEntry.RemoteCandidate.DestinationEndPoint, transactionID);
+                    SendTurnCreatePermissionsRequest(transactionID, relayServer, nominatedEntry.RemoteCandidate.DestinationEndPoint);
                 }
 
-                MaintainChannelBinding(NominatedEntry);
+                MaintainChannelBinding(nominatedEntry);
             }
             catch (Exception excp)
             {
@@ -1816,7 +1823,7 @@ namespace SIPSorcery.Net
             }
             // If the ICE server hasn't yet been resolved skip and retry again when the next ICE server check runs.
             else if (iceServer.ServerEndPoint == null &&
-                DateTime.Now.Subtract(iceServer.DnsLookupSentAt).TotalSeconds < IceServer.DNS_LOOKUP_TIMEOUT_SECONDS)
+                DateTime.UtcNow.Subtract(iceServer.DnsLookupSentAt).TotalSeconds < IceServer.DNS_LOOKUP_TIMEOUT_SECONDS)
             {
                 // Do nothing.
             }
@@ -2274,7 +2281,7 @@ namespace SIPSorcery.Net
 
                                 // Do a check for any timed out entries.
                                 var failedEntries = _checklist.Where(x => x.State == ChecklistEntryState.InProgress
-                                       && DateTime.Now.Subtract(x.FirstCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
+                                       && DateTime.UtcNow.Subtract(x.FirstCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
 
                                 foreach (var failedEntry in failedEntries)
                                 {
@@ -2301,7 +2308,7 @@ namespace SIPSorcery.Net
                                 var rto = RTO;
                                 // No waiting entries so check for ones requiring a retransmit.
                                 var retransmitEntry = _checklist.FirstOrDefault(x => x.State == ChecklistEntryState.InProgress
-                                    && DateTime.Now.Subtract(x.LastCheckSentAt).TotalMilliseconds > rto);
+                                    && DateTime.UtcNow.Subtract(x.LastCheckSentAt).TotalMilliseconds > rto);
 
                                 if (retransmitEntry != null)
                                 {
@@ -2318,7 +2325,7 @@ namespace SIPSorcery.Net
                                         var failedNominatedEntries = _checklist.Where(x =>
                                             x.State == ChecklistEntryState.Succeeded
                                             && x.LastCheckSentAt > System.DateTime.MinValue
-                                            && DateTime.Now.Subtract(x.LastCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
+                                            && DateTime.UtcNow.Subtract(x.LastCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
 
                                         var requireReprocess = false;
                                         foreach (var failedNominatedEntry in failedNominatedEntries)
@@ -2364,7 +2371,7 @@ namespace SIPSorcery.Net
                         else if (HasChecklistTimedOut)
                         {
                             // No checklist entries were made available before the failed timeout.
-                            logger.LogWarning("ICE RTP channel failed to connect as no checklist entries became available within {ElapsedSeconds}s.", DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds);
+                            logger.LogWarning("ICE RTP channel failed to connect as no checklist entries became available within {ElapsedSeconds}s.", DateTime.UtcNow.Subtract(_checklistStartedAt).TotalSeconds);
 
                             // No point going to an ICE disconnected state as there was never a connection and therefore
                             // nothing to monitor for a re-connection.
@@ -2392,7 +2399,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private bool HasChecklistTimedOut =>
             _checklistStartedAt != DateTime.MinValue &&
-            DateTime.Now.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD;
+            DateTime.UtcNow.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD;
 
         /// <summary>
         /// Sets the checklist and the connection failed. The caller holds <see cref="_checklistLock"/>.
@@ -2413,7 +2420,7 @@ namespace SIPSorcery.Net
         {
             if (IsNominationPending)
             {
-                _connectedAt = DateTime.Now;
+                _connectedAt = DateTime.UtcNow;
                 int duration = (int)_connectedAt.Subtract(_startedGatheringAt).TotalMilliseconds;
 
                 if (NominatedEntry == null)
@@ -2426,7 +2433,7 @@ namespace SIPSorcery.Net
                 }
 
                 entry.Nominated = true;
-                entry.LastConnectedResponseAt = DateTime.Now;
+                entry.LastConnectedResponseAt = DateTime.UtcNow;
                 _checklistState = ChecklistState.Completed;
                 _connectivityChecksTimer.Change(CONNECTED_CHECK_PERIOD * 1000, CONNECTED_CHECK_PERIOD * 1000);
                 NominatedEntry = entry;
@@ -2439,7 +2446,7 @@ namespace SIPSorcery.Net
                 logger.LogDebug("ICE RTP channel remote nominated candidate changed from {OldCandidate} to {NewCandidate}.", NominatedEntry.RemoteCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
 
                 entry.Nominated = true;
-                entry.LastConnectedResponseAt = DateTime.Now;
+                entry.LastConnectedResponseAt = DateTime.UtcNow;
                 NominatedEntry = entry;
                 OnIceConnectionStateChange?.Invoke(RTCIceConnectionState.connected);
             }
@@ -2487,7 +2494,7 @@ namespace SIPSorcery.Net
         private static bool IsStillAnswering(ChecklistEntry entry) =>
             entry.UnansweredSince == DateTime.MinValue ||
             entry.LastResponseAt >= entry.UnansweredSince ||
-            DateTime.Now.Subtract(entry.UnansweredSince).TotalMilliseconds <
+            DateTime.UtcNow.Subtract(entry.UnansweredSince).TotalMilliseconds <
                 (entry.LastResponseAt == DateTime.MinValue ? RENOMINATION_FIRST_CHECK_GRACE_MS : RENOMINATION_CHECK_GRACE_MS);
 
         /// <summary>
@@ -2499,7 +2506,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private static bool IsFresh(ChecklistEntry entry) =>
             entry.LastResponseAt != DateTime.MinValue &&
-            DateTime.Now.Subtract(entry.LastResponseAt).TotalMilliseconds < RENOMINATION_FRESH_MS;
+            DateTime.UtcNow.Subtract(entry.LastResponseAt).TotalMilliseconds < RENOMINATION_FRESH_MS;
 
         /// <summary>
         /// Checks an entry that takes part in a renomination, at most every
@@ -2507,7 +2514,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private void RecheckForRenomination(ChecklistEntry entry)
         {
-            if (DateTime.Now.Subtract(entry.LastCheckSentAt).TotalMilliseconds < RENOMINATION_CHECK_INTERVAL_MS)
+            if (DateTime.UtcNow.Subtract(entry.LastCheckSentAt).TotalMilliseconds < RENOMINATION_CHECK_INTERVAL_MS)
             {
                 return;
             }
@@ -2540,7 +2547,7 @@ namespace SIPSorcery.Net
 
             if (candidatePair.FirstCheckSentAt == DateTime.MinValue)
             {
-                candidatePair.FirstCheckSentAt = DateTime.Now;
+                candidatePair.FirstCheckSentAt = DateTime.UtcNow;
                 candidatePair.State = ChecklistEntryState.InProgress;
             }
 
@@ -2658,10 +2665,10 @@ namespace SIPSorcery.Net
             }
             else
             {
-                if (DateTime.Now.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > FAILED_TIMEOUT_PERIOD &&
-                    DateTime.Now.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD)
+                if (DateTime.UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > FAILED_TIMEOUT_PERIOD &&
+                    DateTime.UtcNow.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD)
                 {
-                    int duration = (int)DateTime.Now.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
+                    int duration = (int)DateTime.UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
                     logger.LogWarning("ICE RTP channel failed after {Duration:0.##}s {LocalCandidate}->{RemoteCandidate}.", duration, candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
 
                     IceConnectionState = RTCIceConnectionState.failed;
@@ -2671,12 +2678,12 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    if (DateTime.Now.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD &&
-                        DateTime.Now.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD)
+                    if (DateTime.UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD &&
+                        DateTime.UtcNow.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD)
                     {
                         if (IceConnectionState == RTCIceConnectionState.connected)
                         {
-                            int duration = (int)DateTime.Now.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
+                            int duration = (int)DateTime.UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
                             logger.LogWarning("ICE RTP channel disconnected after {Duration:0.##}s {LocalCandidate}->{RemoteCandidate}.", duration, candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
 
                             IceConnectionState = RTCIceConnectionState.disconnected;
@@ -2703,7 +2710,10 @@ namespace SIPSorcery.Net
                         return;
                     }
 
-                    candidatePair.RequestTransactionID = candidatePair.RequestTransactionID ?? Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
+                    // Each check for consent has a transaction ID of its own and is sent once: one that
+                    // wasn't answered isn't sent again with its ID (RFC 7675 Section 5.1). An answer to an
+                    // earlier one still counts, as the pair keeps its recent IDs.
+                    candidatePair.RequestTransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
                     candidatePair.MarkCheckSent();
                     candidatePair.ChecksSent++;
 
@@ -3072,7 +3082,7 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            var now = DateTime.Now;
+            var now = DateTime.UtcNow;
             if (_relayedSuccessAt == DateTime.MinValue)
             {
                 _relayedSuccessAt = now;
@@ -3104,7 +3114,7 @@ namespace SIPSorcery.Net
                             x => x.Nominated
                             && x.State == ChecklistEntryState.Succeeded
                             && (x.LastCheckSentAt == DateTime.MinValue ||
-                                DateTime.Now.Subtract(x.LastCheckSentAt).TotalSeconds <= FAILED_TIMEOUT_PERIOD));
+                                DateTime.UtcNow.Subtract(x.LastCheckSentAt).TotalSeconds <= FAILED_TIMEOUT_PERIOD));
 
                     //We already have a good candidate, discard our succeded candidate
                     if (nominatedCandidate != null /*&& nominatedCandidate.RemoteCandidate.type != RTCIceCandidateType.relay*/)
@@ -3295,7 +3305,7 @@ namespace SIPSorcery.Net
                         {
                             // No need to send a TURN permissions request given this request was already successfully relayed.
                             entry.TurnPermissionsRequestSent = 1;
-                            entry.TurnPermissionsResponseAt = DateTime.Now;
+                            entry.TurnPermissionsResponseAt = DateTime.UtcNow;
                         }
 
                         AddChecklistEntry(entry);
@@ -3323,7 +3333,7 @@ namespace SIPSorcery.Net
                                 if (wasRelayed)
                                 {
                                     entry.TurnPermissionsRequestSent = 1;
-                                    entry.TurnPermissionsResponseAt = DateTime.Now;
+                                    entry.TurnPermissionsResponseAt = DateTime.UtcNow;
                                 }
                                 AddChecklistEntry(entry);
                             }
@@ -3370,7 +3380,7 @@ namespace SIPSorcery.Net
                             }
                         }
 
-                        matchingChecklistEntry.LastBindingRequestReceivedAt = DateTime.Now;
+                        matchingChecklistEntry.LastBindingRequestReceivedAt = DateTime.UtcNow;
                         matchingChecklistEntry.BindingRequestsReceived++;
 
                         SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, matchingChecklistEntry.LocalCandidate.IceServer);
@@ -3510,7 +3520,7 @@ namespace SIPSorcery.Net
         private SocketError SendStunBindingRequest(IceServer iceServer)
         {
             iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = DateTime.Now;
+            iceServer.LastRequestSentAt = DateTime.UtcNow;
 
             // Send a STUN binding request.
             STUNMessage stunRequest = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
@@ -3552,7 +3562,7 @@ namespace SIPSorcery.Net
         private SocketError SendTurnAllocateRequest(IceServer iceServer)
         {
             iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = DateTime.Now;
+            iceServer.LastRequestSentAt = DateTime.UtcNow;
 
             STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Allocate);
             allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
@@ -3598,7 +3608,7 @@ namespace SIPSorcery.Net
         private SocketError SendTurnRefreshRequest(IceServer iceServer)
         {
             iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = DateTime.Now;
+            iceServer.LastRequestSentAt = DateTime.UtcNow;
 
             STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
             allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
@@ -4599,15 +4609,20 @@ namespace SIPSorcery.Net
         /// whether the remote party received the packet or not.</returns>
         public override SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer)
         {
-            if (NominatedEntry != null && NominatedEntry.LocalCandidate.type == RTCIceCandidateType.relay &&
-                NominatedEntry.LocalCandidate.IceServer != null &&
-                NominatedEntry.RemoteCandidate.DestinationEndPoint.Address.Equals(dstEndPoint.Address) &&
-                NominatedEntry.RemoteCandidate.DestinationEndPoint.Port == dstEndPoint.Port)
+            // The pair in use is read once. A renomination can move it while this runs, from another
+            // thread, and a second read could give a pair that isn't relayed (with no ICE server) or is
+            // relayed by another server.
+            var nominatedEntry = NominatedEntry;
+            var localCandidate = nominatedEntry?.LocalCandidate;
+            var relayServer = localCandidate?.type == RTCIceCandidateType.relay ? localCandidate.IceServer : null;
+            var remoteEndPoint = nominatedEntry?.RemoteCandidate?.DestinationEndPoint;
+
+            if (relayServer != null && remoteEndPoint != null &&
+                remoteEndPoint.Address.Equals(dstEndPoint.Address) &&
+                remoteEndPoint.Port == dstEndPoint.Port)
             {
                 // A TURN relay channel is being used to communicate with the remote peer.
-                var protocol = NominatedEntry.LocalCandidate.IceServer.Protocol;
-                var serverEndPoint = NominatedEntry.LocalCandidate.IceServer.ServerEndPoint;
-                return SendRelay(protocol, dstEndPoint, buffer, serverEndPoint, NominatedEntry.LocalCandidate.IceServer, IsRtp(buffer));
+                return SendRelay(relayServer.Protocol, dstEndPoint, buffer, relayServer.ServerEndPoint, relayServer, IsRtp(buffer));
             }
             else
             {

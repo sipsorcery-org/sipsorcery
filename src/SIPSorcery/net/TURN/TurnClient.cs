@@ -126,11 +126,11 @@ public class TurnClient
             return null;
         }
 
-        var start = DateTime.Now;
+        var start = DateTime.UtcNow;
 
         while (_iceServer.RelayEndPoint == null && !cancellationToken.IsCancellationRequested)
         {
-            if ((int)DateTime.Now.Subtract(start).TotalMilliseconds > timeoutMilliseconds)
+            if ((int)DateTime.UtcNow.Subtract(start).TotalMilliseconds > timeoutMilliseconds)
             {
                 logger.LogWarning("TURN allocate timed out.");
                 break;
@@ -144,7 +144,7 @@ public class TurnClient
             }
 
             if (!_allocateRequestSent ||
-                (DateTime.Now.Subtract(_iceServer.LastRequestSentAt).TotalMilliseconds > 500 &&
+                (DateTime.UtcNow.Subtract(_iceServer.LastRequestSentAt).TotalMilliseconds > 500 &&
                  _iceServer.LastResponseReceivedAt < _iceServer.LastRequestSentAt))
             {
                 if (_allocateRetries >= MAX_ALLOCATE_ATTEMPTS)
@@ -204,7 +204,7 @@ public class TurnClient
         if (_iceServer.TransactionID == txID)
         {
             // The STUN response is for a check sent to an ICE server.
-            _iceServer.LastResponseReceivedAt = DateTime.Now;
+            _iceServer.LastResponseReceivedAt = DateTime.UtcNow;
             _iceServer.OutstandingRequestsSent = 0;
 
             if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse)
@@ -301,8 +301,8 @@ public class TurnClient
                     logger.LogDebug("TURN permission using default lifetime of {lifetimeSeconds}s.", PERMISSION_DEFAULT_LIFETIME_SECONDS);
                 }
 
-                var renewalTime = DateTime.Now.Add(permissionDuration).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS));
-                var renewalMilliseconds = GetTimerDueTimeMilliseconds(renewalTime.Subtract(DateTime.Now));
+                var renewalTime = DateTime.UtcNow.Add(permissionDuration).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS));
+                var renewalMilliseconds = GetTimerDueTimeMilliseconds(renewalTime.Subtract(DateTime.UtcNow));
 
                 logger.LogInformation("Scheduling TURN create permission refresh for server {RelayEndPoint} and peer {peer}, allocation expires in {renewalMilliseconds}ms, renew at {renewalTime}.", _iceServer.RelayEndPoint, _peerEndPoint, renewalMilliseconds, renewalTime.ToString("o"));
 
@@ -375,17 +375,17 @@ public class TurnClient
 
             logger.LogDebug("TURN allocate lifetime attribute value {lifetimeSeconds}s.", lifetimeSpan.TotalSeconds);
 
-            _iceServer.TurnTimeToExpiry = DateTime.Now + lifetimeSpan;
+            _iceServer.TurnTimeToExpiry = DateTime.UtcNow + lifetimeSpan;
         }
         else
         {
             logger.LogDebug("TURN allocate using default lifetime of {lifetimeSeconds}s.", ALLOCATE_DEFAULT_LIFETIME_SECONDS);
 
-            _iceServer.TurnTimeToExpiry = DateTime.Now + TimeSpan.FromSeconds(ALLOCATE_DEFAULT_LIFETIME_SECONDS);
+            _iceServer.TurnTimeToExpiry = DateTime.UtcNow + TimeSpan.FromSeconds(ALLOCATE_DEFAULT_LIFETIME_SECONDS);
         }
 
         var renewalMilliseconds = GetTimerDueTimeMilliseconds(
-            _iceServer.TurnTimeToExpiry.Subtract(DateTime.Now).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS)));
+            _iceServer.TurnTimeToExpiry.Subtract(DateTime.UtcNow).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS)));
         var renewalTime = _iceServer.TurnTimeToExpiry;
 
         logger.LogInformation("Scheduling TURN client allocated refresh for server {RelayEndPoint} at {Uri}, allocation expires at {Expiry}.",
@@ -413,7 +413,7 @@ public class TurnClient
         }
 
         iceServer.OutstandingRequestsSent += 1;
-        iceServer.LastRequestSentAt = DateTime.Now;
+        iceServer.LastRequestSentAt = DateTime.UtcNow;
 
         STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Allocate);
         allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
@@ -511,7 +511,7 @@ public class TurnClient
     private SocketError SendTurnRefreshRequest(IceServer iceServer)
     {
         iceServer.OutstandingRequestsSent += 1;
-        iceServer.LastRequestSentAt = DateTime.Now;
+        iceServer.LastRequestSentAt = DateTime.UtcNow;
 
         STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
         allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);

@@ -81,13 +81,13 @@ namespace SIPSorcery.Net
         /// <summary>The round trip time of the latest of our checks to be answered, or null if none has been.</summary>
         public TimeSpan? RoundTripTime { get; }
 
-        /// <summary>When our first check on the pair was sent, or null if none has been.</summary>
+        /// <summary>When our first check on the pair was sent (UTC), or null if none has been.</summary>
         public DateTime? FirstCheckSentAt { get; }
 
-        /// <summary>When a check of ours on the pair was last answered, or null if none has been.</summary>
+        /// <summary>When a check of ours on the pair was last answered (UTC), or null if none has been.</summary>
         public DateTime? LastResponseAt { get; }
 
-        /// <summary>When the remote peer last sent a check on the pair, or null if it hasn't.</summary>
+        /// <summary>When the remote peer last sent a check on the pair (UTC), or null if it hasn't.</summary>
         public DateTime? LastRequestReceivedAt { get; }
 
         internal IceCandidatePairStats(ChecklistEntry entry, bool selected)

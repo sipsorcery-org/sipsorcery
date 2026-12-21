@@ -145,7 +145,7 @@ namespace SIPSorcery.Net
         internal DateTime LastResponseReceivedAt { get; set; } = DateTime.MinValue;
 
         /// <summary>
-        /// This field records the time when allocation expires
+        /// This field records the time when allocation expires, in UTC.
         /// </summary>
         public DateTime TurnTimeToExpiry { get; set; } = DateTime.MinValue;
 
@@ -429,7 +429,7 @@ namespace SIPSorcery.Net
             if (TransactionID == txID)
             {
                 // The STUN response is for a check sent to an ICE server.
-                LastResponseReceivedAt = DateTime.Now;
+                LastResponseReceivedAt = DateTime.UtcNow;
                 OutstandingRequestsSent = 0;
 
                 if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse)
@@ -459,12 +459,12 @@ namespace SIPSorcery.Net
 
                         if (lifetime != null)
                         {
-                            TurnTimeToExpiry = DateTime.Now +
+                            TurnTimeToExpiry = DateTime.UtcNow +
                                                TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                         }
                         else
                         {
-                            TurnTimeToExpiry = DateTime.Now +
+                            TurnTimeToExpiry = DateTime.UtcNow +
                                                TimeSpan.FromSeconds(3600);
                         }
 
@@ -562,7 +562,7 @@ namespace SIPSorcery.Net
 
                     if (lifetime != null)
                     {
-                        TurnTimeToExpiry = DateTime.Now +
+                        TurnTimeToExpiry = DateTime.UtcNow +
                                            TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
                     }
 

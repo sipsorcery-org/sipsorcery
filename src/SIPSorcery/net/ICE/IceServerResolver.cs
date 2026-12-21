@@ -140,12 +140,12 @@ public class IceServerResolver
 
         if (_iceServers.ContainsKey(key))
         {
-            // NOTE: must use DateTime.Now (not UtcNow) because RtpIceChannel.CheckIceServers
-            // measures the elapsed time with DateTime.Now.Subtract(DnsLookupSentAt). Using
-            // UtcNow here makes the timeout fire ~immediately in any non-UTC timezone (the
-            // sign of the local offset determines whether the channel gives up before DNS
-            // resolves or never times out at all).
-            _iceServers[key].DnsLookupSentAt = DateTime.Now;
+            // NOTE: must use the same clock as RtpIceChannel.CheckIceServers, which measures the
+            // elapsed time with DateTime.UtcNow.Subtract(DnsLookupSentAt). Local time here would
+            // make the timeout fire ~immediately in any non-UTC timezone (the sign of the local
+            // offset determines whether the channel gives up before DNS resolves or never times
+            // out at all).
+            _iceServers[key].DnsLookupSentAt = DateTime.UtcNow;
         }
 
         logger.LogDebug("{caller} starting DNS lookup for ICE server {Uri}", nameof(IceServerResolver), key);
