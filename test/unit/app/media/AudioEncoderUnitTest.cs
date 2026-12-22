@@ -256,6 +256,111 @@ namespace SIPSorcery.Media.UnitTests
         }
 
         /// <summary>
+        /// The same for each encoder Concentus can give: its own, and the system's libopus where there is one. With
+        /// this signal libopus goes to CELT-only after a few frames, and CELT has no mediumband.
+        /// </summary>
+        [Theory]
+        [InlineData(8000)]
+        [InlineData(12000)]
+        [InlineData(16000)]
+        [InlineData(24000)]
+        public void OpusManagedEncoderKeepsWithinMaxPlaybackRateUnitTest(int maxPlaybackRate) =>
+            AssertOpusEncoderKeepsWithin(false, maxPlaybackRate);
+
+        /// <inheritdoc cref="OpusManagedEncoderKeepsWithinMaxPlaybackRateUnitTest"/>
+        [NativeOpusTheory]
+        [InlineData(8000)]
+        [InlineData(12000)]
+        [InlineData(16000)]
+        [InlineData(24000)]
+        public void OpusNativeEncoderKeepsWithinMaxPlaybackRateUnitTest(int maxPlaybackRate) =>
+            AssertOpusEncoderKeepsWithin(true, maxPlaybackRate);
+
+        /// <summary>
+        /// The far end's fmtp can change during a call. Once it no longer asks for mediumband, the encoder picks its
+        /// mode itself again and goes wider than SILK's mediumband.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void OpusEncoderWidensAgainAfterMediumbandUnitTest(bool isNative)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            using var encoder = CreateOpusEncoder(isNative);
+            if (encoder == null)
+            {
+                return; // no libopus here, the managed case covers the rest
+            }
+
+            AudioEncoder.SetOpusMaxBandwidth(encoder, "maxplaybackrate=12000");
+            Assert.All(Encode(encoder, CreateWideSignalFrames(25)), packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, 6000));
+
+            AudioEncoder.SetOpusMaxBandwidth(encoder, "useinbandfec=1");
+            Assert.Contains(Encode(encoder, CreateWideSignalFrames(50)), packet => GetPacketBandwidthHz(packet) > 8000);
+        }
+
+        private void AssertOpusEncoderKeepsWithin(bool isNative, int maxPlaybackRate)
+        {
+            logger.LogDebug("--> {MethodName} {Native} {MaxPlaybackRate}", TestHelper.GetCurrentMethodName(), isNative, maxPlaybackRate);
+
+            using var encoder = CreateOpusEncoder(isNative);
+            Assert.NotNull(encoder);
+            AudioEncoder.SetOpusMaxBandwidth(encoder, $"minptime=10;useinbandfec=1;maxplaybackrate={maxPlaybackRate}");
+
+            Assert.All(Encode(encoder, CreateWideSignalFrames(50)), packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, maxPlaybackRate / 2));
+        }
+
+        private static List<byte[]> Encode(IOpusEncoder encoder, List<short[]> frames)
+        {
+            var packet = new byte[1275];
+            return frames.Select(frame => packet.AsSpan(0, encoder.Encode(frame, frame.Length, packet, packet.Length)).ToArray()).ToList();
+        }
+
+        private static readonly object _opusFactoryLock = new object();
+
+        /// <summary>
+        /// A mono encoder from Concentus's own code, or from the system's libopus; null if there is none. The choice
+        /// is a global setting of the factory, so it's restored at once.
+        /// </summary>
+        private static IOpusEncoder CreateOpusEncoder(bool isNative)
+        {
+            lock (_opusFactoryLock)
+            {
+                bool attemptNative = OpusCodecFactory.AttemptToUseNativeLibrary;
+                OpusCodecFactory.AttemptToUseNativeLibrary = isNative;
+                try
+                {
+                    var encoder = OpusCodecFactory.CreateEncoder(OPUS_CLOCK_RATE, 1, OpusApplication.OPUS_APPLICATION_VOIP);
+                    if (isNative && encoder is Concentus.Structs.OpusEncoder)
+                    {
+                        encoder.Dispose();
+                        return null;
+                    }
+                    return encoder;
+                }
+                finally
+                {
+                    OpusCodecFactory.AttemptToUseNativeLibrary = attemptNative;
+                }
+            }
+        }
+
+        /// <summary>A theory on the system's libopus, skipped where Concentus finds none.</summary>
+        internal sealed class NativeOpusTheoryAttribute : TheoryAttribute
+        {
+            public NativeOpusTheoryAttribute()
+            {
+                using var encoder = CreateOpusEncoder(true);
+                if (encoder == null)
+                {
+                    Skip = "Concentus finds no libopus on this machine.";
+                }
+            }
+        }
+
+        /// <summary>
         /// The softphone's iPhone app asks for maxplaybackrate=16000 and decodes OPUS at 16 kHz
         /// with Concentus. Encoded for its fmtp, the audio must come through a 16 kHz decoder.
         /// (Concentus up to 2.2.2 decoded hybrid packets, what speech gets at fullband, to silence
