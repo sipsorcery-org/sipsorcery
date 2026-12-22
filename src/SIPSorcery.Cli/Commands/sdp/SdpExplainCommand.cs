@@ -32,11 +32,6 @@ using SIPSorcery.SIP.App;
 namespace SIPSorcery.Cli.Commands.Sdp;
 
 /// <summary>
-/// One description from the far end, and where it came from.
-/// </summary>
-internal sealed record SdpInput(string Name, string Sdp);
-
-/// <summary>
 /// Where sdp explain's trace goes: a file, the page, or both.
 /// </summary>
 internal sealed class SdpTraceOptions
@@ -52,32 +47,6 @@ internal sealed class SdpTraceOptions
 
     /// <summary>Whether to leave the trace as it is, addresses, ICE credentials and keys included.</summary>
     public bool Unredacted { get; init; }
-}
-
-/// <summary>
-/// What sdp explain made of a sequence. With --json, all but the transcript is written.
-/// </summary>
-internal sealed class SdpExplanation
-{
-    /// <summary>The profile's name.</summary>
-    public string Profile { get; init; } = string.Empty;
-
-    /// <summary>RTPSession or RTCPeerConnection.</summary>
-    public string Session { get; init; } = string.Empty;
-
-    /// <summary>Whether every description was set, theirs and ours.</summary>
-    public bool Accepted { get; init; }
-
-    /// <summary>The number of standards marks, on either side.</summary>
-    public int Conflicts { get; init; }
-
-    public IReadOnlyList<SdpRunStep> Steps { get; init; } = Array.Empty<SdpRunStep>();
-
-    [JsonIgnore]
-    public string Transcript { get; init; } = string.Empty;
-
-    [JsonIgnore]
-    public int ExitCode => Accepted && Conflicts == 0 ? ExitCodes.Ok : ExitCodes.Failed;
 }
 
 public sealed class SdpExplainCommand : CommandBase

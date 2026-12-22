@@ -1,0 +1,50 @@
+<!doctype html>
+<!--
+  sdp lab's peer page: the browser that opens it is the far end of the lab's session ("sipsorcery sdp lab", its browser
+  mode). It has a peer connection of its own, sends a tone and a counter drawn on a canvas, and tells the lab what
+  the browser says of the session once a second. The inspector page, at / on the same server, shows it all.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDP lab · the browser's side</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="peer.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-title">
+      <h1>The browser's side</h1>
+      <span class="mono bar-tool" id="browser"></span>
+    </div>
+    <div class="bar-chips" id="chips"></div>
+    <div class="bar-actions"><a class="bar-btn" href="./" target="_blank">Open the inspector</a></div>
+  </header>
+
+  <p class="banner" id="banner" hidden><span id="banner-text"></span> <button type="button" class="lab-btn" id="banner-button" hidden></button></p>
+
+  <div class="layout peer" id="layout" hidden>
+    <main class="main">
+      <section class="card lab" aria-label="This browser's controls">
+        <h2 class="card-h">This browser's peer connection</h2>
+        <div class="lab-body" id="controls"></div>
+      </section>
+    </main>
+    <aside class="side">
+      <section class="card">
+        <h2 class="card-h">What it sends</h2>
+        <div class="panel">
+          <p class="none" id="audio"></p>
+          <div class="peer-media" id="media"></div>
+          <p class="note">A 440 Hz tone and a counter on a canvas: no camera, no microphone. Nothing here is played. A browser draws a tab that isn't showing about once a second, so keep this one in a window of its own for a normal frame rate.</p>
+        </div>
+      </section>
+      <section class="card">
+        <h2 class="card-h">What happened here</h2>
+        <div class="lab-log-scroll" id="log" tabindex="0" aria-label="What happened here"></div>
+      </section>
+    </aside>
+  </div>
+</body>
+</html>

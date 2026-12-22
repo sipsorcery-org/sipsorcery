@@ -11,15 +11,18 @@
 //                snapshots, with the step's label, the file it came from,
 //                and the standards marks on it.
 //   snapshot     the session's streams (MediaSessionSnapshot): at the start,
-//                after each description (with its sequence), or at any
-//                other moment worth one.
+//                after each description (with its sequence), and, with the
+//                cause "change", when sdp lab finds it's different later:
+//                ICE and DTLS done, an SSRC received, a direction set.
 //   note         anything else worth a line, with an SDP if it's about one.
-//   peer         sdp lab's loopback: the other session's streams.
+//   peer         sdp lab's far end, as it is on its own side: in loopback the
+//                other session's streams (snapshot), and in a browser what its
+//                page reports (browser; page/peerreport.js has its shape).
+//   transport    sdp lab: our peer connection's ICE, DTLS and SCTP states, when
+//                they change.
 //
-// sdp lab writes the same events as they happen, and a peer event: the
-// other session's streams, in loopback. Steps 5 and 6 add observed and
-// transport events; a reader skips events it doesn't know. A trace is redacted (SdpTraceRedactor)
-// unless asked not to be.
+// Step 6 adds observed events; a reader skips events it doesn't know. A trace
+// is redacted (SdpTraceRedactor) unless asked not to be.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -27,6 +30,7 @@
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 3.
 // 21 Dec 2026  Aaron Clauson   WriteStep and WritePeer, for sdp lab (step 4).
+// 22 Dec 2026  Aaron Clauson   WriteBrowser and WriteTransport, for its browser and WHIP modes (step 5).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -74,6 +78,9 @@ internal static class SdpTraceFormat
 
 internal sealed partial class SdpTraceWriter
 {
+    /// <summary>The cause of a snapshot written between descriptions, because the session had changed.</summary>
+    public const string CHANGE = "change";
+
     [GeneratedRegex(@" #\d+$")]
     private static partial Regex SequenceNumberRegex();
 
@@ -144,7 +151,7 @@ internal sealed partial class SdpTraceWriter
     /// <summary>
     /// The session's streams at a moment.
     /// </summary>
-    /// <param name="cause">Why: start, description or state.</param>
+    /// <param name="cause">Why: start, description or state; or change, for one between descriptions.</param>
     /// <param name="sequence">For a description's, its sequence.</param>
     public void WriteSnapshot(MediaSessionSnapshot snapshot, DateTime at, string cause, long? sequence = null, string? label = null)
     {
@@ -170,6 +177,32 @@ internal sealed partial class SdpTraceWriter
             ["at"] = at.ToUniversalTime(),
             ["sequence"] = sequence,
             ["snapshot"] = JsonSerializer.SerializeToNode(snapshot, SdpTraceFormat.JsonOptions),
+        });
+    }
+
+    /// <summary>
+    /// A browser's view of the session, as its page reports it: its transceivers, their parameters and stats
+    /// (Commands/sdp/page/peerreport.js has the shape).
+    /// </summary>
+    public void WriteBrowser(JsonObject report, DateTime at)
+    {
+        Write(new JsonObject { ["event"] = "peer", ["at"] = at.ToUniversalTime(), ["browser"] = report });
+    }
+
+    /// <summary>
+    /// A peer connection's ICE, DTLS and SCTP states, when one of them has changed.
+    /// </summary>
+    public void WriteTransport(PeerConnectionSnapshot pc, DateTime at)
+    {
+        Write(new JsonObject
+        {
+            ["event"] = "transport",
+            ["at"] = at.ToUniversalTime(),
+            ["iceConnectionState"] = pc.IceConnectionState.ToString(),
+            ["connectionState"] = pc.ConnectionState.ToString(),
+            ["isDtlsClient"] = pc.IsDtlsClient,
+            ["isDtlsComplete"] = pc.IsDtlsComplete,
+            ["sctpState"] = pc.SctpState?.ToString(),
         });
     }
 

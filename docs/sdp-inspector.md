@@ -6,13 +6,14 @@ itself comes second. It was written on 21 December 2026 from master at `e08bec77
 are as of that commit. Where something was found by reading the code and not by running it, it
 says so.
 
-**Where it's got to** (21 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`),
+**Where it's got to** (22 December 2026): step 0, the stream snapshot (`RTPSession.GetMediaSnapshot`),
 and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, both marked
 `SIPSORCERY002` as open question 1 suggests. [4.1](#41-a-snapshot-of-the-streams-step-0) and
 [4.2](#42-a-record-per-description-step-1) say where they differ from the sketches. Step 2,
-`sipsorcery sdp explain`, step 3, the trace and the read-only page (`sipsorcery sdp view`), and
-step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), are done; their
-[steps](#6-steps) say where they differ. Steps 5 to 8 aren't started.
+`sipsorcery sdp explain`, step 3, the trace and the read-only page (`sipsorcery sdp view`),
+step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), and step 5, its browser and
+WHIP modes and the *peer says* layer, are done; their [steps](#6-steps) say where they differ.
+Steps 6 to 8 aren't started.
 
 ## Summary
 
@@ -842,6 +843,70 @@ sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes
 reporter that posts its transceivers, `getParameters()` for each sender and receiver, and a
 flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSocket; WHIP from
 `BrowserWhipServer`. The *peer says* column fills in.
+
+*As built (step 5):*
+
+- **`sdp lab --browser` and `--whip`**, with a new preset, `webrtc-av-opus` (Opus and PCMU; VP8 and
+  H.264), as their default: `webrtc-av` has PCMU alone, and a WHIP client sends Opus. Both serve
+  this machine only, on the page's port.
+- **The lab's classes.** Loopback's hold, edit, glare and rollback are the same against a browser,
+  so they moved to a base, `SdpSignallingLab` (383 lines), for any mode where the lab carries the
+  SDP, and what one session's controls do to `SdpLabSide` (258). `SdpLoopbackLab` went from 521 to
+  94; `SdpBrowserLab` is 426, `SdpWhipLab` 154, `SdpLab` 448, `SdpViewServer` 554.
+- **POSTs and server-sent events for the peer page too**, not a WebSocket, for step 4's reasons. The
+  page POSTs its offers, answers, reports and what was done there to `/peer`, and `/peer/events` has
+  what the lab sends it: descriptions, and a control clicked in the inspector page. Same origin and
+  JSON only, as `/lab` is.
+- **The peer page** (`peer.html` 50, `peer.js` 416) sends a tone and a counter on a canvas, so it
+  asks for no camera or microphone, and plays nothing. Its controls (offer, roll back, add a
+  transceiver, direction, codec first, `replaceTrack`, an encoding on or off, stop, restart ICE, add
+  a data channel) are defined once, there. They go to the lab with each report, so the inspector
+  page draws the same ones and a click on either page does the same. Everything that touches the
+  peer connection is in one queue.
+- **No trickle ICE.** Each description goes with all its candidates, both ways, so an exchange is
+  two descriptions and nothing else. The page says when the browser gathered none, as Firefox can on
+  a page that isn't capturing (test/browser's README).
+- **Crossed offers.** The browser is the polite side (W3C WebRTC section 10.7): when ours has been
+  sent, the lab drops the browser's, and the browser takes ours over its own. When ours is still
+  held, the browser's rolls it back. A browser's offer that our side refuses is noted, and the page
+  told.
+- **A session per page.** Our session's ICE credentials, DTLS and m-lines are with the one peer
+  connection, so a page that's loaded again needs a new session, and a WHIP client that comes back
+  does too. `SdpLabHost` (145) makes them: a new lab, log and trace each time (`--trace`'s second
+  file is `lab-2.jsonl`), and the inspector page starts again. One far end at a time: a second page
+  is told the lab is taken, and can take it over. A browser needn't send what a page posts as it
+  closes, so the lab asks the page it has whether it's still there before it turns another away.
+- **What changes between exchanges** wasn't in a trace: ICE and DTLS finish, and the SSRC that
+  arrives is known, after the answer. In every mode the lab now looks at our session once a second,
+  and when a peer connection's state changes, and writes a `snapshot` with the cause `change` if
+  it's different, and a `transport` event if the ICE, DTLS or SCTP state is. The page keeps it apart
+  from the exchange's own snapshot, so a cell stays what was negotiated: a direction set for the
+  next offer doesn't change it. This is open question 2's poll.
+- **The report** (`peerreport.js`, 98) is a `peer` event with a `browser` object in place of a
+  snapshot: for each transceiver its direction and current direction, `getParameters()`'s codecs,
+  header extensions and encodings, and its RTP streams from `getStats()`; then the DTLS state and
+  role, the SRTP cipher, the candidate pair, SCTP and the data channels. It's posted once a second,
+  and written when anything but a count changed, or after ten seconds. The browser's name is cut to
+  its major version: a full version looks like an address to the redactor.
+- **In the page**, State begins with a table of ours and the browser's side by side, and Extensions
+  has the IDs the browser sends and reads. Nothing compares the two yet: that's step 6's rules. The
+  page draws again only what's changed, since a live trace now has news for as long as it runs.
+  `lab.js` 244 lines, `model.js` 296, `inspector.js` 559, `styles.css` 204.
+- **WHIP** (RFC 9725) is a `POST` to `/whip`, answered with 201, all our candidates and a
+  `Location`, and a `DELETE` of that. It has one exchange, so our side's controls are for before the
+  offer. A client that's refused (422), has deleted its session or lost its connection makes way for
+  the next; one that comes while another is connected gets 409. It's the lab's own endpoint, not
+  `BrowserWhipServer`, whose page and session are the browser test's. No `PATCH` (trickle, ICE
+  restart), and no WHEP.
+- **Testing.** `SdpLabFarEndTests` (13), with a peer connection of the library's in the place of the
+  page or the client: an offer each way, crossed offers, a held one rolled back, a refused one, when
+  a report is written, a page that goes, another that comes, a new session and its trace, and both
+  modes over HTTP. Node tests for the report and the model. `SdpLabTests` in `test/browser` is the
+  smoke test of [section 7](#7-testing), run against each of its browsers: our offer, the browser's
+  media, its direction changed from the inspector page and its own offer, and a reload. That project
+  compiles the lab in, since a reference to the CLI would bring FFmpeg, ONNX Runtime and SkiaSharp
+  to every job. Tried by hand: every control against Chrome 156, and `ffmpeg -f whip` streaming,
+  deleting, coming back, and killed.
 
 **Step 6 – the observed layer.** The counters of [4.3](#43-counters-step-6) and a benchmark for
 them, then the mismatch rules of [3.2](#32-layers-and-mismatches) in the CLI (~250), drawn in the

@@ -39,13 +39,16 @@ const side = (e) => (e.isLocal ? "us" : "them");
 // descriptions, snapshot (the streams after it), peer, marks, notes, result }. A new offer starts one; an answer or
 // provisional answer from the other side joins the open one, an OK answer closes it, and so does a rollback. An
 // answer with no offer open (a trace that starts mid-call) is one on its own. The snapshot before any exchange is
-// the model's initial one. In sdp lab's loopback, peer is the other session's streams, as last written before the
-// next exchange: with none written since, the one before.
+// the model's initial one. later is our session as last written between this exchange and the next, for what goes on
+// changing: ICE, DTLS, the SSRC received. It isn't what was negotiated: a direction set for the next offer is in it.
+// peer is the far end's own view, as last written before the next exchange, or with none written since, the one
+// before: in sdp lab's loopback the other session's streams, and in its browser mode browser is the page's report
+// (peerreport.js).
 export function exchangesOf(events) {
   const exchanges = [];
-  let open = null, initial = null, initialPeer = null;
+  let open = null, initial = null, initialPeer = null, initialBrowser = null;
   const start = (by) => {
-    const x = { n: exchanges.length + 1, by, offer: null, answers: [], rollback: null, descriptions: [], snapshot: null, peer: null, marks: [], notes: [], closed: false };
+    const x = { n: exchanges.length + 1, by, offer: null, answers: [], rollback: null, descriptions: [], snapshot: null, later: null, peer: null, browser: null, marks: [], notes: [], closed: false };
     exchanges.push(x);
     return x;
   };
@@ -66,21 +69,27 @@ export function exchangesOf(events) {
       }
       open.descriptions.push(e);
       open.marks.push(...(e.marks ?? []));
+    } else if (e.event === "snapshot" && e.snapshot && e.cause === "change") {
+      if (open) open.later = e.snapshot; else initial = e.snapshot;
     } else if (e.event === "snapshot" && e.snapshot) {
-      if (open) open.snapshot = e.snapshot; else initial = e.snapshot;
+      if (open) { open.snapshot = e.snapshot; open.later = null; } else initial = e.snapshot;
     } else if (e.event === "peer" && e.snapshot) {
       if (open) open.peer = e.snapshot; else initialPeer = e.snapshot;
+    } else if (e.event === "peer" && e.browser) {
+      if (open) open.browser = e.browser; else initialBrowser = e.browser;
     } else if (e.event === "note") {
       if (open) { open.notes.push(e); open.marks.push(...(e.marks ?? [])); }
     }
   }
-  let peer = initialPeer;
+  let peer = initialPeer, browser = initialBrowser;
   for (const x of exchanges) {
     x.result = resultOf(x);
     x.peer = x.peer ?? peer;
     peer = x.peer;
+    x.browser = x.browser ?? browser;
+    browser = x.browser;
   }
-  return { exchanges, initial };
+  return { exchanges, initial, browser };
 }
 
 // What came of an exchange, in a few words, and whether it went as it should.
@@ -161,6 +170,12 @@ export function peerStreamOf(peer, ours, row) {
   const streams = peer?.streams ?? [];
   return (ours?.mid != null ? streams.find((s) => s.mid === ours.mid) : null)
     ?? streams.find((s) => `${s.kind}:${s.index}` === row.key) ?? null;
+}
+
+// The browser's transceiver for one of our streams: the one with its mid. A stream with no mid has no m-line yet, so
+// the browser can't have it.
+export function transceiverOf(browser, row) {
+  return row.mid == null ? null : (browser?.transceivers ?? []).find((t) => t.mid === row.mid) ?? null;
 }
 
 // ---- Cells ----
@@ -269,10 +284,10 @@ export function extmapsOf(section) {
 
 // ---- All of it ----
 
-// The model the page draws: { header, initial, exchanges, streams }.
+// The model the page draws: { header, initial, exchanges, streams, browser }, browser being its last report.
 export function buildModel(trace) {
-  const { exchanges, initial } = exchangesOf(trace.events);
-  const model = { header: trace.header, initial, exchanges, streams: [] };
+  const { exchanges, initial, browser } = exchangesOf(trace.events);
+  const model = { header: trace.header, initial, exchanges, streams: [], browser };
   model.streams = streamsOf(model);
   return model;
 }

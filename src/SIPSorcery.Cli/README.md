@@ -697,6 +697,8 @@ appears as it happens, and a Lab panel changes the session to start the next.
 sipsorcery sdp lab --loopback --profile webrtc-av --peer-profile webrtc-audio   # two sessions in this process
 sipsorcery sdp lab --sip 1000@pbx.example.com --profile sip-av -u 1000 --password secret
 sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes                  # waits for a call
+sipsorcery sdp lab --browser                                                     # a browser on this machine
+sipsorcery sdp lab --whip                                                        # OBS, ffmpeg or GStreamer
 sipsorcery sdp lab --loopback --trace lab.jsonl                                  # and keeps the trace
 ```
 
@@ -712,9 +714,32 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
   video, a direction for the next offer, and hang up; each description's source is the SIP message it
   came in. There's no control yet for a re-INVITE without an offer, or for an UPDATE: when the far end
   sends one it's answered, and the trace says so.
-- **The trace** is redacted in the page and in `--trace`'s file unless `--unredacted` is given; an
-  offer or answer waiting to be sent is shown as it will be sent. The page is on
-  `http://localhost:8090/` (`--port`) until Ctrl+C; an action is taken only from the page itself.
+- **Browser** has a browser's own `RTCPeerConnection` as the far end. The Lab panel links to the peer
+  page (`http://localhost:8090/peer.html`): open it in the browser to test, Chrome, Edge, Firefox or
+  Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
+  canvas, asks for no camera or microphone, and plays nothing; the lab sends no media. Either side can
+  offer. The browser's controls (add a transceiver, direction, codec first, `replaceTrack`, an encoding
+  on or off, stop, restart ICE, add a data channel, roll back) are on both pages. State puts what the
+  browser says of each stream, from its transceivers, `getParameters()` and `getStats()`, beside ours,
+  and Extensions has the header extension IDs it sends and reads. **Hold before sending** is as in
+  loopback; when offers cross, the browser is the polite side and takes ours.
+- **WHIP** answers a WHIP client's offer (RFC 9725) at `http://localhost:8090/whip`:
+
+  ```bash
+  ffmpeg -re -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 -pix_fmt yuv420p \
+    -c:v libx264 -profile:v baseline -bf 0 -g 50 -c:a libopus -ar 48000 -ac 2 -f whip http://localhost:8090/whip
+  ```
+
+  WHIP has the one exchange, so our side's tracks, directions and codecs are set before it. A second
+  client gets a 409 while the first is connected. The media is received and dropped.
+- **A browser's page loaded again, or a WHIP client that comes back**, has a new session, and starts a
+  new trace: the inspector page starts again with it, so save the one before first, or give `--trace`,
+  which writes the second to `lab-2.jsonl` and so on. Both modes are for this machine only, by the name
+  `localhost`, not 127.0.0.1. Their profile is a webrtc one, `webrtc-av-opus` by default.
+- **The trace** is redacted in the page and in `--trace`'s file unless `--unredacted` is given; an offer
+  or answer waiting to be sent is shown as it will be sent. In every mode it also has what changes after
+  an exchange: ICE, DTLS and SCTP states, and the SSRC received. The page is on `http://localhost:8090/`
+  (`--port`) until Ctrl+C; an action is taken only from the page itself.
 - **Exit.** 2 for options that don't go together or a profile that isn't one, 4 when the page's port or
   the SIP port is in use.
 

@@ -18,6 +18,9 @@ on:
     paths:
       - 'src/SIPSorcery/**'
       - 'src/SIPSorceryMedia.Abstractions/**'
+      # sdp lab and its pages, which SdpLabTests compiles in.
+      - 'src/SIPSorcery.Cli/Commands/sdp/**'
+      - 'src/Softphone/desktop/wwwroot/sdpdiff.js'
       - 'test/browser/**'
       - 'test/Test.Packages.props'
       - '.github/workflows/browser-interop.yml'
@@ -26,6 +29,9 @@ on:
     paths:
       - 'src/SIPSorcery/**'
       - 'src/SIPSorceryMedia.Abstractions/**'
+      # sdp lab and its pages, which SdpLabTests compiles in.
+      - 'src/SIPSorcery.Cli/Commands/sdp/**'
+      - 'src/Softphone/desktop/wwwroot/sdpdiff.js'
       - 'test/browser/**'
       - 'test/Test.Packages.props'
       - '.github/workflows/browser-interop.yml'

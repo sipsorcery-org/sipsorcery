@@ -5,7 +5,8 @@
 // page, which reads it all and then each line as it comes, and appended to a
 // file when one was asked for. A line is one trace event (SdpTraceWriter).
 // Anyone waiting is told when a line is added, or when the lab's state
-// changes without one (an offer waiting to be sent, a call ringing).
+// changes without one (an offer waiting to be sent, a call ringing). If the
+// file can't be written, a full disk say, it stops there and the page goes on.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -25,14 +26,17 @@ internal sealed class SdpLabLog : IDisposable
 {
     private readonly object _lock = new();
     private readonly List<string> _lines = new();
-    private readonly TextWriter? _file;
+    private readonly Action<Exception>? _fileFailed;
+    private TextWriter? _file;
     private TaskCompletionSource<bool> _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _version;
 
     /// <param name="file">Where to append each line as well, or null.</param>
-    public SdpLabLog(TextWriter? file = null)
+    /// <param name="fileFailed">Told once, if a line can't be written to the file: nothing more is.</param>
+    public SdpLabLog(TextWriter? file = null, Action<Exception>? fileFailed = null)
     {
         _file = file;
+        _fileFailed = fileFailed;
         Writer = new LineWriter(this);
     }
 
@@ -65,13 +69,45 @@ internal sealed class SdpLabLog : IDisposable
 
     public void Add(string line)
     {
+        Exception? failure = null;
+
         lock (_lock)
         {
             _lines.Add(line);
-            _file?.WriteLine(line);
-            _file?.Flush();
             Signal();
+
+            try
+            {
+                _file?.WriteLine(line);
+                _file?.Flush();
+            }
+            catch (Exception excp) when (excp is IOException || excp is UnauthorizedAccessException)
+            {
+                // Whoever is adding the line, a SIP user agent's event say, can't do anything about the file. Part of
+                // the line may be in it, so another after it would only be glued to that.
+                failure = excp;
+                CloseFailedFile();
+            }
         }
+
+        if (failure != null)
+        {
+            _fileFailed?.Invoke(failure);
+        }
+    }
+
+    private void CloseFailedFile()
+    {
+        try
+        {
+            _file?.Dispose();
+        }
+        catch (Exception excp) when (excp is IOException || excp is UnauthorizedAccessException)
+        {
+            // It tried to write what it still held, and that's what has just failed. The file is closed all the same.
+        }
+
+        _file = null;
     }
 
     /// <summary>Wakes anyone waiting, for a change that adds no line.</summary>

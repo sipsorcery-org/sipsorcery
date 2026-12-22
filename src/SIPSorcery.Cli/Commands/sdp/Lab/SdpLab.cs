@@ -1,12 +1,17 @@
 //-----------------------------------------------------------------------------
 // Filename: SdpLab.cs
 //
-// Description: What sdp lab's two modes share: our session, made from a
+// Description: What sdp lab's modes share: our session, made from a
 // profile, and the trace of it, written as descriptions are set. Whatever
 // sets a description on our session, the lab's own controls or a SIP user
 // agent answering the far end, the session raises a record for it
 // (OnDescriptionSet), and the lab writes it as sdp explain would, with the
 // same standards checks (SdpSessionRunner.Observe).
+//
+// Between descriptions the session goes on changing: ICE connects, DTLS
+// finishes, the far end's first packet gives its SSRC. The lab looks once a
+// second, and when a peer connection's state changes, and writes the streams
+// again when there's something new, with a transport event for the states.
 //
 // The page drives a lab with actions, one at a time, and reads its state:
 // what can be done now, as a list the page draws buttons from.
@@ -16,6 +21,7 @@
 //
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 4.
+// 22 Dec 2026  Aaron Clauson   The session's state as it changes, and a far end's actions, for step 5.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -75,9 +81,16 @@ internal abstract class SdpLab : IDisposable
 {
     protected static readonly JsonSerializerOptions JsonOptions = new(SdpTraceFormat.JsonOptions);
 
+    /// <summary>How often our session is looked at for a change between descriptions.</summary>
+    private static readonly TimeSpan WATCH_INTERVAL = TimeSpan.FromSeconds(1);
+
     private readonly SemaphoreSlim _acting = new(1, 1);
+    private readonly Timer _watch;
     private string? _error;
     private JsonObject? _lastState;
+    private string? _lastSnapshot;
+    private string? _lastTransport;
+    private bool _disposed;
 
     /// <summary>Held while a description is written, so the trace has one at a time, whichever thread sets it.</summary>
     protected readonly object Sync = new();
@@ -105,6 +118,15 @@ internal abstract class SdpLab : IDisposable
         Writer.WriteStep(Runner.Steps[0], DateTime.UtcNow);
 
         ours.OnDescriptionSet += OnDescriptionSet;
+
+        _lastSnapshot = Serialise(ours.GetMediaSnapshot());
+        _watch = new Timer(_ => WriteChanges(), null, WATCH_INTERVAL, WATCH_INTERVAL);
+
+        if (ours is RTCPeerConnection pc)
+        {
+            pc.oniceconnectionstatechange += _ => LookNow();
+            pc.onconnectionstatechange += _ => LookNow();
+        }
     }
 
     public string Mode { get; }
@@ -130,6 +152,14 @@ internal abstract class SdpLab : IDisposable
     /// <summary>The steps written so far, as the runner has them.</summary>
     public IReadOnlyList<SdpRunStep> Steps => Runner.Steps;
 
+    /// <summary>Whether a description has been set on our session, by either side.</summary>
+    public bool IsUsed { get; private set; }
+
+    /// <summary>
+    /// Whether the far end this lab had has gone for good, so another needs a new session: see SdpLabHost.
+    /// </summary>
+    public virtual bool IsOver => false;
+
     /// <summary>
     /// A peer connection's signalling state before the description the lab is about to set on our session, for
     /// the signalling checks; null when it's not the lab setting it.
@@ -147,7 +177,9 @@ internal abstract class SdpLab : IDisposable
                 var (heading, source) = Describe(record);
                 var step = Runner.Observe(record, heading, source, StateBefore);
                 StateBefore = null;
+                IsUsed = true;
                 Writer.WriteStep(step, record.At);
+                _lastSnapshot = Serialise(record.After ?? step.Snapshot);
                 Described(record);
             }
         }
@@ -155,6 +187,70 @@ internal abstract class SdpLab : IDisposable
         {
             Logger.LogWarning(excp, "The lab couldn't write a description to the trace.");
             Note($"The lab couldn't write this description to the trace: {excp.Message}");
+        }
+    }
+
+    private static string? Serialise(MediaSessionSnapshot? snapshot)
+        => snapshot == null ? null : JsonSerializer.Serialize(snapshot, SdpTraceFormat.JsonOptions);
+
+    /// <summary>
+    /// Looks at our session on the watch's thread, not the caller's: a peer connection's events are raised inside
+    /// the library's, which shouldn't wait for the trace.
+    /// </summary>
+    private void LookNow()
+    {
+        try
+        {
+            _watch.Change(TimeSpan.Zero, WATCH_INTERVAL);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The lab was disposed of as the event was raised: there's nothing left to look at.
+        }
+    }
+
+    /// <summary>Writes our session's streams, and a peer connection's states, if they've changed since the last time.</summary>
+    private void WriteChanges()
+    {
+        try
+        {
+            lock (Sync)
+            {
+                // Part-way through an action a description can be half set, and what it changes belongs to its own
+                // snapshot, which comes with it: RunAsync looks again when the action is done.
+                if (_disposed || _acting.CurrentCount == 0)
+                {
+                    return;
+                }
+
+                var snapshot = Ours.GetMediaSnapshot();
+                var json = Serialise(snapshot);
+
+                if (json == _lastSnapshot)
+                {
+                    return;
+                }
+
+                _lastSnapshot = json;
+                var now = DateTime.UtcNow;
+                Writer.WriteSnapshot(snapshot, now, SdpTraceWriter.CHANGE);
+
+                if (snapshot.PeerConnection is PeerConnectionSnapshot pc)
+                {
+                    var transport = $"{pc.IceConnectionState} {pc.ConnectionState} {pc.IsDtlsClient} {pc.IsDtlsComplete} {pc.SctpState}";
+
+                    if (transport != _lastTransport)
+                    {
+                        _lastTransport = transport;
+                        Writer.WriteTransport(pc, now);
+                    }
+                }
+            }
+        }
+        catch (Exception excp)
+        {
+            // Its streams changed while they were read, by an action or the far end: the next look has them.
+            Logger.LogDebug(excp, "The lab couldn't look at the session.");
         }
     }
 
@@ -193,7 +289,14 @@ internal abstract class SdpLab : IDisposable
             lock (Sync)
             {
                 AddState(state);
-                state["actions"] = JsonSerializer.SerializeToNode(Actions().ToList(), JsonOptions);
+                var actions = JsonSerializer.SerializeToNode(Actions().ToList(), JsonOptions)!.AsArray();
+
+                foreach (var action in FarEndActions())
+                {
+                    actions.Add(action);
+                }
+
+                state["actions"] = actions;
             }
 
             _lastState = state.DeepClone().AsObject();
@@ -214,13 +317,27 @@ internal abstract class SdpLab : IDisposable
     /// <summary>What can be done now.</summary>
     protected abstract IEnumerable<SdpLabAction> Actions();
 
+    /// <summary>What the far end says can be done on its side, in the same shape, when it has a page of its own.</summary>
+    protected virtual IEnumerable<JsonNode> FarEndActions() => Enumerable.Empty<JsonNode>();
+
     /// <summary>
     /// Takes an action, one at a time. A lab exception is the page's to show: it becomes the state's error.
     /// </summary>
     public async Task<JsonObject> ActAsync(JsonObject request)
     {
         var action = request["action"]?.GetValue<string>() ?? throw new SdpLabException("The request has no action.");
+        await RunAsync(action, () => ActCoreAsync(action, request), clearsError: true).ConfigureAwait(false);
+        return State();
+    }
 
+    /// <summary>
+    /// Runs an action, or takes a message from the far end, when the one before is done.
+    /// </summary>
+    /// <param name="what">What it is, for an error.</param>
+    /// <param name="clearsError">Whether the last action's error goes: a far end's message keeps it, for the page
+    /// to have shown it.</param>
+    protected async Task RunAsync(string what, Func<Task> run, bool clearsError)
+    {
         if (!await _acting.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false))
         {
             throw new SdpLabException("The lab is still busy with the last action.");
@@ -228,9 +345,13 @@ internal abstract class SdpLab : IDisposable
 
         try
         {
-            _error = null;
-            Log.Changed();
-            await ActCoreAsync(action, request).ConfigureAwait(false);
+            if (clearsError)
+            {
+                _error = null;
+                Log.Changed();
+            }
+
+            await run().ConfigureAwait(false);
         }
         catch (SdpLabException excp)
         {
@@ -239,27 +360,26 @@ internal abstract class SdpLab : IDisposable
         catch (Exception excp)
         {
             // The library's, from the session or the user agent: the lab is the application here, and it shows it.
-            Logger.LogWarning(excp, "The lab's {Action} failed.", action);
-            _error = $"{action} failed: {excp.Message}";
-            Note($"{action} failed: {excp.GetType().Name}: {excp.Message}");
+            Logger.LogWarning(excp, "The lab's {Action} failed.", what);
+            _error = $"{what} failed: {excp.Message}";
+            Note($"{what} failed: {excp.GetType().Name}: {excp.Message}");
         }
         finally
         {
             _acting.Release();
             Log.Changed();
+            LookNow();
         }
-
-        return State();
     }
 
     protected abstract Task ActCoreAsync(string action, JsonObject request);
 
-    protected static string Arg(JsonObject request, string name)
+    internal static string Arg(JsonObject request, string name)
         => request[name]?.GetValue<string>() is string value && value.Length > 0
             ? value
             : throw new SdpLabException($"The action needs a {name}.");
 
-    protected static MediaStreamStatusEnum ParseDirection(string text) => text.ToLowerInvariant() switch
+    internal static MediaStreamStatusEnum ParseDirection(string text) => text.ToLowerInvariant() switch
     {
         "sendrecv" => MediaStreamStatusEnum.SendRecv,
         "sendonly" => MediaStreamStatusEnum.SendOnly,
@@ -268,7 +388,7 @@ internal abstract class SdpLab : IDisposable
         _ => throw new SdpLabException($"\"{text}\" isn't a direction: sendrecv, sendonly, recvonly or inactive."),
     };
 
-    protected static SDPMediaTypesEnum ParseKind(string text) => text.ToLowerInvariant() switch
+    internal static SDPMediaTypesEnum ParseKind(string text) => text.ToLowerInvariant() switch
     {
         "audio" => SDPMediaTypesEnum.audio,
         "video" => SDPMediaTypesEnum.video,
@@ -276,12 +396,12 @@ internal abstract class SdpLab : IDisposable
         _ => throw new SdpLabException($"\"{text}\" isn't a kind of track: audio, video or text."),
     };
 
-    protected static string DirectionName(MediaStreamStatusEnum status) => status.ToString().ToLowerInvariant();
+    internal static string DirectionName(MediaStreamStatusEnum status) => status.ToString().ToLowerInvariant();
 
     /// <summary>
     /// The primary stream of a kind, whose direction SetMediaStreamStatus sets.
     /// </summary>
-    protected static MediaStream? PrimaryStream(RTPSession session, SDPMediaTypesEnum kind) => kind switch
+    internal static MediaStream? PrimaryStream(RTPSession session, SDPMediaTypesEnum kind) => kind switch
     {
         SDPMediaTypesEnum.audio => session.AudioStream,
         SDPMediaTypesEnum.video => session.VideoStream,
@@ -292,7 +412,7 @@ internal abstract class SdpLab : IDisposable
     /// <summary>
     /// A session's choices of direction, a kind each, for the kinds it has a track of.
     /// </summary>
-    protected static IEnumerable<SdpLabAction> DirectionChoices(RTPSession session, string? side)
+    internal static IEnumerable<SdpLabAction> DirectionChoices(RTPSession session, string? side)
     {
         var snapshot = session.GetMediaSnapshot();
 
@@ -317,8 +437,14 @@ internal abstract class SdpLab : IDisposable
 
     public virtual void Dispose()
     {
+        lock (Sync)
+        {
+            _disposed = true;
+        }
+
+        _watch.Dispose();
         Ours.OnDescriptionSet -= OnDescriptionSet;
         Runner.Dispose();
-        _acting.Dispose();
+        // Not _acting: an action still running releases it when it's done, and it holds nothing to free.
     }
 }

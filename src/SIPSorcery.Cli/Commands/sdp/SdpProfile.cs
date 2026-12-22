@@ -117,6 +117,8 @@ internal sealed class SdpProfile
             Track("audio", $"111 OPUS/48000/2 {OPUS_WIDEBAND_FMTP}", "0 PCMU/8000")),
         Preset("sip-av-bare-h264", SIP, "SIP audio, and video with H264 100 and no fmtp at all.", null, Audio(), Track("video", "100 H264/90000")),
         Preset("webrtc-av", WEBRTC, "WebRTC audio (PCMU, PCMA, G722) and video (VP8 96, H264 100).", null, Audio(), Video()),
+        Preset("webrtc-av-opus", WEBRTC, "WebRTC audio (Opus 111, PCMU) and video (VP8 96, H264 100): what browsers and WHIP clients send.", null,
+            Track("audio", $"111 opus/48000/2 {OPUS_WIDEBAND_FMTP}", "0 PCMU/8000"), Video()),
         Preset("webrtc-audio", WEBRTC, "WebRTC audio only (PCMU, PCMA, G722).", null, Audio()),
         Preset("webrtc-audio-text", WEBRTC, "WebRTC audio and text (t140 98, red 99).", null, Audio(), Text()),
         Preset("webrtc-av-data", WEBRTC, "WebRTC audio, video and a data channel.", p => p.DataChannel = true, Audio(), Video()),

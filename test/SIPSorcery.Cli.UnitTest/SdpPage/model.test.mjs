@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  buildModel, cellOf, DATA_KEY, decisionOf, exchangesOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore,
+  buildModel, cellOf, DATA_KEY, decisionOf, exchangesOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore, transceiverOf,
 } from "./model.js";
 import { sdpHtml, sections } from "./sdpdiff.js";
 
@@ -249,6 +249,47 @@ test("a declined m-line and a placeholder track are badges", () => {
   const decision = { mLineIndex: 0, kind: "audio", streamIndex: 0, outcome: "Declined", createsPlaceholderTrack: true };
   const m = model([description(false, "offer", 1, { media: [decision] }), snapshot([audio({ localStatus: "Inactive", remoteStatus: "SendRecv" })])]);
   assert.deepEqual(cells(m, "audio:0")[0].badges, ["declined", "placeholder track"]);
+});
+
+// ---- What comes after an exchange, and the browser's side ----
+
+test("a change after an exchange is its latest, not what it negotiated", () => {
+  const change = (streams) => ({ ...snapshot(streams), cause: "change" });
+  const m = model([
+    change([audio({ localStatus: "SendRecv" })]),
+    description(true, "offer", 1), snapshot([audio({ localStatus: "SendRecv" })]),
+    change([audio({ localStatus: "Inactive" })]),
+    description(false, "answer", 2), snapshot([audio({ localStatus: "SendRecv", remoteStatus: "SendRecv" })]),
+    change([audio({ localStatus: "SendRecv", remoteStatus: "SendRecv", remoteSsrc: 7 })]),
+    change([audio({ localStatus: "RecvOnly", remoteStatus: "SendRecv", remoteSsrc: 7 })]),
+    description(true, "offer", 3), snapshot([audio({ localStatus: "RecvOnly", remoteStatus: "SendRecv", remoteSsrc: 7 })]),
+  ]);
+  assert.equal(m.exchanges.length, 2);
+  assert.equal(m.initial.streams.length, 1);
+  assert.equal(m.exchanges[0].snapshot.streams[0].localStatus, "SendRecv");
+  assert.equal(m.exchanges[0].later.streams[0].localStatus, "RecvOnly");
+  assert.equal(m.exchanges[0].later.streams[0].remoteSsrc, 7);
+  assert.equal(m.exchanges[1].later, null);
+  assert.equal(cells(m, "audio:0")[0].glyph, "⇄");
+});
+
+test("the browser's report stays with an exchange until the next one's", () => {
+  const says = (signalingState, transceivers = []) => ({ event: "peer", browser: { browser: "Chrome 143", signalingState, transceivers } });
+  const audio0 = { mid: "0", kind: "audio", currentDirection: "sendrecv" };
+  const m = model([
+    says("stable"),
+    description(true, "offer", 1), snapshot([audio({ mid: "0", localStatus: "SendRecv" })]),
+    description(false, "answer", 2), snapshot([audio({ mid: "0", localStatus: "SendRecv", remoteStatus: "SendRecv" })]),
+    says("stable", [audio0]),
+    description(true, "offer", 3), snapshot([audio({ mid: "0", localStatus: "SendRecv", remoteStatus: "SendRecv" })]),
+  ]);
+  assert.equal(m.browser.browser, "Chrome 143");
+  assert.deepEqual(m.exchanges.map((x) => x.browser.transceivers.length), [1, 1]);
+  assert.equal(m.exchanges[0].peer, null);
+  assert.equal(transceiverOf(m.exchanges[0].browser, row(m, "audio:0")).currentDirection, "sendrecv");
+  assert.equal(transceiverOf(m.exchanges[0].browser, { mid: null }), null);
+  assert.equal(transceiverOf(null, { mid: "0" }), null);
+  assert.equal(model([description(true, "offer", 1), snapshot([])]).browser, null);
 });
 
 // ---- SDP ----

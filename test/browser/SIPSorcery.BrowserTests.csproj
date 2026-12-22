@@ -9,6 +9,8 @@
     <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
     <LangVersion>14.0</LangVersion>
     <Nullable>enable</Nullable>
+    <!-- As the CLI has it, for its sources below. -->
+    <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>SIPSorcery.BrowserTests</RootNamespace>
   </PropertyGroup>
 
@@ -21,6 +23,18 @@
   <ItemGroup>
     <EmbeddedResource Include="wwwroot\harness.html" LogicalName="harness.html" />
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- "sipsorcery sdp lab" and its pages, for SdpLabTests: compiled in, since a reference to the CLI would bring
+       FFmpeg, ONNX Runtime and SkiaSharp to every browser's job. Everything here but the commands themselves. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\SIPSorcery.Cli\Commands\sdp\**\*.cs" Exclude="..\..\src\SIPSorcery.Cli\Commands\sdp\*Command.cs"
+             Link="SdpLab\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\SIPSorcery.Cli\Common\ExitCodes.cs" Link="SdpLab\ExitCodes.cs" />
+    <Using Include="SIPSorcery.Cli.Common" />
+    <EmbeddedResource Include="..\..\src\SIPSorcery.Cli\Commands\sdp\page\*.html;..\..\src\SIPSorcery.Cli\Commands\sdp\page\*.css;..\..\src\SIPSorcery.Cli\Commands\sdp\page\*.js"
+                      LogicalName="SdpPage/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\src\Softphone\desktop\wwwroot\sdpdiff.js" LogicalName="SdpPage/sdpdiff.js" />
   </ItemGroup>
 
   <ItemGroup>
