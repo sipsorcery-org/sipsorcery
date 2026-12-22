@@ -4,13 +4,15 @@
 // Description: Tests for "sipsorcery sdp lab": loopback driven by the page's
 // actions (a call, a hold, glare, a rollback, an SDP edited before it's sent,
 // a track added), SIP against a SIPUserAgent in the same process (a call, our
-// hold, their re-INVITE, a hang-up), and the page server's lab endpoints.
+// hold, their re-INVITE, a hang-up), the media each side sends and what the
+// trace has of its packets, and the page server's lab endpoints.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 4.
+// 22 Dec 2026  Aaron Clauson   The media and its packets, for step 6.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -265,6 +267,58 @@ public class SdpLabTests
             new SdpLabCommand.Options { Loopback = true, Username = "a" }, log, NullLogger.Instance));
     }
 
+    // ---- The media, and its packets ----
+
+    /// <summary>A stream of the last observed event, as "in out payload types in/payload types out", or null for none yet.</summary>
+    private static string? Observed(SdpLabLog log, string kind)
+        => Events(log, "observed").LastOrDefault()?["streams"]!.AsArray().FirstOrDefault(x => x!["kind"]!.GetValue<string>() == kind) is JsonNode stream
+            ? $"{stream["in"]?.GetValue<string>() ?? "-"} {stream["out"]?.GetValue<string>() ?? "-"} " +
+                $"{string.Join(",", stream["counters"]!["packetsInByPayloadType"]!.AsObject().Select(x => x.Key))}/" +
+                string.Join(",", stream["counters"]!["packetsOutByPayloadType"]!.AsObject().Select(x => x.Key))
+            : null;
+
+    [Theory]
+    [InlineData("webrtc-av-opus", 111, 96)]     // Opus and VP8
+    [InlineData("sip-av", 0, 96)]               // PCMU and VP8, with no peer connection
+    [InlineData("sip-audio-sdes", 0, null)]
+    [InlineData("webrtc-video-levels", 0, 98)]  // VP9
+    [InlineData("""{ "session": "sip", "tracks": [ { "kind": "audio", "formats": [ "9 G722/8000" ] }, { "kind": "video", "formats": [ "45 AV1/90000" ] } ] }""", 9, 45)]
+    [InlineData("""{ "session": "sip", "tracks": [ { "kind": "video", "formats": [ "96 VP8/90000" ] } ] }""", null, 96)]
+    public async Task BothSidesSendAToneAndATestCard(string profile, int? audio, int? video)
+    {
+        SdpProfile Profile() => profile.StartsWith('{') ? SdpProfile.Parse(profile) : SdpProfile.Load(profile);
+        using var log = new SdpLabLog();
+        using var lab = new SdpLoopbackLab(Profile(), Profile(), log, redact: true, NullLogger.Instance);
+
+        await Act(lab, "offer", "ours");
+        await WaitFor(() => (audio == null || Observed(log, "audio") == $"Flowing Flowing {audio}/{audio}") &&
+            (video == null || Observed(log, "video") == $"Flowing Flowing {video}/{video}"), "packets both ways", 15);
+
+        // Nothing's wrong with them, and redaction leaves their times as they are.
+        var last = Events(log, "observed").Last();
+        Assert.All(last["streams"]!.AsArray(), x => Assert.Empty(x!["checks"]!.AsArray()));
+        Assert.Equal(DateTime.UtcNow, last["streams"]![0]!["counters"]!["lastIn"]!.GetValue<DateTime>().ToUniversalTime(), TimeSpan.FromMinutes(1));
+
+        // On hold they stop, and ours go on.
+        await Act(lab, "hold", "ours");
+        await WaitFor(() => Observed(log, audio == null ? "video" : "audio")!.StartsWith("- Flowing"), "the hold", 15);
+    }
+
+    [Fact]
+    public async Task WithAnOfferOutNothingsHeldAgainstThePackets()
+    {
+        using var log = new SdpLabLog();
+        using var lab = Loopback(log, "webrtc-audio", "webrtc-audio");
+        await Act(lab, "offer", "ours");
+        await WaitFor(() => Observed(log, "audio")?.StartsWith("Flowing Flowing") == true, "packets both ways", 15);
+
+        await Act(lab, "hold-before-sending", value: "on");
+        await Act(lab, "offer", "ours");
+        await Task.Delay(1500);
+        var events = SdpTraceReader.Read(log.Text, "lab").Events.Select(x => x["event"]!.GetValue<string>()).ToList();
+        Assert.DoesNotContain("observed", events.Skip(events.LastIndexOf("description")));
+    }
+
     // ---- SIP ----
 
     private static async Task WaitFor(Func<bool> condition, string what, int seconds = 10)
@@ -289,7 +343,8 @@ public class SdpLabTests
         var farChannel = new SIPUDPChannel(new IPEndPoint(IPAddress.Loopback, 0));
         farTransport.AddSIPChannel(farChannel);
         var far = new SIPUserAgent(farTransport, null, isTransportExclusive: true);
-        var farSession = new RTPSession(false, false, false, IPAddress.Loopback);
+        // Not bound to loopback: its answer has this machine's address on the network.
+        var farSession = new RTPSession(false, false, false);
         farSession.addTrack(new MediaStreamTrack(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU)));
         far.OnIncomingCall += async (ua, request) =>
         {
@@ -315,6 +370,9 @@ public class SdpLabTests
             Assert.Equal("up", lab.State()["call"]!["state"]!.GetValue<string>());
             Assert.Contains(Notes(log), x => x.StartsWith("Our offer went in the INVITE"));
             Assert.StartsWith("200", Events(log, "description")[1]["source"]!.GetValue<string>());
+
+            // Our tone gets to them, and they've nothing for us.
+            await WaitFor(() => farSession.AudioStream.GetCounters().PacketsIn > 0 && Observed(log, "audio") == "Waiting Flowing /0", "the tone");
 
             // Our hold: a re-INVITE, the far end's answer recvonly.
             var state = await Act(lab, "hold");
@@ -390,28 +448,29 @@ public class SdpLabTests
 
     private static int FreePort(ProtocolType protocol = ProtocolType.Tcp)
     {
+        if (protocol == ProtocolType.Tcp)
+        {
+            using var any = new TcpListener(IPAddress.Any, 0);
+            any.Start();
+            return ((IPEndPoint)any.LocalEndpoint).Port;
+        }
+
         for (var i = 0; ; i++)
         {
-            // TCP first: Windows reserves blocks of ports for it, which it hands out for UDP, one after another, but
-            // not for TCP.
-            using var tcp = new TcpListener(IPAddress.Any, 0);
-            tcp.Start();
-            var port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+            // SIP listens on both. At random, and not the next one that's free: Windows reserves ports a hundred at a time,
+            // UDP's and TCP's apart, and there can be several hundred in a row.
+            var port = Random.Shared.Next(20000, 49000);
 
-            if (protocol == ProtocolType.Tcp)
-            {
-                return port;
-            }
-
-            // SIP listens on both.
             try
             {
+                using var tcp = new TcpListener(IPAddress.Any, port);
+                tcp.Start();
                 using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
                 return port;
             }
-            catch (SocketException) when (i < 20)
+            catch (SocketException) when (i < 100)
             {
-                // Taken for UDP, so another is tried.
+                // Taken, or reserved, so another is tried.
             }
         }
     }
@@ -457,9 +516,12 @@ public class SdpLabTests
         Assert.Null(JsonNode.Parse(await response.Content.ReadAsStringAsync())!["error"]);
         Assert.Equal(2, Events(log, "description").Count);
 
-        // The trace as it's written, and the events: its lines from the one asked for, and the state.
-        Assert.Equal(log.Text, await http.GetStringAsync($"{server.Url}trace.jsonl"));
+        // The trace as it's written, and the events: its lines from the one asked for, and the state. The packets are
+        // being counted meanwhile, so there can be more of them each time.
+        var written = log.Text;
+        Assert.StartsWith(written, await http.GetStringAsync($"{server.Url}trace.jsonl"), StringComparison.Ordinal);
 
+        var count = log.Count;
         using var events = await http.GetAsync($"{server.Url}lab/events?from=1", HttpCompletionOption.ResponseHeadersRead);
         Assert.Equal("text/event-stream", events.Content.Headers.ContentType?.MediaType);
         using var reader = new StreamReader(await events.Content.ReadAsStreamAsync());
@@ -475,7 +537,7 @@ public class SdpLabTests
 
         Assert.Equal("id: 1", seen.First(x => x.StartsWith("id: ")));
         Assert.DoesNotContain("id: 0", seen);
-        Assert.Equal(log.Count - 1, seen.Count(x => x.StartsWith("data: {\"event\"")));
+        Assert.InRange(seen.Count(x => x.StartsWith("data: {\"event\"")), count - 1, log.Count - 1);
 
         // A trace's page has no lab.
         using var viewer = new SdpViewServer(FreePort(), log.Text, "lab.jsonl");
@@ -503,7 +565,8 @@ public class SdpLabTests
             using (var lab = Loopback(log))
             {
                 lab.ActAsync(new JsonObject { ["action"] = "offer", ["side"] = "ours" }).GetAwaiter().GetResult();
-                Assert.Equal(log.Text, ReadShared(path));
+                // The watch can add a line between the two.
+                Assert.StartsWith(log.Text, ReadShared(path), StringComparison.Ordinal);
             }
 
             var trace = SdpTraceReader.Read(File.ReadAllText(path), "lab.jsonl");

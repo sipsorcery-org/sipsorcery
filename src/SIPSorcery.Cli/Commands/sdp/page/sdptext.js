@@ -7,6 +7,12 @@ const KINDS = { audio: { key: "audio", name: "Audio" }, video: { key: "video", n
 // A stream's name, and its colour's class.
 export const kindOf = (part) => KINDS[part?.kind] ?? { key: "other", name: part?.kind ? part.kind.replace(/^./, (x) => x.toUpperCase()) : "Unknown" };
 
+// Which of the streams of its kind a stream is: "2nd", or nothing for an only one.
+export function whichOf(streams, stream) {
+  const same = streams.filter((x) => x.kind === stream?.kind), at = same.indexOf(stream);
+  return same.length > 1 ? ["1st", "2nd", "3rd"][at] ?? `${at + 1}th` : "";
+}
+
 // Formats that go with a codec, rather than one.
 const HELPERS = /^(rtx|red|ulpfec|flexfec-03|telephone-event|CN)$/i;
 

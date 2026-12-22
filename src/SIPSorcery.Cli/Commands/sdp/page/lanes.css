@@ -132,6 +132,11 @@ div.head { justify-self: center; }
 .arrow { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--k-key); }
 .arrow .none { color: var(--quiet); }
 .arrow-label { font-size: 13px; font-weight: 500; color: var(--soft); text-align: center; }
+.arrow-note { font-size: 13px; line-height: 16px; color: var(--soft); text-align: center; }
+.arrow-note.wrong { font-weight: 600; color: var(--bad-ink); }
+.packets .solid { fill: currentColor; }
+.packets .wrong { fill: var(--box-bad-edge); }
+.packets .hollow { fill: var(--page); stroke: currentColor; stroke-width: 2; }
 .pending { position: absolute; left: 0; right: 0; top: 0; min-height: 132px; max-height: 420px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; }
 .pending p { margin: 0; font-size: 14px; line-height: 20px; color: var(--soft); }
 .apply { min-height: 48px; min-width: 112px; padding: 0 22px; border: 0; border-radius: 6px; background: var(--ink); color: var(--lane); font-size: 16px; font-weight: 600; }

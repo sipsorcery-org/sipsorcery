@@ -69,6 +69,7 @@ internal sealed class SdpBrowserLab : SdpSignallingLab
     private JsonArray _actions = new();
     private string? _lastSettled;
     private DateTime _lastWritten;
+    private (JsonObject? Report, DateTime At) _lastReport;
 
     public SdpBrowserLab(SdpProfile profile, SdpLabLog log, bool redact, ILogger logger)
         : base("browser", profile, profile.CreateSession(bindToLoopback: false), log, redact, new JsonObject { ["name"] = "a browser" }, logger)
@@ -310,6 +311,8 @@ internal sealed class SdpBrowserLab : SdpSignallingLab
 
         lock (Sync)
         {
+            _lastReport = (report.DeepClone().AsObject(), now);
+
             if (text != _lastSettled || now - _lastWritten >= COUNTS_INTERVAL)
             {
                 _lastSettled = text;
@@ -318,6 +321,8 @@ internal sealed class SdpBrowserLab : SdpSignallingLab
             }
         }
     }
+
+    protected override (JsonObject? Report, DateTime At) FarEndReport => IsPageHere ? _lastReport : default;
 
     private static void RemoveCounts(JsonNode? node)
     {

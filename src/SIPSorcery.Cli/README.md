@@ -730,9 +730,9 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
 - **Browser** has a browser's own `RTCPeerConnection` as the far end. The controls link to the peer
   page (`http://localhost:8090/peer.html`): open it in the browser to test, Chrome, Edge, Firefox or
   Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
-  canvas, asks for no camera or microphone, and plays nothing; the lab sends no media. Either side can
-  offer. The browser's controls (add a transceiver, direction, codec first, `replaceTrack`, an encoding
-  on or off, stop, restart ICE, add a data channel, roll back) are on both pages. State puts what the
+  canvas, asks for no camera or microphone, and plays nothing. Either side can offer. The
+  browser's controls (add a transceiver, direction, codec first, `replaceTrack`, an encoding on or off,
+  stop, restart ICE, add a data channel, roll back) are on both pages. State puts what the
   browser says of each stream, from its transceivers, `getParameters()` and `getStats()`, beside ours,
   and Extensions has the header extension IDs it sends and reads. **Hold before sending** is as in
   loopback; when offers cross, the browser is the polite side and takes ours.
@@ -745,13 +745,22 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
 
   WHIP has the one exchange, so our side's tracks, directions and codecs are set before it. A second
   client gets a 409 while the first is connected. The media is received and dropped.
+- **The packets.** Our side, and the other one in loopback, sends a quiet 440 Hz tone on each audio
+  stream and a test card on each video stream, in the format agreed (VP8, VP9 or AV1 for video: the
+  lab can't encode H.264 or H.265, and the page says so). What's received is counted and dropped. An
+  arrow shows what its packets are doing, theirs on the left half and ours on the right: solid when they're
+  going, hollow when they were agreed and there are none, and red when they weren't agreed or are no use.
+  The box says what's wrong: a far end that goes on sending through a hold, a payload type or a header
+  extension ID that wasn't agreed, packets that can't be decrypted, five seconds of silence, or a browser
+  whose own view differs. Packets in the first three seconds after an exchange can be left over from the
+  one before, and aren't held against it.
 - **A browser's page loaded again, or a WHIP client that comes back**, has a new session, and starts a
   new trace: the inspector page starts again with it, so save the one before first, or give `--trace`,
   which writes the second to `lab-2.jsonl` and so on. Both modes are for this machine only, by the name
   `localhost`, not 127.0.0.1. Their profile is a webrtc one, `webrtc-av-opus` by default.
 - **The trace** is redacted in the page and in `--trace`'s file unless `--unredacted` is given; an offer
   or answer waiting to be sent is shown as it will be sent. In every mode it also has what changes after
-  an exchange: ICE, DTLS and SCTP states, and the SSRC received. The page is on `http://localhost:8090/`
+  an exchange: ICE, DTLS and SCTP states, the SSRC received, and the packets counted. The page is on `http://localhost:8090/`
   (`--port`) until Ctrl+C; an action is taken only from the page itself.
 - **Exit.** 2 for options that don't go together or a profile that isn't one, 4 when the page's port or
   the SIP port is in use.

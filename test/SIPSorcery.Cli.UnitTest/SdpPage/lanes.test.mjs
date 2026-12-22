@@ -10,6 +10,7 @@ import {
   answered, apply, atStep, cardsOf, chooseNotes, edit, firstState, follow, goTo, linesOf, linkOf, linksOf, markOf, move, pendingOf, pick,
   problemsOf, readTrace, reset, sayMark, SIDES, summaryOf, timelineOf, toggleExplain, toggleLink, togetherOf, type, wayOf,
 } from "./lanes.js";
+import { sayPackets } from "./packets.js";
 
 const load = (name) => readTrace(parseTrace(readFileSync(new URL(`./${name}`, import.meta.url), "utf8")));
 const lab = load("lab.jsonl"), asterisk = load("asterisk.jsonl"), nocodec = load("nocodec.jsonl");
@@ -223,6 +224,79 @@ test("a departure from the standards isn't a failure, unless it stops the media"
   assert.match(bad.items[0], /^Theirs, RFC 4145/);
   const offer = made(description(false, "offer", { marks: ["theirs RFC 3264 section 8: x."] }));
   assert.equal(problemsOf(offer, at(offer, 1)).title, "Their offer has 1 departure from the standards");
+});
+
+// ---- The packets ----
+
+const check = (severity, text, note) => ({ severity, text, note });
+const counted = (ways, checks = [], more = {}) => ({ event: "observed", streams: [{ kind: "audio", index: 0, remoteMLineIndex: 0, in: ways[0], out: ways[1], checks, counters: {}, ...more }] });
+// An exchange, what its streams came to, and what their packets did: [the arrow, its halves, its note], and the box.
+function packetsOf(observed, statuses = ["SendRecv", "SendRecv"], marks = []) {
+  const m = made(description(false, "offer"), description(true, "answer", { marks }), snapshot(...statuses), ...(observed ? [observed] : [])), s = at(m, 2);
+  const [k] = linksOf(m, s), box = problemsOf(m, s);
+  return { arrow: arrows(m, s)[0], halves: k.packets ? [k.packets.left, k.packets.right] : null, note: k.note ?? null, wrong: !!k.wrong, says: k.says, box: [box.state, box.title, ...box.items] };
+}
+
+test("a half of an arrow is solid once its packets are going", () => {
+  const none = packetsOf(null);
+  assert.deepEqual([none.arrow, none.halves, none.note, none.box], ["<=> PCMU", null, null, ["fine", "No problems"]]);
+
+  const early = packetsOf(counted(["Waiting", "Waiting"]));
+  assert.deepEqual([early.halves, early.note, early.box], [["hollow", "hollow"], "no packets yet", ["quiet", "Agreed, waiting for packets"]]);
+  const half = packetsOf(counted(["Flowing", "Waiting"]));
+  assert.deepEqual([half.halves, half.note, half.box[1]], [["solid", "hollow"], null, "Agreed, waiting for packets"]);
+  const both = packetsOf(counted(["Flowing", "Flowing"]));
+  assert.deepEqual([both.arrow, both.halves, both.note, both.says, both.box], ["<=> PCMU", ["solid", "solid"], null, "PCMU, both ways", ["fine", "No problems, and the packets match"]]);
+  const oneWay = packetsOf(counted([undefined, "Flowing"]), ["SendOnly", "RecvOnly"]);
+  assert.deepEqual([oneWay.arrow, oneWay.halves, oneWay.says], ["=> PCMU", [null, "solid"], "PCMU, from us to them"]);
+});
+
+test("packets that weren't agreed are red, even where no media was", () => {
+  const checks = [check("Bad", "they’re still sending, although it was agreed that they wouldn’t.", "theirs wasn’t agreed")];
+  const hold = packetsOf(counted(["Wrong", "Flowing"], checks), ["SendOnly", "RecvOnly"]);
+  assert.deepEqual([hold.arrow, hold.halves, hold.note, hold.wrong], ["<=> PCMU", ["wrong", "solid"], "theirs wasn’t agreed", true]);
+  assert.deepEqual(hold.box, ["bad", "1 problem with the packets", "Audio: they’re still sending, although it was agreed that they wouldn’t."]);
+  assert.equal(hold.says, "PCMU, both ways, theirs wasn’t agreed");
+
+  const inactive = packetsOf(counted(["Wrong", undefined], checks), ["Inactive", "Inactive"]);
+  assert.deepEqual([inactive.arrow, inactive.halves], ["<= no media", ["wrong", null]]);
+  assert.deepEqual(packetsOf(counted([undefined, undefined]), ["Inactive", "Inactive"]).halves, null);
+});
+
+test("the box has the worst of the packets first, and the standards' marks with them", () => {
+  const quiet = [check("Bad", "nothing has gone out.", "none from us"), check("Odd", "nothing has come.", "none from them")];
+  const x = packetsOf(counted(["Quiet", "Quiet"], quiet));
+  assert.deepEqual([x.halves, x.note, x.wrong], [["hollow", "hollow"], "none from us", false]);
+  assert.deepEqual(x.box, ["bad", "1 problem with the packets", "Audio: nothing has gone out.", "Audio: nothing has come."]);
+
+  const odd = packetsOf(counted(["Quiet", "Flowing"], quiet.slice(1)), undefined, ["S16 RFC 4733 section 2.1: m= line 0 answers x."]);
+  assert.deepEqual(odd.box, ["odd", "Agreed, with something to check", "Audio: nothing has come.", "Ours, RFC 4733 section 2.1: the audio m= line answers x."]);
+  const marks = packetsOf(counted(["Flowing", "Flowing"]), undefined, ["S16 RFC 4733 section 2.1: m= line 0 answers x."]);
+  assert.equal(marks.box[1], "Agreed, with 1 departure from the standards");
+  const info = packetsOf(counted(["Flowing", "Idle"], [check("Info", "the lab can’t encode H264.", "none from us")]));
+  assert.deepEqual(info.box, ["fine", "No problems, and the packets match", "Audio: the lab can’t encode H264."]);
+
+  const parts = [{ kind: "video", mid: "0" }, { kind: "video", mid: "1" }];
+  assert.deepEqual(sayPackets(counted(["Quiet", "Flowing"], quiet.slice(1), { kind: "video", remoteMLineIndex: undefined, mid: "1" }).streams, parts).odd, ["2nd video: nothing has come."]);
+});
+
+test("stepping back shows what the packets did then, and two SDPs that weren't exchanged have none", () => {
+  const model = made(description(false, "offer"), description(true, "answer"), snapshot("SendRecv", "SendRecv"), counted(["Waiting", "Waiting"]), counted(["Flowing", "Flowing"]),
+    description(false, "offer"), counted(["Quiet", "Quiet"]), description(true, "answer"), snapshot("SendRecv", "SendRecv"), counted(["Flowing", "Quiet"]));
+  const halves = (s, m = model) => linksOf(m, s)[0]?.packets;
+  assert.deepEqual(halves(at(model, 2)), { left: "solid", right: "solid" });
+  assert.equal(halves(at(model, 3)), undefined);
+  assert.deepEqual(halves(at(model, 4)), { left: "solid", right: "hollow" });
+
+  const asked = apply(model, type(edit(model, at(model, 4), "theirs"), "theirs", SDP("sendonly").trim().replaceAll("\r", ""))).state;
+  const reply = { result: "OK", failureReason: null, marks: [], snapshot: snapshot("SendRecv", "SendRecv").snapshot };
+  const s = answered(model, asked, asked.asking, reply);
+  assert.equal(arrows(model, s)[0], "<=> PCMU");
+  assert.equal(halves(s), undefined);
+
+  // They go on being counted while the page stays where it is.
+  const more = made(description(false, "offer"), description(true, "answer"), snapshot("SendRecv", "SendRecv"), counted(["Quiet", "Flowing"]));
+  assert.deepEqual(halves({ ...at(model, 2), linked: false }, more), { left: "hollow", right: "solid" });
 });
 
 test("a mark's m-lines go by their stream's name", () => {

@@ -314,10 +314,10 @@ function stateHtml(x, row) {
     ...pcRows(latest(x).peerConnection),
     ...peerRows(x, row, s),
   ]) + `<p class="note">What was agreed, as the library has it after the exchange${x.later ? ", and the transport as it was last" : ""}. ${x.browser
-    ? "The browser's column is what it says of itself, from its transceivers, getParameters() and getStats(). The lab negotiates and sends no media of its own, so the browser receives none."
+    ? "The browser's column is what it says of itself, from its transceivers, getParameters() and getStats()."
     : x.peer
       ? "In loopback the far end is another session of the library, so its view is under Their session: two copies of the same code agree on their shared mistakes."
-      : model.header.ours?.mode ? "Nothing here counts the packets sent or received." : "A trace written offline has no packets, so nothing here says what was sent or received."}</p>`;
+      : model.header.ours?.mode ? "What the packets show is on the lanes' arrows, and in the box under them." : "A trace written offline has no packets, so nothing here says what was sent or received."}</p>`;
 }
 
 // ---- What the browser says ----

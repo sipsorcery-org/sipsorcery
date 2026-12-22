@@ -51,6 +51,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+    <!-- What sdp lab sends its test card in. -->
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP8\SIPSorcery.VP8.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
   </ItemGroup>
 
 </Project>

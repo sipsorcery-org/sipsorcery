@@ -66,7 +66,8 @@ public class SdpPageTests
             await lab.ActAsync(new JsonObject { ["action"] = action, ["side"] = side, ["kind"] = kind, ["value"] = value });
         }
 
-        return log.Text;
+        // What the packets had done by each step is a matter of timing: the page's tests have packets of their own.
+        return string.Concat(log.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(x => !x.Contains("\"event\":\"observed\"")).Select(x => x + "\n"));
     }
 
     [Fact]
@@ -75,7 +76,7 @@ public class SdpPageTests
         var folder = Directory.CreateTempSubdirectory("sdp-page-");
         try
         {
-            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js", "sdptext.js", "explain.js", "lanes.js" })
+            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js", "sdptext.js", "explain.js", "packets.js", "lanes.js" })
             {
                 File.WriteAllBytes(Path.Combine(folder.FullName, file), SdpViewServer.ReadPageFile(file)!);
             }

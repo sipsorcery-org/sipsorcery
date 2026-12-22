@@ -174,6 +174,40 @@ public class SdpLabFarEndTests
     }
 
     [Fact]
+    public async Task ThePagesOwnViewIsHeldAgainstOurs()
+    {
+        using var log = new SdpLabLog();
+        using var lab = Browser(log);
+        using var page = new FakePage(lab);
+        await page.HelloAsync();
+        await Act(lab, "offer", "ours");
+        await page.TakeAsync();
+        List<string> Checks() => Events(log, "observed").LastOrDefault()?["streams"]!.AsArray()
+            .SelectMany(x => x!["checks"]!.AsArray().Select(c => $"{x["kind"]} {c!["severity"]}: {c["text"]}")).ToList() ?? new List<string>();
+
+        // It answered sendrecv, and says that its first transceiver doesn't send. As it happens it sends nothing at all.
+        var mid = lab.Ours.GetMediaSnapshot().Streams[0].Mid;
+        await WaitFor(() =>
+        {
+            page.SendAsync("report", ("report", new JsonObject
+            {
+                ["browser"] = "Chrome 143",
+                ["signalingState"] = "stable",
+                ["transceivers"] = new JsonArray(new JsonObject { ["mid"] = mid, ["currentDirection"] = "recvonly" }),
+            })).GetAwaiter().GetResult();
+            return Checks().Count == 3;
+        }, "the checks", 25);
+
+        Assert.Equal(new[]
+        {
+            "audio Odd: nothing has come from them for 5 seconds. They may have nothing to send.",
+            "audio Odd: Chrome says it isn’t sending, although it was agreed that it would.",
+            "video Odd: nothing has come from them for 5 seconds. They may have nothing to send.",
+        }, Checks());
+        await WaitFor(() => page.Pc.AudioStream.GetCounters().PacketsIn > 0, "our tone");
+    }
+
+    [Fact]
     public async Task ThePagesOfferIsAnswered()
     {
         using var log = new SdpLabLog();

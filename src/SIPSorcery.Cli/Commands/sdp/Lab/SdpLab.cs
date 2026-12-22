@@ -86,6 +86,8 @@ internal abstract class SdpLab : IDisposable
 
     private readonly SemaphoreSlim _acting = new(1, 1);
     private readonly Timer _watch;
+    private readonly SdpLabMedia _media;
+    private readonly SdpPacketWatch _packets;
     private string? _error;
     private JsonObject? _lastState;
     private string? _lastSnapshot;
@@ -118,6 +120,9 @@ internal abstract class SdpLab : IDisposable
         Writer.WriteStep(Runner.Steps[0], DateTime.UtcNow);
 
         ours.OnDescriptionSet += OnDescriptionSet;
+
+        _media = new SdpLabMedia(ours, x => Note(x));
+        _packets = new SdpPacketWatch(ours, SdpLabMedia.HasEncoder);
 
         _lastSnapshot = Serialise(ours.GetMediaSnapshot());
         _watch = new Timer(_ => WriteChanges(), null, WATCH_INTERVAL, WATCH_INTERVAL);
@@ -180,6 +185,7 @@ internal abstract class SdpLab : IDisposable
                 IsUsed = true;
                 Writer.WriteStep(step, record.At);
                 _lastSnapshot = Serialise(record.After ?? step.Snapshot);
+                HoldPacketsTo(record, record.After ?? step.Snapshot);
                 Described(record);
             }
         }
@@ -187,6 +193,19 @@ internal abstract class SdpLab : IDisposable
         {
             Logger.LogWarning(excp, "The lab couldn't write a description to the trace.");
             Note($"The lab couldn't write this description to the trace: {excp.Message}");
+        }
+    }
+
+    /// <summary>What the packets are held against from here on: an answer's outcome, and with only an offer, nothing.</summary>
+    private void HoldPacketsTo(SdpDescriptionRecord record, MediaSessionSnapshot? after)
+    {
+        if (record.Type is RTCSdpType.answer or RTCSdpType.pranswer && record.Result == SetDescriptionResultEnum.OK && after != null)
+        {
+            _packets.Agreed(after, DateTime.UtcNow);
+        }
+        else
+        {
+            _packets.Offered();
         }
     }
 
@@ -209,7 +228,10 @@ internal abstract class SdpLab : IDisposable
         }
     }
 
-    /// <summary>Writes our session's streams, and a peer connection's states, if they've changed since the last time.</summary>
+    /// <summary>
+    /// Writes our session's streams, a peer connection's states, and what the packets show, if they've changed since
+    /// the last time.
+    /// </summary>
     private void WriteChanges()
     {
         try
@@ -223,28 +245,10 @@ internal abstract class SdpLab : IDisposable
                     return;
                 }
 
-                var snapshot = Ours.GetMediaSnapshot();
-                var json = Serialise(snapshot);
-
-                if (json == _lastSnapshot)
-                {
-                    return;
-                }
-
-                _lastSnapshot = json;
                 var now = DateTime.UtcNow;
-                Writer.WriteSnapshot(snapshot, now, SdpTraceWriter.CHANGE);
-
-                if (snapshot.PeerConnection is PeerConnectionSnapshot pc)
-                {
-                    var transport = $"{pc.IceConnectionState} {pc.ConnectionState} {pc.IsDtlsClient} {pc.IsDtlsComplete} {pc.SctpState}";
-
-                    if (transport != _lastTransport)
-                    {
-                        _lastTransport = transport;
-                        Writer.WriteTransport(pc, now);
-                    }
-                }
+                WriteSnapshot(now);
+                UpdateMedia();
+                WritePackets(now);
             }
         }
         catch (Exception excp)
@@ -253,6 +257,48 @@ internal abstract class SdpLab : IDisposable
             Logger.LogDebug(excp, "The lab couldn't look at the session.");
         }
     }
+
+    private void WriteSnapshot(DateTime now)
+    {
+        var snapshot = Ours.GetMediaSnapshot();
+        var json = Serialise(snapshot);
+
+        if (json == _lastSnapshot)
+        {
+            return;
+        }
+
+        _lastSnapshot = json;
+        Writer.WriteSnapshot(snapshot, now, SdpTraceWriter.CHANGE);
+
+        if (snapshot.PeerConnection is PeerConnectionSnapshot pc)
+        {
+            var transport = $"{pc.IceConnectionState} {pc.ConnectionState} {pc.IsDtlsClient} {pc.IsDtlsComplete} {pc.SctpState}";
+
+            if (transport != _lastTransport)
+            {
+                _lastTransport = transport;
+                Writer.WriteTransport(pc, now);
+            }
+        }
+    }
+
+    /// <summary>What the packets show against what was agreed, when there's something new in it.</summary>
+    private void WritePackets(DateTime now)
+    {
+        var (report, reportedAt) = FarEndReport;
+
+        if (_packets.Look(now, report, reportedAt) is IReadOnlyList<SdpObservedStream> observed && _packets.IsNews(observed, now))
+        {
+            Writer.WriteObserved(observed, now);
+        }
+    }
+
+    /// <summary>Takes up what's changed in the media the sessions here are sending, once a second and after an action.</summary>
+    protected virtual void UpdateMedia() => _media.Update();
+
+    /// <summary>The far end's own view of the session, when it's a browser, and when it came.</summary>
+    protected virtual (JsonObject? Report, DateTime At) FarEndReport => default;
 
     /// <summary>A description's heading and source, from what the lab knows of where it came from.</summary>
     protected abstract (string Heading, string? Source) Describe(SdpDescriptionRecord record);
@@ -443,6 +489,7 @@ internal abstract class SdpLab : IDisposable
         }
 
         _watch.Dispose();
+        _media.Dispose();
         Ours.OnDescriptionSet -= OnDescriptionSet;
         Runner.Dispose();
         // Not _acting: an action still running releases it when it's done, and it holds nothing to free.

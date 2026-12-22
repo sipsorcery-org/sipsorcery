@@ -14,9 +14,9 @@ and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, 
 step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), and step 5, its browser and
 WHIP modes and the *peer says* layer, are done; their [steps](#6-steps) say where they differ.
 The page has since been made simpler: it opens as [four lanes](#310-the-four-lanes), and the screen
-of [3.1](#31-the-screen) is its Details. The first half of step 6, the packet counters
-(`MediaStream.GetCounters`), is done, as [4.3](#43-counters-step-6) has it; nothing in the CLI reads
-them yet. The rest of step 6 and steps 7 and 8 aren't started.
+of [3.1](#31-the-screen) is its Details. Step 6, the packet counters (`MediaStream.GetCounters`,
+[4.3](#43-counters-step-6)) and the rules that hold them against what was agreed
+([3.2](#32-layers-and-mismatches)), is done. Steps 7 and 8 aren't started.
 
 ## Summary
 
@@ -278,6 +278,31 @@ Mismatches the inspector flags, each with the layers it compares:
 8. **Standards marks**: the golden checks, on every exchange either side made
    ([3.6](#36-standards-checks)).
 
+*As built (step 6).* `SdpPacketWatch` has rules 1 to 5 and 7, and `SdpBrowserView` rule 6. What was agreed
+is always the library's snapshot from the exchange, never the live session or the SDP's text. Each rule
+says how bad it is:
+
+| | On the arrow | In the box |
+|---|---|---|
+| Theirs, or ours, isn't agreed (1) | red | bad |
+| None from us for 5 seconds, with something to send (2) | hollow | bad |
+| None from them for 5 seconds: they may have nothing to send | hollow | to check |
+| A payload type that wasn't agreed (3) | red | bad |
+| A header extension ID that wasn't agreed (4) | — | to check |
+| We send in another codec than the first agreed (5) | — | to check |
+| The browser's own view differs (6) | — | to check |
+| Theirs can't be decrypted (7) | red | bad |
+| The lab has no encoder for the format | hollow | said, and not a problem |
+
+- **Three seconds' grace** after an exchange before a packet is held against it: it can be one sent before
+  the far end had the answer. A rule then looks at the last five seconds, so what's put right clears itself.
+- **Nothing's said** while an offer waits for its answer, while the connection's coming up, or once it's lost:
+  no packets then says nothing about the SDP.
+- **Rule 7** reads the stream's authentication failures, not every packet that couldn't be decrypted: a
+  replayed packet isn't a key that doesn't match.
+- **Rule 5** compares with the first codec in the agreed list, telephone events, comfort noise and repair
+  formats left out. A codec chosen in the lab's controls is first in the next offer, so it's no exception.
+
 ### 3.3 Where the data comes from
 
 All from the library, through public read-only types ([section 4](#4-library-changes)):
@@ -303,7 +328,10 @@ The page shows a trace, live or from a file: JSON lines, one event per line.
   decision per m-line.
 - `snapshot`: the streams after a description, and whenever the session changes them outside
   negotiation (a track added, a direction set, `RequireRenegotiation` going true).
-- `observed`: once a second while live, the counters per stream.
+- `observed`: in a lab, what the packets are doing, looked at once a second and written when that changes, or
+  every ten seconds when only the counts have. For each stream: `in` and `out` (`Waiting`, `Flowing`, `Quiet`,
+  `Idle`, `Wrong`, or left out where none's agreed and none's going), `checks` (`severity`, a `note` for the
+  arrow, `text` for the box), and the `counters`. The page only draws the verdicts: the words are the CLI's.
 - `peer`: once a second for a browser, its transceivers, parameters and stats, as the page
   flattens them.
 - `transport`: ICE, DTLS and SCTP state changes.
@@ -420,14 +448,20 @@ on 22 December 2026, to start from less and add to it one thing at a time.
   history had closed is closed again by an exchange of its own first.
 - **The box** over Link has a refusal and its reason, and the standards checks' marks. Red is for one that
   failed, or that was agreed and can't carry media, and yellow for a departure that SIPSorcery took.
+- **The packets** (step 6), in a lab: each half of an arrow is solid while its packets are going, hollow while
+  there are none, and red while they weren't agreed or are no use, with a few words under it. The box has what's
+  wrong with them before the standards' marks, and says "the packets match" when nothing is. Step back, and it's
+  what they did after that exchange. Two SDPs that weren't exchanged, and a trace with no counts in it (one from
+  the softphone, say), look as they did. Nothing else was added to the page.
 - **Explain**, on demand, puts an SDP in plain English (`explain.js`), with what's easy to miss first:
   header extensions, limits in an `fmtp`, a feedback line that isn't there. It's a summary in place of the
   SDP or notes between its lines, and *Explain both* has the two sides in one table.
 - **In a lab** the controls are a strip over the lanes, and the page follows the trace from its end; step
   back and it stays where it is. The lab's log is in Details.
 
-Files: `lanes.js` is what the page shows, with no drawing in it (382 lines), `lanespage.js` draws it
-(346), `sdptext.js` reads one SDP (109), `explain.js` is Explain (137), and `SdpWhatIf.cs` is 229.
+Files: `lanes.js` is what the page shows, with no drawing in it (395 lines), `lanespage.js` draws it
+(361), `sdptext.js` reads one SDP (115), `packets.js` puts the packets on an arrow and in the box (39),
+`explain.js` is Explain (137), and `SdpWhatIf.cs` is 229.
 
 Building it found three things:
 
@@ -441,7 +475,7 @@ Building it found three things:
   (`ApplyParsedFormatOrder`), so taking a payload type off the `m=` line in an edit isn't enough to
   withdraw it. Not changed.
 
-Testing: Node tests for the three modules with no drawing, one of which checks that the SDPs of the
+Testing: Node tests for the four modules with no drawing, one of which checks that the SDPs of the
 golden corpus are all valid but the ones made not to be; `SdpWhatIfTests`; and `SdpLabTests` steps the
 lanes, and edits an answer, in each browser.
 
@@ -704,6 +738,7 @@ time and takes 1 to 7 ns more to receive a packet, over two runs of each.
 | New: snapshot types, builder | — | ~350, ~250 | 0 | |
 | New: record types, mapper | — | ~250, ~120 | 1 | |
 | New: `RtpStreamCounters`, `RtpPacketCounter` | — | 98, 204 | 6 | as built |
+| New, in the CLI: `SdpPacketWatch`, `SdpBrowserView`, `SdpLabMedia` | — | 436, 94, 348 | 6 | as built; `SdpLab` is 497 with the calls to them |
 | `SdpGolden` (tests) | 802 | 76 | 0, 2 | the snapshot prints from the new type; the checks, printer and runner move to the CLI (step 2's as-built) |
 
 ## 5. Where it lives
@@ -995,7 +1030,7 @@ flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSoc
   and written when anything but a count changed, or after ten seconds. The browser's name is cut to
   its major version: a full version looks like an address to the redactor.
 - **In the page**, State begins with a table of ours and the browser's side by side, and Extensions
-  has the IDs the browser sends and reads. Nothing compares the two yet: that's step 6's rules. The
+  has the IDs the browser sends and reads. Step 6's rules compare the two. The
   page draws again only what's changed, since a live trace now has news for as long as it runs.
   `lab.js` 244 lines, `model.js` 296, `inspector.js` 559, `styles.css` 204.
 - **WHIP** (RFC 9725) is a `POST` to `/whip`, answered with 201, all our candidates and a
@@ -1014,16 +1049,31 @@ flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSoc
   to every job. Tried by hand: every control against Chrome 156, and `ffmpeg -f whip` streaming,
   deleting, coming back, and killed.
 
-**Step 6 – the observed layer.** Two PRs. The first, the counters of [4.3](#43-counters-step-6) and a
-benchmark for them, is done. The second is the mismatch rules of [3.2](#32-layers-and-mismatches) in the
-CLI (~250), for a live `sdp lab`, and has them drawn on the [four lanes](#310-the-four-lanes) rather than
-the grid: its look is to be mocked up first.
+**Step 6 – the observed layer.** Two PRs, both done. The first is the counters of
+[4.3](#43-counters-step-6) and a benchmark for them. The second is the mismatch rules of
+[3.2](#32-layers-and-mismatches) in the CLI, for a live `sdp lab`, drawn on the
+[four lanes](#310-the-four-lanes) and not the grid. Its look was mocked up first.
 
 *As built (the counters).* `RtpStreamCountersUnitTest` (14 tests): each way by payload type, header
 extension IDs in both of RFC 8285's forms, packets that can't be decrypted with and without keys, one held
 for the keys and counted once, SSRCs, FEC, a protection failure, several threads at once, no allocation, and
 two sessions over a socket with SDES, where what one counts as sent the other counts as received. The
 NACK test checks that a packet sent again is counted again.
+
+*As built (the rules).*
+
+- **The lab had to send something**, or every arrow would say that we don't. `SdpLabMedia` sends a 440 Hz tone, 20
+  dB under full scale, on each audio stream and the library's test card (320x240 at 10 frames a second) on each video
+  stream, in whatever format is agreed, and follows it as it changes. In loopback the other side has the same. There's no
+  H.264 or H.265: the CLI's encoders for those are FFmpeg's, which might not be there, so the page says that the
+  lab can't encode it.
+- **A SIP loopback never started its sessions**, as nothing in it had needed them started: it does now, once they've an
+  answer, as `SIPUserAgent` does.
+- **Testing.** `SdpPacketWatchTests` sends a real session real packets from a socket, with a clock of its own, for each
+  rule. `SdpLabTests` has both sides' media in six codecs, and a session with only video, and `SdpLabFarEndTests` a page whose
+  view differs from ours. `lanes.test.mjs` has the arrows and the box, and `SdpLabTests` in `test/browser` waits for
+  every arrow to be solid. Tried by hand: Chrome 156 (its track taken away, H.264 first, a hold), a SIP call between two
+  labs, `ffmpeg -f whip`, and a far end that went on sending after an answer that said it wouldn't.
 
 **Step 7 – export, and the softphone's traces.** Markdown for an issue (~150) and the golden test
 (~200: a `SdpCorpus` entry per remote SDP and a test method that replays the sequence). The
