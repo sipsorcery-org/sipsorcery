@@ -657,5 +657,78 @@ namespace SIPSorcery.Media.UnitTests
             Assert.Equal(OPUS_CLOCK_RATE * 120 / 1000, new AudioEncoder(includeOpus: true).DecodeAudio(packet, format).Length);
             Assert.Empty(new AudioEncoder(includeOpus: true).DecodeAudio(Array.Empty<byte>(), format));
         }
+
+        /// <summary>
+        /// 20 ms OPUS packets of a voiced sound from a sender that adds in-band FEC, as one told of loss does.
+        /// </summary>
+        internal static List<byte[]> EncodeWithInBandFec(int packets)
+        {
+            var encoder = OpusCodecFactory.CreateEncoder(OPUS_CLOCK_RATE, 1, OpusApplication.OPUS_APPLICATION_VOIP);
+            encoder.UseInbandFEC = true;
+            encoder.PacketLossPercent = 20;
+            encoder.Bitrate = 24000;
+            encoder.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND;
+            encoder.SignalType = OpusSignal.OPUS_SIGNAL_VOICE;
+
+            var voice = new short[SAMPLES_PER_FRAME * packets];
+            for (int i = 0; i < voice.Length; i++)
+            {
+                double t = (double)i / OPUS_CLOCK_RATE;
+                double syllable = 0.6 + 0.4 * Math.Sin(2 * Math.PI * 3 * t);
+                voice[i] = (short)(6000 * syllable * (Math.Sin(2 * Math.PI * 150 * t) + 0.5 * Math.Sin(2 * Math.PI * 300 * t + 1) + 0.25 * Math.Sin(2 * Math.PI * 450 * t + 2)));
+            }
+
+            var packet = new byte[1275];
+            return Enumerable.Range(0, packets)
+                .Select(i => packet.AsSpan(0, encoder.Encode(voice.AsSpan(i * SAMPLES_PER_FRAME, SAMPLES_PER_FRAME), SAMPLES_PER_FRAME, packet, packet.Length)).ToArray())
+                .ToList();
+        }
+
+        /// <summary>
+        /// A lost OPUS packet is recovered from the in-band FEC of the packet after it, much closer to what was
+        /// sent than concealment gets. A packet without FEC data recovers nothing.
+        /// </summary>
+        [Fact]
+        public void OpusRecoversALostPacketFromInBandFecUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = AudioCommonlyUsedFormats.OpusWebRTC;
+            var packets = EncodeWithInBandFec(12);
+            const int lost = 8;
+            Assert.Equal(SAMPLES_PER_FRAME, AudioEncoder.RecoverableSampleCount(packets[lost + 1], format));
+
+            var all = new AudioEncoder(includeOpus: true);
+            var recovering = new AudioEncoder(includeOpus: true);
+            var concealing = new AudioEncoder(includeOpus: true);
+            short[] sent = null;
+            for (int i = 0; i <= lost; i++)
+            {
+                sent = all.DecodeAudio(packets[i], format);
+                if (i < lost)
+                {
+                    recovering.DecodeAudio(packets[i], format);
+                    concealing.DecodeAudio(packets[i], format);
+                }
+            }
+
+            var recovered = new short[SAMPLES_PER_FRAME];
+            var concealed = new short[SAMPLES_PER_FRAME];
+            Assert.True(recovering.TryRecoverAudio(format, packets[lost + 1], recovered));
+            Assert.True(concealing.TryConcealAudio(format, concealed));
+
+            double Error(short[] made) => Math.Sqrt(made.Zip(sent, (m, s) => (double)(m - s) * (m - s)).Average());
+            logger.LogDebug("Error of the recovered audio {Recovered:F0}, of the concealed {Concealed:F0}.", Error(recovered), Error(concealed));
+            Assert.True(Error(recovered) < 0.5 * Error(concealed), "The recovered audio is no closer than concealment.");
+
+            var plain = EncodeTone(format, 3);
+            Assert.Equal(0, AudioEncoder.RecoverableSampleCount(plain[1], format));
+            Assert.False(new AudioEncoder(includeOpus: true).TryRecoverAudio(format, plain[1], new short[SAMPLES_PER_FRAME]));
+            Assert.False(new AudioEncoder().TryRecoverAudio(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMA), new byte[160], new short[160]));
+
+            // A malformed packet, one that doesn't parse, carries nothing to recover.
+            Assert.Equal(0, AudioEncoder.RecoverableSampleCount(new byte[] { 0x03 }, format));
+        }
     }
 }

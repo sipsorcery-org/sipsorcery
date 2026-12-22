@@ -30,6 +30,10 @@ namespace SIPSorcery.Media
 
         /// <summary>Silence: where the sender sent nothing (a pause) or comfort noise, or a loss longer than 60 ms.</summary>
         Silence,
+
+        /// <summary>The audio of a lost packet, recovered from the redundancy in the packet after it
+        /// (OPUS's in-band FEC).</summary>
+        Recovered,
     }
 
     /// <summary>
@@ -58,6 +62,8 @@ namespace SIPSorcery.Media
     /// reader keeps no clock, so a word late beats a word lost (on a simulated bad mobile network,
     /// a fifth fewer word errors). A packet whose place went to the packets after it is dropped,
     /// and counted in <see cref="LatePackets"/>.</para>
+    /// <para>For OPUS, the packet just before one that carries in-band FEC is recovered from it rather
+    /// than made up, and comes out as <see cref="AudioFrameKind.Recovered"/>.</para>
     /// <para>A gap in the timestamps comes out as silence for no longer than the time that passed
     /// between the arrivals: beyond that, the sender's timestamps jumped ahead.</para>
     /// <para>Sequence numbers are unwrapped as RFC 3550 appendix A.1 does: a jump of more than 3000
@@ -161,8 +167,11 @@ namespace SIPSorcery.Media
         /// <summary>Packets that came twice.</summary>
         public long DuplicatePackets { get; private set; }
 
-        /// <summary>Packets that never came, whose audio was made up.</summary>
+        /// <summary>Packets that never came, whose audio was made up or recovered.</summary>
         public long LostPackets { get; private set; }
+
+        /// <summary>Of the lost packets, those whose audio was recovered from the packet after them.</summary>
+        public long RecoveredPackets { get; private set; }
 
         /// <summary>Packets dropped as out of sequence, as the first of a restart not confirmed, or as late
         /// ones of the SSRC before a switch.</summary>
@@ -394,7 +403,28 @@ namespace SIPSorcery.Media
                             _nextSeq = held;
                             continue;
                         }
-                        int made = Conceal(Math.Min(missing, MaxTicks(output)), output, out kind);
+
+                        // OPUS's in-band FEC: the packet after a loss can carry the lost audio again, at a lower
+                        // bitrate. That last stretch is recovered, and any time before it concealed.
+                        var nextPayload = next.Payload.AsSpan(0, next.Length);
+                        long recoverable = AudioEncoder.RecoverableSampleCount(nextPayload, Format) / _samplesPerTick;
+                        if (recoverable > 0 && missing == recoverable && missing <= MaxTicks(output))
+                        {
+                            var recovered = output.Slice(0, (int)(missing * _samplesPerTick));
+                            if (_decoder.TryRecoverAudio(Format, nextPayload, recovered))
+                            {
+                                LostPackets += held - _nextSeq;
+                                RecoveredPackets++;
+                                _nextSeq = held;
+                                _playTs = next.Ts;
+                                _concealed = 0;
+                                _comfortNoise = false;
+                                kind = AudioFrameKind.Recovered;
+                                return recovered.Length;
+                            }
+                        }
+                        long fill = recoverable > 0 && missing > recoverable ? missing - recoverable : missing;
+                        int made = Conceal(Math.Min(fill, MaxTicks(output)), output, out kind);
                         if (_playTs >= next.Ts)
                         {
                             LostPackets += held - _nextSeq;
