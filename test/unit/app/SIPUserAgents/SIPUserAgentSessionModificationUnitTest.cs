@@ -700,8 +700,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             var first = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
             Assert.True(call.Agent.SendReInvite());
 
-            Assert.Equal(200, call.Send(SIPMethodsEnum.BYE, null).StatusCode);
-            await WaitForAsync(() => !call.Agent.IsCallActive, "The call didn't end.");
+            await call.EndAsync();
             await call.PlaceAsync(ALLOW_WITH_UPDATE);
 
             call.Respond(first, SIPResponseStatusCodesEnum.Ok, Sdp("sendrecv", version: 7));
@@ -731,8 +730,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Assert.Equal(200, call.Send(SIPMethodsEnum.INVITE, null).StatusCode);
             }
 
-            Assert.Equal(200, call.Send(SIPMethodsEnum.BYE, null).StatusCode);
-            await WaitForAsync(() => !call.Agent.IsCallActive, "The call didn't end.");
+            await call.EndAsync();
             await call.PlaceAsync(ALLOW_WITH_UPDATE);
 
             Assert.Equal(200, call.Send(SIPMethodsEnum.UPDATE, Sdp("sendrecv", version: 7)).StatusCode);
@@ -810,18 +808,18 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            // We wait up to 2 seconds before trying again, as the far end made the Call-ID.
-            using var call = await ScriptedCall.ReceivedAsync();
+            // The user agent made the Call-ID, so it waits 2.1 to 4 seconds: time for the far end to start its change.
+            using var call = await ScriptedCall.PlacedAsync();
 
             Assert.True(Sender(call.Agent, method, hasOffer)());
-            var first = call.WaitForRequest(method);
+            var first = call.WaitForRequest(method, isInDialog: true);
             call.Respond(first, SIPResponseStatusCodesEnum.RequestPending, null);
 
-            // Without an offer, so its ACK has the answer and an UPDATE has to wait for that too.
-            await WaitForAsync(() => call.GetTransaction(first).TransactionFinalResponse != null, "The 491 wasn't taken.");
-            var ok = call.Send(SIPMethodsEnum.INVITE, null);
-            Assert.Equal(200, ok.StatusCode);
-            Assert.Null(call.FindRequest(method, x => x.Header.CSeq > first.Header.CSeq, 2500));
+            // Without an offer, so its ACK has the answer and an UPDATE has to wait for that too. It gets a 491 itself
+            // until ours has been dealt with.
+            SIPResponse ok = null;
+            Assert.True(await RetryAsync(() => (ok = call.Send(SIPMethodsEnum.INVITE, null)).StatusCode == 200), "The far end's re-INVITE wasn't taken.");
+            Assert.Null(call.FindRequest(method, x => x.Header.CSeq > first.Header.CSeq, 4200));
 
             string answer = Sdp("sendrecv", version: 7);
             call.SendAck(ok, answer);
@@ -831,12 +829,11 @@ namespace SIPSorcery.SIP.App.UnitTests
             Assert.Equal(answer, call.Agent.Dialogue.RemoteSDP);
             call.Respond(second, SIPResponseStatusCodesEnum.RequestPending, null);
 
-            Assert.Null(call.FindRequest(method, x => x.Header.CSeq > second.Header.CSeq, 2500));
+            // It isn't tried a third time, so the next change goes at once: it would have had to wait at least 2.1
+            // seconds.
+            Assert.True(await RetryAsync(Sender(call.Agent, method, hasOffer)), "The next change couldn't be sent.");
+            Assert.NotNull(call.FindRequest(method, x => x.Header.CSeq > second.Header.CSeq, 1500));
             Assert.True(call.Agent.IsCallActive);
-
-            // It's been given up on, so it isn't in the way of the next change.
-            Assert.True(Sender(call.Agent, method, hasOffer)());
-            call.WaitForRequest(method, x => x.Header.CSeq > second.Header.CSeq);
         }
 
         /// <summary>
@@ -1164,7 +1161,6 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             int cseq = call.SendOnly(SIPMethodsEnum.INVITE, null);
             Assert.Equal(200, call.WaitForResponse(SIPMethodsEnum.INVITE, cseq).StatusCode);
-            call.SendResult = SocketError.Success;
 
             if (isSent)
             {
@@ -1174,6 +1170,9 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
             else
             {
+                await WaitForAsync(() => call.GetTheirTransaction(cseq).TransactionState == SIPTransactionStatesEnum.Terminated, "Sending the 200 didn't fail.");
+                call.SendResult = SocketError.Success;
+
                 await WaitForAsync(() => call.Agent.Dialogue.SDP == sdp, "Our offer wasn't withdrawn.");
                 Assert.True(await RetryAsync(() => call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly", version: 7)).StatusCode == 200), "The far end's next offer wasn't taken.");
                 Assert.True(call.Agent.IsOnRemoteHold);
@@ -1667,8 +1666,23 @@ namespace SIPSorcery.SIP.App.UnitTests
             /// <summary>
             /// Times out the far end's INVITE, whose ACK never came.
             /// </summary>
-            public void TimeOutTheirs(int cseq) =>
-                _transport.m_transactionEngine.GetTransaction(_received.Single(x => x.Header.CSeq == cseq && x.Method == SIPMethodsEnum.INVITE)).Expire(DateTime.Now);
+            public void TimeOutTheirs(int cseq) => GetTheirTransaction(cseq).Expire(DateTime.Now);
+
+            /// <summary>
+            /// Our transaction for the far end's INVITE.
+            /// </summary>
+            public SIPTransaction GetTheirTransaction(int cseq) =>
+                _transport.m_transactionEngine.GetTransaction(_received.Single(x => x.Header.CSeq == cseq && x.Method == SIPMethodsEnum.INVITE));
+
+            /// <summary>
+            /// Hangs up from the far end and waits until the user agent can take another call: that's a little after
+            /// <see cref="SIPUserAgent.IsCallActive"/> is false.
+            /// </summary>
+            public async Task EndAsync()
+            {
+                Assert.Equal(200, Send(SIPMethodsEnum.BYE, null).StatusCode);
+                await WaitForAsync(() => Agent.Dialogue == null, "The call didn't end.");
+            }
 
             public void Challenge(SIPRequest request)
             {
