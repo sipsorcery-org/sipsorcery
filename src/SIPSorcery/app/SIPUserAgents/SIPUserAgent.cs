@@ -17,6 +17,8 @@
 //                              and https://tools.ietf.org/html/rfc5589.
 // 17 May 2020  Aaron Clauson   Added exclusive transport option to simplify
 //                              incoming call handling.
+// 21 Dec 2026  Claude Code - Opus 5.6  Moved re-INVITEs to SIPSessionModifier, with
+//                              re-INVITEs without an offer and UPDATEs added there.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -126,6 +128,11 @@ namespace SIPSorcery.SIP.App
         private SIPCallDescriptor m_callDescriptor;
 
         /// <summary>
+        /// Handles the re-INVITEs and UPDATEs that change the established call's session.
+        /// </summary>
+        private readonly SIPSessionModifier _sessionModifier;
+
+        /// <summary>
         /// Used to keep track of received RTP events. An RTP event will typically span
         /// multiple packets but the application only needs to get informed once per event.
         /// </summary>
@@ -139,6 +146,25 @@ namespace SIPSorcery.SIP.App
         /// old (original) call ID.
         /// </summary>
         private string _oldCallID;
+
+        /// <summary>
+        /// The Call-ID of the original call while it's being transferred, see <see cref="_oldCallID"/>.
+        /// </summary>
+        internal string TransferringCallID => _oldCallID;
+
+        /// <summary>
+        /// Our message that set the dialog up: the INVITE of a call we placed or our answer to one we received. It
+        /// has our Contact.
+        /// </summary>
+        internal SIPMessageBase LocalDialogMessage =>
+            m_uac != null ? m_uac.ServerTransaction?.TransactionRequest : (SIPMessageBase)m_uas?.ClientTransaction.TransactionFinalResponse;
+
+        /// <summary>
+        /// The Allow header of the far end's message that set the dialog up: its answer to a call we placed or the
+        /// INVITE of one we received. Null if it had none.
+        /// </summary>
+        internal string RemoteAllowHeader =>
+            m_uac != null ? m_uac.ServerTransaction?.TransactionFinalResponse?.Header.Allow : m_uas?.ClientTransaction.TransactionRequest.Header.Allow;
 
         /// <summary>
         /// While this user agent calls a transfer's target (it's the transferee), the client user agent
@@ -359,21 +385,24 @@ namespace SIPSorcery.SIP.App
 
         /// <summary>
         /// The remote call party has sent us a new re-INVITE request that this
-        /// class didn't know how to or couldn't handle. Things we can
-        /// handle are on and off hold. Common examples of what we can't handle
-        /// are changing RTP end points, changing codecs etc.
+        /// class couldn't handle: the media session, or a handler of one of this class's
+        /// events, threw an exception for it (see <see cref="SessionChangeException"/>). The
+        /// application has to send the final response. Not raised for a re-INVITE this class
+        /// answers, with an offer or without, or one it rejects because the offer can't be used or
+        /// it crossed a request of ours. Nor for an UPDATE, which has to be answered at once.
         /// </summary>
         public event Action<UASInviteTransaction> OnReinviteRequest;
 
         /// <summary>
-        /// The remote call party has sent us a new re-INVITE request that
+        /// The remote call party has sent us a new offer, in a re-INVITE request, an UPDATE request
+        /// or its response to our re-INVITE without one, that
         /// contains a new media stream type that was not in the original call.
         /// Media session can be setup to support the request before answer sdp is sent.
         /// </summary>
         public event Func<SDPMediaTypesEnum, bool> OnRemoteMediaStreamAdded;
 
         /// <summary>
-        /// The remote call party has sent us a new re-INVITE request that
+        /// The remote call party has sent us a new offer, as for <see cref="OnRemoteMediaStreamAdded"/>, that
         /// contains a media stream type that was in the original call but has
         /// been removed or set to inactive state.
         /// Media session can be configured accordingly before answer sdp is sent.
@@ -381,9 +410,24 @@ namespace SIPSorcery.SIP.App
         public event Func<SDPMediaTypesEnum, bool> OnRemoteMediaStreamRemoved;
 
         /// <summary>
-        /// Call was hungup by the remote party. Applies to calls initiated by us and calls received
-        /// by us. An example of when this user agent will initiate a hang up is when a transfer is
-        /// accepted by the remote calling party.
+        /// Dealing with a change to the established call's session threw: the media session did, or an application
+        /// handler for <see cref="OnRemoteMediaStreamAdded"/> or <see cref="OnRemoteMediaStreamRemoved"/> say. It's
+        /// for an exception on a thread of the SIP transport's, with no call from the application to throw it from:
+        /// a re-INVITE or UPDATE from the remote party, or its response to one of ours. The remote party's request
+        /// has had its response by then, apart from a re-INVITE's when there's a handler for
+        /// <see cref="OnReinviteRequest"/>, which is raised next. The call goes on, unless it was the remote party's
+        /// offer in the response to a re-INVITE without one, which ends it. An SDP from the remote party that can't
+        /// be used is not an exception here.
+        /// </summary>
+        public event Action<SIPDialogue, Exception> SessionChangeException;
+
+        /// <summary>
+        /// The call was hungup, by either end: the remote party's BYE, our <see cref="Hangup"/>, or this user agent
+        /// ending it, when a transfer is accepted by the remote party say. Applies to calls initiated by us
+        /// and calls received by us. It's raised for <see cref="Hangup"/> before that returns.
+        ///
+        /// It's also raised, after <see cref="ClientCallFailed"/> and with a null dialogue, for a call we placed that
+        /// the remote party turned down. It isn't for one we cancelled or that wasn't answered in time.
         /// </summary>
         public event Action<SIPDialogue> OnCallHungup;
 
@@ -538,7 +582,8 @@ namespace SIPSorcery.SIP.App
         public bool PrackSupported { get; set; } = true;
 
         /// <summary>
-        /// The largest INVITE, in bytes, this user agent sends over UDP, for calls it places and for its re-INVITEs.
+        /// The largest INVITE, in bytes, this user agent sends over UDP, for calls it places and for its re-INVITEs
+        /// and UPDATEs.
         /// A larger one, typically an INVITE whose SDP offers video, goes over TCP to the same address and port instead,
         /// so it isn't split into IP fragments that some networks drop (RFC 3261 section 18.1.1). It's retried over UDP
         /// if the far end refuses the TCP connection. Defaults to <see cref="SIPConstants.MAX_UDP_REQUEST_SIZE"/>, set
@@ -580,6 +625,7 @@ namespace SIPSorcery.SIP.App
             m_transport = new SIPTransport();
             m_transport.SIPTransportRequestReceived += SIPTransportRequestReceived;
             m_isTransportExclusive = true;
+            _sessionModifier = new SIPSessionModifier(this, m_transport, m_outboundProxy);
         }
 
         /// <summary>
@@ -600,6 +646,7 @@ namespace SIPSorcery.SIP.App
             m_isTransportExclusive = isTransportExclusive;
             m_transport.SIPTransportRequestReceived += SIPTransportRequestReceived;
             m_answerSipAccount = answerSipAccount;
+            _sessionModifier = new SIPSessionModifier(this, m_transport, m_outboundProxy);
         }
 
         /// <summary>
@@ -1096,6 +1143,7 @@ namespace SIPSorcery.SIP.App
                 TaskCompletionSource<SIPDialogue> dialogueCreatedTcs = new TaskCompletionSource<SIPDialogue>(TaskCreationOptions.RunContinuationsAsynchronously);
                 m_uas.OnDialogueCreated += (dialogue) => dialogueCreatedTcs.TrySetResult(dialogue);
 
+                m_uas.AllowedMethods = SIPSessionModifier.ALLOWED_METHODS;
                 m_uas.Answer(m_sdpContentType, sdp, null, SIPDialogueTransferModesEnum.Default, customHeaders);
 
                 await Task.WhenAny(dialogueCreatedTcs.Task, Task.Delay(WAIT_DIALOG_TIMEOUT)).ConfigureAwait(false);
@@ -1282,7 +1330,7 @@ namespace SIPSorcery.SIP.App
             {
                 MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, GetStreamStatusForOnHoldState());
                 var sdp = MediaSession.CreateOffer(null);
-                SendReInviteRequest(sdp);
+                _sessionModifier.SendReInvite(sdp);
             }
         }
 
@@ -1290,7 +1338,7 @@ namespace SIPSorcery.SIP.App
         {
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.RecvOnly);
             var sdp = MediaSession.CreateOffer(null);
-            SendReInviteRequest(sdp);
+            _sessionModifier.SendReInvite(sdp);
         }
 
         /// <summary>
@@ -1303,7 +1351,7 @@ namespace SIPSorcery.SIP.App
             {
                 MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, GetStreamStatusForOnHoldState());
                 var sdp = MediaSession.CreateOffer(null);
-                SendReInviteRequest(sdp);
+                _sessionModifier.SendReInvite(sdp);
             }
         }
 
@@ -1311,7 +1359,7 @@ namespace SIPSorcery.SIP.App
         {
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, MediaStreamStatusEnum.RecvOnly);
             var sdp = MediaSession.CreateOffer(null);
-            SendReInviteRequest(sdp);
+            _sessionModifier.SendReInvite(sdp);
         }
 
         /// <summary>
@@ -1334,8 +1382,38 @@ namespace SIPSorcery.SIP.App
             }
 
             var sdp = MediaSession.CreateOffer(null);
-            return SendReInviteRequest(sdp);
+            return _sessionModifier.SendReInvite(sdp);
         }
+
+        /// <summary>
+        /// Sends a re-INVITE without an offer, which asks the far end to make one: its 2xx has the offer and our
+        /// answer goes in the ACK (RFC 3261 sections 13.2.1 and 14). The offer is handled as one in a re-INVITE from
+        /// the far end is, <see cref="OnRemoteMediaStreamAdded"/> and the hold events included.
+        ///
+        /// The 2xx always gets an ACK. If it has no offer, or one we can't take, the call is hungup straight after
+        /// it (section 13.2.2.4). If the far end turns the re-INVITE down the call goes on as it was, unless its
+        /// response is that it doesn't have the call (481) or the request timed out, which end it (section 14.1).
+        /// One that crosses a request from the far end (491) is tried once more after a few seconds.
+        /// </summary>
+        /// <returns>True if the re-INVITE was sent. False if there's no call to send it on, or another change to
+        /// the session is still in progress.</returns>
+        public bool SendReInviteWithoutOffer() => _sessionModifier.SendReInviteWithoutOffer();
+
+        /// <summary>
+        /// Sends an UPDATE that offers the media session as it is now (RFC 3311), for the same changes
+        /// <see cref="SendReInvite"/> is for: set them on the media session first. The far end has to answer an
+        /// UPDATE at once, without asking its user, so for a change its user may have to agree to a re-INVITE is
+        /// the one to use (section 5.1). The answer is applied as a re-INVITE's is.
+        ///
+        /// If the far end turns it down the call goes on as it was, unless its response is that it doesn't have the
+        /// call (481), which ends it, as does no response from a far end that said it takes UPDATEs (section 5.3).
+        /// One that crosses an offer from the far end (491) is tried once more after a few seconds, with the media
+        /// session's offer at that time.
+        /// </summary>
+        /// <returns>True if the UPDATE was sent. False if there's no call to send it on, the far end's Allow header
+        /// says it doesn't take them, another change to the session is still in progress, or no offer could be made
+        /// or set.</returns>
+        public bool SendUpdate() => _sessionModifier.SendUpdate();
 
         /// <summary>
         /// Updates the stream status of the RTP session and sends the re-INVITE request.
@@ -1354,7 +1432,7 @@ namespace SIPSorcery.SIP.App
             MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, streamStatus);
 
             var sdp = MediaSession.CreateOffer(null);
-            SendReInviteRequest(sdp);
+            _sessionModifier.SendReInvite(sdp);
         }
 
         /// <summary>
@@ -1465,103 +1543,7 @@ namespace SIPSorcery.SIP.App
 
                 try
                 {
-                    SDP offer = !string.IsNullOrWhiteSpace(sipRequest.Body) ? SDP.ParseSDPDescription(sipRequest.Body) : null;
-
-                    if (sipRequest.Header.CallId == _oldCallID)
-                    {
-                        // A transfer is in progress and this re-INVITE belongs to the original call. More than likely
-                        // the purpose of the request is to place us on hold. We'll respond with OK but not update any local state:
-                        // creating the answer changes nothing, and it isn't set.
-                        var answerSdp = MediaSession.CreateAnswer(null);
-
-                        if (answerSdp != null)
-                        {
-                            var okResponse = reInviteTransaction.GetOkResponse(SDP.SDP_MIME_CONTENTTYPE, answerSdp.ToString());
-                            reInviteTransaction.SendFinalResponse(okResponse);
-                        }
-                        else
-                        {
-                            logger.LogWarning("Unable to create an answer for the re-INVITE request.");
-                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptableHere, null);
-                            notAcceptableResponse.Header.Warning = GetOfferWarning(sipRequest, SetDescriptionResultEnum.Error);
-                            reInviteTransaction.SendFinalResponse(notAcceptableResponse);
-                        }
-                    }
-                    else
-                    {
-                        bool streamAdded = false;
-
-                        // Process both video and text streams if offer exists
-                        if (offer != null)
-                        {
-                            HandleStreamChange(SDPMediaTypesEnum.video, offer, ref streamAdded);
-                            HandleStreamChange(SDPMediaTypesEnum.text, offer, ref streamAdded);
-                        }
-
-                        // TODO: We should accept an empty re-INVITE body and send a new offer in the response. The remote peer can then send
-                        // back the SDP answer in the ACK.
-                        var setRemoteResult = offer != null ? MediaSession.SetRemoteDescription(SdpType.offer, offer) : SetDescriptionResultEnum.Error;
-
-                        if (setRemoteResult != SetDescriptionResultEnum.OK)
-                        {
-                            logger.LogWarning("Unable to set remote description from reINVITE request {SetRemoteResult}", setRemoteResult);
-
-                            // RFC 3261 section 14.2: the session carries on as it was.
-                            var notAcceptableResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.NotAcceptableHere, null);
-                            notAcceptableResponse.Header.Warning = GetOfferWarning(sipRequest, setRemoteResult);
-                            reInviteTransaction.SendFinalResponse(notAcceptableResponse);
-                        }
-                        else
-                        {
-                            CheckRemotePartyHoldCondition(MediaSession.RemoteDescription);
-
-                            // The hold state says what we'd send and receive. The answer allows no more
-                            // than the offer does (RFC 3264 section 6.1): the media session narrows it, a
-                            // recvonly offer answered sendonly at most, an inactive one inactive, and keeps
-                            // what we want for our next offer (RFC 6337 section 5.3).
-                            var holdStatus = GetStreamStatusForOnHoldState();
-
-                            if (MediaSession.HasAudio)
-                            {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, holdStatus);
-                            }
-
-                            if (MediaSession.HasVideo)
-                            {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, holdStatus);
-                            }
-
-                            if (MediaSession.HasText)
-                            {
-                                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, holdStatus);
-                            }
-
-                            var answerSdp = MediaSession.CreateAnswer(null);
-                            var setLocalResult = answerSdp != null ? MediaSession.SetLocalDescription(SdpType.answer, answerSdp) : SetDescriptionResultEnum.Error;
-
-                            if (setLocalResult != SetDescriptionResultEnum.OK)
-                            {
-                                logger.LogWarning("The answer to the re-INVITE request couldn't be set, {SetLocalResult}.", setLocalResult);
-                                var errorResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.InternalServerError, null);
-                                reInviteTransaction.SendFinalResponse(errorResponse);
-                            }
-                            else
-                            {
-                                m_sipDialogue.RemoteSDP = sipRequest.Body;
-                                m_sipDialogue.SDP = answerSdp.ToString();
-                                m_sipDialogue.RemoteCSeq = sipRequest.Header.CSeq;
-
-                                var okResponse = reInviteTransaction.GetOkResponse(SDP.SDP_MIME_CONTENTTYPE, m_sipDialogue.SDP);
-                                reInviteTransaction.SendFinalResponse(okResponse);
-
-                                if (streamAdded)
-                                {
-                                    // Starts only a stream that has not been already started.
-                                    await MediaSession.Start().ConfigureAwait(false);
-                                }
-                            }
-                        }
-                    }
+                    await _sessionModifier.ReInviteReceivedAsync(reInviteTransaction).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -1573,15 +1555,22 @@ namespace SIPSorcery.SIP.App
                         // A 500 fails the re-INVITE and nothing else: the call carries on (RFC 3261 section 14.1).
                         SIPResponse errorResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.InternalServerError, null);
                         reInviteTransaction.SendFinalResponse(errorResponse);
+                        RaiseSessionChangeException(m_sipDialogue, ex);
                     }
                     else
                     {
                         // The application is going to handle the re-INVITE request. We'll send a Trying response as a precursor.
                         SIPResponse tryingResponse = SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.Trying, null);
                         await reInviteTransaction.SendProvisionalResponse(tryingResponse).ConfigureAwait(false);
-                        OnReinviteRequest.Invoke(reInviteTransaction);
+                        RaiseSessionChangeException(m_sipDialogue, ex);
+                        OnReinviteRequest?.Invoke(reInviteTransaction);
                     }
                 }
+            }
+            else if (sipRequest.Method == SIPMethodsEnum.UPDATE)
+            {
+                logger.LogDebug("UPDATE request received {StatusLine}.", sipRequest.StatusLine);
+                await _sessionModifier.UpdateReceivedAsync(sipRequest).ConfigureAwait(false);
             }
             else if (sipRequest.Method == SIPMethodsEnum.OPTIONS)
             {
@@ -1590,6 +1579,7 @@ namespace SIPSorcery.SIP.App
                 okResponse.Body = m_sipDialogue.RemoteSDP;
                 okResponse.Header.ContentLength = okResponse.Body.Length;
                 okResponse.Header.ContentType = m_sdpContentType;
+                okResponse.Header.Allow = SIPSessionModifier.ALLOWED_METHODS;
                 await SendResponseAsync(okResponse).ConfigureAwait(false);
             }
             else if (sipRequest.Method == SIPMethodsEnum.MESSAGE)
@@ -1619,7 +1609,9 @@ namespace SIPSorcery.SIP.App
             }
         }
 
-        private void HandleStreamChange(SDPMediaTypesEnum type, SDP offer, ref bool streamAdded)
+        internal void RaiseSessionChangeException(SIPDialogue dialogue, Exception excp) => SessionChangeException?.Invoke(dialogue, excp);
+
+        internal void HandleStreamChange(SDPMediaTypesEnum type, SDP offer, ref bool streamAdded)
         {
             static bool IsTwoWayStream(SDPMediaAnnouncement m, SDPMediaTypesEnum type) =>
                 m.Media == type && m.MediaStreamStatus == MediaStreamStatusEnum.SendRecv && m.Port != 0;
@@ -1874,112 +1866,6 @@ namespace SIPSorcery.SIP.App
                     logger.LogError(excp, "Exception processing transfer request. {ErrorMessage}", excp.Message);
                 }
             }).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Sends a re-INVITE request to the remote call party with the supplied SDP offer, which is set as the
-        /// media session's own offer once it can be sent.
-        /// </summary>
-        private bool SendReInviteRequest(SDP sdp)
-        {
-            if (m_sipDialogue == null)
-            {
-                logger.LogWarning("No dialog available, re-INVITE request cannot be sent.");
-                return false;
-            }
-            else if (sdp == null)
-            {
-                logger.LogWarning("No offer could be created, re-INVITE request cannot be sent.");
-                return false;
-            }
-            else if (MediaSession.SetLocalDescription(SdpType.offer, sdp) is var setLocalResult && setLocalResult != SetDescriptionResultEnum.OK)
-            {
-                logger.LogWarning("The re-INVITE request's offer couldn't be set, {SetLocalResult}, so it isn't sent.", setLocalResult);
-                return false;
-            }
-            else
-            {
-                m_sipDialogue.SDP = sdp.ToString();
-
-                var reinviteRequest = m_sipDialogue.GetInDialogRequest(SIPMethodsEnum.INVITE);
-                reinviteRequest.Header.UserAgent = SIPConstants.SipUserAgentVersionString;
-                reinviteRequest.Header.ContentType = m_sdpContentType;
-                reinviteRequest.Body = sdp.ToString();
-                reinviteRequest.Header.Supported = $"{SIPExtensionHeaders.REPLACES}, {SIPExtensionHeaders.NO_REFER_SUB}, {SIPExtensionHeaders.PRACK}";
-
-                if (m_uac != null)
-                {
-                    reinviteRequest.Header.Contact = GetReInviteContact(m_uac.ServerTransaction.TransactionRequest.Header.Contact, reinviteRequest.URI.Scheme);
-                    reinviteRequest.SetSendFromHints(m_uac.ServerTransaction.TransactionRequest.LocalSIPEndPoint);
-                }
-                else if (m_uas != null)
-                {
-                    reinviteRequest.Header.Contact = GetReInviteContact(m_uas.ClientTransaction.TransactionFinalResponse.Header.Contact, reinviteRequest.URI.Scheme);
-                    reinviteRequest.SetSendFromHints(m_uas.ClientTransaction.TransactionFinalResponse.LocalSIPEndPoint);
-                }
-                else
-                {
-                    reinviteRequest.Header.Contact = new List<SIPContactHeader>() { SIPContactHeader.GetDefaultSIPContactHeader(reinviteRequest.URI.Scheme) };
-                }
-
-                var destination = UdpRequestSizeLimit.GetDestination(m_transport, reinviteRequest, m_outboundProxy, MaxUdpRequestSize, out var udpRetry);
-                UACInviteTransaction reinviteTransaction = new UACInviteTransaction(m_transport, reinviteRequest, destination);
-                reinviteTransaction.UACInviteTransactionFinalResponseReceived += ReinviteRequestFinalResponseReceived;
-                if (udpRetry != null)
-                {
-                    reinviteTransaction.UACInviteTransactionFailed += (tx, failureReason) => RetryReinviteOverUdp(tx, failureReason, udpRetry);
-                }
-                reinviteTransaction.SendInviteRequest();
-                return true;
-            }
-        }
-
-        /// <summary>
-        /// The Contact for a re-INVITE: ours from the dialog's INVITE or its answer. The transport put the
-        /// address that was sent from in place of the placeholder that one had
-        /// (<see cref="SIPContactHeader.GetDefaultSIPContactHeader"/>). The re-INVITE has the placeholder
-        /// again, so the transport puts in the address it's sent from now: after a change of network a new
-        /// one, which makes the re-INVITE a target refresh (RFC 3261 section 12.2) and the far end sends
-        /// the call's requests there. A host name stays as it is, as do the user and parameters.
-        /// </summary>
-        /// <param name="dialogContact">Our Contact from the INVITE or the answer to it.</param>
-        /// <param name="scheme">The re-INVITE's scheme, for a Contact if there was none.</param>
-        private static List<SIPContactHeader> GetReInviteContact(List<SIPContactHeader> dialogContact, SIPSchemesEnum scheme)
-        {
-            var original = dialogContact?.FirstOrDefault();
-            if (original == null)
-            {
-                return new List<SIPContactHeader> { SIPContactHeader.GetDefaultSIPContactHeader(scheme) };
-            }
-
-            var contact = original.CopyOf();
-            if (contact.ContactURI != null && IPSocket.TryParseIPEndPoint(contact.ContactURI.Host, out _))
-            {
-                contact.ContactURI.Host = SIPContactHeader.GetDefaultSIPContactHeader(contact.ContactURI.Scheme).ContactURI.Host;
-            }
-
-            return new List<SIPContactHeader> { contact };
-        }
-
-        /// <summary>
-        /// Retries a re-INVITE over UDP when it went over TCP because of its size and the far end didn't take the
-        /// connection (RFC 3261 section 18.1.1).
-        /// </summary>
-        /// <param name="transaction">The re-INVITE transaction that failed.</param>
-        /// <param name="failureReason">Why it failed.</param>
-        /// <param name="udpRetry">The unsent copy of the re-INVITE to send over UDP.</param>
-        private void RetryReinviteOverUdp(SIPTransaction transaction, SocketError failureReason, SIPRequest udpRetry)
-        {
-            if (m_sipDialogue == null || !UdpRequestSizeLimit.IsRefusedConnection(transaction, failureReason))
-            {
-                return;
-            }
-
-            logger.LogWarning("The TCP connection for the re-INVITE to {Uri} failed with {FailureReason}, retrying it over UDP.", transaction.TransactionRequest.URI, failureReason);
-
-            var retryTransaction = new UACInviteTransaction(m_transport, UdpRequestSizeLimit.GetUdpRetry(udpRetry), m_outboundProxy);
-            retryTransaction.UACInviteTransactionFinalResponseReceived += ReinviteRequestFinalResponseReceived;
-            retryTransaction.SendInviteRequest();
         }
 
         /// <summary>
@@ -2251,80 +2137,11 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
-        /// Handles responses to our re-INVITE requests.
-        /// </summary>
-        /// <param name="localSIPEndPoint">The local end point the response was received on.</param>
-        /// <param name="remoteEndPoint">The remote end point the response came from.</param>
-        /// <param name="sipTransaction">The UAS transaction the response is part of.</param>
-        /// <param name="sipResponse">The SIP response.</param>
-        private async Task<SocketError> ReinviteRequestFinalResponseReceived(SIPEndPoint localSIPEndPoint, SIPEndPoint remoteEndPoint, SIPTransaction sipTransaction, SIPResponse sipResponse)
-        {
-            if (sipResponse.Status == SIPResponseStatusCodesEnum.Ok)
-            {
-                if (sipResponse.Header.CallId == _oldCallID)
-                {
-                    // A transfer is in progress and this re-INVITE response belongs to the original call. More than likely
-                    // it's the response to our on hold re-INVITE request. We don't want to update the media session state
-                    // with this response.
-                    logger.LogDebug("Re-INVITE response received for original Call-ID, disregarding.");
-                }
-                else if (m_sipDialogue == null || MediaSession == null)
-                {
-                    // The call ended while the re-INVITE was out.
-                    logger.LogDebug("Re-INVITE response received after the call ended, disregarding.");
-                }
-                else
-                {
-                    var setDescriptionResult = SetRemoteSdp(SdpType.answer, sipResponse.Body);
-                    if (setDescriptionResult == SetDescriptionResultEnum.OK)
-                    {
-                        // Update the remote party's SDP.
-                        m_sipDialogue.RemoteSDP = sipResponse.Body;
-
-                        // When we receive OK for re-INVITE request, we need to start media streams that are not yet started
-                        // i.e added video stream, sent re-INVITE and other party accepts our request to add video.
-                        await MediaSession.Start().ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        // The session carries on as it was before the re-INVITE: a failed description changes
-                        // nothing, and our offer is withdrawn. It's up to the application whether to try again or
-                        // hang up.
-                        logger.LogWarning("The answer to our re-INVITE could not be used, {SetDescriptionResult}. The session is unchanged.", setDescriptionResult);
-                        (MediaSession as RTPSession)?.RollbackLocalOffer();
-                    }
-                }
-            }
-            else if ((sipResponse.Status == SIPResponseStatusCodesEnum.ProxyAuthenticationRequired || sipResponse.Status == SIPResponseStatusCodesEnum.Unauthorised) && m_callDescriptor != null)
-            {
-                var (username, password) = GetUsernameAndPassword();
-                if (username != null)
-                {
-                    var authRequest = sipTransaction.TransactionRequest.DuplicateAndAuthenticate(sipResponse.Header.AuthenticationHeaders,
-                                username, password);
-                    // The authenticated re-INVITE goes the same way as the one that was challenged: via the
-                    // outbound proxy if there is one.
-                    var destination = UdpRequestSizeLimit.GetDestination(m_transport, authRequest, m_outboundProxy, MaxUdpRequestSize, out _);
-                    UACInviteTransaction authenticateInviteTransaction = new UACInviteTransaction(m_transport, authRequest, destination);
-                    authenticateInviteTransaction.SendInviteRequest();
-                }
-            }
-            else
-            {
-                // The session goes on as it was before the re-INVITE (RFC 3261 section 14.1).
-                logger.LogWarning("Re-INVITE request failed with response {ShortDescription}.", sipResponse.ShortDescription);
-                (MediaSession as RTPSession)?.RollbackLocalOffer();
-            }
-
-            return SocketError.Success;
-        }
-
-        /// <summary>
         /// Once a call is established certain requests may need to be authenticated, e.g. a BYE request may be challenged. This method
         /// looks up the credentials that were used for the initial INVITE request.
         /// </summary>
         /// <returns>A username and password pair.</returns>
-        private (string, string) GetUsernameAndPassword()
+        internal (string, string) GetUsernameAndPassword()
         {
             string username = null;
             string password = null;
@@ -2678,7 +2495,7 @@ namespace SIPSorcery.SIP.App
         /// <param name="provisional">An answer from a provisional response (early media).</param>
         /// <returns>The result of setting the remote description, NoRemoteMedia if there was no SDP, or
         /// Error if it couldn't be parsed.</returns>
-        private SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody, bool provisional = false)
+        internal SetDescriptionResultEnum SetRemoteSdp(SdpType sdpType, string sdpBody, bool provisional = false)
         {
             SDP remoteSdp;
 
@@ -2897,7 +2714,7 @@ namespace SIPSorcery.SIP.App
         /// call hold status has changed.
         /// </summary>
         /// <param name="remoteSDP">The in-dialog SDP received from he remote party.</param>
-        private void CheckRemotePartyHoldCondition(SDP remoteSDP)
+        internal void CheckRemotePartyHoldCondition(SDP remoteSDP)
         {
             var mediaStreamStatus = remoteSDP.GetMediaStreamStatus(SDPMediaTypesEnum.audio, 0);
 
@@ -2944,7 +2761,7 @@ namespace SIPSorcery.SIP.App
         /// section 5.3). The far end's hold still stops this end sending: its sendonly offer or answer
         /// narrows the media session's tracks.
         /// </summary>
-        private MediaStreamStatusEnum GetStreamStatusForOnHoldState()
+        internal MediaStreamStatusEnum GetStreamStatusForOnHoldState()
         {
             if (IsOnLocalHold)
             {

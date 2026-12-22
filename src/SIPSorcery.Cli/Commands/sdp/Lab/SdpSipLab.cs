@@ -9,9 +9,9 @@
 // removed, a direction for the next offer, and hanging up.
 //
 // One call: a lab waiting for a call takes the first and turns the rest away
-// (486). What SIPUserAgent doesn't do, the lab can't: a re-INVITE without an
-// offer, and UPDATE (RFC 3311). Their INVITEs and re-INVITEs without one it
-// takes: our offer goes in the 200 and their answer comes in the ACK.
+// (486). It has no control for a re-INVITE without an offer, or for an UPDATE
+// (RFC 3311), but takes theirs: without one our offer goes in the 200 and their
+// answer comes in the ACK, and an UPDATE's is answered in the 200.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -167,7 +167,9 @@ internal sealed class SdpSipLab : SdpLab
 
         if (request?.Method == SIPMethodsEnum.UPDATE)
         {
-            Note($"Their {message}: SIPUserAgent doesn't take UPDATE (RFC 3311).");
+            Note(string.IsNullOrWhiteSpace(body)
+                ? $"Their {message} has no offer: it changes nothing in the session (RFC 3311)."
+                : $"Their {message} has an offer: our answer goes in the 200 (RFC 3311).");
         }
     }
 

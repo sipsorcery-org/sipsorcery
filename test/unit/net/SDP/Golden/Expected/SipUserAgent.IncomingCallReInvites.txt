@@ -92,24 +92,51 @@ video[0] mid none, local SendRecv, remote none
   extensions: none
   ssrc: ours set, theirs in their SDP 0, received none
 
-## re-INVITE: no SDP
-response: SIP/2.0 488 NotAcceptableHere
-Warning: 399 127.0.0.1:6301 "Miscellaneous warning: Error"
-no sdp
+## re-INVITE: no SDP, our offer in the 200
+response: SIP/2.0 200 Ok
+sdp:
+v=0
+o=- <SID> <SVER> IN IP4 127.0.0.1
+s=sipsorcery
+c=IN IP4 <IP>
+t=0 0
+m=audio <PORT> RTP/AVP 0 8 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+m=video <PORT> RTP/AVP 96 100
+a=rtpmap:96 VP8/90000
+a=rtcp-fb:96 nack
+a=rtcp-fb:96 nack pli
+a=rtcp-fb:96 ccm fir
+a=rtcp-fb:96 transport-cc
+a=rtpmap:100 H264/90000
+a=rtcp-fb:100 nack
+a=rtcp-fb:100 nack pli
+a=rtcp-fb:100 ccm fir
+a=rtcp-fb:100 transport-cc
+a=fmtp:100 packetization-mode=1;profile-level-id=42e01f
+a=sendrecv
+a=ssrc:<SSRC> cname:<CNAME>
+
+## ACK: Asterisk's answer (sendonly, no video)
 remote description: version 1638494433, renegotiation needed: no
-audio[0] mid none, local RecvOnly, remote SendOnly
+audio[0] mid none, local SendRecv, remote SendRecv
   agreed: 0 PCMU/8000; 8 PCMA/8000; 101 telephone-event/8000 fmtp 0-16
   telephone-event: negotiated 101, offered 0
   send: 0 PCMU/8000
   security: plain, fec: off, rtcp: open
   destination: 192.0.2.20:18324, control: 192.0.2.20:18325
-  remote m-line: 0, ours before the answer SendRecv
+  remote m-line: 0
   extensions: none
   ssrc: ours set, theirs in their SDP 0, received none
-video[0] mid none, local SendRecv, remote none
+video[0] mid none, local Inactive, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
-  security: plain, fec: off, rtcp: open
+  security: plain, fec: off, rtcp: closed
   destination: none, control: none
   remote m-line: none
   extensions: none
@@ -140,10 +167,10 @@ audio[0] mid none, local SendRecv, remote SendRecv
   remote m-line: 0
   extensions: none
   ssrc: ours set, theirs in their SDP 0, received none
-video[0] mid none, local SendRecv, remote none
+video[0] mid none, local Inactive, remote none
   agreed: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]; 100 H264/90000 fmtp packetization-mode=1;profile-level-id=42e01f fb [nack, nack pli, ccm fir, transport-cc]
   send: 96 VP8/90000 fb [nack, nack pli, ccm fir, transport-cc]
-  security: plain, fec: off, rtcp: open
+  security: plain, fec: off, rtcp: closed
   destination: none, control: none
   remote m-line: none
   extensions: none

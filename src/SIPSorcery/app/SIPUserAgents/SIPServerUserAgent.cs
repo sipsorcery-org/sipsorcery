@@ -73,6 +73,12 @@ namespace SIPSorcery.SIP.App
         public UASInviteTransaction ClientTransaction => m_uasTransaction;
 
         /// <summary>
+        /// Optional. The Allow header for the 2xx response, which tells the caller what it can send on the call.
+        /// It has none by default: what's taken on the call is up to the application, or the class using this one.
+        /// </summary>
+        internal string AllowedMethods { get; set; }
+
+        /// <summary>
         /// The Session Description Protocol offer from the remote call party, or null if the INVITE had
         /// none or it could not be parsed.
         /// </summary>
@@ -288,6 +294,7 @@ namespace SIPSorcery.SIP.App
                     }
 
                     SIPResponse okResponse = m_uasTransaction.GetOkResponse(contentType, body);
+                    okResponse.Header.Allow = AllowedMethods;
 
                     if (body != null)
                     {

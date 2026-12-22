@@ -710,8 +710,8 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
 - **SIP** calls the URI, or waits for a call on `--listen`'s port (5060 by default, UDP and TCP) and
   answers the first. The profile is a sip one. The panel has hold, resume, a re-INVITE, add or remove
   video, a direction for the next offer, and hang up; each description's source is the SIP message it
-  came in. SIPUserAgent can't send a re-INVITE without an offer, or UPDATE: when the far end sends
-  one, the trace says so.
+  came in. There's no control yet for a re-INVITE without an offer, or for an UPDATE: when the far end
+  sends one it's answered, and the trace says so.
 - **The trace** is redacted in the page and in `--trace`'s file unless `--unredacted` is given; an
   offer or answer waiting to be sent is shown as it will be sent. The page is on
   `http://localhost:8090/` (`--port`) until Ctrl+C; an action is taken only from the page itself.
