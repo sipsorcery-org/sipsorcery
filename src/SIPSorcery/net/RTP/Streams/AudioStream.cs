@@ -57,6 +57,19 @@ namespace SIPSorcery.Net
         public event Action<EncodedAudioFrame> OnAudioFrameReceived;
 
         /// <summary>
+        /// Gets the handlers of the owning RTP session's own audio frame event, null if it has none. The session does
+        /// not subscribe to <see cref="OnAudioFrameReceived"/>, as then a frame would be created for every packet
+        /// whether or not anyone uses it.
+        /// </summary>
+        internal Func<Action<EncodedAudioFrame>> GetSessionFrameHandler { get; set; }
+
+        /// <summary>
+        /// The audio format of the last frame received, with the SDP format it was made from. Making one parses the
+        /// SDP attribute, which is not worth repeating for every packet.
+        /// </summary>
+        private (SDPAudioVideoMediaFormat Sdp, AudioFormat Audio)? _receivedFormat;
+
+        /// <summary>
         /// Indicates whether this session is using audio.
         /// </summary>
         public bool HasAudio
@@ -437,17 +450,26 @@ namespace SIPSorcery.Net
         {
             //logger.LogDebug("AudioStream ProcessRtpPacket from {ep}, ssrc {ssrc}, seqnum {seqnum}.", remoteEndPoint, rtpPacket.Header.SyncSource, rtpPacket.Header.SequenceNumber);
 
-            var audioFormat = format.ToAudioFormat();
+            var streamHandler = OnAudioFrameReceived;
+            var sessionHandler = GetSessionFrameHandler?.Invoke();
 
-            if (!audioFormat.IsEmpty())
+            if (streamHandler != null || sessionHandler != null)
             {
-                uint durationMilliseconds = _rtpPreviousTimestampSet switch
-                {
-                    true => RtpTimestampExtensions.ToDurationMillisecondsInt(rtpPacket.Header.GetTimestampDelta(_rtpPreviousTimestamp), audioFormat.RtpClockRate),
-                    false => DEFAULT_AUDIO_SAMPLE_DURATION_MILLISECONDS
-                };
+                var audioFormat = GetAudioFormat(format);
 
-                OnAudioFrameReceived?.Invoke(new EncodedAudioFrame(Index, format.ToAudioFormat(), durationMilliseconds, rtpPacket.Payload, rtpPacket.Header.Timestamp));
+                if (!audioFormat.IsEmpty())
+                {
+                    uint durationMilliseconds = _rtpPreviousTimestampSet switch
+                    {
+                        true => RtpTimestampExtensions.ToDurationMillisecondsInt(rtpPacket.Header.GetTimestampDelta(_rtpPreviousTimestamp), audioFormat.RtpClockRate),
+                        false => DEFAULT_AUDIO_SAMPLE_DURATION_MILLISECONDS
+                    };
+
+                    // the session subscribed first, so it hears first as it did when it was a subscriber
+                    var frame = new EncodedAudioFrame(Index, audioFormat, durationMilliseconds, rtpPacket.Payload, rtpPacket.Header.Timestamp);
+                    sessionHandler?.Invoke(frame);
+                    streamHandler?.Invoke(frame);
+                }
             }
 
             RaiseOnRtpPacketReceivedByIndex(remoteEndPoint, rtpPacket);
@@ -458,6 +480,18 @@ namespace SIPSorcery.Net
             {
                 _rtpPreviousTimestampSet = true;
             }
+        }
+
+        private AudioFormat GetAudioFormat(SDPAudioVideoMediaFormat format)
+        {
+            if (_receivedFormat is not { } received || received.Sdp.ID != format.ID ||
+                received.Sdp.Rtpmap != format.Rtpmap || received.Sdp.Fmtp != format.Fmtp)
+            {
+                received = (format, format.ToAudioFormat());
+                _receivedFormat = received;
+            }
+
+            return received.Audio;
         }
     }
 }

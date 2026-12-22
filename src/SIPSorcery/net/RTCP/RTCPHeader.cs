@@ -59,6 +59,13 @@ namespace SIPSorcery.Net
 
     public class RTCPReportTypes
     {
+        /// <summary>
+        /// Whether the second byte of a packet is one of <see cref="RTCPReportTypesEnum"/>, which tells RTCP from RTP
+        /// (RFC 5761 section 4). Enum.IsDefined gives the same answer but boxes the byte, for every packet received.
+        /// </summary>
+        internal static bool IsDefined(byte packetType) =>
+            packetType >= (byte)RTCPReportTypesEnum.SR && packetType <= (byte)RTCPReportTypesEnum.XR;
+
         public static RTCPReportTypesEnum GetRTCPReportTypeForId(ushort rtcpReportTypeId)
         {
             return (RTCPReportTypesEnum)Enum.Parse(typeof(RTCPReportTypesEnum), rtcpReportTypeId.ToString(), true);

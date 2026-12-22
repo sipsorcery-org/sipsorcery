@@ -108,6 +108,7 @@ namespace SIPSorcery.Net
         private long _sendsAfterClose = 0;               // Sends dropped since the stream closed.
         private long _lastClosedSendWarningTicks = 0;    // When the last of those was reported, 0 if none has been.
         private int _reportedUnsendableStatus = -1;      // The recvonly or inactive status a dropped send was last reported for, -1 if none.
+        private int _reportedUnknownPayloadType = -1;    // The last payload type without a format a packet was reported for, -1 if none.
         /// <summary>
         /// The packets sent, kept while generic NACK (RFC 4585) is negotiated so lost ones can be sent again.
         /// </summary>
@@ -833,20 +834,23 @@ namespace SIPSorcery.Net
             IsPlainRtpAgreed = false;
         }
 
-        private (bool, byte[]) UnprotectBuffer(byte[] buffer)
+        /// <summary>
+        /// Decrypts a received packet in place.
+        /// </summary>
+        /// <param name="length">The length of the decrypted packet, which is at the start of the buffer.</param>
+        private bool UnprotectBuffer(byte[] buffer, out int length)
         {
+            length = buffer.Length;
+
             if (SecureContext != null)
             {
                 var unprotectRtpPacket = SecureContext.UnprotectRtpPacket;
 
-                int res = 0;
-                int outBufLen = 0;
-
-                res = unprotectRtpPacket(buffer, buffer.Length, out outBufLen);
+                int res = unprotectRtpPacket(buffer, buffer.Length, out length);
 
                 if (res == 0)
                 {
-                    return (true, buffer.AsSpan(0, outBufLen).ToArray());
+                    return true;
                 }
                 else
                 {
@@ -854,26 +858,32 @@ namespace SIPSorcery.Net
                     logger.LogWarning("SRTP unprotect failed for {MediaType}, result {Result}.", MediaType, res);
                 }
             }
-            return (false, buffer);
+            return false;
         }
 
+        /// <summary>
+        /// Gets a received packet, decrypted if the stream is secure. The packet refers to <paramref name="buf"/>
+        /// rather than copying its payload.
+        /// </summary>
+        /// <param name="buf">The packet as received. Decrypted in place.</param>
+        /// <param name="header">The header parsed from <paramref name="buf"/> as received. The packet gets this same
+        /// header unless it does not describe the whole of the decrypted packet, when it is parsed again.</param>
         public bool EnsureBufferUnprotected(byte[] buf, RTPHeader header, out RTPPacket packet)
         {
-            if (RequiresSecureContext)
+            int length = buf.Length;
+
+            if (RequiresSecureContext && !UnprotectBuffer(buf, out length))
             {
-                var (succeeded, newBuffer) = UnprotectBuffer(buf);
-                if (!succeeded)
-                {
-                    packet = null;
-                    return false;
-                }
-                packet = new RTPPacket(newBuffer);
+                packet = null;
+                return false;
             }
-            else
+
+            if (RequiresSecureContext || header.Length + header.PayloadSize != length)
             {
-                packet = new RTPPacket(buf);
+                header = new RTPHeader(buf.AsSpan(0, length)) { ReceivedTime = header.ReceivedTime };
             }
-            packet.Header.ReceivedTime = header.ReceivedTime;
+
+            packet = new RTPPacket(header, new ArraySegment<byte>(buf, header.Length, header.PayloadSize), 0);
             return true;
         }
 
@@ -1791,7 +1801,7 @@ namespace SIPSorcery.Net
             {
                 if (FecDecoder == null || RemoteTrack.Ssrc == hdr.SyncSource)
                 {
-                    LogIfWrongSeqNumber($"{MediaType}", hdr, RemoteTrack);
+                    LogIfWrongSeqNumber(hdr, RemoteTrack);
                 }
             }
 
@@ -1864,8 +1874,13 @@ namespace SIPSorcery.Net
                 // negotiated while the caller is silent, and the call must not time out then.
                 RtcpSession?.RecordRtpPacketReceived(rtpPacket);
 
-                logger.LogWarning("Received RTP packet with unknown payload type {PayloadType} for {MediaType} stream from {RemoteEndPoint}.",
-                    rtpPacket.Header.PayloadType, MediaType, remoteEndPoint);
+                // Reported once for each change of payload type, not for every packet.
+                if (_reportedUnknownPayloadType != rtpPacket.Header.PayloadType)
+                {
+                    _reportedUnknownPayloadType = rtpPacket.Header.PayloadType;
+                    logger.LogWarning("Received RTP packet with unknown payload type {PayloadType} for {MediaType} stream from {RemoteEndPoint}. Others like it are dropped without logging.",
+                        rtpPacket.Header.PayloadType, MediaType, remoteEndPoint);
+                }
                 return;
             }
             DispatchReceivedMediaPacket(remoteEndPoint, rtpPacket, format.Value);
@@ -2055,7 +2070,7 @@ namespace SIPSorcery.Net
                 {
                     if (RemoteTrack != null)
                     {
-                        LogIfWrongSeqNumber($"{MediaType}", bufferedPacket.Header, RemoteTrack);
+                        LogIfWrongSeqNumber(bufferedPacket.Header, RemoteTrack);
                         RemoteTrack.LastRemoteSeqNum = bufferedPacket.Header.SequenceNumber;
                     }
                     ProcessRtpPacket(remoteEndPoint, bufferedPacket, format);
@@ -2163,6 +2178,15 @@ namespace SIPSorcery.Net
                 return true;
             }
             return false;
+        }
+
+        private void LogIfWrongSeqNumber(RTPHeader header, MediaStreamTrack track)
+        {
+            // Checked here too so the name isn't formatted for every packet.
+            if (logger.IsEnabled(LogLevel.Trace))
+            {
+                LogIfWrongSeqNumber(MediaType.ToString(), header, track);
+            }
         }
 
         protected void LogIfWrongSeqNumber(string trackType, RTPHeader header, MediaStreamTrack track)
@@ -2500,7 +2524,12 @@ namespace SIPSorcery.Net
 
         public void ProcessHeaderExtensions(RTPHeader header, IPEndPoint remoteEndPoint)
         {
-            header.GetHeaderExtensions().ToList().ForEach(rtpHeaderExtensionData =>
+            if (header.ExtensionPayload == null)
+            {
+                return;
+            }
+
+            foreach (var rtpHeaderExtensionData in header.GetHeaderExtensions())
             {
                 if (RemoteTrack?.HeaderExtensions?.TryGetValue(rtpHeaderExtensionData.Id, out RTPHeaderExtension rtpHeaderExtension) == true)
                 {
@@ -2518,7 +2547,7 @@ namespace SIPSorcery.Net
                         OnRtpHeaderReceivedByIndex?.Invoke(Index, remoteEndPoint, MediaType, rtpHeaderExtension.Uri, value);
                     }
                 }
-            });
+            }
         }
 
         /// <summary>
