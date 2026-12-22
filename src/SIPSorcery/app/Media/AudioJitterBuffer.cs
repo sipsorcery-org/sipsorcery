@@ -28,12 +28,12 @@ namespace SIPSorcery.Media
         /// <summary>Audio made up for lost packets, from the audio before them.</summary>
         Concealed,
 
+        /// <summary>Silence: where the sender sent nothing (a pause) or comfort noise, or a loss longer than 60 ms.</summary>
+        Silence,
+
         /// <summary>The audio of a lost packet, recovered from the redundancy in the packet after it
         /// (OPUS's in-band FEC).</summary>
         Recovered,
-
-        /// <summary>Silence: where the sender sent nothing (a pause) or comfort noise, or a loss longer than 60 ms.</summary>
-        Silence,
     }
 
     /// <summary>

@@ -452,8 +452,8 @@ namespace SIPSorcery.Media
         /// <param name="output">Where to put the audio, as many samples as were lost: whole 10 ms frames,
         /// no more than 120 ms. The audio the next packet carries again goes at the end of it, and any time
         /// before that is concealed.</param>
-        /// <returns>True if the audio was recovered; false if the codec has no such redundancy or the next
-        /// packet doesn't carry it, in which case nothing was decoded.</returns>
+        /// <returns>True if the audio was recovered; false if the codec has no such redundancy, or the next
+        /// packet doesn't carry it or carries it malformed, in which case the gap is to be concealed.</returns>
         public bool TryRecoverAudio(AudioFormat format, ReadOnlySpan<byte> nextPacket, Span<short> output)
         {
             int recoverable = RecoverableSampleCount(nextPacket, format);
@@ -472,8 +472,17 @@ namespace SIPSorcery.Media
             {
                 _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
             }
-            _opusDecoder.Decode(nextPacket, output, output.Length, true);
-            return true;
+
+            try
+            {
+                _opusDecoder.Decode(nextPacket, output, output.Length, true);
+                return true;
+            }
+            catch (Exception)
+            {
+                // A packet sent malformed, by a broken or hostile sender: it throws in its own turn, as any other.
+                return false;
+            }
         }
 
         /// <summary>
@@ -495,8 +504,9 @@ namespace SIPSorcery.Media
                 var frames = OpusPacketInfo.ParseOpusPacket(packet).Frames;
                 first = frames.Count > 0 ? frames[0] : null;
             }
-            catch (OpusException)
+            catch (Exception)
             {
+                // A malformed packet carries nothing to recover; it throws in its own turn, as any other.
                 return 0;
             }
             if (first == null || first.Length == 0)

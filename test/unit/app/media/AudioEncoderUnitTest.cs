@@ -726,6 +726,9 @@ namespace SIPSorcery.Media.UnitTests
             Assert.Equal(0, AudioEncoder.RecoverableSampleCount(plain[1], format));
             Assert.False(new AudioEncoder(includeOpus: true).TryRecoverAudio(format, plain[1], new short[SAMPLES_PER_FRAME]));
             Assert.False(new AudioEncoder().TryRecoverAudio(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMA), new byte[160], new short[160]));
+
+            // A malformed packet, one that doesn't parse, carries nothing to recover.
+            Assert.Equal(0, AudioEncoder.RecoverableSampleCount(new byte[] { 0x03 }, format));
         }
     }
 }

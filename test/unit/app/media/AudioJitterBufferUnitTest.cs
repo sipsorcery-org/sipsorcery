@@ -292,6 +292,65 @@ public class AudioJitterBufferUnitTest
     }
 
     /// <summary>
+    /// A malformed OPUS packet just after a lost one doesn't stall the stream: the gap is filled, the bad packet is
+    /// read once in its own turn, and the packets after it are read as before. Whether the bad packet throws, and
+    /// whether its FEC decodes, depends on the decoder: Concentus's own, or a system libopus that it finds.
+    /// </summary>
+    [Theory]
+    [InlineData(new byte[] { 0x03 })]       // frame count code 3 with no count byte: the packet doesn't parse
+    [InlineData(new byte[] { 0x48, 0xD1 })] // a one byte SILK frame with the LBRR bit set: the FEC doesn't decode
+    public void MalformedOpusPacketAfterALossDoesNotStallUnitTest(byte[] malformed)
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var opus = AudioCommonlyUsedFormats.OpusWebRTC;
+        var packets = AudioEncoderUnitTest.EncodeWithInBandFec(14);
+        packets[9] = malformed;
+        var buffer = new AudioJitterBuffer(opus);
+        var output = new short[5760];
+        var kinds = new List<AudioFrameKind>();
+        int exceptions = 0;
+        void ReadAll(double atMs)
+        {
+            while (exceptions < 10)
+            {
+                int count;
+                try
+                {
+                    count = buffer.Read(Ticks(atMs), output, out var kind);
+                    if (count > 0)
+                    {
+                        kinds.Add(kind);
+                    }
+                }
+                catch (Exception)
+                {
+                    exceptions++;
+                    continue;
+                }
+                if (count == 0)
+                {
+                    return;
+                }
+            }
+        }
+
+        foreach (int i in Enumerable.Range(0, 14).Where(i => i != 8))
+        {
+            buffer.Add(Ssrc, (ushort)(100 + i), (uint)(5000 + i * 960), opus.FormatID, packets[i], Ticks(i * 20));
+            ReadAll(i * 20);
+        }
+        ReadAll(261);
+
+        // Each of the 13 packets that came is read once: decoded, or thrown for.
+        Assert.InRange(exceptions, 0, 1);
+        Assert.Equal(13, kinds.Count(kind => kind == AudioFrameKind.Received) + exceptions);
+        Assert.True(kinds.Contains(AudioFrameKind.Concealed) || buffer.RecoveredPackets == 1, "The gap was not filled.");
+        Assert.Equal(1, buffer.LostPackets);
+    }
+
+    /// <summary>
     /// A timestamp far ahead on the next packet is the sender's timestamps jumping, not an hour's pause: the
     /// silence given out is no longer than the time that passed, and packets from before the jump keep their place.
     /// </summary>
