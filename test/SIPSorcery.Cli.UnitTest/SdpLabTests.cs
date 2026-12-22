@@ -390,32 +390,30 @@ public class SdpLabTests
 
     private static int FreePort(ProtocolType protocol = ProtocolType.Tcp)
     {
-        if (protocol == ProtocolType.Udp)
+        for (var i = 0; ; i++)
         {
-            // SIP listens on TCP too, where Windows can have the same port reserved.
-            for (var i = 0; ; i++)
-            {
-                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
-                var udpPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            // TCP first: Windows reserves blocks of ports for it, which it hands out for UDP, one after another, but
+            // not for TCP.
+            using var tcp = new TcpListener(IPAddress.Any, 0);
+            tcp.Start();
+            var port = ((IPEndPoint)tcp.LocalEndpoint).Port;
 
-                try
-                {
-                    var tcp = new TcpListener(IPAddress.Any, udpPort);
-                    tcp.Start();
-                    tcp.Stop();
-                    return udpPort;
-                }
-                catch (SocketException) when (i < 20)
-                {
-                }
+            if (protocol == ProtocolType.Tcp)
+            {
+                return port;
+            }
+
+            // SIP listens on both.
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+                return port;
+            }
+            catch (SocketException) when (i < 20)
+            {
+                // Taken for UDP, so another is tried.
             }
         }
-
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     private static HttpRequestMessage Post(string url, string body, string? origin, string contentType = "application/json")
