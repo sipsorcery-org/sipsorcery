@@ -1,0 +1,64 @@
+<!doctype html>
+<!--
+  The SDP inspector's details (docs/sdp-inspector.md), for what its first page, index.html, leaves out: an SDP trace's
+  offers and answers down the left, a grid of each stream after each exchange in the middle, and the picked cell's
+  details below it. It's served with the same trace, and from "sipsorcery sdp lab" with the lab's controls and its log.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDP inspector · details</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="inspector.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-title">
+      <h1>SDP inspector</h1>
+      <span class="mono bar-tool" id="tool"></span>
+    </div>
+    <div class="bar-sides" id="sides"></div>
+    <div class="bar-chips" id="chips"></div>
+    <div class="bar-actions">
+      <a class="bar-btn" href="./">Four lanes</a>
+      <label class="bar-btn" for="open-file" id="open-label">Open trace…</label>
+      <input type="file" id="open-file" accept=".jsonl,.json,.txt,application/json" hidden>
+      <a class="bar-btn" id="save" download="trace.jsonl" hidden>Save trace</a>
+    </div>
+  </header>
+
+  <p class="banner" id="banner" hidden></p>
+
+  <div class="layout" id="layout" hidden>
+    <aside class="side">
+      <section class="card lab" id="lab" aria-label="Lab controls" hidden></section>
+      <section class="card">
+        <h2 class="card-h">Exchanges</h2>
+        <div id="exchanges"></div>
+      </section>
+      <section class="card" id="lab-log-card" hidden>
+        <h2 class="card-h">Lab log</h2>
+        <div class="lab-log-scroll" id="lab-log" tabindex="0" aria-label="Lab log"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-h-inline">Streams × exchanges</h2>
+          <span class="hint">⇄ both ways · → we send only · ← we receive only · ◦ neither · ✕ rejected · – not in the negotiation · • changed. Each cell is the stream after that exchange.</span>
+        </div>
+        <div class="scroll" id="grid"></div>
+      </section>
+
+      <section class="card" id="detail"></section>
+    </main>
+  </div>
+
+  <div class="empty" id="empty" hidden>
+    <h2>No trace</h2>
+    <p>Open a trace file (<span class="mono">.jsonl</span>), or drop one here. <span class="mono">sipsorcery sdp explain offer.sdp --trace trace.jsonl</span> writes one.</p>
+  </div>
+</body>
+</html>

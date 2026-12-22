@@ -1750,7 +1750,7 @@ namespace SIPSorcery.Net
             }
 
             return RecordDescription(false, sdpType == SdpType.offer ? RTCSdpType.offer : RTCSdpType.answer,
-                () => sessionDescription.ToString(), () => SetRemoteDescriptionCore(sdpType, sessionDescription));
+                () => SdpDescriptionRecorder.GetReceivedText(sessionDescription), () => SetRemoteDescriptionCore(sdpType, sessionDescription));
         }
 
         /// <summary>

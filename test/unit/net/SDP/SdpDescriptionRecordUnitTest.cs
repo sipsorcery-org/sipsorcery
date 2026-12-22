@@ -215,7 +215,7 @@ a=sendrecv";
             Assert.Collection(records,
                 record =>
                 {
-                    AssertRecord(record, 1, false, RTCSdpType.offer, offer.ToString());
+                    AssertRecord(record, 1, false, RTCSdpType.offer, SIP_AUDIO_OFFER);
                     Assert.Null(record.Before.PeerConnection);
 
                     var audio = Assert.Single(record.Media);
@@ -248,7 +248,7 @@ a=sendrecv";
                 },
                 record =>
                 {
-                    AssertRecord(record, 4, false, RTCSdpType.offer, SDP.ParseSDPDescription(SIP_VIDEO_OFFER).ToString(), SetDescriptionResultEnum.NoMatchingMediaType);
+                    AssertRecord(record, 4, false, RTCSdpType.offer, SIP_VIDEO_OFFER, SetDescriptionResultEnum.NoMatchingMediaType);
                     Assert.Equal("The description's only m-line is video, and we have no video track.", record.FailureReason);
                     Assert.Empty(record.Media);
                 });
@@ -596,6 +596,29 @@ a=sendrecv");
             answerer.close();
         }
 #endif
+
+        /// <summary>
+        /// A SIP call parses their SDP before it sets it. The record has the text they sent, attributes and all, and
+        /// not what we make of it; unless the application changed it since, when that's what was set.
+        /// </summary>
+        [Fact]
+        public void AParsedRemoteDescriptionIsRecordedAsItWasReceived()
+        {
+            const string offer = "v=0\no=- 1 1 IN IP4 127.0.0.1\ns=-\nc=IN IP4 127.0.0.1\nt=0 0\n" +
+                "m=audio 5000 RTP/AVP 0 101\na=ptime:20\na=x-theirs:1\nm=video 0 RTP/AVP 96 100\n";
+
+            using var session = new RTPSession(new RtpSessionConfig { BindAddress = IPAddress.Loopback });
+            session.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+            var records = Records(session);
+
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer)));
+            Assert.Equal(offer, records.Single().Sdp);
+
+            var changed = SDP.ParseSDPDescription(offer);
+            changed.Media[0].Port = 5002;
+            Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, changed));
+            Assert.Contains("m=audio 5002 RTP/AVP 0", records.Last().Sdp);
+        }
 
         private static List<SdpDescriptionRecord> Records(RTPSession session)
         {

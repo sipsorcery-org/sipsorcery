@@ -475,7 +475,8 @@ public class SdpTraceTests
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         Assert.Equal("text/html", page.Content.Headers.ContentType?.MediaType);
         Assert.Contains("default-src 'self'", page.Headers.GetValues("Content-Security-Policy").Single());
-        Assert.Contains("inspector.js", await page.Content.ReadAsStringAsync());
+        Assert.Contains("lanespage.js", await page.Content.ReadAsStringAsync());
+        Assert.Contains("inspector.js", await http.GetStringAsync("/details.html"));
 
         var model = await http.GetAsync("/model.js");
         Assert.Equal(HttpStatusCode.OK, model.StatusCode);
