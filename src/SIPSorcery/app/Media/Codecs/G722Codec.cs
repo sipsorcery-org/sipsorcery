@@ -33,6 +33,14 @@ namespace SIPSorcery.Media
         }
 
         /// <summary>
+        /// limits to the 15 bits of the band signals (ITU-T G.722 LIMIT)
+        /// </summary>
+        static int Limit(int amp)
+        {
+            return amp > 16383 ? 16383 : amp < -16384 ? -16384 : amp;
+        }
+
+        /// <summary>
         /// -value when the mask is -1, value when it's 0. The signs it's used for are as good as
         /// random, so a branch would be mispredicted half the time.
         /// </summary>
@@ -246,7 +254,8 @@ namespace SIPSorcery.Media
 
             outlen = 0;
             rhigh = 0;
-            for (j = 0; j < inputLength;)
+            // packed codes left whole in the buffer after the last byte are decoded too, not held back for the next call
+            for (j = 0; j < inputLength || (state.Packed && state.InBits >= state.BitsPerSample);)
             {
                 if (state.Packed)
                 {
@@ -388,8 +397,8 @@ namespace SIPSorcery.Media
                     {
                         // Apply the receive QMF
                         qmf.Filter(rlow + rhigh, rlow - rhigh, out xout2, out xout1);
-                        outputBuffer[outlen++] = (short)(xout1 >> 11);
-                        outputBuffer[outlen++] = (short)(xout2 >> 11);
+                        outputBuffer[outlen++] = (short)Saturate(xout1 >> 11);
+                        outputBuffer[outlen++] = (short)Saturate(xout2 >> 11);
                     }
                 }
             }
@@ -458,8 +467,8 @@ namespace SIPSorcery.Media
 
                         // Discard every other QMF output
                         qmf.Filter(sample1, sample2, out sumodd, out sumeven);
-                        xlow = (sumeven + sumodd) >> 14;
-                        xhigh = (sumeven - sumodd) >> 14;
+                        xlow = Limit((short)((sumeven + sumodd) >> 14));
+                        xhigh = Limit((short)((sumeven - sumodd) >> 14));
                     }
                 }
                 // Block 1L, SUBTRA

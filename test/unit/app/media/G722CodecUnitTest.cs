@@ -21,13 +21,14 @@ namespace SIPSorcery.Media.UnitTests
     public class G722CodecUnitTest
     {
         /// <summary>
-        /// G722 is defined bit for bit, so whatever is done to the code what it produces can't change.
-        /// The hashes are of what the codec produced before it was optimised.
+        /// G722 is defined bit for bit. At 64, 56 and 48 kbit/s the hashes are those of the ITU-T reference
+        /// (the G.191 STL encoder and decoder, modes 1 to 3) for the same signal, which goes over the top
+        /// at times; at 8 kHz, where G722 isn't the ITU-T codec, those of what the codec produced before.
         /// </summary>
         [Theory]
-        [InlineData(64000, G722Flags.None, "ADB85CAF91464D07", "8046033DE2A06490")]
-        [InlineData(56000, G722Flags.None, "E4FF9123197128F9", "945DBC5DC042AC59")]
-        [InlineData(48000, G722Flags.Packed, "18CCC3B38F5E40C6", "6FEC03DFB644F545")]
+        [InlineData(64000, G722Flags.None, "175CE6CEDE714646", "F1E3E6996B1634D6")]
+        [InlineData(56000, G722Flags.None, "5B05386664FE858E", "E9B7D8E21D3C09CC")]
+        [InlineData(48000, G722Flags.Packed, "7CF3FF20D8CD236D", "F655518A6869F238")]
         [InlineData(64000, G722Flags.SampleRate8000, "CA93744FDDFD3A73", "3DE5418BAA482134")]
         public void OutputIsBitExactUnitTest(int bitRate, G722Flags flags, string expectedPackets, string expectedAudio)
         {
