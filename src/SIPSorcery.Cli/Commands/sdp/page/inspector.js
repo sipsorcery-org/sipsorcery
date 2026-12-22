@@ -1,4 +1,4 @@
-// The SDP inspector page: draws model.js's model of a trace. The trace comes from the CLI that serves the page
+// The SDP inspector's details page: draws model.js's model of a trace. The trace comes from the CLI that serves the page
 // (trace.jsonl), or a file the user opens or drops; or, from sdp lab, as it's written, with the lab's controls
 // (lab.js).
 

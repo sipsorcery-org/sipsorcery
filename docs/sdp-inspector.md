@@ -13,7 +13,8 @@ and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, 
 `sipsorcery sdp explain`, step 3, the trace and the read-only page (`sipsorcery sdp view`),
 step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), and step 5, its browser and
 WHIP modes and the *peer says* layer, are done; their [steps](#6-steps) say where they differ.
-Steps 6 to 8 aren't started.
+The page has since been made simpler: it opens as [four lanes](#310-the-four-lanes), and the screen
+of [3.1](#31-the-screen) is its Details. Steps 6 to 8 aren't started.
 
 ## Summary
 
@@ -199,6 +200,10 @@ Several of these are things the inspector exists to show. A few may be worth fix
 
 ### 3.1 The screen
 
+This is the page as it was planned and built in steps 3 to 5. It put too much on one screen to see
+what an SDP did to the streams, so it's now `details.html`, a click from the
+[four lanes](#310-the-four-lanes).
+
 ```
 ┌ sipsorcery (RTCPeerConnection) ⇄ Chrome · stable · ICE connected host/udp · DTLS client · BUNDLE 0 1 2 3 ──────────────┐
 │ EXCHANGES                 │ STREAMS        #1 call  #2 hold  #3 resume  #4 +video    │ video · mid 2 · after #4        │
@@ -376,6 +381,67 @@ Enough to show that the agreed state is real, and no more:
 - a sparkline of packets per second each way on every row.
 
 No playout device unless asked (`--audio play`, as `sip call` does).
+
+### 3.10 The four lanes
+
+```
+ Our SDP ✓ Valid   Explain Edit │ Our streams     Explain both     Their streams │ Their SDP ✓ Valid   Explain Edit
+┌───────────────────────────────┐ ┌──────────┐                     ┌──────────┐ ┌───────────────────────────────┐
+│ v=0                           │ │ Audio    │ ◀━━━━━━ opus ━━━━━▶ │ Audio    │ │ v=0                           │
+│ m=audio 56900 … 111 0 101     │ │ sendrecv │                     │ sendrecv │ │ m=audio 9 … 111 0 101         │
+│ a=sendrecv                    │ ├──────────┤                     ├──────────┤ │ a=sendrecv                    │
+│ m=video …                     │ │ Video    │ ◀━━━━━━ VP8         │ Video    │ │ m=video …                     │
+│ a=recvonly                    │ │ recvonly │                     │ sendonly │ │ a=sendonly                    │
+│                               │ └──────────┘                     └──────────┘ │                               │
+│                               │ ┌ No problems ──────────────────────────────┐ │                               │
+└───────────────────────────────┘ └───────────────────────────────────────────┘ └───────────────────────────────┘
+        ‹ ①──②──③──④ ›                           Linked                               ‹ ①──②──③──④ ›
+```
+
+One question on one screen: what did these two SDPs do to the streams? It was worked out with mock-ups
+on 22 December 2026, to start from less and add to it one thing at a time.
+
+- **An SDP a side, on the outside, and its streams beside it.** The arrow between a pair of streams is
+  which way the media goes and the format sent, from the library's snapshot after the exchange, not
+  from the page's reading of the texts. A stream that's closed or wasn't agreed has a cross.
+- **A timeline a side** steps through that side's own SDPs. **Linked**, a step is one description of the
+  trace: the offer, when the arrows go and it waits for its answer, and then the answer. Unlinked, a side
+  goes by itself, and the arrows are gone until **Apply**.
+- **Edit** is off until it's asked for, and locks that side's timeline until **Reset**, so an edit is
+  never mixed up with the recording. The mark by each title is whether the text is valid as an SDP,
+  checked in the page (`sdptext.js`) as it's typed.
+- **Apply** shows the trace's own outcome when the two SDPs are an exchange in it. Any other pair is
+  POSTed to `/negotiate`, and `SdpWhatIf` answers with SIPSorcery's word: it makes a session with our
+  SDP's streams (formats and directions), has it make the offer or take theirs, sets their answer, and
+  runs the standards checks on the two texts. It never touches a lab's live sessions. What it can't
+  know from two SDPs is what came before them: the ports, ICE and keys are its own, and a stream the
+  history had closed is closed again by an exchange of its own first.
+- **The box** over Link has a refusal and its reason, and the standards checks' marks. Red is for one that
+  failed, or that was agreed and can't carry media, and yellow for a departure that SIPSorcery took.
+- **Explain**, on demand, puts an SDP in plain English (`explain.js`), with what's easy to miss first:
+  header extensions, limits in an `fmtp`, a feedback line that isn't there. It's a summary in place of the
+  SDP or notes between its lines, and *Explain both* has the two sides in one table.
+- **In a lab** the controls are a strip over the lanes, and the page follows the trace from its end; step
+  back and it stays where it is. The lab's log is in Details.
+
+Files: `lanes.js` is what the page shows, with no drawing in it (382 lines), `lanespage.js` draws it
+(346), `sdptext.js` reads one SDP (109), `explain.js` is Explain (137), and `SdpWhatIf.cs` is 229.
+
+Building it found three things:
+
+- **A SIP trace had SIPSorcery's rewrite of what it received.** `RTPSession.SetRemoteDescription` takes a
+  parsed `SDP`, so the record had `SDP.ToString()`, which can leave out what it didn't understand. The
+  record now has the text the `SDP` was parsed from, unless the application has changed it since.
+- **Two standards checks were missing**, both on an answer: a direction that doesn't fit the offer's (RFC
+  3264 section 6.1), and an `a=setup` that leaves nobody to start DTLS (RFC 5763 section 5, RFC 4145
+  section 4.1).
+- **A format with an `a=rtpmap` that isn't on its `m=` line counts as offered**, by design
+  (`ApplyParsedFormatOrder`), so taking a payload type off the `m=` line in an edit isn't enough to
+  withdraw it. Not changed.
+
+Testing: Node tests for the three modules with no drawing, one of which checks that the SDPs of the
+golden corpus are all valid but the ones made not to be; `SdpWhatIfTests`; and `SdpLabTests` steps the
+lanes, and edits an answer, in each browser.
 
 ## 4. Library changes
 

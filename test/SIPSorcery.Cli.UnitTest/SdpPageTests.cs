@@ -2,8 +2,8 @@
 // Filename: SdpPageTests.cs
 //
 // Description: Runs the SDP inspector page's JavaScript tests (SdpPage/*.test.mjs)
-// with Node, where it's installed: the SDP diff shared with the softphone, and
-// the page's model of a trace. They test the files the CLI embeds and serves,
+// with Node, where it's installed: the SDP diff shared with the softphone, the
+// page's four lanes and Explain, and its model of a trace. They test the files the CLI embeds and serves,
 // with traces "sdp explain" writes here first. Where Node isn't on the path the
 // test passes with nothing run, and says so in its output.
 //
@@ -19,6 +19,10 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging.Abstractions;
 using SIPSorcery.Cli.Commands.Sdp;
 using SIPSorcery.Net.UnitTests.Golden;
 using Xunit;
@@ -45,13 +49,33 @@ public class SdpPageTests
         return SdpTraceWriter.ForExplanation(p, inputs, SdpExplainCommand.Explain(p, inputs, weOffer), redact: true, _at);
     }
 
+    /// <summary>
+    /// A lab's trace of four exchanges: we offer, hold and resume, and then they offer.
+    /// </summary>
+    private static async Task<string> LabTrace()
+    {
+        using var log = new SdpLabLog();
+        using var lab = new SdpLoopbackLab(SdpProfile.Load("webrtc-av"), SdpProfile.Load("webrtc-av"), log, redact: true, NullLogger.Instance);
+
+        foreach (var (action, side, kind, value) in new[]
+        {
+            ("offer", "ours", null, null), ("direction", "ours", "audio", "sendonly"), ("offer", "ours", null, null),
+            ("direction", "ours", "audio", "sendrecv"), ("offer", "ours", null, null), ("offer", "theirs", null, (string?)null),
+        })
+        {
+            await lab.ActAsync(new JsonObject { ["action"] = action, ["side"] = side, ["kind"] = kind, ["value"] = value });
+        }
+
+        return log.Text;
+    }
+
     [Fact]
-    public void ThePagesJavaScriptPassesItsTests()
+    public async Task ThePagesJavaScriptPassesItsTests()
     {
         var folder = Directory.CreateTempSubdirectory("sdp-page-");
         try
         {
-            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js" })
+            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js", "sdptext.js", "explain.js", "lanes.js" })
             {
                 File.WriteAllBytes(Path.Combine(folder.FullName, file), SdpViewServer.ReadPageFile(file)!);
             }
@@ -65,6 +89,13 @@ public class SdpPageTests
             File.WriteAllText(Path.Combine(folder.FullName, "weoffer.jsonl"), Trace("webrtc-av", true, ("answer.sdp", SdpCorpus.ChromeAnswer)));
             File.WriteAllText(Path.Combine(folder.FullName, "safari.jsonl"), Trace("webrtc-av-data", false, ("safari.sdp", SdpCorpus.SafariOffer)));
             File.WriteAllText(Path.Combine(folder.FullName, "nocodec.jsonl"), Trace("sip-av", false, ("nocodec.sdp", SdpCorpus.AudioOfferNoCommonCodec)));
+
+            File.WriteAllText(Path.Combine(folder.FullName, "lab.jsonl"), await LabTrace());
+
+            // The SDPs real clients send, for the page's own check that an SDP's valid.
+            File.WriteAllText(Path.Combine(folder.FullName, "corpus.json"), JsonSerializer.Serialize(typeof(SdpCorpus)
+                .GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).Where(x => x.FieldType == typeof(string))
+                .ToDictionary(x => x.Name, x => (string)x.GetValue(null)!)));
 
             var start = new ProcessStartInfo("node", "--test --test-reporter=spec")
             {
@@ -90,11 +121,12 @@ public class SdpPageTests
                 var stdout = node!.StandardOutput.ReadToEndAsync();
                 var stderr = node.StandardError.ReadToEndAsync();
                 Assert.True(node.WaitForExit(TimeSpan.FromMinutes(2)), "Node took more than two minutes.");
-                _output.WriteLine(stdout.Result);
-                _output.WriteLine(stderr.Result);
-                Assert.True(node.ExitCode == 0, $"The page's JavaScript tests failed:\n{stdout.Result}\n{stderr.Result}");
-                Assert.Matches(@"\bpass [1-9]", stdout.Result);
-                Assert.Matches(@"\bfail 0\b", stdout.Result);
+                var said = await stdout;
+                _output.WriteLine(said);
+                _output.WriteLine(await stderr);
+                Assert.True(node.ExitCode == 0, $"The page's JavaScript tests failed:\n{said}\n{await stderr}");
+                Assert.Matches(@"\bpass [1-9]", said);
+                Assert.Matches(@"\bfail 0\b", said);
             }
         }
         finally

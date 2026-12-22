@@ -2,17 +2,18 @@
 // Filename: SdpLabTests.cs
 //
 // Description: "sipsorcery sdp lab --browser" with a real browser as the far
-// end: the inspector page in one window and the lab's peer page in another,
-// both worked as a person would, by their buttons. The page's grid is read
-// from its DOM. This is the pages' only test in a browser: their model and
-// report have tests of their own (test/SIPSorcery.Cli.UnitTest/SdpPage), as
-// has the lab with a stand-in for the page (SdpLabFarEndTests there).
+// end: the inspector's details page in one window and the lab's peer page in
+// another, and then its four lanes, all worked as a person would, by their
+// buttons, and read from their DOM. This is the pages' only test in a browser:
+// their models and report have tests of their own (test/SIPSorcery.Cli.UnitTest/
+// SdpPage), as has the lab with a stand-in for the page (SdpLabFarEndTests there).
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
 //
 // History:
 // 22 Dec 2026	Aaron Clauson	Created, for SDP inspector step 5.
+// 22 Dec 2026	Aaron Clauson	Added the four lanes.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -43,6 +44,7 @@ namespace SIPSorcery.BrowserTests
         private readonly string _harnessWindow;
         private readonly string _inspector;
         private readonly string _peer;
+        private string? _lanes;
 
         public SdpLabTests(BrowserFixture fixture, ITestOutputHelper output)
         {
@@ -58,7 +60,7 @@ namespace SIPSorcery.BrowserTests
             _server.Start();
 
             _harnessWindow = Driver.CurrentWindowHandle;
-            _inspector = Open(_server.Url);
+            _inspector = Open(_server.Url + "details.html");
             _peer = Open(_server.Url + SdpBrowserLab.PAGE);
 
             if (fixture.Kind == BrowserKind.Firefox)
@@ -105,6 +107,12 @@ namespace SIPSorcery.BrowserTests
             var row = Array.FindIndex(rows, x => x.StartsWith(stream, StringComparison.Ordinal));
             return row < 0 ? Array.Empty<string>() : Texts($"#grid tbody tr:nth-of-type({row + 1}) td");
         }
+
+        /// <summary>The arrows between the streams in the four lanes, as they're said to a screen reader.</summary>
+        private string Arrows() => (string)Script("return [...document.querySelectorAll('.arrow svg')].map(x => x.getAttribute('aria-label')).join(' | ');")!;
+
+        private Task PressAsync(string selector) => UntilAsync(
+            () => Script("const b = document.querySelector(arguments[0]); if (!b || b.disabled) return false; b.click(); return true;", selector) is true, selector);
 
         private async Task UntilAsync(Func<bool> condition, string what, int timeoutMs = 20000)
         {
@@ -172,6 +180,8 @@ namespace SIPSorcery.BrowserTests
             Assert.Contains("their offer", Texts("#grid thead th").Last());
             await UntilAsync(() => Transceiver("1")?["currentDirection"]?.GetValue<string>() == "recvonly", "the browser to have the direction agreed");
 
+            await TheFourLanesShowItAndAskWhatAnEditWouldDoAsync();
+
             // Loaded again, the browser's page has a new session, and the inspector page starts afresh.
             var first = _host.Lab;
             Script("window.beforeReload = true;");
@@ -186,6 +196,34 @@ namespace SIPSorcery.BrowserTests
                 " && !document.querySelector('#grid tbody td');") is true, "the inspector page to start again");
         }
 
+        /// <summary>
+        /// The page the lab opens with: the two exchanges in its four lanes, the first of them by its timeline, and
+        /// then an edit of their answer, which SIPSorcery is asked about and the live sessions never see.
+        /// </summary>
+        private async Task TheFourLanesShowItAndAskWhatAnEditWouldDoAsync()
+        {
+            _lanes = Open(_server.Url);
+            await UntilAsync(() => Arrows() == "opus, both ways | VP8, from us to them", "the second exchange's arrows");
+            Assert.Equal(new[] { "sendrecv", "recvonly" }, Texts("#theirs-cards .card-dir"));
+            Assert.Equal(new[] { "Valid", "Valid" }, Texts("#ours-mark, #theirs-mark"));
+
+            await PressAsync("#theirs-timeline .step:first-child");
+            await UntilAsync(() => Arrows() == "opus, both ways | VP8, both ways", "the first exchange's arrows");
+
+            var described = _host.Lab.Log.Text.Split("\"event\":\"description\"").Length;
+            await PressAsync("[data-do=edit][data-side=theirs]");
+            Script("const t = document.querySelector('#theirs-text'); t.value = t.value.replace(/a=sendrecv/g, 'a=recvonly');" +
+                "t.dispatchEvent(new Event('input', { bubbles: true }));");
+            Assert.Equal("", Arrows());
+            await PressAsync("[data-do=apply]");
+            await UntilAsync(() => Arrows() == "opus, from us to them | VP8, from us to them", "SIPSorcery's word on the edited answer");
+            await PressAsync("[data-do=reset][data-side=theirs]");
+            await UntilAsync(() => Arrows() == "opus, both ways | VP8, both ways", "the first exchange's arrows again");
+            Assert.Equal(described, _host.Lab.Log.Text.Split("\"event\":\"description\"").Length);
+
+            Driver.SwitchTo().Window(_inspector);
+        }
+
         public void Dispose()
         {
             try
@@ -195,7 +233,7 @@ namespace SIPSorcery.BrowserTests
                     _output.WriteLine(e["text"]?.ToString() ?? $"{e["label"]}: {e["result"]}\n{e["sdp"]}");
                 }
 
-                foreach (var window in new[] { _peer, _inspector })
+                foreach (var window in new[] { _lanes, _peer, _inspector }.OfType<string>())
                 {
                     Driver.SwitchTo().Window(window);
                     Driver.Close();

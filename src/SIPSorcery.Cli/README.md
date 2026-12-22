@@ -667,10 +667,8 @@ sipsorcery sdp profiles sip-audio-sdes > my-session.json               # a prese
 
 `sdp explain --trace` writes what it did as a **trace**, JSON lines: each description, the library's
 decision for each m-line, the state the streams were left in, and the marks. `sdp view` shows a trace
-in a page in the browser: the offers and answers down the side, a grid of each stream after each
-exchange (⇄ both ways, → we send only, ← we receive only, ◦ neither, ✕ rejected, with the format sent
-and a dot where it changed), and the picked cell's state, SDP (marked against the same side's
-previous SDP), decision and header extensions.
+in a page in the browser, as four lanes: our SDP, our streams, their streams and their SDP, with an
+arrow between each pair of streams for the way its media goes and the format sent.
 
 ```bash
 sipsorcery sdp explain offer.sdp hold.sdp resume.sdp --profile sip-av --trace call.jsonl
@@ -678,6 +676,20 @@ sipsorcery sdp view call.jsonl                                         # serves 
 sipsorcery sdp explain offer.sdp --profile webrtc-av --open            # both at once, with no file
 ```
 
+- **The timelines**, one under each side, step through that side's SDPs, and yellow is for what the step
+  changed. **Linked**, the two go together, the offer and then its answer. Unlinked, a side goes by
+  itself, and the arrows are gone until **Apply** says what the two SDPs come to together.
+- **Edit** makes one side's SDP yours to change, and locks its timeline until **Reset** puts back the
+  one in the trace. By each SDP's title is whether it's valid as an SDP, checked in the page as you type.
+  **Apply** has the CLI set the two on a session with our side's streams, so the arrows, and the box
+  over Link, are what SIPSorcery makes of them. Nothing on the page changes a live lab's sessions.
+- **The box** has why a description was refused, or the standards checks' marks.
+- **Explain** says what an SDP has in plain English, the things that are easy to miss first, such as
+  header extensions: as a summary or between the SDP's lines, and **Explain both** puts the two sides
+  together.
+- **Details** has the rest of the trace: a grid of each stream after each exchange (⇄ both ways, → we
+  send only, ← we receive only, ◦ neither, ✕ rejected, with the format sent and a dot where it changed),
+  and the picked cell's state, SDP, decision and header extensions.
 - **Redacted.** A trace is redacted unless `--unredacted` is given, so it can go into a public issue:
   addresses become documentation addresses (192.0.2.N and so on, the same one for the same address
   throughout), and ICE credentials, fingerprints, SDES keys and CNAMEs become stand-ins of the same
@@ -691,7 +703,8 @@ sipsorcery sdp explain offer.sdp --profile webrtc-av --open            # both at
 ### The SDP lab
 
 `sdp lab` runs a session made from a profile against a far end, live, in the same page: each exchange
-appears as it happens, and a Lab panel changes the session to start the next.
+appears as it happens, and the controls over the lanes (**Hide controls** puts them away) change the
+session to start the next. The lab's log is in Details, and so are State and Extensions below.
 
 ```bash
 sipsorcery sdp lab --loopback --profile webrtc-av --peer-profile webrtc-audio   # two sessions in this process
@@ -710,11 +723,11 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
   send them for glare. The other session's view of each stream is under *Their session* in State.
   Two copies of the library agree on their shared mistakes, so loopback is for trying sequences.
 - **SIP** calls the URI, or waits for a call on `--listen`'s port (5060 by default, UDP and TCP) and
-  answers the first. The profile is a sip one. The panel has hold, resume, a re-INVITE, add or remove
+  answers the first. The profile is a sip one. The controls are hold, resume, a re-INVITE, add or remove
   video, a direction for the next offer, and hang up; each description's source is the SIP message it
   came in. There's no control yet for a re-INVITE without an offer, or for an UPDATE: when the far end
   sends one it's answered, and the trace says so.
-- **Browser** has a browser's own `RTCPeerConnection` as the far end. The Lab panel links to the peer
+- **Browser** has a browser's own `RTCPeerConnection` as the far end. The controls link to the peer
   page (`http://localhost:8090/peer.html`): open it in the browser to test, Chrome, Edge, Firefox or
   Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
   canvas, asks for no camera or microphone, and plays nothing; the lab sends no media. Either side can

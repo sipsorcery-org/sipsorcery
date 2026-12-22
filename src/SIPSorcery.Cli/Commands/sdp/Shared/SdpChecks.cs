@@ -159,6 +159,32 @@ namespace SIPSorcery.Cli.Commands.Sdp
                     marks.AddRange(CheckRtx(answered, $"m= line {i} of the answer", side));
                 }
 
+                if (answered.Port != 0 && offered.Port != 0)
+                {
+                    if (IsRtp(offered))
+                    {
+                        var offeredWay = offered.MediaStreamStatus ?? offer.SessionMediaStreamStatus ?? MediaStreamStatusEnum.SendRecv;
+                        var answeredWay = answered.MediaStreamStatus ?? answer.SessionMediaStreamStatus ?? MediaStreamStatusEnum.SendRecv;
+
+                        if (!CanAnswer(offeredWay, answeredWay))
+                        {
+                            marks.Add(Mark(side, "new", $"RFC 3264 section 6.1: m= line {i} is offered {Name(offeredWay)} and answered {Name(answeredWay)}."));
+                        }
+                    }
+
+                    if (SetupOf(answered, answer) is IceRolesEnum answeredRole)
+                    {
+                        if (answeredRole == IceRolesEnum.actpass)
+                        {
+                            marks.Add(Mark(side, "new", $"RFC 5763 section 5: m= line {i} is answered a=setup:actpass, and an answer has to choose active or passive."));
+                        }
+                        else if (SetupOf(offered, offer) == answeredRole)
+                        {
+                            marks.Add(Mark(side, "new", $"RFC 4145 section 4.1: m= line {i} is a=setup:{answeredRole} in the offer and the answer, so DTLS can't start."));
+                        }
+                    }
+                }
+
                 if (!answersWithoutMids &&
                     (string.IsNullOrEmpty(offered.MediaID) != string.IsNullOrEmpty(answered.MediaID) ||
                     (!string.IsNullOrEmpty(offered.MediaID) && offered.MediaID != answered.MediaID)))
@@ -197,6 +223,25 @@ namespace SIPSorcery.Cli.Commands.Sdp
 
             return marks;
         }
+
+        /// <summary>
+        /// Whether an offered direction can have an answered one: what the answer sends the offer has to receive, and
+        /// what it receives the offer has to send (RFC 3264 section 6.1).
+        /// </summary>
+        private static bool CanAnswer(MediaStreamStatusEnum offered, MediaStreamStatusEnum answered)
+        {
+            bool answerSends = answered == MediaStreamStatusEnum.SendRecv || answered == MediaStreamStatusEnum.SendOnly;
+            bool answerReceives = answered == MediaStreamStatusEnum.SendRecv || answered == MediaStreamStatusEnum.RecvOnly;
+            bool offerSends = offered == MediaStreamStatusEnum.SendRecv || offered == MediaStreamStatusEnum.SendOnly;
+            bool offerReceives = offered == MediaStreamStatusEnum.SendRecv || offered == MediaStreamStatusEnum.RecvOnly;
+
+            return (!answerSends || offerReceives) && (!answerReceives || offerSends);
+        }
+
+        private static string Name(MediaStreamStatusEnum status) => status.ToString().ToLowerInvariant();
+
+        /// <summary>An m= line's a=setup, its own or the session's, or null if there's none.</summary>
+        private static IceRolesEnum? SetupOf(SDPMediaAnnouncement media, SDP sdp) => media.IceRole ?? sdp.IceRole;
 
         /// <summary>
         /// Checks the H.264 formats of an offer or answer of ours say packetization mode 1, the only one

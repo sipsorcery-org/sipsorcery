@@ -15,6 +15,8 @@
 //                     the Last-Event-ID a reconnecting browser sends), and
 //                     the state when it changes: server-sent events.
 //   POST /lab         an action, as JSON; the answer is the state after it.
+// With a trace or a lab, for an SDP edited on the page (SdpWhatIf):
+//   POST /negotiate   an offer and an answer; what SIPSorcery makes of them.
 // For its browser mode (SdpBrowserLab):
 //   GET  /peer/events what the lab sends the peer page ?page=ID: events too.
 //   POST /peer        what the peer page sends the lab, as JSON.
@@ -33,6 +35,7 @@
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 3.
 // 21 Dec 2026  Aaron Clauson   The lab's state, events and actions, for step 4.
 // 22 Dec 2026  Aaron Clauson   The browser's peer page and WHIP, for step 5.
+// 22 Dec 2026  Aaron Clauson   What SIPSorcery makes of an edited SDP, for the four lanes.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -58,6 +61,9 @@ internal sealed class SdpViewServer : IDisposable
 
     /// <summary>The lab's trace and state, as server-sent events.</summary>
     public const string LAB_EVENTS_PATH = "/lab/events";
+
+    /// <summary>What SIPSorcery makes of two SDPs from the page.</summary>
+    public const string NEGOTIATE_PATH = "/negotiate";
 
     /// <summary>What a browser's peer page sends the lab.</summary>
     public const string PEER_PATH = "/peer";
@@ -175,6 +181,12 @@ internal sealed class SdpViewServer : IDisposable
             var method = context.Request.HttpMethod;
             var path = context.Request.Url?.AbsolutePath ?? "/";
 
+            if (path == NEGOTIATE_PATH && method == "POST")
+            {
+                await TakeJsonAsync(context.Request, response, SdpWhatIf.NegotiateAsync).ConfigureAwait(false);
+                return;
+            }
+
             if (_host != null && path == LAB_PATH && method == "POST")
             {
                 await TakeJsonAsync(context.Request, response, x => _host.Lab.ActAsync(x)).ConfigureAwait(false);
@@ -283,19 +295,19 @@ internal sealed class SdpViewServer : IDisposable
     {
         if (request.Headers["Origin"] != Origin)
         {
-            await WriteJsonAsync(response, HttpStatusCode.Forbidden, Error("An action comes from the lab's own page.")).ConfigureAwait(false);
+            await WriteJsonAsync(response, HttpStatusCode.Forbidden, Error("A request comes from the page itself.")).ConfigureAwait(false);
             return;
         }
 
         if (!IsContentType(request, "application/json"))
         {
-            await WriteJsonAsync(response, HttpStatusCode.UnsupportedMediaType, Error("An action is JSON.")).ConfigureAwait(false);
+            await WriteJsonAsync(response, HttpStatusCode.UnsupportedMediaType, Error("A request is JSON.")).ConfigureAwait(false);
             return;
         }
 
         if (await ReadBodyAsync(request).ConfigureAwait(false) is not string body)
         {
-            await WriteJsonAsync(response, HttpStatusCode.RequestEntityTooLarge, Error("The action is too big.")).ConfigureAwait(false);
+            await WriteJsonAsync(response, HttpStatusCode.RequestEntityTooLarge, Error("The request is too big.")).ConfigureAwait(false);
             return;
         }
 
@@ -312,7 +324,7 @@ internal sealed class SdpViewServer : IDisposable
 
         if (message == null)
         {
-            await WriteJsonAsync(response, HttpStatusCode.BadRequest, Error("An action is a JSON object.")).ConfigureAwait(false);
+            await WriteJsonAsync(response, HttpStatusCode.BadRequest, Error("A request is a JSON object.")).ConfigureAwait(false);
             return;
         }
 
