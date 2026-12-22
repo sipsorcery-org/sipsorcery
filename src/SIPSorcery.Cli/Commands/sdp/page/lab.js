@@ -1,6 +1,7 @@
 // sdp lab's part of the page: the trace's lines as the CLI writes them (server-sent events from lab/events), the
 // lab's controls, drawn from the state it sends (what can be done now), and the lab log, every note in the trace in
-// order. An action is a POST to lab, as JSON; the answer is the state after it. inspector.js draws the trace.
+// order. An action is a POST to lab, as JSON; the answer is the state after it. inspector.js draws the trace. The
+// browser's peer page (peer.js) draws its controls with the same functions.
 
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 
@@ -45,6 +46,15 @@ async function act(body) {
   }
 }
 
+// What each element was last drawn with: one that would be the same is left as it is, so a list that's open stays open.
+const drawn = new WeakMap();
+function setHtml(el, html) {
+  if (drawn.get(el) === html) return false;
+  drawn.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
+
 // ---- Controls ----
 
 const edits = {};   // an SDP waiting to be sent, as edited on the page: { [side]: { original, text } }
@@ -73,7 +83,19 @@ function controlHtml(action, i, busy) {
   return `<button type="button" class="lab-btn${primary}" data-act="${i}"${title}${busy ? " disabled" : ""}>${esc(action.label)}</button>`;
 }
 
-function controlsHtml(actions, busy) {
+// The controls, the ones of a group (a browser's transceiver) together under its name.
+export function controlsHtml(actions, busy) {
+  const groups = new Map();
+  for (const item of actions) {
+    const name = item.a.group ?? "";
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(item);
+  }
+  return [...groups].map(([name, items]) => (name
+    ? `<div class="lab-group"><h4 class="mono">${esc(name)}</h4>${groupHtml(items, busy)}</div>` : groupHtml(items, busy))).join("");
+}
+
+function groupHtml(actions, busy) {
   const buttons = actions.filter(({ a }) => !a.choices).map(({ a, i }) => controlHtml(a, i, busy)).join("");
   const choices = actions.filter(({ a }) => a.choices).map(({ a, i }) => controlHtml(a, i, busy)).join("");
   return (buttons ? `<div class="lab-btns">${buttons}</div>` : "") + (choices ? `<div class="lab-choices">${choices}</div>` : "");
@@ -84,6 +106,62 @@ const CALL_STATES = {
   up: "up", failed: "failed", ended: "ended",
 };
 
+const MODES = { loopback: "loopback", sip: "SIP", browser: "browser", whip: "WHIP" };
+
+const oursHtml = (state, all, busy) => sideHtml("Our session", state.sides?.ours?.profile, state.sides?.ours?.signalingState,
+  pendingHtml("ours", state.sides?.ours?.pending) + controlsHtml(all.filter(({ a }) => a.side === "ours"), busy));
+
+const sideHtml = (title, sub, signalling, body) => `<section class="lab-side"><h3>${esc(title)}`
+  + `<span class="sub mono">${esc([sub, signalling].filter(Boolean).join(" · "))}</span></h3>${body}</section>`;
+
+const globalHtml = (all, busy) => `<div class="lab-row">${all.filter(({ a }) => !a.side).map(({ a, i }) => controlHtml(a, i, busy)).join("")}</div>`;
+
+function loopbackHtml(state, all, busy) {
+  const theirs = state.sides?.theirs ?? {};
+  return globalHtml(all, busy) + `<div class="lab-sides">${oursHtml(state, all, busy)}`
+    + sideHtml("Their session", theirs.profile, theirs.signalingState,
+      pendingHtml("theirs", theirs.pending) + controlsHtml(all.filter(({ a }) => a.side === "theirs"), busy)) + `</div>`;
+}
+
+// The browser's side is a page of its own, and says what it can do.
+function browserHtml(state, all, busy) {
+  const theirs = state.sides?.theirs ?? {};
+  const url = new URL(state.peerPage, location.href).href;
+  const open = `<a class="lab-btn primary" href="${esc(state.peerPage)}" target="_blank" rel="noopener">Open the peer page</a>`;
+  const body = {
+    waiting: `<p class="none">No browser yet. This browser can be the far end, in a window of its own, or open the address in another on this machine:</p>`
+      + `<p class="mono lab-url">${esc(url)}</p><div class="lab-btns">${open}</div>`,
+    gone: `<p class="none">The browser's page has gone. Open it again for a new session. That starts a new trace, so save this one first if you want it.</p>`
+      + `<p class="mono lab-url">${esc(url)}</p><div class="lab-btns">${open}</div>`,
+    here: controlsHtml(all.filter(({ a }) => a.side === "theirs"), busy) || `<p class="none">Its controls come with its first report.</p>`,
+  }[theirs.page] ?? "";
+  return globalHtml(all, busy) + `<div class="lab-sides">${oursHtml(state, all, busy)}`
+    + sideHtml("The browser", theirs.browser, theirs.signalingState, body) + `</div>`;
+}
+
+function whipHtml(state, all, busy) {
+  const whip = state.whip ?? {}, url = new URL(whip.path ?? "whip", location.href).href;
+  const next = `The next offer to the same address has a new session, and starts a new trace: save this one first if you want it.`;
+  const text = {
+    waiting: `<p class="lab-call"><b>Waiting for a WHIP client</b> on this machine. Point OBS, ffmpeg or GStreamer at:</p><p class="mono lab-url">${esc(url)}</p>`
+      + `<details><summary>With ffmpeg</summary><pre class="mono">ffmpeg -re -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=frequency=440 -pix_fmt yuv420p -c:v libx264 -profile:v baseline -bf 0 -g 50 -c:a libopus -ar 48000 -ac 2 -f whip ${esc(url)}</pre></details>`,
+    answered: `<p class="lab-call"><b>Answered</b> <span class="mono">${esc(whip.client ?? "a WHIP client")}</span></p><p class="note">WHIP has the one exchange (RFC 9725), so there's nothing more to change. ${next}</p>`,
+    ended: `<p class="lab-call"><b>The client ended the session.</b></p><p class="note">${next}</p>`,
+    lost: `<p class="lab-call"><b>The client's connection is lost.</b></p><p class="note">It went without ending the session. ${next}</p>`,
+    refused: `<p class="lab-call"><b>Their offer was refused.</b></p><p class="note">The exchange says why. ${next}</p>`,
+  }[whip.state] ?? "";
+  return text + (whip.state === "waiting" ? `<div class="lab-sides">${oursHtml(state, all, busy)}</div>` : "");
+}
+
+function sipHtml(state, all, busy) {
+  const call = state.call ?? {};
+  const chips = [call.onHold ? "we hold" : null, call.heldByThem ? "they hold" : null].filter(Boolean);
+  return `<p class="lab-call"><b>Call ${esc(CALL_STATES[call.state] ?? call.state)}</b>${call.remote ? ` <span class="mono">${esc(call.remote)}</span>` : ""}`
+    + chips.map((c) => ` <span class="badge info">${esc(c)}</span>`).join("") + `</p>`
+    + (all.length ? controlsHtml(all, busy) : `<p class="none">The controls come when the call is up.</p>`)
+    + `<p class="note">There's no control yet for a re-INVITE without an offer, or for an UPDATE: when they send one, the trace says so.</p>`;
+}
+
 // Draws the controls into el. Keeps what's being typed in an SDP, and the focus, across a redraw.
 export function renderLab(el, state) {
   const focused = document.activeElement;
@@ -92,31 +170,12 @@ export function renderLab(el, state) {
 
   const all = (state.actions ?? []).map((a, i) => ({ a, i }));
   const busy = state.busy;
-  let body = "";
+  const body = ({ loopback: loopbackHtml, browser: browserHtml, whip: whipHtml }[state.mode] ?? sipHtml)(state, all, busy);
 
-  if (state.mode === "loopback") {
-    const global = all.filter(({ a }) => !a.side);
-    body += `<div class="lab-row">${global.map(({ a, i }) => controlHtml(a, i, busy)).join("")}</div>`;
-    body += `<div class="lab-sides">` + ["ours", "theirs"].map((side) => {
-      const s = state.sides?.[side] ?? {};
-      return `<section class="lab-side"><h3>${side === "ours" ? "Our session" : "Their session"}`
-        + `<span class="sub mono">${esc(s.profile ?? "")}${s.signalingState ? ` · ${esc(s.signalingState)}` : ""}</span></h3>`
-        + pendingHtml(side, s.pending)
-        + controlsHtml(all.filter(({ a }) => a.side === side), busy) + `</section>`;
-    }).join("") + `</div>`;
-  } else {
-    const call = state.call ?? {};
-    const chips = [call.onHold ? "we hold" : null, call.heldByThem ? "they hold" : null].filter(Boolean);
-    body += `<p class="lab-call"><b>Call ${esc(CALL_STATES[call.state] ?? call.state)}</b>${call.remote ? ` <span class="mono">${esc(call.remote)}</span>` : ""}`
-      + chips.map((c) => ` <span class="badge info">${esc(c)}</span>`).join("") + `</p>`;
-    body += all.length ? controlsHtml(all, busy) : `<p class="none">The controls come when the call is up.</p>`;
-    body += `<p class="note">There's no control yet for a re-INVITE without an offer, or for an UPDATE: when they send one, the trace says so.</p>`;
-  }
+  const changed = setHtml(el, `<h2 class="card-h">Lab · ${esc(MODES[state.mode] ?? state.mode)}${busy ? ` <span class="badge info">working…</span>` : ""}</h2>`
+    + `<div class="lab-body">${state.error ? `<p class="flag bad" role="alert">${esc(state.error)}</p>` : ""}${body}</div>`);
 
-  el.innerHTML = `<h2 class="card-h">Lab · ${esc(state.mode === "loopback" ? "loopback" : "SIP")}${busy ? ` <span class="badge info">working…</span>` : ""}</h2>`
-    + `<div class="lab-body">${state.error ? `<p class="flag bad" role="alert">${esc(state.error)}</p>` : ""}${body}</div>`;
-
-  if (focusKey) {
+  if (changed && focusKey) {
     const again = el.querySelector(focusKey);
     if (again) {
       again.focus();
@@ -137,7 +196,8 @@ export function wireLab(el, lab, getState, onState) {
     if (!button) return;
     const action = getState().actions?.[Number(button.dataset.act)];
     if (!action) return;
-    const body = { action: action.action, side: action.side, kind: action.kind };
+    // A button with a value turns something on or off, and one with a target is a transceiver's.
+    const body = { action: action.action, side: action.side, kind: action.kind, target: action.target, value: action.value };
     if (action.takesSdp) body.sdp = edits[action.side]?.text;
     send(body);
   });
@@ -146,7 +206,7 @@ export function wireLab(el, lab, getState, onState) {
     const action = input && getState().actions?.[Number(input.dataset.act)];
     if (!action?.choices) return;
     const value = input.type === "checkbox" ? (input.checked ? "on" : "off") : input.value;
-    send({ action: action.action, side: action.side, kind: action.kind, value });
+    send({ action: action.action, side: action.side, kind: action.kind, target: action.target, value });
   });
   el.addEventListener("input", (event) => {
     const area = event.target.closest("textarea[data-sdp]");
@@ -161,18 +221,24 @@ export function wireLab(el, lab, getState, onState) {
 
 // ---- The lab log ----
 
-// Every note in the trace, in order, with the time into it: the lab's own lines, a call's progress, and the checks'.
+// A transport event's line: our connection's states.
+const transportText = (e) => [`ICE ${e.iceConnectionState}`, `connection ${e.connectionState}`,
+  e.isDtlsClient == null ? null : `DTLS ${e.isDtlsClient ? "client" : "server"}${e.isDtlsComplete ? ", handshake done" : ""}`,
+  e.sctpState ? `SCTP ${e.sctpState.toLowerCase()}` : null].filter(Boolean).join(" · ");
+
+// Every note in the trace, in order, with the time into it: the lab's own lines, a call's progress, and the checks';
+// and our transport's states as they change.
 export function renderLabLog(el, events, since) {
-  const notes = events.filter((e) => e.event === "note");
+  const notes = events.filter((e) => e.event === "note" || e.event === "transport").map((e) => (e.event === "note" ? e : { at: e.at, text: transportText(e) }));
   if (!notes.length) {
-    el.innerHTML = `<p class="none panel">Nothing yet.</p>`;
+    setHtml(el, `<p class="none panel">Nothing yet.</p>`);
     return;
   }
   const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-  el.innerHTML = `<ol class="lab-log">${notes.map((n) => `<li class="${n.marks?.length ? "warn" : ""}">`
+  const changed = setHtml(el, `<ol class="lab-log">${notes.map((n) => `<li class="${n.marks?.length ? "warn" : ""}">`
     + `<span class="mono lab-at">${esc(since(n.at))}</span><span>${esc(n.text)}`
     + (n.marks?.length ? `<ul>${n.marks.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : "")
     + (n.sdp ? `<details><summary>The SDP</summary><pre class="mono">${esc(n.sdp)}</pre></details>` : "")
-    + `</span></li>`).join("")}</ol>`;
-  if (atEnd) el.scrollTop = el.scrollHeight;
+    + `</span></li>`).join("")}</ol>`);
+  if (changed && atEnd) el.scrollTop = el.scrollHeight;
 }

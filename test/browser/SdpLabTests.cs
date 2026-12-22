@@ -1,0 +1,207 @@
+﻿//-----------------------------------------------------------------------------
+// Filename: SdpLabTests.cs
+//
+// Description: "sipsorcery sdp lab --browser" with a real browser as the far
+// end: the inspector page in one window and the lab's peer page in another,
+// both worked as a person would, by their buttons. The page's grid is read
+// from its DOM. This is the pages' only test in a browser: their model and
+// report have tests of their own (test/SIPSorcery.Cli.UnitTest/SdpPage), as
+// has the lab with a stand-in for the page (SdpLabFarEndTests there).
+//
+// Author(s):
+// Aaron Clauson (aaron@sipsorcery.com)
+//
+// History:
+// 22 Dec 2026	Aaron Clauson	Created, for SDP inspector step 5.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+//-----------------------------------------------------------------------------
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
+using OpenQA.Selenium;
+using SIPSorcery.Cli.Commands.Sdp;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace SIPSorcery.BrowserTests
+{
+    [Collection(BrowserCollection.Name)]
+    public sealed class SdpLabTests : IDisposable
+    {
+        private const string OURS = "#lab .lab-side:nth-of-type(1)";
+        private const string THEIRS = "#lab .lab-side:nth-of-type(2)";
+
+        private readonly BrowserFixture _fixture;
+        private readonly ITestOutputHelper _output;
+        private readonly SdpLabHost _host;
+        private readonly SdpViewServer _server;
+        private readonly string _harnessWindow;
+        private readonly string _inspector;
+        private readonly string _peer;
+
+        public SdpLabTests(BrowserFixture fixture, ITestOutputHelper output)
+        {
+            _fixture = fixture;
+            _output = output;
+
+            // The harness's page first, which gives Safari a browser of its own.
+            fixture.OpenPage();
+            TestLog.Attach(output);
+
+            _host = new SdpLabHost(log => new SdpBrowserLab(SdpProfile.Load("webrtc-av-opus"), log, true, TestLog.Factory.CreateLogger("sdp-lab")));
+            _server = new SdpViewServer(FreePort(), _host, "lab.jsonl");
+            _server.Start();
+
+            _harnessWindow = Driver.CurrentWindowHandle;
+            _inspector = Open(_server.Url);
+            _peer = Open(_server.Url + SdpBrowserLab.PAGE);
+
+            if (fixture.Kind == BrowserKind.Firefox)
+            {
+                // For its ICE candidates, as the harness's page has one (README.md): it's by page.
+                Assert.Null(((IJavaScriptExecutor)Driver).ExecuteAsyncScript(
+                    "const done = arguments[0]; navigator.mediaDevices.getUserMedia({ audio: true }).then(s => { window.microphone = s; done(null); }, e => done(String(e)));"));
+            }
+        }
+
+        private IWebDriver Driver => _fixture.Driver;
+
+        private static int FreePort()
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+
+        private string Open(string url)
+        {
+            Driver.SwitchTo().NewWindow(WindowType.Tab);
+            Driver.Navigate().GoToUrl(url);
+            return Driver.CurrentWindowHandle;
+        }
+
+        private object? Script(string script, params object[] args) => ((IJavaScriptExecutor)Driver).ExecuteScript(script, args);
+
+        /// <summary>Clicks one of the lab's buttons in the page that's in front, once it's there and can be.</summary>
+        private Task ClickAsync(string section, string label) => UntilAsync(
+            () => Script("const b = [...document.querySelectorAll(arguments[0] + ' button')].find(b => b.textContent.trim() === arguments[1] && !b.disabled);" +
+                         "if (!b) return false; b.click(); return true;", section, label) is true,
+            $"a \"{label}\" button in {section}");
+
+        /// <summary>The page's text at a selector, a line for each element that matches.</summary>
+        private string[] Texts(string selector)
+            => ((IReadOnlyCollection<object>)Script("return [...document.querySelectorAll(arguments[0])].map(e => e.innerText.replace(/\\s+/g, ' ').trim());", selector)!)
+                .Select(x => (string)x).ToArray();
+
+        /// <summary>A stream's cells in the grid, one for each exchange.</summary>
+        private string[] Cells(string stream)
+        {
+            var rows = Texts("#grid tbody tr th");
+            var row = Array.FindIndex(rows, x => x.StartsWith(stream, StringComparison.Ordinal));
+            return row < 0 ? Array.Empty<string>() : Texts($"#grid tbody tr:nth-of-type({row + 1}) td");
+        }
+
+        private async Task UntilAsync(Func<bool> condition, string what, int timeoutMs = 20000)
+        {
+            var clock = Stopwatch.StartNew();
+
+            while (!condition())
+            {
+                Assert.True(clock.ElapsedMilliseconds < timeoutMs, $"Timed out waiting for {what}. The lab: {_host.Lab.State().ToJsonString()}");
+                await Task.Delay(100);
+            }
+        }
+
+        private JsonNode? TheirSide => _host.Lab.State()["sides"]!["theirs"];
+
+        /// <summary>The browser's last report in the trace.</summary>
+        private JsonNode? Report => SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events
+            .LastOrDefault(x => x["event"]!.GetValue<string>() == "peer")?["browser"];
+
+        private JsonNode? Transceiver(string mid)
+            => Report?["transceivers"]!.AsArray().FirstOrDefault(x => x!["mid"]?.GetValue<string>() == mid);
+
+        /// <summary>
+        /// Our offer, answered by the browser, with its media and its view of it in the inspector page; then a
+        /// direction changed on the browser's side from the inspector page, and the browser's own offer with it.
+        /// </summary>
+        [Fact]
+        public async Task TheInspectorShowsBothSidesOfARenegotiation()
+        {
+            // A click, for the browsers that keep a page's audio off until there's one.
+            Driver.FindElement(By.TagName("h1")).Click();
+            await UntilAsync(() => TheirSide?["page"]!.GetValue<string>() == "here", "the peer page to join");
+
+            Driver.SwitchTo().Window(_inspector);
+            await ClickAsync(OURS, "Offer");
+            await UntilAsync(() => Cells("audio 0").Length == 1 && Cells("audio 0")[0].StartsWith('⇄'), "the first exchange in the grid");
+            Assert.Equal("⇄ opus 111", Cells("audio 0")[0]);
+            Assert.Equal("⇄ VP8 96", Cells("video 0")[0]);
+
+            // The browser's report has its media, and the page shows it by ours.
+            await UntilAsync(() => new[] { "0", "1" }.All(x => Transceiver(x)?["out"]!.AsArray().Any(y => y!["flowing"]!.GetValue<bool>()) == true),
+                "the browser to send audio and video");
+            var audio = Transceiver("0")!;
+            Assert.Equal("sendrecv", audio["currentDirection"]!.GetValue<string>());
+            Assert.Equal("opus/48000/2", audio["out"]![0]!["rtpmap"]!.GetValue<string>());
+            Assert.Equal("connected", Report!["transport"]!["dtls"]!.GetValue<string>());
+            var ssrc = audio["out"]![0]!["ssrc"]!.ToString();
+            await UntilAsync(() => Texts("#detail .both tr").Any(x => x.StartsWith("They send", StringComparison.Ordinal) && x.Split(ssrc).Length == 3),
+                $"the browser's SSRC {ssrc} on both sides of the State tab");
+            Assert.Contains(Texts("#detail .both tr"), x => x.StartsWith("DTLS handshake done", StringComparison.Ordinal) && x.Contains("connected"));
+
+            // Its video's direction, from here: the browser does it, and offers.
+            await UntilAsync(() => Script(
+                "const g = [...document.querySelectorAll(arguments[0] + ' .lab-group')].find(g => g.innerText.includes('video mid 1'));" +
+                "const s = g && [...g.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'recvonly') && !s.disabled);" +
+                "if (!s) return false; s.value = 'recvonly'; s.dispatchEvent(new Event('change', { bubbles: true })); return true;", THEIRS) is true,
+                "the browser's video direction");
+            await UntilAsync(() => Transceiver("1")?["direction"]!.GetValue<string>() == "recvonly", "the browser to set its direction");
+            Assert.Single(Cells("video 0"));
+            await ClickAsync(THEIRS, "Offer");
+
+            await UntilAsync(() => Cells("video 0").Length == 2 && Cells("video 0")[1].StartsWith('→'), "the second exchange in the grid");
+            Assert.Equal("⇄ opus 111", Cells("audio 0")[1]);
+            Assert.Contains("their offer", Texts("#grid thead th").Last());
+            await UntilAsync(() => Transceiver("1")?["currentDirection"]?.GetValue<string>() == "recvonly", "the browser to have the direction agreed");
+
+            // Loaded again, the browser's page has a new session, and the inspector page starts afresh.
+            var first = _host.Lab;
+            Driver.SwitchTo().Window(_peer);
+            Driver.Navigate().Refresh();
+            await UntilAsync(() => _host.Lab != first && TheirSide?["page"]!.GetValue<string>() == "here", "the page to join a new session");
+            Driver.SwitchTo().Window(_inspector);
+            await UntilAsync(() => Texts("#grid tbody tr").Length == 2 && Cells("audio 0").Length == 0, "the inspector page to start again");
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                foreach (var e in SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events.Where(x => x["event"]!.GetValue<string>() is "note" or "description"))
+                {
+                    _output.WriteLine(e["text"]?.ToString() ?? $"{e["label"]}: {e["result"]}\n{e["sdp"]}");
+                }
+
+                foreach (var window in new[] { _peer, _inspector })
+                {
+                    Driver.SwitchTo().Window(window);
+                    Driver.Close();
+                }
+
+                Driver.SwitchTo().Window(_harnessWindow);
+            }
+            finally
+            {
+                _server.Dispose();
+                _host.Dispose();
+                TestLog.Detach(_output);
+            }
+        }
+    }
+}

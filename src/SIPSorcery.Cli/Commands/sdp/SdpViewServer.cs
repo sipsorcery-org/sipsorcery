@@ -15,8 +15,16 @@
 //                     the Last-Event-ID a reconnecting browser sends), and
 //                     the state when it changes: server-sent events.
 //   POST /lab         an action, as JSON; the answer is the state after it.
+// For its browser mode (SdpBrowserLab):
+//   GET  /peer/events what the lab sends the peer page ?page=ID: events too.
+//   POST /peer        what the peer page sends the lab, as JSON.
 // A POST must be JSON and come from the page: a page elsewhere can send a
 // form to localhost, but not with this Origin or this content type.
+// And for its WHIP mode (SdpWhipLab, RFC 9725):
+//   POST /whip        a client's offer; the answer is ours.
+//   DELETE /whip/ID   the end of its session.
+// A WHIP client isn't a page, so it has no Origin: one from a page elsewhere
+// is turned away.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -24,6 +32,7 @@
 // History:
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 3.
 // 21 Dec 2026  Aaron Clauson   The lab's state, events and actions, for step 4.
+// 22 Dec 2026  Aaron Clauson   The browser's peer page and WHIP, for step 5.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -50,11 +59,17 @@ internal sealed class SdpViewServer : IDisposable
     /// <summary>The lab's trace and state, as server-sent events.</summary>
     public const string LAB_EVENTS_PATH = "/lab/events";
 
+    /// <summary>What a browser's peer page sends the lab.</summary>
+    public const string PEER_PATH = "/peer";
+
+    /// <summary>What the lab sends a browser's peer page, as server-sent events.</summary>
+    public const string PEER_EVENTS_PATH = "/peer/events";
+
     /// <summary>The prefix of the page's files among the CLI's embedded resources.</summary>
     private const string RESOURCE_PREFIX = "SdpPage/";
 
-    /// <summary>The largest action the lab takes: an SDP edited by hand is the most of one.</summary>
-    private const int MAX_ACTION_LENGTH = 256 * 1024;
+    /// <summary>The largest body the lab takes: an SDP, or a browser's report, is the most of one.</summary>
+    private const int MAX_BODY_LENGTH = 256 * 1024;
 
     /// <summary>How often a quiet event stream gets a comment, to keep it open through anything in between.</summary>
     private static readonly TimeSpan KEEP_ALIVE = TimeSpan.FromSeconds(15);
@@ -69,7 +84,7 @@ internal sealed class SdpViewServer : IDisposable
     private readonly HttpListener _listener = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly byte[]? _trace;
-    private readonly SdpLab? _lab;
+    private readonly SdpLabHost? _host;
     private readonly string _traceName;
 
     /// <param name="port">The localhost port.</param>
@@ -84,11 +99,15 @@ internal sealed class SdpViewServer : IDisposable
     }
 
     /// <summary>A lab's page: its trace as it's written, its state and its actions.</summary>
-    public SdpViewServer(int port, SdpLab lab, string traceName)
+    public SdpViewServer(int port, SdpLab lab, string traceName) : this(port, new SdpLabHost(lab), traceName)
+    { }
+
+    /// <summary>The page of the lab a host has now, which can change: see <see cref="SdpLabHost"/>.</summary>
+    public SdpViewServer(int port, SdpLabHost host, string traceName)
     {
         Url = $"http://localhost:{port}/";
         Origin = $"http://localhost:{port}";
-        _lab = lab;
+        _host = host;
         _traceName = traceName;
     }
 
@@ -156,36 +175,66 @@ internal sealed class SdpViewServer : IDisposable
             var method = context.Request.HttpMethod;
             var path = context.Request.Url?.AbsolutePath ?? "/";
 
-            if (_lab != null && path == LAB_PATH && method == "POST")
+            if (_host != null && path == LAB_PATH && method == "POST")
             {
-                await ActAsync(context.Request, response).ConfigureAwait(false);
+                await TakeJsonAsync(context.Request, response, x => _host.Lab.ActAsync(x)).ConfigureAwait(false);
+                return;
+            }
+
+            if (_host?.Lab is SdpBrowserLab && path == PEER_PATH && method == "POST")
+            {
+                await TakeJsonAsync(context.Request, response, TakePeerMessageAsync).ConfigureAwait(false);
+                return;
+            }
+
+            if (_host?.Lab is SdpWhipLab whip && (path == SdpWhipLab.PATH || path.StartsWith(SdpWhipLab.PATH + "/", StringComparison.Ordinal)))
+            {
+                await WhipAsync(context.Request, response, whip, path).ConfigureAwait(false);
                 return;
             }
 
             if (method != "GET" && method != "HEAD")
             {
                 response.StatusCode = (int)HttpStatusCode.MethodNotAllowed;
-                response.Headers["Allow"] = _lab != null && path == LAB_PATH ? "GET, HEAD, POST" : "GET, HEAD";
+                response.Headers["Allow"] = _host != null && path == LAB_PATH ? "GET, HEAD, POST" : "GET, HEAD";
                 return;
             }
 
-            if (_lab != null && path == LAB_EVENTS_PATH && method == "GET")
+            if (_host != null && path == LAB_EVENTS_PATH && method == "GET")
             {
-                await StreamAsync(context.Request, response).ConfigureAwait(false);
+                var lab = _host.Lab;
+                await StreamAsync(context.Request, response, lab.Log, () => _host.Lab == lab, () => _host.Lab.State()).ConfigureAwait(false);
+                return;
+            }
+
+            if (_host?.Lab is SdpBrowserLab browser && path == PEER_EVENTS_PATH && method == "GET")
+            {
+                var page = context.Request.QueryString["page"];
+
+                if (browser.OutboxOf(page) is SdpLabLog outbox)
+                {
+                    await StreamAsync(context.Request, response, outbox, () => _host.Lab == browser && browser.OutboxOf(page) == outbox).ConfigureAwait(false);
+                }
+                else
+                {
+                    // Not a stream, so the page's EventSource doesn't try again.
+                    response.StatusCode = (int)HttpStatusCode.NotFound;
+                }
+
                 return;
             }
 
             byte[]? body;
             string contentType;
 
-            if (_lab != null && path == LAB_PATH)
+            if (_host != null && path == LAB_PATH)
             {
-                body = Encoding.UTF8.GetBytes(_lab.State().ToJsonString(SdpTraceFormat.JsonOptions));
+                body = Encoding.UTF8.GetBytes(_host.Lab.State().ToJsonString(SdpTraceFormat.JsonOptions));
                 contentType = "application/json; charset=utf-8";
             }
             else if (path == TRACE_PATH)
             {
-                body = _trace ?? Encoding.UTF8.GetBytes(_lab!.Log.Text);
+                body = _trace ?? Encoding.UTF8.GetBytes(_host!.Lab.Log.Text);
                 contentType = "application/jsonl; charset=utf-8";
                 response.Headers["Content-Disposition"] = $"inline; filename=\"{_traceName}\"";
             }
@@ -228,9 +277,9 @@ internal sealed class SdpViewServer : IDisposable
     }
 
     /// <summary>
-    /// An action from the page, if it's from the page: JSON, from this origin.
+    /// An action or a message from one of the lab's pages, if it's from the page: JSON, from this origin.
     /// </summary>
-    private async Task ActAsync(HttpListenerRequest request, HttpListenerResponse response)
+    private async Task TakeJsonAsync(HttpListenerRequest request, HttpListenerResponse response, Func<JsonObject, Task<JsonObject>> take)
     {
         if (request.Headers["Origin"] != Origin)
         {
@@ -238,40 +287,30 @@ internal sealed class SdpViewServer : IDisposable
             return;
         }
 
-        if (request.ContentType?.Split(';')[0].Trim().Equals("application/json", StringComparison.OrdinalIgnoreCase) != true)
+        if (!IsContentType(request, "application/json"))
         {
             await WriteJsonAsync(response, HttpStatusCode.UnsupportedMediaType, Error("An action is JSON.")).ConfigureAwait(false);
             return;
         }
 
-        if (request.ContentLength64 > MAX_ACTION_LENGTH)
+        if (await ReadBodyAsync(request).ConfigureAwait(false) is not string body)
         {
             await WriteJsonAsync(response, HttpStatusCode.RequestEntityTooLarge, Error("The action is too big.")).ConfigureAwait(false);
             return;
         }
 
-        JsonObject? action;
+        JsonObject? message;
 
         try
         {
-            using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
-            var buffer = new char[MAX_ACTION_LENGTH + 1];
-            var length = await reader.ReadBlockAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
-
-            if (length > MAX_ACTION_LENGTH)
-            {
-                await WriteJsonAsync(response, HttpStatusCode.RequestEntityTooLarge, Error("The action is too big.")).ConfigureAwait(false);
-                return;
-            }
-
-            action = JsonNode.Parse(new string(buffer, 0, length)) as JsonObject;
+            message = JsonNode.Parse(body) as JsonObject;
         }
         catch (JsonException)
         {
-            action = null;
+            message = null;
         }
 
-        if (action == null)
+        if (message == null)
         {
             await WriteJsonAsync(response, HttpStatusCode.BadRequest, Error("An action is a JSON object.")).ConfigureAwait(false);
             return;
@@ -279,13 +318,128 @@ internal sealed class SdpViewServer : IDisposable
 
         try
         {
-            var state = await _lab!.ActAsync(action).ConfigureAwait(false);
-            await WriteJsonAsync(response, HttpStatusCode.OK, state).ConfigureAwait(false);
+            await WriteJsonAsync(response, HttpStatusCode.OK, await take(message).ConfigureAwait(false)).ConfigureAwait(false);
         }
         catch (Exception excp) when (excp is SdpLabException || excp is InvalidOperationException || excp is FormatException)
         {
             await WriteJsonAsync(response, HttpStatusCode.BadRequest, Error(excp.Message)).ConfigureAwait(false);
         }
+    }
+
+    private static bool IsContentType(HttpListenerRequest request, string contentType)
+        => request.ContentType?.Split(';')[0].Trim().Equals(contentType, StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>A request's body as text, or null if it's too big.</summary>
+    private static async Task<string?> ReadBodyAsync(HttpListenerRequest request)
+    {
+        if (request.ContentLength64 > MAX_BODY_LENGTH)
+        {
+            return null;
+        }
+
+        using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
+        var buffer = new char[MAX_BODY_LENGTH + 1];
+        var length = await reader.ReadBlockAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+        return length > MAX_BODY_LENGTH ? null : new string(buffer, 0, length);
+    }
+
+    /// <summary>
+    /// A message from a browser's peer page. A page that needs a session of its own gets a new lab.
+    /// </summary>
+    private async Task<JsonObject> TakePeerMessageAsync(JsonObject message)
+    {
+        var lab = _host!.Lab as SdpBrowserLab ?? throw new SdpLabException("The lab's far end isn't a browser.");
+        var reply = await lab.TakeMessageAsync(message).ConfigureAwait(false);
+
+        if (lab.IsOver && reply["over"] != null && _host.Renew(lab) is SdpBrowserLab next && next != lab)
+        {
+            reply = await next.TakeMessageAsync(message).ConfigureAwait(false);
+        }
+
+        return reply;
+    }
+
+    /// <summary>
+    /// A WHIP client's request (RFC 9725): POST an offer, and DELETE the session. There's no trickle ICE or ICE
+    /// restart, so no PATCH.
+    /// </summary>
+    private async Task WhipAsync(HttpListenerRequest request, HttpListenerResponse response, SdpWhipLab lab, string path)
+    {
+        if (request.Headers["Origin"] is string origin && origin != Origin)
+        {
+            await WriteTextAsync(response, HttpStatusCode.Forbidden, "The lab doesn't take an offer from a page elsewhere.").ConfigureAwait(false);
+            return;
+        }
+
+        if (request.HttpMethod == "DELETE" && path != SdpWhipLab.PATH)
+        {
+            if (path != lab.Resource)
+            {
+                response.StatusCode = (int)HttpStatusCode.NotFound;
+                return;
+            }
+
+            await lab.EndAsync().ConfigureAwait(false);
+            response.StatusCode = (int)HttpStatusCode.OK;
+            return;
+        }
+
+        if (request.HttpMethod == "OPTIONS" && path == SdpWhipLab.PATH)
+        {
+            response.StatusCode = (int)HttpStatusCode.NoContent;
+            response.Headers["Accept-Post"] = "application/sdp";
+            return;
+        }
+
+        if (request.HttpMethod != "POST" || path != SdpWhipLab.PATH)
+        {
+            response.StatusCode = (int)HttpStatusCode.MethodNotAllowed;
+            response.Headers["Allow"] = path == SdpWhipLab.PATH ? "POST, OPTIONS" : "DELETE";
+            return;
+        }
+
+        if (!IsContentType(request, "application/sdp"))
+        {
+            await WriteTextAsync(response, HttpStatusCode.UnsupportedMediaType, "A WHIP offer is application/sdp.").ConfigureAwait(false);
+            return;
+        }
+
+        if (await ReadBodyAsync(request).ConfigureAwait(false) is not string sdp)
+        {
+            await WriteTextAsync(response, HttpStatusCode.RequestEntityTooLarge, "The offer is too big.").ConfigureAwait(false);
+            return;
+        }
+
+        if (lab.IsOver && _host!.Renew(lab) is SdpWhipLab next)
+        {
+            lab = next;
+        }
+
+        try
+        {
+            if (await lab.OfferAsync(sdp, request.UserAgent).ConfigureAwait(false) is string answer)
+            {
+                response.Headers["Location"] = Origin + lab.Resource;
+                await WriteTextAsync(response, HttpStatusCode.Created, answer, "application/sdp").ConfigureAwait(false);
+            }
+            else
+            {
+                await WriteTextAsync(response, HttpStatusCode.UnprocessableEntity, "The lab couldn't take the offer: its page says why.").ConfigureAwait(false);
+            }
+        }
+        catch (SdpLabException excp)
+        {
+            await WriteTextAsync(response, HttpStatusCode.Conflict, excp.Message).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task WriteTextAsync(HttpListenerResponse response, HttpStatusCode status, string text, string contentType = "text/plain; charset=utf-8")
+    {
+        var body = Encoding.UTF8.GetBytes(text);
+        response.StatusCode = (int)status;
+        response.ContentType = contentType;
+        response.ContentLength64 = body.Length;
+        await response.OutputStream.WriteAsync(body).ConfigureAwait(false);
     }
 
     private static JsonObject Error(string message) => new() { ["error"] = message };
@@ -300,10 +454,14 @@ internal sealed class SdpViewServer : IDisposable
     }
 
     /// <summary>
-    /// The trace's lines, an event each with its number as its ID, and the lab's state when it changes, until the
-    /// page goes or the server stops.
+    /// A log's lines, an event each with its number as its ID, and the lab's state when it changes, until the page
+    /// goes, the server stops, or the log isn't the page's any more.
     /// </summary>
-    private async Task StreamAsync(HttpListenerRequest request, HttpListenerResponse response)
+    /// <param name="isCurrent">Whether the log is still the page's: when it isn't, its last lines are sent, and the
+    /// state, and that's the end.</param>
+    /// <param name="getState">The lab's state, for a stream that has it.</param>
+    private async Task StreamAsync(HttpListenerRequest request, HttpListenerResponse response, SdpLabLog log, Func<bool> isCurrent,
+        Func<JsonObject>? getState = null)
     {
         var from = int.TryParse(request.Headers["Last-Event-ID"], out var last) ? last + 1
             : int.TryParse(request.QueryString["from"], out var asked) ? asked : 0;
@@ -320,7 +478,8 @@ internal sealed class SdpViewServer : IDisposable
 
         while (!ct.IsCancellationRequested)
         {
-            var (lines, _, next) = _lab!.Log.Since(from);
+            var current = isCurrent();
+            var (lines, _, next) = log.Since(from);
             var text = new StringBuilder();
 
             foreach (var line in lines)
@@ -328,9 +487,9 @@ internal sealed class SdpViewServer : IDisposable
                 text.Append("id: ").Append(from++).Append("\ndata: ").Append(line).Append("\n\n");
             }
 
-            var state = _lab.State().ToJsonString(SdpTraceFormat.JsonOptions);
+            var state = getState?.Invoke().ToJsonString(SdpTraceFormat.JsonOptions);
 
-            if (state != lastState)
+            if (state != null && state != lastState)
             {
                 lastState = state;
                 text.Append("event: lab\ndata: ").Append(state).Append("\n\n");
@@ -340,6 +499,11 @@ internal sealed class SdpViewServer : IDisposable
             {
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(text.ToString()), ct).ConfigureAwait(false);
                 await stream.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            if (!current)
+            {
+                return;
             }
 
             var woke = await Task.WhenAny(next, Task.Delay(KEEP_ALIVE, ct)).ConfigureAwait(false);

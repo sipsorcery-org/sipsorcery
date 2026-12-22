@@ -3,7 +3,7 @@
 // (lab.js).
 
 import { connectLab, renderLab, renderLabLog, wireLab } from "./lab.js";
-import { buildModel, cellOf, DATA_KEY, decisionOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore, streamIn } from "./model.js";
+import { buildModel, cellOf, DATA_KEY, decisionOf, exchangeTitle, extmapsOf, glyphOf, mLineOf, parseTrace, peerStreamOf, sdpPair, snapshotBefore, streamIn, transceiverOf } from "./model.js";
 import { sdpHtml, sections } from "./sdpdiff.js";
 
 const $ = (id) => document.getElementById(id);
@@ -11,6 +11,7 @@ const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "
 
 let model = null;
 let traceText = "", traceName = "trace.jsonl";
+let liveTrace = null;     // sdp lab: the trace so far, read, and its header's line
 let pickedN = null;       // the exchange picked
 let pickedRow = null;     // the stream picked, by key
 let tab = "state";
@@ -57,7 +58,7 @@ function show(text, name) {
 
 async function loadLab() {
   const lab = await connectLab({
-    lines: (lines) => { traceText += lines.map((l) => `${l}\n`).join(""); showLive(); },
+    lines: showLive,
     state: (state) => { if (live) { live.state = state; renderLab($("lab"), state); } else first = state; },
     status: (text) => banner(text, !!text),
   });
@@ -72,10 +73,14 @@ async function loadLab() {
   return true;
 }
 
-// The trace so far, drawn again: the picked exchange follows the newest while it's the newest.
-function showLive() {
-  const trace = parseTrace(traceText);
-  if (trace.error) return;
+// More of the trace, drawn: the picked exchange follows the newest while it's the newest. Only what's new is read, as
+// a browser's report comes every few seconds for as long as the lab runs.
+function showLive(lines) {
+  const headerLine = liveTrace?.headerLine ?? lines[0];
+  const more = parseTrace([headerLine, ...(liveTrace ? lines : lines.slice(1))].join("\n"));
+  if (more.error) return;
+  liveTrace = { headerLine, header: more.header, events: [...(liveTrace?.events ?? []), ...more.events] };
+  const trace = liveTrace;
   const following = !model || pickedN == null || pickedN === model.exchanges.length;
   model = buildModel(trace);
   traceName = trace.header.ours?.mode ? `sdp-lab-${trace.header.ours.mode}.jsonl` : "sdp-lab.jsonl";
@@ -114,6 +119,18 @@ function openFile(file) {
 const picked = () => model.exchanges.find((x) => x.n === pickedN) ?? null;
 const rowOf = (key) => model.streams.find((r) => r.key === key) ?? null;
 
+// Draws only what's changed: a live trace is drawn again every few seconds, and what's opened, scrolled or selected in
+// a part that's the same stays as it was.
+const drawn = new Map();
+function setHtml(id, html) {
+  if (drawn.get(id) === html) return;
+  drawn.set(id, html);
+  $(id).innerHTML = html;
+}
+
+// Our session as it was at the end of an exchange's time, for what goes on changing after it.
+const latest = (x) => x?.later ?? x?.snapshot ?? null;
+
 function render() {
   renderBar();
   renderExchanges();
@@ -130,8 +147,8 @@ function renderBar() {
   $("tool").title = `${h.tool ?? ""}${h.library ? `, library ${h.library}` : ""}`;
   const ours = h.ours ?? {}, theirs = h.theirs ?? {};
   $("sides").innerHTML = `<b>SIPSorcery</b><span class="sub">${esc(ours.session ?? "")}${ours.profile?.name ? `, profile ${esc(ours.profile.name)}` : ""}</span>`
-    + `<span aria-hidden="true">⇄</span><b>${esc(theirs.name || "the far end")}</b>`;
-  const snap = picked()?.snapshot ?? model.initial;
+    + `<span aria-hidden="true">⇄</span><b>${esc((picked()?.browser ?? model.browser)?.browser ?? theirs.name ?? "the far end")}</b>`;
+  const snap = latest(picked()) ?? model.initial;
   const pc = snap?.peerConnection;
   const chips = [];
   if (pc) {
@@ -166,12 +183,11 @@ function exchangeBadges(x) {
 }
 
 function renderExchanges() {
-  const list = $("exchanges");
   if (!model.exchanges.length) {
-    list.innerHTML = `<p class="none panel">No descriptions in this trace.</p>`;
+    setHtml("exchanges", `<p class="none panel">No descriptions in this trace${live ? " yet: Offer, on either side, starts an exchange" : ""}.</p>`);
     return;
   }
-  list.innerHTML = model.exchanges.map((x) => {
+  setHtml("exchanges", model.exchanges.map((x) => {
     const first = x.descriptions[0];
     const how = x.descriptions.map((d) => `${d.isLocal ? "our" : "their"} ${d.type}`).join(", ");
     return `<button type="button" class="xch" data-n="${x.n}" aria-pressed="${x.n === pickedN}">`
@@ -179,7 +195,7 @@ function renderExchanges() {
       + `<span class="xch-top"><b>${esc(exchangeTitle(x))}</b><span class="xch-at mono">${esc(since(first?.at))}</span></span>`
       + `<span class="xch-how">${esc(how)}${x.result.ok ? `: ${esc(x.result.text)}` : ""}</span>`
       + `<span class="badges">${exchangeBadges(x)}</span></span></button>`;
-  }).join("");
+  }).join(""));
 }
 
 function streamLabel(row) {
@@ -190,7 +206,7 @@ function streamLabel(row) {
 
 function renderGrid() {
   if (!model.streams.length) {
-    $("grid").innerHTML = `<p class="none panel">No streams in this trace.</p>`;
+    setHtml("grid", `<p class="none panel">No streams in this trace.</p>`);
     return;
   }
   const head = model.exchanges.map((x) =>
@@ -210,16 +226,15 @@ function renderGrid() {
     }).join("");
     return `<tr><th scope="row" class="stream"><b>${esc(name)}</b><span class="sub mono">${esc(where || "no m-line yet")}</span></th>${cells}</tr>`;
   }).join("");
-  $("grid").innerHTML = `<table class="t grid"><thead><tr><th scope="col" class="stream">Stream</th>${head}</tr></thead><tbody>${rows}</tbody></table>`;
+  setHtml("grid", `<table class="t grid"><thead><tr><th scope="col" class="stream">Stream</th>${head}</tr></thead><tbody>${rows}</tbody></table>`);
 }
 
 const TABS = [["state", "State"], ["sdp", "SDP"], ["decision", "Decision"], ["ext", "Extensions"]];
 
 function renderDetail() {
   const x = picked(), row = rowOf(pickedRow);
-  const detail = $("detail");
   if (!x || !row) {
-    detail.innerHTML = `<p class="none panel">Pick a cell in the grid.</p>`;
+    setHtml("detail", `<p class="none panel">Pick a cell in the grid.</p>`);
     return;
   }
   const { name, where } = streamLabel(row);
@@ -235,12 +250,12 @@ function renderDetail() {
     flags.push(`<div class="flag info"><b>Notes</b><ul>${x.notes.map((n) => `<li>${esc(n.text)}</li>`).join("")}</ul></div>`);
   }
   const body = { state: stateHtml, sdp: sdpTabHtml, decision: decisionHtml, ext: extensionsHtml }[tab](x, row);
-  detail.innerHTML = `<div class="detail-head"><h2>${esc(name)}${where ? ` · ${esc(where)}` : ""}</h2>`
+  setHtml("detail", `<div class="detail-head"><h2>${esc(name)}${where ? ` · ${esc(where)}` : ""}</h2>`
     + `<span class="sub">after #${x.n}, ${esc(exchangeTitle(x))}: ${esc(x.result.text)}</span></div>`
     + (flags.length ? `<div class="flags">${flags.join("")}</div>` : "")
     + `<div class="tabs" role="tablist" aria-label="Details">${TABS.map(([id, label]) =>
       `<button type="button" class="tab" role="tab" id="tab-${id}" data-tab="${id}" aria-selected="${id === tab}" aria-controls="panel">${label}</button>`).join("")}</div>`
-    + `<div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-${tab}">${body}</div>`;
+    + `<div class="panel" id="panel" role="tabpanel" aria-labelledby="tab-${tab}">${body}</div>`);
 }
 
 // A list of key and value rows, with headings: [["heading"], [key, valueHtml], …]. Rows whose value is null go.
@@ -263,11 +278,13 @@ function formatHtml(f, remote = false) {
 
 function stateHtml(x, row) {
   const snap = x.snapshot;
-  if (row.key === DATA_KEY) return dataStateHtml(snap);
+  if (row.key === DATA_KEY) return dataStateHtml(x);
   const s = streamIn(snap, row);
   if (!s) return `<p class="none">${esc(row.kind)} ${row.index} isn't in the session after this exchange.</p>`;
   const glyph = s.remoteStatus ? glyphOf(s.localStatus, s.remoteStatus) : null;
-  return kv([
+  // The transport and the SSRC received come after the exchange.
+  const now = streamIn(latest(x), row) ?? s;
+  return compareHtml(x, row, s, now) + kv([
     ["Directions"],
     ["Ours", esc(s.localStatus ?? "none") + (s.localStatusBeforeAnswer ? ` (offered as ${esc(s.localStatusBeforeAnswer)})` : "")],
     ["Theirs", esc(s.remoteStatus ?? "none: not in their SDP")],
@@ -281,24 +298,78 @@ function stateHtml(x, row) {
     ["FEC", s.fec ? `RED ${esc(s.fec.redPayloadType)}, ULPFEC ${esc(s.fec.ulpfecPayloadType)}, over ${esc(s.fec.mediaPayloadType)}` : "off"],
     ["Feedback", `NACK ${s.isNackAgreed ? "agreed" : "not agreed"}, key frames ${s.canRequestKeyFrame ? "can be asked for" : "can't be asked for"}`],
     ["Transport"],
-    ["Media to", esc(s.destination ?? "nowhere yet")],
-    ["RTCP to", esc(s.controlDestination ?? "nowhere yet")],
-    ["RTCP", s.isRtcpOpen == null ? null : s.isRtcpOpen ? "open" : "closed"],
-    ["Security", esc(s.security)],
+    ["Media to", esc(now.destination ?? "nowhere yet")],
+    ["RTCP to", esc(now.controlDestination ?? "nowhere yet")],
+    ["RTCP", now.isRtcpOpen == null ? null : now.isRtcpOpen ? "open" : "closed"],
+    ["Security", esc(now.security)],
     ["Header extensions", s.headerExtensions?.length ? `${s.headerExtensions.length}: see Extensions` : "none"],
     ["SSRCs"],
     ["Ours", esc(s.localSsrc ?? "none")],
     ["In their SDP", list(s.remoteSdpSsrcs)],
-    ["Received", esc(s.remoteSsrc ?? "none")],
+    ["Received", esc(now.remoteSsrc ?? "none")],
     ["Session"],
     ["Media security", esc(snap.secureMediaOption)],
     ["Renegotiation needed", yes(snap.requireRenegotiation)],
     ["Their SDP version", esc(snap.remoteDescriptionVersion ?? "none")],
-    ...pcRows(snap.peerConnection),
+    ...pcRows(latest(x).peerConnection),
     ...peerRows(x, row, s),
-  ]) + `<p class="note">What was agreed, as the library has it after the exchange. ${x.peer
-    ? "In loopback the far end is another session of the library, so its view is under Their session: two copies of the same code agree on their shared mistakes."
-    : "A trace written offline has no packets, so nothing here says what was sent or received."}</p>`;
+  ]) + `<p class="note">What was agreed, as the library has it after the exchange${x.later ? ", and the transport as it was last" : ""}. ${x.browser
+    ? "The browser's column is what it says of itself, from its transceivers, getParameters() and getStats(). The lab negotiates and sends no media of its own, so the browser receives none."
+    : x.peer
+      ? "In loopback the far end is another session of the library, so its view is under Their session: two copies of the same code agree on their shared mistakes."
+      : model.header.ours?.mode ? "Nothing here counts the packets sent or received." : "A trace written offline has no packets, so nothing here says what was sent or received."}</p>`;
+}
+
+// ---- What the browser says ----
+
+const rtpText = (r) => `${r.rtpmap ? `<span class="mono">${esc(r.payloadType)} ${esc(r.rtpmap)}</span>` : "no codec yet"}, SSRC ${esc(r.ssrc)}${r.rid ? `, RID ${esc(r.rid)}` : ""}: `
+  + `${esc(r.packets.toLocaleString())} packets${r.lost ? `, ${esc(r.lost)} lost` : ""}${r.flowing ? "" : r.packets ? ", none now" : ""}`;
+const rtpHtml = (list) => (list?.length ? list.map((r) => `<span class="fmt">${rtpText(r)}</span>`).join("") : null);
+const codecsHtml = (list) => (list?.length ? list.map((f) => formatHtml(f)).join("") : null);
+// What a transceiver can send and receive: one list if they're the same.
+function transceiverCodecsHtml(t) {
+  const sends = codecsHtml(t.sendCodecs), receives = codecsHtml(t.receiveCodecs);
+  return !sends || !receives || sends === receives ? sends ?? receives : `<span class="fmt">to send:</span>${sends}<span class="fmt">to receive:</span>${receives}`;
+}
+const candidateText = (c) => (c ? [c.type, c.protocol, c.address != null ? `${c.address}:${c.port}` : `port ${c.port}`].filter(Boolean).join(" ") : null);
+
+// A two-column table, ours and the browser's, for the things both sides have a view of. Rows whose values are both
+// null go.
+function sidesHtml(browser, rows) {
+  return `<div class="scroll"><table class="t both"><thead><tr><th scope="col"></th><th scope="col">SIPSorcery</th><th scope="col">${esc(browser.browser ?? "The browser")} says</th></tr></thead><tbody>`
+    + rows.filter((r) => r[1] != null || r[2] != null).map(([name, ours, theirs]) =>
+      `<tr><th scope="row">${esc(name)}</th><td>${ours ?? "–"}</td><td>${theirs ?? "–"}</td></tr>`).join("") + `</tbody></table></div>`;
+}
+
+const connectionRows = (pc, b) => [
+  ["Signalling", esc(pc?.signalingState), esc(b.signalingState)],
+  ["ICE", esc(pc?.iceConnectionState), esc(b.iceConnectionState + (b.transport?.iceRole ? `, ${b.transport.iceRole}` : ""))],
+  ["DTLS", esc(pc ? `${pc.isDtlsComplete ? "handshake done" : "not done"}${pc.isDtlsClient == null ? "" : pc.isDtlsClient ? ", client" : ", server"}` : null),
+    esc([b.transport?.dtls ?? "no transport yet", b.transport?.dtlsRole].filter(Boolean).join(", "))],
+];
+
+function compareHtml(x, row, s, now) {
+  const b = x.browser;
+  if (!b) return "";
+  const t = transceiverOf(b, row);
+  const pc = latest(x)?.peerConnection;
+  if (!t) {
+    return `<p class="flag info">${esc(b.browser)} has no transceiver for it${row.mid == null ? ": it has no mid yet, so no m-line" : ` (mid ${esc(row.mid)})`}.</p>`
+      + sidesHtml(b, connectionRows(pc, b));
+  }
+  const off = t.encodings?.length && t.encodings.every((e) => e.active === false);
+  return sidesHtml(b, [
+    ["Direction agreed", s.remoteStatus ? `${esc(s.localStatus)}, theirs ${esc(s.remoteStatus)}` : "nothing yet", esc(t.currentDirection ?? "nothing yet")],
+    ["Direction wanted", esc(now.localStatusBeforeAnswer ?? now.localStatus ?? "none"), esc(t.direction)],
+    ["Its track", null, t.hasTrack ? off ? "one, its encoding turned off" : "one" : "none: it has nothing to send"],
+    ["Codecs", codecsHtml(s.agreed) ?? "none agreed", transceiverCodecsHtml(t) ?? "none yet"],
+    ["We send", s.sending ? `<span class="mono">${esc(s.sending.payloadType)} ${esc(s.sending.rtpmap)}</span>, SSRC ${esc(s.localSsrc ?? "none")}` : null, rtpHtml(t.in) ?? "nothing received"],
+    ["They send", now.remoteSsrc != null ? `SSRC ${esc(now.remoteSsrc)} received` : "nothing received", rtpHtml(t.out) ?? "nothing sent"],
+    ...connectionRows(pc, b),
+    ["SRTP", esc(now.security), esc(b.transport?.srtpCipher ?? null) || null],
+    ["Media goes", now.destination ? `to ${esc(now.destination)}` : null, b.transport?.local
+      ? `from ${esc(candidateText(b.transport.local))} to ${esc(candidateText(b.transport.remote) ?? "?")}` : null],
+  ]);
 }
 
 // In loopback: the stream as the other session has it.
@@ -327,10 +398,19 @@ function pcRows(pc) {
   ];
 }
 
-function dataStateHtml(snap) {
-  const pc = snap?.peerConnection;
+function dataStateHtml(x) {
+  const pc = latest(x)?.peerConnection;
   if (!pc) return `<p class="none">No peer connection.</p>`;
-  return kv([
+  const b = x.browser;
+  const channelsText = (list, text) => (list?.length ? list.map((c) => `<span class="fmt">${esc(text(c))}</span>`).join("") : "none");
+  const both = b ? sidesHtml(b, [
+    ["SCTP", esc(pc.sctpState ?? "none"), esc(b.sctp?.state ?? "none")],
+    ["Largest message", esc(pc.sctpMaxMessageSize ?? null) || null, esc(b.sctp?.maxMessageSize ?? null) || null],
+    ["Data channels", channelsText(pc.dataChannels, (c) => `${c.label || "(no label)"}, id ${c.id ?? "not yet"}, ${c.state}`),
+      channelsText(b.channels, (c) => `${c.label || "(no label)"}, id ${c.id ?? "not yet"}, ${c.state}`)],
+    ...connectionRows(pc, b),
+  ]) : "";
+  return both + kv([
     ["SCTP"],
     ["State", esc(pc.sctpState ?? "none")],
     ["Largest message", esc(pc.sctpMaxMessageSize ?? "unknown")],
@@ -424,7 +504,9 @@ function extensionsHtml(x, row) {
   const offered = extmapsOf(section(pair.offer)), answered = extmapsOf(section(pair.answer));
   const s = streamIn(x.snapshot, row);
   const ours = new Map((s?.headerExtensions ?? []).map((e) => [e.uri, e]));
-  const uris = [...new Set([...Object.keys(offered), ...Object.keys(answered), ...ours.keys()])];
+  const t = transceiverOf(x.browser, row);
+  const sends = new Map((t?.sendExtensions ?? []).map((e) => [e.uri, e.id])), reads = new Map((t?.receiveExtensions ?? []).map((e) => [e.uri, e.id]));
+  const uris = [...new Set([...Object.keys(offered), ...Object.keys(answered), ...ours.keys(), ...sends.keys(), ...reads.keys()])];
   if (!uris.length && !s?.unknownRemoteExtmaps?.length) return `<p class="none">No header extensions on this m-line.</p>`;
   const offerBy = x.by === "us" ? "our" : "their", answerBy = x.by === "us" ? "their" : "our";
   const rows = uris.map((uri) => {
@@ -432,12 +514,14 @@ function extensionsHtml(x, row) {
     return `<tr><th scope="row"><b>${esc(EXT_NAMES[uri] ?? "")}</b><span class="sub mono">${esc(uri)}</span></th>`
       + `<td class="mono">${esc(offered[uri] ?? "–")}</td><td class="mono">${esc(answered[uri] ?? "–")}</td>`
       + `<td>${e ? (e.sendId != null ? `with ID ${esc(e.sendId)}${e.isSentNow ? "" : ", not now"}` : "no") : "–"}</td>`
-      + `<td>${e?.remoteId != null ? `with ID ${esc(e.remoteId)}` : "–"}</td></tr>`;
+      + `<td>${e?.remoteId != null ? `with ID ${esc(e.remoteId)}` : "–"}</td>`
+      + (t ? `<td>${t.sendExtensions ? sends.has(uri) ? `with ID ${esc(sends.get(uri))}` : "no" : "doesn't say"}</td>`
+        + `<td>${t.receiveExtensions ? reads.has(uri) ? `with ID ${esc(reads.get(uri))}` : "no" : "doesn't say"}</td>` : "") + `</tr>`;
   }).join("");
   return `<div class="scroll"><table class="t"><thead><tr><th scope="col">Extension</th><th scope="col">ID in ${offerBy} offer</th>`
-    + `<th scope="col">ID in ${answerBy} answer</th><th scope="col">We send it</th><th scope="col">We read it</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<th scope="col">ID in ${answerBy} answer</th><th scope="col">We send it</th><th scope="col">We read it</th>${t ? `<th scope="col">${esc(x.browser.browser)} sends it</th><th scope="col">${esc(x.browser.browser)} reads it</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`
     + (s?.unknownRemoteExtmaps?.length ? `<p class="note">In their SDP, and unknown to the library: <span class="mono">${s.unknownRemoteExtmaps.map(esc).join(", ")}</span>.</p>` : "")
-    + `<p class="note">"We send it" and "We read it" are the library's, after the exchange; the IDs are each SDP's.</p>`;
+    + `<p class="note">"We send it" and "We read it" are the library's, after the exchange; the IDs are each SDP's.${t ? ` ${esc(x.browser.browser)}'s are from its sender's and receiver's getParameters().` : ""}</p>`;
 }
 
 // ---- Events ----

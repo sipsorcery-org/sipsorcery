@@ -187,3 +187,18 @@ body.dragging .empty, body.dragging .layout { outline: 2px dashed var(--accent);
 .lab-log ul { margin: 2px 0 0; padding-left: 16px; }
 .lab-log pre { margin: 4px 0 0; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lab-at { color: var(--faint); white-space: nowrap; flex: 0 0 auto; }
+.lab-group { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.lab-group h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.lab-url { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+a.lab-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.lab summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.lab pre { margin: 4px 0 0; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Our side and the browser's, side by side. */
+.both { margin-bottom: 14px; min-width: 520px; }
+.both th[scope="row"] { width: 150px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.both td { width: 45%; overflow-wrap: anywhere; }
+
+/* sdp lab's peer page. */
+.peer-media canvas { width: 160px; border-radius: 6px; display: block; margin-top: 8px; }
+.banner .lab-btn { margin-left: 8px; color: var(--text); }
