@@ -86,6 +86,52 @@ namespace SIPSorcery.Media.UnitTests
         }
 
         /// <summary>
+        /// Synthesis filters run side by side, in the lanes of a vector, give to the bit the outputs and the
+        /// memories they give run one by one; a filter that doesn't update keeps its memory.
+        /// </summary>
+        [Fact]
+        public void SynthesisFiltersSideBySideAreExactUnitTest()
+        {
+            const int L = 40;
+            var speech = CreateSpeech(3 * L + 30).Select(x => x / 3.0f).ToArray();
+            var random = new Random(7);
+            float[] Coefficients() => Enumerable.Range(0, 11).Select(i => i == 0 ? 1.0f : (float)(random.NextDouble() - 0.5) * 0.4f).ToArray();
+            float[] Memory() => Enumerable.Range(0, 10).Select(i => (float)(random.NextDouble() - 0.5) * 1000).ToArray();
+
+            var a = new[] { Coefficients(), Coefficients(), Coefficients() };
+            var memories = new[] { Memory(), Memory(), Memory() };
+            var updates = new[] { true, false, true };
+
+            var expected = new float[3][];
+            var expectedMemories = new float[3][];
+            for (int k = 0; k < 3; k++)
+            {
+                expected[k] = new float[L];
+                expectedMemories[k] = (float[])memories[k].Clone();
+                Filter.syn_filt(a[k], 0, speech, 10 + k * L, expected[k], 0, L, expectedMemories[k], 0, updates[k] ? 1 : 0);
+            }
+
+            var outputs = new[] { new float[L], new float[L], new float[L] };
+            var lanes = new[] { (float[])memories[0].Clone(), (float[])memories[1].Clone(), (float[])memories[2].Clone() };
+            Filter.SynFilt Of(int k) => new Filter.SynFilt(a[k], 0, speech, 10 + k * L, outputs[k], 0, lanes[k], 0, updates[k]);
+            Filter.syn_filt(Of(0), Of(1), Of(2), L);
+            for (int k = 0; k < 3; k++)
+            {
+                Assert.Equal(expected[k], outputs[k]);
+                Assert.Equal(expectedMemories[k], lanes[k]);
+            }
+
+            outputs = new[] { new float[L], new float[L], new float[L] };
+            lanes = new[] { (float[])memories[0].Clone(), (float[])memories[1].Clone(), (float[])memories[2].Clone() };
+            Filter.syn_filt(Of(0), Of(1), L);
+            for (int k = 0; k < 2; k++)
+            {
+                Assert.Equal(expected[k], outputs[k]);
+                Assert.Equal(expectedMemories[k], lanes[k]);
+            }
+        }
+
+        /// <summary>
         /// A sawtooth that glides and swells, with noise, that goes over the top at times.
         /// </summary>
         private static short[] CreateSpeech(int length)
