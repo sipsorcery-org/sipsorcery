@@ -422,10 +422,15 @@ namespace SIPSorcery.Media
                 return;
             }
 
+#if NET8_0_OR_GREATER
+            // Swaps the bytes of whole vectors at a time.
+            BinaryPrimitives.ReverseEndianness(source, destination);
+#else
             for (int i = 0; i < source.Length; i++)
             {
                 destination[i] = BinaryPrimitives.ReverseEndianness(source[i]);
             }
+#endif
         }
 
         private float ClampToFloat(float value, float min, float max)
