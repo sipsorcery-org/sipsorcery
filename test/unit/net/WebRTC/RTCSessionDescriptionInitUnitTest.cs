@@ -32,7 +32,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void JsonRoundtripUnitTest()
         {
-            RTCPeerConnection pcSrc = new RTCPeerConnection(null);
+            using var pcSrc = new RTCPeerConnection(null);
             var videoTrackSrc = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.video, 96, "VP8", 90000) });
             pcSrc.addTrack(videoTrackSrc);
             

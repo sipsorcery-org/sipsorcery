@@ -221,6 +221,7 @@ namespace SIPSorcery.Net.UnitTests
         public void MidIsSentUntilAReceptionReportCoversTheSsrc(bool trackHasExtensions)
         {
             var (stream, channel) = CreateSendingStream(5, "0", trackHasExtensions);
+            using var closing = channel;
 
             stream.SendRtpRaw(new byte[160], 1000, 0, 0);
             stream.OnReceptionReport(LOCAL_SSRC + 1);
@@ -256,6 +257,7 @@ namespace SIPSorcery.Net.UnitTests
         public void MidIsNotSentWhenItCantBe(int id, string mid)
         {
             var (stream, channel) = CreateSendingStream(id, mid, false);
+            using var closing = channel;
 
             stream.SendRtpRaw(new byte[160], 1000, 0, 0);
 

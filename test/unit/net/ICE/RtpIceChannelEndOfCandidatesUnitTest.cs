@@ -75,6 +75,7 @@ namespace SIPSorcery.Net.UnitTests
             finally
             {
                 channel.Close();
+                channel.Close("normal");
             }
         }
 
@@ -109,6 +110,7 @@ namespace SIPSorcery.Net.UnitTests
             finally
             {
                 channel.Close();
+                channel.Close("normal");
             }
         }
 
@@ -154,6 +156,7 @@ namespace SIPSorcery.Net.UnitTests
             finally
             {
                 channel.Close();
+                channel.Close("normal");
             }
         }
 

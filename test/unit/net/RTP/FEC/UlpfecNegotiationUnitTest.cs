@@ -65,7 +65,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void NegotiatesUlpfecWhenOfferedByPeerTest()
         {
-            var session = new RTPSession(new RtpSessionConfig());
+            using var session = new RTPSession(new RtpSessionConfig());
 
             var videoTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
             {
@@ -101,7 +101,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void AdoptsPeersDynamicPayloadTypeIDsTest()
         {
-            var session = new RTPSession(new RtpSessionConfig());
+            using var session = new RTPSession(new RtpSessionConfig());
 
             var videoTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
             {
@@ -129,7 +129,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void GracefullyFallsBackWhenPeerLacksFecSupportTest()
         {
-            var session = new RTPSession(new RtpSessionConfig());
+            using var session = new RTPSession(new RtpSessionConfig());
 
             var videoTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
             {
@@ -155,7 +155,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void NegotiatesVp8WithRedAndUlpfecTest()
         {
-            var session = new RTPSession(new RtpSessionConfig());
+            using var session = new RTPSession(new RtpSessionConfig());
 
             var videoTrack = new MediaStreamTrack(SDPMediaTypesEnum.video, false, new List<SDPAudioVideoMediaFormat>
             {

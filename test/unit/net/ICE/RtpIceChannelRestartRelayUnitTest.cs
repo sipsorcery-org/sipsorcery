@@ -528,7 +528,11 @@ namespace SIPSorcery.Net.UnitTests
 
             public Closer(RtpIceChannel channel) => _channel = channel;
 
-            public void Dispose() => _channel.Close();
+            public void Dispose()
+            {
+                _channel.Close();
+                _channel.Close("normal");
+            }
         }
     }
 }

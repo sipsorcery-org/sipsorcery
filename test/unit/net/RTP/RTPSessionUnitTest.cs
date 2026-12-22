@@ -544,7 +544,7 @@ a=rtpmap:98 t140/1000
 a=rtpmap:100 red/1000
 a=fmtp:100 98/98";
 
-            RTPSession rtpSession = new RTPSession(false, false, false);
+            using RTPSession rtpSession = new RTPSession(false, false, false);
             MediaStreamTrack localTextTrack = new MediaStreamTrack(new TextFormat(TextCodecsEnum.T140, 98));
 
             rtpSession.addTrack(localTextTrack);

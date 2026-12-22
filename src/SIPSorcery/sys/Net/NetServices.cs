@@ -73,6 +73,15 @@ namespace SIPSorcery.Sys
         private const int MAXIMUM_UDP_PORT_BIND_ATTEMPTS = 25;
 
         /// <summary>
+        /// The last port Windows assigns to a bind on port 0. It assigns them in order, from a counter shared by the
+        /// whole machine, and goes back to the start of the dynamic port range after this one: it never assigns 65535.
+        /// But if this port is in use when the counter gets to it, Windows goes on to 65535 and the bind fails with
+        /// WSAENOBUFS (10055, "the system lacked sufficient buffer space"), however many ports are free. That's any
+        /// process's bind on port 0, once each time round, for as long as a socket has this port.
+        /// </summary>
+        private const int WINDOWS_LAST_ASSIGNED_PORT = IPEndPoint.MaxPort - 1;
+
+        /// <summary>
         /// The longest time to spend going through a port range for a free port, once the ports it handed out were all in use.
         /// </summary>
         internal static TimeSpan MaxPortRangeWalk = TimeSpan.FromMilliseconds(250);
@@ -347,6 +356,13 @@ namespace SIPSorcery.Sys
                         logger.LogDebug("CreateBoundSocket even port required, closing socket on {LocalEndPoint}, max port reached request new bind.", socket.LocalEndPoint);
                         success = false;
                     }
+                    else if (port == 0 && IsWindowsLastAssignedPort(requireEvenPort && boundPort % 2 != 0 ? boundPort + 1 : boundPort))
+                    {
+                        // Keeping this port would make a later bind on port 0 fail, often the very next one: taking it as
+                        // the even port after 65533 leaves the counter just before it.
+                        logger.LogDebug("CreateBoundSocket closing socket on {LocalEndPoint}, the last port Windows assigns is left free, request new bind.", socket.LocalEndPoint);
+                        success = false;
+                    }
                     else
                     {
                         if (requireEvenPort && boundPort % 2 != 0)
@@ -432,6 +448,12 @@ namespace SIPSorcery.Sys
                 throw new ApplicationException($"Unable to bind socket using end point {logEp}.");
             }
         }
+
+        /// <summary>
+        /// Whether a port is the one that has to be left free on Windows, see <see cref="WINDOWS_LAST_ASSIGNED_PORT"/>.
+        /// </summary>
+        private static bool IsWindowsLastAssignedPort(int port) =>
+            port == WINDOWS_LAST_ASSIGNED_PORT && RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
         private static void BindSocket(Socket socket, IPAddress bindAddress, int port)
         {

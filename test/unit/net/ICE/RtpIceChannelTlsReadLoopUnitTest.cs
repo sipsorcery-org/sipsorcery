@@ -124,6 +124,27 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A channel closed before it starts gathering closes the sockets it made for its TCP and TLS ICE servers.
+        /// </summary>
+        [Theory]
+        [InlineData("turn:127.0.0.1:3478?transport=tcp")]
+        [InlineData("turns:127.0.0.1:5349?transport=tcp")]
+        public void CloseBeforeGatheringClosesIceServerSocket(string url)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var iceServer = new RTCIceServer { urls = url, username = "user", credential = "password" };
+            var channel = new RtpIceChannel(null, RTCIceComponent.rtp, new List<RTCIceServer> { iceServer });
+            var socket = Assert.Single(channel.RtpTcpSocketByUri).Value;
+
+            channel.Close();
+            channel.Close("normal");
+
+            Assert.Throws<ObjectDisposedException>(() => socket.LocalEndPoint);
+        }
+
+        /// <summary>
         /// TURN ChannelData over TLS is padded to a multiple of four bytes (RFC 8656 Section 12.5). The
         /// loop framed it by its length alone, so the padding was read as the start of the next message and
         /// everything after was mis-framed. The padding is consumed, not passed on, and the STUN message
