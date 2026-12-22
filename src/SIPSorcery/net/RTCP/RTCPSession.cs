@@ -323,7 +323,15 @@ namespace SIPSorcery.Net
         /// </summary>
         public void RecordRtpPacketReceived(RTPPacket rtpPacket)
         {
-            RecordRtpPacketReceived(rtpPacket, DateTime.Now);
+            RecordRtpPacketReceived(rtpPacket, isEvent: false);
+        }
+
+        /// <param name="isEvent">Whether it's a telephone event packet. All those of an event have the timestamp at which
+        /// it started, so their arrival times say nothing about jitter.</param>
+        internal void RecordRtpPacketReceived(RTPPacket rtpPacket, bool isEvent)
+        {
+            var receivedTime = rtpPacket.Header.ReceivedTime;
+            RecordRtpPacketReceived(rtpPacket, receivedTime != default ? receivedTime : DateTime.Now, isEvent);
         }
 
         /// <summary>
@@ -349,7 +357,7 @@ namespace SIPSorcery.Net
         /// Records an RTP packet received at a specific time. Split out so the arrival time can
         /// be controlled by tests.
         /// </summary>
-        internal void RecordRtpPacketReceived(RTPPacket rtpPacket, DateTime arrivalTime)
+        internal void RecordRtpPacketReceived(RTPPacket rtpPacket, DateTime arrivalTime, bool isEvent = false)
         {
             RecordActivity();
             PacketsReceivedCount++;
@@ -388,7 +396,7 @@ namespace SIPSorcery.Net
             }
 
             var arrivalTimestamp = clockRate == 0 ? DateTimeToNtpTimestamp32(arrivalTime) : SecondsToRtpUnits((arrivalTime - CreatedAt).TotalSeconds, clockRate);
-            receptionReport.RtpPacketReceived(rtpPacket.Header.SequenceNumber, rtpPacket.Header.Timestamp, arrivalTimestamp);
+            receptionReport.RtpPacketReceived(rtpPacket.Header.SequenceNumber, rtpPacket.Header.Timestamp, arrivalTimestamp, measureJitter: !isEvent);
         }
 
         /// <summary>

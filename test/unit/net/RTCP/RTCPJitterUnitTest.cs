@@ -200,6 +200,42 @@ a=sendrecv";
         }
 
         /// <summary>
+        /// The packets of a telephone event received by the audio stream take sequence numbers from the audio around
+        /// them, so they count as received: the report doesn't show them as lost.
+        /// </summary>
+        [Fact]
+        public void TelephoneEventPackets_AreNotReportedAsLost()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using (var session = new RtpSessionBuilder().WithAudioTrack().Build())
+            {
+                var offer = SDP.ParseSDPDescription(SdpFixtures.AudioOfferPcmuWithDtmf);
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer, offer));
+
+                var remote = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 20002);
+                for (ushort seq = 0; seq < 20; seq++)
+                {
+                    // the ten packets of one event all have the timestamp at which it started
+                    bool isEvent = seq >= 5 && seq < 15;
+                    var packet = new RTPPacket(isEvent ? 4 : 160);
+                    packet.Header.SyncSource = 5678;
+                    packet.Header.PayloadType = isEvent ? 101 : PCMU_PAYLOAD_ID;
+                    packet.Header.SequenceNumber = seq;
+                    packet.Header.Timestamp = (uint)((isEvent ? 5 : seq) * 160);
+                    var buffer = packet.GetBytes();
+                    session.AudioStream.OnReceiveRTPPacket(new RTPHeader(buffer), 0, remote, buffer);
+                }
+
+                var report = session.AudioStream.RtcpSession.GetRtcpReport();
+                var reports = report.SenderReport?.ReceptionReports ?? report.ReceiverReport?.ReceptionReports;
+                Assert.Single(reports);
+                Assert.Equal(0, reports[0].PacketsLost);
+                Assert.Equal(19u, reports[0].ExtendedHighestSequenceNumber);
+            }
+        }
+
+        /// <summary>
         /// With a single codec the jitter must still converge on the mean deviation of the
         /// transit time. Packets alternately arriving on time and 5ms late give a transit
         /// difference of 5ms, 40 units at 8kHz, on every packet.

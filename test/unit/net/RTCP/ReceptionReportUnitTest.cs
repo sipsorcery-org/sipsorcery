@@ -70,6 +70,26 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The packets of a telephone event, which all have the timestamp at which it started, count as received but
+        /// add no jitter: neither they nor the audio that follows.
+        /// </summary>
+        [Fact]
+        public void TelephoneEventAddsNoJitterUnitTest()
+        {
+            ReceptionReport rep = new ReceptionReport(1234);
+
+            for (uint i = 0; i < 20; i++)
+            {
+                bool isEvent = i >= 5 && i < 15;
+                rep.RtpPacketReceived((ushort)i, (isEvent ? 5 : i) * 160, i * 160, measureJitter: !isEvent);
+            }
+
+            var sample = rep.GetSample(0);
+            Assert.Equal(0, sample.PacketsLost);
+            Assert.Equal(0U, sample.Jitter);
+        }
+
+        /// <summary>
         /// The first packet's relative transit time includes the arbitrary offset between the
         /// sender's and receiver's clocks, there is no previous packet to compare it with, so it
         /// must not add to the jitter.

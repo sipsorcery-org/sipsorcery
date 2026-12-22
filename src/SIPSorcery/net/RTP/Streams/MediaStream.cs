@@ -1778,6 +1778,9 @@ namespace SIPSorcery.Net
                 }
 
                 RecordTransportWideCCArrival(rtpPacket.Header, arrival);
+
+                // Events share the audio's sequence numbers, so leaving them out would show up as lost packets.
+                RtcpSession?.RecordRtpPacketReceived(rtpPacket, isEvent: true);
                 RaiseOnRtpEventByIndex(remoteEndPoint, new RTPEvent(rtpPacket.GetPayloadBytes()), rtpPacket.Header);
                 return;
             }
