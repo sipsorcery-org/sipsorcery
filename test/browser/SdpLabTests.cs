@@ -143,7 +143,8 @@ namespace SIPSorcery.BrowserTests
             Assert.Equal("⇄ opus 111", Cells("audio 0")[0]);
             Assert.Equal("⇄ VP8 96", Cells("video 0")[0]);
 
-            // The browser's report has its media, and the page shows it by ours.
+            // The browser's report has its media, and the page shows it by ours. The trace here is ahead of the page,
+            // which draws what's in it a little later: what the page shows is waited for, each time.
             await UntilAsync(() => new[] { "0", "1" }.All(x => Transceiver(x)?["out"]!.AsArray().Any(y => y!["flowing"]!.GetValue<bool>()) == true),
                 "the browser to send audio and video");
             var audio = Transceiver("0")!;
@@ -153,7 +154,8 @@ namespace SIPSorcery.BrowserTests
             var ssrc = audio["out"]![0]!["ssrc"]!.ToString();
             await UntilAsync(() => Texts("#detail .both tr").Any(x => x.StartsWith("They send", StringComparison.Ordinal) && x.Split(ssrc).Length == 3),
                 $"the browser's SSRC {ssrc} on both sides of the State tab");
-            Assert.Contains(Texts("#detail .both tr"), x => x.StartsWith("DTLS handshake done", StringComparison.Ordinal) && x.Contains("connected"));
+            await UntilAsync(() => Texts("#detail .both tr").Any(x => x.StartsWith("DTLS handshake done", StringComparison.Ordinal) && x.Contains("connected")),
+                "DTLS to be done on both sides of the State tab");
 
             // Its video's direction, from here: the browser does it, and offers.
             await UntilAsync(() => Script(

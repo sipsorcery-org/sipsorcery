@@ -342,7 +342,7 @@ public class SdpLabFarEndTests
 
         try
         {
-            var path = Path.Combine(folder.FullName, "lab.jsonl");
+            var path = Path.Join(folder.FullName, "lab.jsonl");
 
             using (var host = new SdpLabHost(Browser, path))
             {
@@ -370,7 +370,7 @@ public class SdpLabFarEndTests
 
             Assert.Equal(new[] { "lab-2.jsonl", "lab.jsonl" }, folder.GetFiles().Select(x => x.Name).Order(StringComparer.Ordinal));
             Assert.NotEmpty(SdpTraceReader.Read(File.ReadAllText(path), "lab").Events);
-            Assert.NotEmpty(SdpTraceReader.Read(File.ReadAllText(Path.Combine(folder.FullName, "lab-2.jsonl")), "lab").Events);
+            Assert.NotEmpty(SdpTraceReader.Read(File.ReadAllText(Path.Join(folder.FullName, "lab-2.jsonl")), "lab").Events);
         }
         finally
         {
@@ -383,7 +383,7 @@ public class SdpLabFarEndTests
     {
         Assert.Equal("lab.jsonl", SdpLabHost.TracePathOf("lab.jsonl", 1));
         Assert.Equal("lab-2.jsonl", SdpLabHost.TracePathOf("lab.jsonl", 2));
-        Assert.Equal(Path.Combine("a.b", "lab-3"), SdpLabHost.TracePathOf(Path.Combine("a.b", "lab"), 3));
+        Assert.Equal(Path.Join("a.b", "lab-3"), SdpLabHost.TracePathOf(Path.Join("a.b", "lab"), 3));
     }
 
     // ---- Over HTTP ----
@@ -487,7 +487,8 @@ public class SdpLabFarEndTests
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Post(whip, offer.sdp, "http://evil.example", "application/sdp"))).StatusCode);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, (await http.SendAsync(Post(whip, offer.sdp, null, "text/plain"))).StatusCode);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PutAsync(whip, null)).StatusCode);
-        var options = await http.SendAsync(new HttpRequestMessage(HttpMethod.Options, whip));
+        using var ask = new HttpRequestMessage(HttpMethod.Options, whip);
+        var options = await http.SendAsync(ask);
         Assert.Equal("application/sdp", options.Headers.GetValues("Accept-Post").Single());
         Assert.Equal("waiting", State());
 

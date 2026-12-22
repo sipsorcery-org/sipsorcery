@@ -65,7 +65,7 @@ internal sealed class SdpLabHost : IDisposable
 
     /// <summary>The trace file of the nth session: the path, then "-2" and so on before its extension.</summary>
     internal static string TracePathOf(string path, int n)
-        => n == 1 ? path : Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, $"{Path.GetFileNameWithoutExtension(path)}-{n}{Path.GetExtension(path)}");
+        => n == 1 ? path : Path.Join(Path.GetDirectoryName(path) ?? string.Empty, $"{Path.GetFileNameWithoutExtension(path)}-{n}{Path.GetExtension(path)}");
 
     private TextWriter? OpenTrace(int n)
         => _tracePath == null ? null : new StreamWriter(TracePathOf(_tracePath, n), false) { NewLine = "\n" };

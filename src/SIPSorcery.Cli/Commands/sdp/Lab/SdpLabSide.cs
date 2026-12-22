@@ -131,22 +131,19 @@ internal sealed class SdpLabSide
     {
         var snapshot = Session.GetMediaSnapshot();
 
-        foreach (var kind in _kinds)
+        foreach (var stream in _kinds.Select(x => SdpLab.PrimaryStream(Session, x)).OfType<MediaStream>().Where(x => x.LocalTrack != null))
         {
-            if (SdpLab.PrimaryStream(Session, kind) is MediaStream stream && stream.LocalTrack != null)
+            var shown = snapshot.Streams.FirstOrDefault(x => x.Kind == stream.MediaType && x.Index == stream.Index);
+            var now = shown?.LocalStatusBeforeAnswer ?? shown?.LocalStatus ?? stream.LocalTrack.StreamStatus;
+            var next = (hold, now) switch
             {
-                var shown = snapshot.Streams.FirstOrDefault(x => x.Kind == kind && x.Index == stream.Index);
-                var now = shown?.LocalStatusBeforeAnswer ?? shown?.LocalStatus ?? stream.LocalTrack.StreamStatus;
-                var next = (hold, now) switch
-                {
-                    (true, MediaStreamStatusEnum.SendRecv) => MediaStreamStatusEnum.SendOnly,
-                    (true, MediaStreamStatusEnum.RecvOnly) => MediaStreamStatusEnum.Inactive,
-                    (false, MediaStreamStatusEnum.SendOnly) => MediaStreamStatusEnum.SendRecv,
-                    (false, MediaStreamStatusEnum.Inactive) => MediaStreamStatusEnum.RecvOnly,
-                    _ => now,
-                };
-                Session.SetMediaStreamStatus(kind, next);
-            }
+                (true, MediaStreamStatusEnum.SendRecv) => MediaStreamStatusEnum.SendOnly,
+                (true, MediaStreamStatusEnum.RecvOnly) => MediaStreamStatusEnum.Inactive,
+                (false, MediaStreamStatusEnum.SendOnly) => MediaStreamStatusEnum.SendRecv,
+                (false, MediaStreamStatusEnum.Inactive) => MediaStreamStatusEnum.RecvOnly,
+                _ => now,
+            };
+            Session.SetMediaStreamStatus(stream.MediaType, next);
         }
     }
 

@@ -281,11 +281,11 @@ internal sealed class SdpBrowserLab : SdpSignallingLab
 
         var actions = new JsonArray();
 
-        foreach (var action in (message["actions"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Take(MAX_ACTIONS))
+        foreach (var action in (message["actions"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Take(MAX_ACTIONS)
+            .Select(x => x.DeepClone().AsObject()))
         {
-            var ours = action.DeepClone().AsObject();
-            ours["side"] = SdpLabSide.THEIRS;
-            actions.Add(ours);
+            action["side"] = SdpLabSide.THEIRS;
+            actions.Add(action);
         }
 
         var signalingState = Text(report, "signalingState");

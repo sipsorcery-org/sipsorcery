@@ -204,7 +204,9 @@ internal abstract class SdpLab : IDisposable
             _watch.Change(TimeSpan.Zero, WATCH_INTERVAL);
         }
         catch (ObjectDisposedException)
-        { }
+        {
+            // The lab was disposed of as the event was raised: there's nothing left to look at.
+        }
     }
 
     /// <summary>Writes our session's streams, and a peer connection's states, if they've changed since the last time.</summary>
