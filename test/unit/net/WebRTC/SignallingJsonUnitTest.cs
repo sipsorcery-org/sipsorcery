@@ -373,7 +373,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void SessionDescription_LibraryOffer_RoundTrips()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             pc.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false,
                 new System.Collections.Generic.List<SDPAudioVideoMediaFormat>
                 {

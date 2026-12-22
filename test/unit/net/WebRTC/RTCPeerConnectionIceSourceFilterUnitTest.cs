@@ -48,7 +48,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_NoRemoteCandidates_ReturnsFalse()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var anyEP = new IPEndPoint(IPAddress.Parse("198.51.100.10"), 50000);
 
@@ -62,7 +62,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_MatchingKnownCandidate_ReturnsTrue()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var remoteEP = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51820);
             AddRemoteCandidate(channel, remoteEP, RTCIceCandidateType.host);
@@ -79,7 +79,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_KnownButNotNominatedCandidate_ReturnsTrue()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var nominatedEP = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51820);
             var otherKnownEP = new IPEndPoint(IPAddress.Parse("203.0.113.6"), 51821);
@@ -98,7 +98,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_PeerReflexiveCandidate_ReturnsTrue()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var prflxEP = new IPEndPoint(IPAddress.Parse("203.0.113.20"), 40000);
             AddRemoteCandidate(channel, prflxEP, RTCIceCandidateType.prflx);
@@ -114,7 +114,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_UnknownAddress_ReturnsFalse()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var knownEP = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51820);
             var attackerEP = new IPEndPoint(IPAddress.Parse("198.51.100.99"), 51820);
@@ -131,7 +131,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_UnknownPort_ReturnsFalse()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             var knownEP = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51820);
             var wrongPortEP = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51821);
@@ -147,7 +147,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_NullRemoteEndpoint_ReturnsFalse()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             AddRemoteCandidate(channel, new IPEndPoint(IPAddress.Parse("203.0.113.5"), 51820), RTCIceCandidateType.host);
 
@@ -161,7 +161,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_IPv4MappedIPv6SourceMatchesIPv4Candidate_ReturnsTrue()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             AddRemoteCandidate(channel, new IPEndPoint(IPAddress.Parse("192.168.1.123"), 57256), RTCIceCandidateType.host);
             var mappedEP = new IPEndPoint(IPAddress.Parse("::ffff:192.168.1.123"), 57256);
@@ -176,7 +176,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_IPv4SourceMatchesIPv4MappedIPv6Candidate_ReturnsTrue()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             AddRemoteCandidate(channel, new IPEndPoint(IPAddress.Parse("::ffff:192.168.1.123"), 57256), RTCIceCandidateType.host);
             var regularEP = new IPEndPoint(IPAddress.Parse("192.168.1.123"), 57256);
@@ -191,7 +191,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IsKnownRemoteEndPoint_DifferentIPv4AddressesOneMapped_ReturnsFalse()
         {
-            var pc = new RTCPeerConnection(null);
+            using var pc = new RTCPeerConnection(null);
             var channel = GetIceChannel(pc);
             AddRemoteCandidate(channel, new IPEndPoint(IPAddress.Parse("192.168.1.100"), 57256), RTCIceCandidateType.host);
             var mappedEP = new IPEndPoint(IPAddress.Parse("::ffff:192.168.1.200"), 57256);

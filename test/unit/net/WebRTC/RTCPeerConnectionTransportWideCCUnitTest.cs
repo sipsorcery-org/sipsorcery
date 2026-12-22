@@ -123,7 +123,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void BundledStreamsNumberTheirPacketsWithOneCounter()
         {
-            var channel = new CapturingRtpChannel();
+            using var channel = new CapturingRtpChannel();
             var audio = CreateStream(new AudioStream(new RtpSessionConfig(), 0), channel, negotiated: true);
             var video = CreateStream(new VideoStream(new RtpSessionConfig(), 0), channel, negotiated: true);
 
@@ -142,7 +142,7 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void StreamWithoutTheExtensionDoesNotNumberItsPackets()
         {
-            var channel = new CapturingRtpChannel();
+            using var channel = new CapturingRtpChannel();
             var audio = CreateStream(new AudioStream(new RtpSessionConfig(), 0), channel, negotiated: false);
 
             audio.SendRtpRaw(new byte[160], 0, 0, 0);
@@ -159,7 +159,7 @@ namespace SIPSorcery.Net.UnitTests
         public void ReceivedPacketsAreReportedInFeedback()
         {
             var clock = new FecTestClock();
-            var channel = new CapturingRtpChannel();
+            using var channel = new CapturingRtpChannel();
             var stream = CreateStream(new AudioStream(new RtpSessionConfig(), 0), channel, negotiated: true);
             stream.SetFecReceiveTiming(() => clock.Now, clock.CreateTimer);
 
@@ -205,7 +205,7 @@ namespace SIPSorcery.Net.UnitTests
         public void NothingIsReportedWithoutTheExtension()
         {
             var clock = new FecTestClock();
-            var channel = new CapturingRtpChannel();
+            using var channel = new CapturingRtpChannel();
             var stream = CreateStream(new AudioStream(new RtpSessionConfig(), 0), channel, negotiated: false);
             stream.SetFecReceiveTiming(() => clock.Now, clock.CreateTimer);
 

@@ -15,6 +15,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -32,6 +33,11 @@ namespace SIPSorcery.Sys.UnitTests
     {
         private static byte[] MAGIC_COOKIE = new byte[] { 0x41, 0x42, 0x41, 0x42, 0x41 };
         private static int TEST_RECEIVE_TIMEOUT_MILLISECONDS = 1000;
+
+        /// <summary>
+        /// The last port Windows assigns to a bind on port 0.
+        /// </summary>
+        private const int LAST_WINDOWS_PORT = 65534;
 
         private Microsoft.Extensions.Logging.ILogger logger = null;
 
@@ -371,6 +377,58 @@ namespace SIPSorcery.Sys.UnitTests
         }
 
         /// <summary>
+        /// Windows assigns the ports of binds on port 0 in order, from a counter shared by the whole machine, and the
+        /// last is 65534. If that one is in use when the counter gets to it the bind fails with "the system lacked
+        /// sufficient buffer space" (WSAENOBUFS). RTP sockets have even ports, so the one after 65533 took 65534 and
+        /// the next RTP socket, or RTCPeerConnection, couldn't be created. Each case starts the counter at a different
+        /// port just before the end.
+        /// </summary>
+        [Theory]
+        [InlineData(65531)]
+        [InlineData(65532)]
+        [InlineData(65533)]
+        [InlineData(65534)]
+        public void CreateRtpSocketsAtTheEndOfTheWindowsPortRangeUnitTest(int nextPort)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                logger.LogDebug("Test skipped, only Windows assigns ports this way.");
+                return;
+            }
+
+            if (BindUdpPort(LAST_WINDOWS_PORT) == 0 || !TryMoveWindowsPortCounter(nextPort))
+            {
+                logger.LogDebug("Test skipped, port {Port} is in use or the port range doesn't end there.", LAST_WINDOWS_PORT);
+                return;
+            }
+
+            var sockets = new List<Socket>();
+
+            try
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    NetServices.CreateRtpSocket(false, null, 0, null, out var rtpSocket, out _);
+                    sockets.Add(rtpSocket);
+
+                    Assert.NotEqual(LAST_WINDOWS_PORT, (rtpSocket.LocalEndPoint as IPEndPoint).Port);
+                }
+            }
+            catch (SocketException excp) when (excp.SocketErrorCode == SocketError.NoBufferSpaceAvailable && BindUdpPort(LAST_WINDOWS_PORT) == 0)
+            {
+                // None of the sockets above has the port, that's been checked.
+                logger.LogDebug("Test skipped, another process took port {Port} while it ran.", LAST_WINDOWS_PORT);
+            }
+            finally
+            {
+                sockets.ForEach(x => x.Close());
+            }
+        }
+
+        /// <summary>
         /// Runs the check to determine whether the underlying OS supports dual mode
         /// sockets WITH packet info (needed to get remote end point). The only OS currently
         /// known not to is Mac OSX.
@@ -418,11 +476,11 @@ namespace SIPSorcery.Sys.UnitTests
             }
             else
             {
-                var socket4Any = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                using var socket4Any = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                 socket4Any.Bind(new IPEndPoint(IPAddress.Any, 0));
                 IPEndPoint anyEP = socket4Any.LocalEndPoint as IPEndPoint;
 
-                var socketIP6Any = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+                using var socketIP6Any = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
                 socketIP6Any.DualMode = true;
 
                 // It will be useful to detect if this behaviour ever changes hence the different asserts for
@@ -546,6 +604,57 @@ namespace SIPSorcery.Sys.UnitTests
             foreach (var localAddress in localAddresses)
             {
                 logger.LogDebug("Local address {localAddress}.", localAddress);
+            }
+        }
+
+        /// <summary>
+        /// Moves the counter Windows assigns ports from, so that the next bind on port 0 gets the port. A bind with the
+        /// SO_RANDOMIZE_PORT option gets a random port and leaves the counter there, so binds are made with it until
+        /// one gets a port a little before, and then without it for the rest of the way.
+        /// </summary>
+        private static bool TryMoveWindowsPortCounter(int nextPort)
+        {
+            for (var timer = Stopwatch.StartNew(); timer.Elapsed < TimeSpan.FromSeconds(10);)
+            {
+                int port = BindUdpPort(0, isRandomized: true);
+
+                while (port >= nextPort - 50 && port < nextPort - 1)
+                {
+                    port = BindUdpPort(0);
+                }
+
+                if (port == nextPort - 1)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Binds a UDP socket and closes it again.
+        /// </summary>
+        /// <returns>The port it had, or 0 if it couldn't be bound.</returns>
+        private static int BindUdpPort(int port, bool isRandomized = false)
+        {
+            const int SO_RANDOMIZE_PORT = 0x3005;
+
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+
+            if (isRandomized)
+            {
+                socket.SetSocketOption(SocketOptionLevel.Socket, (SocketOptionName)SO_RANDOMIZE_PORT, 1);
+            }
+
+            try
+            {
+                socket.Bind(new IPEndPoint(IPAddress.Any, port));
+                return (socket.LocalEndPoint as IPEndPoint).Port;
+            }
+            catch (SocketException)
+            {
+                return 0;
             }
         }
 

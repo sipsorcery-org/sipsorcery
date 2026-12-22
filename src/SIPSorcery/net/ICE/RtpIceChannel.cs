@@ -740,6 +740,10 @@ namespace SIPSorcery.Net
             {
                 // Init one TCP Socket per IceServer as we need to connect to properly use a TcpSocket (unfortunately).
                 RtpTcpSocketByUri = new Dictionary<STUNUri, Socket>();
+
+                // From here on, not from when gathering starts: a channel can be closed before that.
+                OnClosed += CloseTcp;
+
                 foreach (var tcpIceServer in tcpIceServers)
                 {
                     var serverUrl = tcpIceServer.urls;
@@ -986,9 +990,6 @@ namespace SIPSorcery.Net
                 }
 
                 logger.LogDebug("RTPIceChannel TCP for {LocalEndPoint} started.", RtpSocket.LocalEndPoint);
-
-                OnClosed -= CloseTcp;
-                OnClosed += CloseTcp;
             }
         }
 
@@ -1002,12 +1003,10 @@ namespace SIPSorcery.Net
                 }
             }
 
-            foreach (var pair in RtpTcpSocketByUri)
+            // A receiver closes its socket, but a TLS server's socket has none, nor does any before gathering starts.
+            foreach (var tcpSocket in RtpTcpSocketByUri.Values)
             {
-                if (pair.Key.Scheme == STUNSchemesEnum.turns || pair.Key.Scheme == STUNSchemesEnum.stuns)
-                {
-                    pair.Value.Close();
-                }
+                tcpSocket.Close();
             }
 
             CloseTcpSendQueues();

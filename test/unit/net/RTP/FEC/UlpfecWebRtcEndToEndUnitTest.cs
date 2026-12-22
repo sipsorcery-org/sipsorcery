@@ -156,6 +156,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(vs.FecEncoder.IsActive);
 
             // Attach local loopback RTP channel so packets are transmitted
+            var replacedChannel = vs.GetRTPChannel();
             var rtpChannel = new RTPChannel(false, IPAddress.Loopback);
             vs.AddRtpChannel(rtpChannel);
             vs.DestinationEndPoint = new IPEndPoint(IPAddress.Loopback, 5004);
@@ -175,6 +176,7 @@ namespace SIPSorcery.Net.UnitTests
 
             rtpChannel.Close("test completed");
             session.Close("test completed");
+            replacedChannel.Close("test completed");
         }
 
         private static byte[] CreateSyntheticAccessUnit(int idrPayloadSize)
