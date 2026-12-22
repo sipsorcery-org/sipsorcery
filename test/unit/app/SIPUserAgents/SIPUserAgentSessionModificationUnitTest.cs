@@ -400,8 +400,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Assert.Equal(200, call.Send(SIPMethodsEnum.INVITE, null).StatusCode);
             }
 
-            Assert.Equal(200, call.Send(SIPMethodsEnum.BYE, null).StatusCode);
-            await WaitForAsync(() => !call.Agent.IsCallActive, "The call didn't end.");
+            await call.EndAsync();
             await call.PlaceAsync(ALLOW_WITH_UPDATE);
 
             Assert.Equal(200, call.Send(SIPMethodsEnum.UPDATE, Sdp("sendrecv", version: 7)).StatusCode);
@@ -657,7 +656,6 @@ namespace SIPSorcery.SIP.App.UnitTests
 
             int cseq = call.SendOnly(SIPMethodsEnum.INVITE, null);
             Assert.Equal(200, call.WaitForResponse(SIPMethodsEnum.INVITE, cseq).StatusCode);
-            call.SendResult = SocketError.Success;
 
             if (isSent)
             {
@@ -667,6 +665,9 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
             else
             {
+                await WaitForAsync(() => call.GetTheirTransaction(cseq).TransactionState == SIPTransactionStatesEnum.Terminated, "Sending the 200 didn't fail.");
+                call.SendResult = SocketError.Success;
+
                 Assert.True(await RetryAsync(() => call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly", version: 7)).StatusCode == 200), "The far end's next offer wasn't taken.");
                 Assert.True(call.Agent.IsOnRemoteHold);
                 Assert.True(call.Agent.IsCallActive);
@@ -1082,8 +1083,23 @@ namespace SIPSorcery.SIP.App.UnitTests
             /// <summary>
             /// Times out the far end's INVITE, whose ACK never came.
             /// </summary>
-            public void TimeOutTheirs(int cseq) =>
-                _transport.m_transactionEngine.GetTransaction(_received.Single(x => x.Header.CSeq == cseq && x.Method == SIPMethodsEnum.INVITE)).Expire(DateTime.Now);
+            public void TimeOutTheirs(int cseq) => GetTheirTransaction(cseq).Expire(DateTime.Now);
+
+            /// <summary>
+            /// Our transaction for the far end's INVITE.
+            /// </summary>
+            public SIPTransaction GetTheirTransaction(int cseq) =>
+                _transport.m_transactionEngine.GetTransaction(_received.Single(x => x.Header.CSeq == cseq && x.Method == SIPMethodsEnum.INVITE));
+
+            /// <summary>
+            /// Hangs up from the far end and waits until the user agent can take another call: that's a little after
+            /// <see cref="SIPUserAgent.IsCallActive"/> is false.
+            /// </summary>
+            public async Task EndAsync()
+            {
+                Assert.Equal(200, Send(SIPMethodsEnum.BYE, null).StatusCode);
+                await WaitForAsync(() => Agent.Dialogue == null, "The call didn't end.");
+            }
 
             public void Challenge(SIPRequest request)
             {
