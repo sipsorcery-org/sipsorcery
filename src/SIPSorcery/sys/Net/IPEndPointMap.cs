@@ -22,6 +22,10 @@ namespace SIPSorcery.Sys
         /// <summary>Maps IPv4-mapped IPv6 end points back to the IPv4 ones they stand for.</summary>
         public static IPEndPointMap<IPEndPoint> ToIPv4() =>
             new IPEndPointMap<IPEndPoint>(source => new IPEndPoint(source.Address.MapToIPv4(), source.Port));
+
+        /// <summary>Maps end points to the form the socket takes them in.</summary>
+        public static IPEndPointMap<SocketAddress> ToSocketAddress() =>
+            new IPEndPointMap<SocketAddress>(source => source.Serialize());
     }
 
     /// <summary>

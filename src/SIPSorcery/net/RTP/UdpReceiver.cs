@@ -46,7 +46,7 @@ public class UdpReceiver
     /// An issue was reported with a real World WeBRTC implementation producing UDP packet sizes of 2144 byes #1045. Consequently
     /// updated from 2048 to 3000.
     /// </summary>
-    protected const int RECEIVE_BUFFER_SIZE = 3000;
+    protected internal const int RECEIVE_BUFFER_SIZE = 3000;
 
     protected static readonly ILogger logger = LogFactory.CreateLogger<UdpReceiver>();
 
@@ -74,6 +74,23 @@ public class UdpReceiver
     /// The receive operation, re-used for every datagram as there is only ever one receive in progress.
     /// </summary>
     private ReceiveOperation m_receiveOperation;
+#endif
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// The thread that receives for this receiver, null for the thread pool to do it.
+    /// </summary>
+    private readonly LinuxReceiveLoop m_receiveLoop;
+
+    /// <summary>
+    /// What the receive loop knows this receiver by. Only the loop uses it.
+    /// </summary>
+    internal long ReceiveLoopID { get; set; }
+
+    // The address of the datagram just received, and that of the last one with the end point it was turned into.
+    private SocketAddress m_receivedAddress;
+    private SocketAddress m_lastAddress;
+    private IPEndPoint m_lastRemoteEndPoint;
 #endif
 
     /// <summary>
@@ -143,10 +160,29 @@ public class UdpReceiver
     public event Action<UdpReceiver, Exception, int> OnReceiveFailed;
 
     public UdpReceiver(Socket socket, int mtu = RECEIVE_BUFFER_SIZE)
+        : this(socket)
+    {
+        m_recvBuffer = new byte[mtu];
+    }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Creates a receiver with a thread to receive on, which has the buffer to do it. The socket must be a
+    /// non-blocking one.
+    /// </summary>
+    internal UdpReceiver(Socket socket, LinuxReceiveLoop receiveLoop)
+        : this(socket)
+    {
+        m_receiveLoop = receiveLoop;
+        m_receivedAddress = new SocketAddress(m_addressFamily);
+        m_lastAddress = new SocketAddress(m_addressFamily);
+    }
+#endif
+
+    private UdpReceiver(Socket socket)
     {
         m_socket = socket;
         m_localEndPoint = m_socket.LocalEndPoint as IPEndPoint;
-        m_recvBuffer = new byte[mtu];
         m_addressFamily = m_socket.LocalEndPoint.AddressFamily;
         m_endReceiveFrom = EndReceiveFrom;
     }
@@ -189,6 +225,19 @@ public class UdpReceiver
 
         try
         {
+#if NET8_0_OR_GREATER
+            if (m_receiveLoop != null)
+            {
+                m_receiveLoop.Add(m_socket, this);
+                if (m_isClosed)
+                {
+                    // Closed meanwhile, maybe before there was anything to remove.
+                    m_receiveLoop.Remove(this, null);
+                }
+                return;
+            }
+#endif
+
             EndPoint recvEndPoint = AnyEndPoint;
             BeginSocketReceive(ref recvEndPoint, m_endReceiveFrom);
         }
@@ -326,6 +375,54 @@ public class UdpReceiver
             }
         }
     }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Receives the datagram that is waiting. Called only by the receive loop.
+    /// </summary>
+    internal void ReceiveWaiting(byte[] buffer)
+    {
+        try
+        {
+            int bytesRead = m_socket.ReceiveFrom(buffer, SocketFlags.None, m_receivedAddress);
+            ResetReceiveFailures();
+
+            if (m_lastRemoteEndPoint == null || !m_receivedAddress.Equals(m_lastAddress))
+            {
+                m_lastRemoteEndPoint = (IPEndPoint)AnyEndPoint.Create(m_receivedAddress);
+                (m_lastAddress, m_receivedAddress) = (m_receivedAddress, m_lastAddress);
+            }
+
+            if (bytesRead > 0 && !m_isClosed)
+            {
+                DeliverPacket(m_lastRemoteEndPoint, buffer.AsSpan(0, bytesRead));
+            }
+        }
+        catch (Exception) when (m_isClosed)
+        {
+            // Closing the receiver closes the socket under the receive in progress, which then fails.
+        }
+        catch (SocketException sockExcp) when (sockExcp.SocketErrorCode == SocketError.WouldBlock)
+        {
+            // The kernel found the datagram damaged and dropped it after it had said there was one.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The socket was closed without closing the receiver.
+            m_receiveLoop.Remove(this, null);
+            m_isRunningReceive = false;
+        }
+        catch (Exception excp)
+        {
+            int retryDelay = HandleReceiveException(excp);
+            if (retryDelay > 0)
+            {
+                m_receiveLoop.Remove(this, m_socket);
+                ContinueReceive(retryDelay, false);
+            }
+        }
+    }
+#endif
 
     /// <summary>
     /// Ends a run of failed receives, if there is one, as a receive has succeeded.
@@ -544,6 +641,9 @@ public class UdpReceiver
 #if NET6_0_OR_GREATER
             // With a receive in progress this takes effect once that completes, which closing the socket makes it do.
             m_receiveOperation?.Dispose();
+#endif
+#if NET8_0_OR_GREATER
+            m_receiveLoop?.Remove(this, null);
 #endif
 
             OnClosed?.Invoke(reason);
