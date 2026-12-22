@@ -868,7 +868,7 @@ namespace SIPSorcery.Net
                     if (audioStream != null)
                     {
                         audioStream.OnAudioFormatsNegotiatedByIndex += RaisedOnAudioFormatsNegotiated;
-                        audioStream.OnAudioFrameReceived += RaiseOnAudioFrameReceived;
+                        audioStream.GetSessionFrameHandler = () => OnAudioFrameReceived;
                     }
                 }
                 else if (mediaStream.MediaType == SDPMediaTypesEnum.text)
@@ -912,7 +912,7 @@ namespace SIPSorcery.Net
                     if (audioStream != null)
                     {
                         audioStream.OnAudioFormatsNegotiatedByIndex -= RaisedOnAudioFormatsNegotiated;
-                        audioStream.OnAudioFrameReceived -= RaiseOnAudioFrameReceived;
+                        audioStream.GetSessionFrameHandler = null;
                     }
                 }
                 else if (mediaStream.MediaType == SDPMediaTypesEnum.text)
@@ -1040,11 +1040,6 @@ namespace SIPSorcery.Net
                 OnVideoFrameReceived?.Invoke(ipEndPoint, timestamp, frame, videoFormat);
             }
             OnVideoFrameReceivedByIndex?.Invoke(index, ipEndPoint, timestamp, frame, videoFormat);
-        }
-
-        private void RaiseOnAudioFrameReceived(EncodedAudioFrame encodedAudioFrame)
-        {
-            OnAudioFrameReceived?.Invoke(encodedAudioFrame);
         }
 
         /// <summary>
@@ -3505,6 +3500,8 @@ namespace SIPSorcery.Net
             }
         }
 
+        private readonly IPEndPointMap<IPEndPoint> m_mapToIPv4 = IPEndPointMap.ToIPv4();
+
         protected void OnReceive(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
         {
             //logger.LogDebug("RTP Session OnReceive from {RemoteEndPoint} {length} bytes buffer[0]={zeroByte}.", remoteEndPoint, buffer.Length, buffer[0]);
@@ -3512,8 +3509,9 @@ namespace SIPSorcery.Net
             if (remoteEndPoint.Address.IsIPv4MappedToIPv6)
             {
                 // Required for matching existing RTP end points (typically set from SDP) and
-                // whether or not the destination end point should be switched.
-                remoteEndPoint.Address = remoteEndPoint.Address.MapToIPv4();
+                // whether or not the destination end point should be switched. The end point
+                // received is left as it is, the receiver passes it on again for the next packet.
+                remoteEndPoint = m_mapToIPv4.Map(remoteEndPoint);
             }
 
             // Quick sanity check on whether this is not an RTP or RTCP packet.
@@ -3553,7 +3551,7 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            if (Enum.IsDefined(typeof(RTCPReportTypesEnum), buffer[1]))
+            if (RTCPReportTypes.IsDefined(buffer[1]))
             {
                 // RTCP header plus the sender SSRC.
                 return true;
@@ -3569,7 +3567,7 @@ namespace SIPSorcery.Net
         /// <param name="arrival">The same time on <see cref="TransportWideCC.Now"/>.</param>
         private void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer, DateTime receivedAt, TimeSpan arrival)
         {
-            if (Enum.IsDefined(typeof(RTCPReportTypesEnum), buffer[1]))
+            if (RTCPReportTypes.IsDefined(buffer[1]))
             {
                 // Only call OnReceiveRTCPPacket for supported RTCPCompoundPacket types
                 if (buffer[1] == (byte)RTCPReportTypesEnum.SR ||

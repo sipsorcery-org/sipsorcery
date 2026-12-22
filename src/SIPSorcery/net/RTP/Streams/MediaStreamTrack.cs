@@ -460,14 +460,19 @@ namespace SIPSorcery.Net
         /// <returns>An audio or video format or null if no payload ID matched.</returns>
         public SDPAudioVideoMediaFormat? GetFormatForPayloadID(int payloadID)
         {
-            if(Capabilities == null || Capabilities.Count == 0 || !Capabilities.Any(x => x.ID == payloadID))
+            // Called for every packet received, so without LINQ and the closure it needs.
+            if (Capabilities != null)
             {
-                return SDPAudioVideoMediaFormat.Empty;
+                foreach (var format in Capabilities)
+                {
+                    if (format.ID == payloadID)
+                    {
+                        return format;
+                    }
+                }
             }
-            else
-            {
-                return Capabilities.First(x => x.ID == payloadID);
-            }
+
+            return SDPAudioVideoMediaFormat.Empty;
         }
 
         /// <summary>

@@ -28,9 +28,13 @@ namespace SIPSorcery.Net
         private ArraySegment<byte> _payloadSegment;
         private int _srtpProtectionLength = 0;
 
+        /// <summary>
+        /// The payload in an array of its own. For a packet that refers to a larger buffer, as a received one does, the
+        /// array is created the first time this is read. <see cref="GetPayloadSegment"/> reads the payload where it is.
+        /// </summary>
         public byte[] Payload
         {
-            get { return _payload; }
+            get { return _payload ??= _payloadSegment.Array == null ? null : _payloadSegment.AsSpan().ToArray(); }
             set { _payload = value; }
         }
 
@@ -60,8 +64,8 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Creates a packet to send from a header the caller has already built, so no random placeholder header is
-        /// created just to be replaced.
+        /// Creates a packet from a header the caller already has and a payload that is part of a larger buffer, which is
+        /// referred to rather than copied.
         /// </summary>
         internal RTPPacket(RTPHeader header, ArraySegment<byte> payload, int srtpProtectionLength)
         {
@@ -77,8 +81,6 @@ namespace SIPSorcery.Net
 
         public byte[] GetPayloadBytes()
         {
-            Payload ??= _payloadSegment.ToArray();
-
             return Payload;
         }
 
