@@ -156,19 +156,13 @@ namespace SIPSorcery.Media
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
                 var encoded = new byte[pcm.Length];
-                for (int i = 0; i < pcm.Length; i++)
-                {
-                    encoded[i] = ALawEncoder.LinearToALawSample(pcm[i]);
-                }
+                ALawEncoder.LinearToALaw(pcm, encoded);
                 return encoded;
             }
             else if (format.Codec == AudioCodecsEnum.PCMU)
             {
                 var encoded = new byte[pcm.Length];
-                for (int i = 0; i < pcm.Length; i++)
-                {
-                    encoded[i] = MuLawEncoder.LinearToMuLawSample(pcm[i]);
-                }
+                MuLawEncoder.LinearToMuLaw(pcm, encoded);
                 return encoded;
             }
             else if (format.Codec == AudioCodecsEnum.L16 || format.Codec == AudioCodecsEnum.PCM_S16LE)
@@ -309,18 +303,12 @@ namespace SIPSorcery.Media
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
-                for (int i = 0; i < encodedSample.Length; i++)
-                {
-                    output[i] = ALawDecoder.ALawToLinearSample(encodedSample[i]);
-                }
+                ALawDecoder.ALawToLinear(encodedSample, output);
                 return count;
             }
             else if (format.Codec == AudioCodecsEnum.PCMU)
             {
-                for (int i = 0; i < encodedSample.Length; i++)
-                {
-                    output[i] = MuLawDecoder.MuLawToLinearSample(encodedSample[i]);
-                }
+                MuLawDecoder.MuLawToLinear(encodedSample, output);
                 return count;
             }
             else if (format.Codec == AudioCodecsEnum.L16 || format.Codec == AudioCodecsEnum.PCM_S16LE)
