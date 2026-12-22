@@ -51,12 +51,6 @@ public class RTPChannel : IDisposable
     private bool m_isClosed;
     private readonly IPEndPointMap<IPEndPoint> m_mapToIPv6 = IPEndPointMap.ToIPv6();
 
-#if NET8_0_OR_GREATER
-    // One for each socket, as each sends to an end point of its own.
-    private readonly IPEndPointMap<SocketAddress> m_rtpSocketAddress = IPEndPointMap.ToSocketAddress();
-    private readonly IPEndPointMap<SocketAddress> m_controlSocketAddress = IPEndPointMap.ToSocketAddress();
-#endif
-
     /// <summary>
     /// Whether this is a channel with no <see cref="Send"/> of its own. A derived class may keep the arrays it is
     /// asked to send, so it never gets a rented one.
@@ -388,16 +382,12 @@ public class RTPChannel : IDisposable
                     m_rtpReceiver.BeginReceiveFrom();
                 }
 
-#if NET8_0_OR_GREATER
-                // A socket address of its own for each end point: the runtime would otherwise make one for each send.
-                var socketAddress = (sendOn == RTPChannelSocketsEnum.Control ? m_controlSocketAddress : m_rtpSocketAddress).Map(networkEndPoint);
-#elif NET6_0_OR_GREATER
-                var socketAddress = networkEndPoint;
-#endif
 #if NET6_0_OR_GREATER
                 // A datagram nearly always goes straight into the socket's send buffer. Then the send has completed
-                // here, and nothing was allocated for it.
-                var send = sendSocket.SendToAsync(new ReadOnlyMemory<byte>(buffer, 0, length), SocketFlags.None, socketAddress);
+                // here, and only the socket address the runtime makes of the end point was allocated for it. The
+                // overload that takes a SocketAddress would spare that, but from .NET 8.0.7 on it can clear the address
+                // of another send on the same socket at the same time, which then fails (dotnet/runtime#138334).
+                var send = sendSocket.SendToAsync(new ReadOnlyMemory<byte>(buffer, 0, length), SocketFlags.None, networkEndPoint);
                 if (send.IsCompletedSuccessfully)
                 {
                     send.GetAwaiter().GetResult();

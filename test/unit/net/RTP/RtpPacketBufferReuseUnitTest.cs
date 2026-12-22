@@ -87,6 +87,39 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
+        /// <summary>
+        /// Several threads send on one channel at once, as the streams of a session do: every send succeeds. The
+        /// runtime's SendToAsync that takes a SocketAddress fails now and then here (dotnet/runtime#138334).
+        /// </summary>
+        [Fact]
+        public void Send_FromSeveralThreadsOnOneChannel_EverySendSucceeds()
+        {
+            const int THREADS = 3;
+            const int SENDS = 40_000;
+
+            using var channel = new RTPChannel(false, IPAddress.Loopback, 0);
+            using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var destination = (IPEndPoint)receiver.LocalEndPoint;
+            channel.Start();
+
+            var failures = new ConcurrentBag<SocketError>();
+            Parallel.For(0, THREADS, new ParallelOptions { MaxDegreeOfParallelism = THREADS }, _ =>
+            {
+                byte[] packet = new byte[RTPHeader.MIN_HEADER_LEN + PAYLOAD_LENGTH];
+                for (int i = 0; i < SENDS; i++)
+                {
+                    var result = channel.Send(RTPChannelSocketsEnum.RTP, destination, packet);
+                    if (result != SocketError.Success)
+                    {
+                        failures.Add(result);
+                    }
+                }
+            });
+
+            Assert.Empty(failures);
+        }
+
         [Theory]
         [InlineData(0, 8)]
         [InlineData(1, 127)]
