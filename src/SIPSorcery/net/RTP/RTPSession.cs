@@ -176,6 +176,12 @@ namespace SIPSorcery.Net
             public IPEndPoint RemoteEndPoint;
             public byte[] Buffer;
             public DateTime ReceivedAt;
+
+            /// <summary>
+            /// When it was received on <see cref="TransportWideCC.Now"/>, the clock its transport-wide
+            /// congestion control feedback is timed by.
+            /// </summary>
+            public TimeSpan Arrival;
         }
 
         /// <summary>
@@ -3530,7 +3536,7 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    DispatchReceivedPacket(localPort, remoteEndPoint, buffer);
+                    DispatchReceivedPacket(localPort, remoteEndPoint, buffer, DateTime.Now, TransportWideCC.Now);
                 }
             }
         }
@@ -3556,7 +3562,12 @@ namespace SIPSorcery.Net
             return buffer.Length > RTPHeader.MIN_HEADER_LEN;
         }
 
-        private void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
+        /// <summary>
+        /// Delivers a received packet to its stream.
+        /// </summary>
+        /// <param name="receivedAt">When the packet was received, which for one that was held is before now.</param>
+        /// <param name="arrival">The same time on <see cref="TransportWideCC.Now"/>.</param>
+        private void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer, DateTime receivedAt, TimeSpan arrival)
         {
             if (Enum.IsDefined(typeof(RTCPReportTypesEnum), buffer[1]))
             {
@@ -3573,7 +3584,7 @@ namespace SIPSorcery.Net
             }
             else
             {
-                OnReceiveRTPPacket(localPort, remoteEndPoint, buffer);
+                OnReceiveRTPPacket(localPort, remoteEndPoint, buffer, receivedAt, arrival);
             }
         }
 
@@ -3615,7 +3626,8 @@ namespace SIPSorcery.Net
                     LocalPort = localPort,
                     RemoteEndPoint = remoteEndPoint,
                     Buffer = buffer,
-                    ReceivedAt = now
+                    ReceivedAt = now,
+                    Arrival = TransportWideCC.Now
                 });
 
                 m_hasPendingSecurePackets = true;
@@ -3652,7 +3664,8 @@ namespace SIPSorcery.Net
                     LocalPort = localPort,
                     RemoteEndPoint = remoteEndPoint,
                     Buffer = buffer,
-                    ReceivedAt = DateTime.Now
+                    ReceivedAt = DateTime.Now,
+                    Arrival = TransportWideCC.Now
                 });
                 m_hasPendingSecurePackets = true;
                 return true;
@@ -3718,7 +3731,7 @@ namespace SIPSorcery.Net
 
                 try
                 {
-                    DispatchReceivedPacket(packet.LocalPort, packet.RemoteEndPoint, packet.Buffer);
+                    DispatchReceivedPacket(packet.LocalPort, packet.RemoteEndPoint, packet.Buffer, packet.ReceivedAt, packet.Arrival);
                 }
                 catch (Exception excp)
                 {
@@ -3879,7 +3892,7 @@ namespace SIPSorcery.Net
             #endregion
         }
 
-        private void OnReceiveRTPPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
+        private void OnReceiveRTPPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer, DateTime receivedAt, TimeSpan arrival)
         {
             //logger.LogDebug("RTPSession OnReceiveRTPPacket received from {RemoteEndPoint} {length} bytes.", remoteEndPoint, buffer.Length);
 
@@ -3916,8 +3929,8 @@ namespace SIPSorcery.Net
                     return;
                 }
 
-                hdr.ReceivedTime = DateTime.Now;
-                mediaStream.OnReceiveRTPPacket(hdr, localPort, remoteEndPoint, buffer);
+                hdr.ReceivedTime = receivedAt;
+                mediaStream.OnReceiveRTPPacket(hdr, localPort, remoteEndPoint, buffer, arrival);
             }
         }
 
