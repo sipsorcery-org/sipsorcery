@@ -64,6 +64,38 @@ namespace SIPSorcery.Media.UnitTests
             Assert.Equal((expectedCodes, expectedSamples), (Hash(encoded), Hash(samples)));
         }
 
+        /// <summary>
+        /// The span methods code and decode in vectors and finish one at a time: wherever a span starts and
+        /// ends, they must give what the per-sample methods give, and write nothing past the span.
+        /// </summary>
+        [Fact]
+        public void SpansSameAsEachSampleUnitTest()
+        {
+            var pcm = Enumerable.Range(0, 300).Select(x => (short)(x * 7919 - 32768)).ToArray();
+            var codes = Enumerable.Range(0, 300).Select(x => (byte)(x * 37)).ToArray();
+            for (int start = 0; start < 33; start++)
+            {
+                for (int length = 0; length <= 200; length += 7)
+                {
+                    var aLaw = new byte[length + 1];
+                    var muLaw = new byte[length + 1];
+                    var fromALaw = new short[length + 1];
+                    var fromMuLaw = new short[length + 1];
+                    ALawEncoder.LinearToALaw(pcm.AsSpan(start, length), aLaw);
+                    MuLawEncoder.LinearToMuLaw(pcm.AsSpan(start, length), muLaw);
+                    ALawDecoder.ALawToLinear(codes.AsSpan(start, length), fromALaw);
+                    MuLawDecoder.MuLawToLinear(codes.AsSpan(start, length), fromMuLaw);
+
+                    var samples = pcm.Skip(start).Take(length);
+                    var those = codes.Skip(start).Take(length);
+                    Assert.Equal(samples.Select(ALawEncoder.LinearToALawSample).Append((byte)0), aLaw);
+                    Assert.Equal(samples.Select(MuLawEncoder.LinearToMuLawSample).Append((byte)0), muLaw);
+                    Assert.Equal(those.Select(ALawDecoder.ALawToLinearSample).Append((short)0), fromALaw);
+                    Assert.Equal(those.Select(MuLawDecoder.MuLawToLinearSample).Append((short)0), fromMuLaw);
+                }
+            }
+        }
+
         private static string Hash(byte[] data)
         {
             using (var sha256 = SHA256.Create())

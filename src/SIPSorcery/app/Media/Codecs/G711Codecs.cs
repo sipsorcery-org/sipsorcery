@@ -16,6 +16,13 @@
 // MS_PL Microsoft Public License.
 //-----------------------------------------------------------------------------
 
+using System;
+#if NET8_0_OR_GREATER
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+#endif
+
 namespace SIPSorcery.Media
 {
     /// <summary>
@@ -69,6 +76,24 @@ namespace SIPSorcery.Media
             int compressedByte = ~(sign | (exponent << 4) | mantissa);
 
             return (byte)compressedByte;
+        }
+
+        /// <summary>
+        /// Encodes 16 bit samples to mu-law, one code for each.
+        /// </summary>
+        /// <param name="samples">16 bit PCM samples</param>
+        /// <param name="codes">mu-law codes, at least as many as the samples</param>
+        public static void LinearToMuLaw(ReadOnlySpan<short> samples, Span<byte> codes)
+        {
+            codes = codes.Slice(0, samples.Length);
+            int i = 0;
+#if NET8_0_OR_GREATER
+            i = G711Lanes.Encode<G711Lanes.MuLaw>(samples, codes);
+#endif
+            for (; i < samples.Length; i++)
+            {
+                codes[i] = LinearToMuLawSample(samples[i]);
+            }
         }
     }
 
@@ -132,7 +157,200 @@ namespace SIPSorcery.Media
             compressedByte ^= (byte)(sign ^ 0x55);
             return compressedByte;
         }
+
+        /// <summary>
+        /// Encodes 16 bit samples to a-law, one code for each.
+        /// </summary>
+        /// <param name="samples">16 bit PCM samples</param>
+        /// <param name="codes">a-law codes, at least as many as the samples</param>
+        public static void LinearToALaw(ReadOnlySpan<short> samples, Span<byte> codes)
+        {
+            codes = codes.Slice(0, samples.Length);
+            int i = 0;
+#if NET8_0_OR_GREATER
+            i = G711Lanes.Encode<G711Lanes.ALaw>(samples, codes);
+#endif
+            for (; i < samples.Length; i++)
+            {
+                codes[i] = LinearToALawSample(samples[i]);
+            }
+        }
     }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// A-law and mu-law in the lanes of vectors, with the same codes and samples as the tables and the
+    /// per-sample methods. A sample's segment and the four bits under its leading one are the exponent and
+    /// the top of the mantissa of the sample as a float: its bits shifted right by 19 are 16 times
+    /// (127 + the position of the leading one), plus those four bits. Decoding goes the other way: the
+    /// seven bits of a code under its sign, shifted left by 19, with the half step under them, are the bits
+    /// of the float at the middle of the code's interval; adding 2^23 to it leaves its value in the low bits.
+    /// Only the floats need 32 bit lanes; the rest is done in 16 bit lanes, twice as many.
+    /// </summary>
+    internal static class G711Lanes
+    {
+        internal interface ILaw
+        {
+            /// <summary>
+            /// What is added to a magnitude before coding, and taken from the middle of a code's interval.
+            /// </summary>
+            static abstract ushort Bias { get; }
+
+            /// <summary>
+            /// The code of each magnitude, before the sign and the bits that are flipped, from the segment and
+            /// four bits of its float.
+            /// </summary>
+            static abstract Vector<short> Codes(Vector<short> segments, Vector<short> magnitudes);
+
+            /// <summary>
+            /// The magnitude of each code's sample, from the middle of its interval less the bias and the
+            /// seven bits under its sign once xored with Flip.
+            /// </summary>
+            static abstract Vector<short> Magnitudes(Vector<short> middles, Vector<short> codes);
+
+            /// <summary>
+            /// What a positive sample's code is xored with; a negative one's is xored with it less 0x80.
+            /// </summary>
+            static abstract short Flip { get; }
+        }
+
+        // 16 times 134, the float exponent of 128 to 255.
+        const short SEGMENT_ONE = 2144;
+
+        // The bits of the float 132: exponent 134, and the half step of a code under its four bits.
+        const uint CODE_ZERO = (134 << 23) | (1 << 18);
+
+        // A float of 2^23 or more, less than 2^24, holds its whole value in the low 23 bits.
+        const float WHOLE = 1 << 23;
+
+        // The lanes of a Vector<short> seen as a Vector<int> hold pairs: the even lane in the low half, the odd
+        // one in the high half. Each half is worked on where it is and the halves are put back together, so
+        // the 16 bit lanes keep their order with no widening or narrowing, which on x86 cross the 128 bit halves.
+        const int LOW_HALF = 0xFFFF;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<short> Pairs(Vector<int> even, Vector<int> odd) =>
+            Vector.AsVectorInt16(Vector.ConditionalSelect(new Vector<int>(LOW_HALF), even, odd));
+
+        // The segment and four bits of each magnitude's float, from 16 bit unsigned magnitudes.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<short> Segments(Vector<ushort> magnitudes)
+        {
+            var pairs = Vector.AsVectorInt32(magnitudes);
+            var even = Vector.AsVectorInt32(Vector.ConvertToSingle(pairs & new Vector<int>(LOW_HALF)));
+            var odd = Vector.AsVectorInt32(Vector.ConvertToSingle(Vector.ShiftRightLogical(pairs, 16)));
+            return Pairs(Vector.ShiftRightLogical(even, 19), Vector.ShiftRightLogical(odd, 3));
+        }
+
+        // The middle of each code's interval less the bias, from its seven bits: the top half of its float's bits
+        // is the seven bits shifted left by 3, plus the top half of CODE_ZERO (whose bottom half is 0).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<short> Middles(Vector<short> codes, Vector<float> whole)
+        {
+            var pairs = Vector.AsVectorInt32(Vector.ShiftLeft(codes, 3) + new Vector<short>((short)(CODE_ZERO >> 16)));
+            var even = Vector.AsVectorInt32(Vector.AsVectorSingle(Vector.ShiftLeft(pairs, 16)) + whole);
+            var odd = Vector.AsVectorInt32(Vector.AsVectorSingle(Vector.AndNot(pairs, new Vector<int>(LOW_HALF))) + whole);
+            return Pairs(even, Vector.ShiftLeft(odd, 16));
+        }
+
+        internal struct ALaw : ILaw
+        {
+            public static ushort Bias => 0;
+
+            // Segment 0 and 1 are magnitude >> 4, 0 to 31; from 256 on, the float. Under 256 the float's
+            // segment is negative.
+            public static Vector<short> Codes(Vector<short> segments, Vector<short> magnitudes) =>
+                Vector.Max(segments, Vector.Min(Vector.ShiftRightArithmetic(magnitudes, 4), new Vector<short>(15)));
+
+            // Segment 0 has no leading one: its magnitude is 16 times the code, plus the half step.
+            public static Vector<short> Magnitudes(Vector<short> middles, Vector<short> codes) =>
+                Vector.ConditionalSelect(Vector.LessThan(codes, new Vector<short>(16)), Vector.ShiftLeft(codes, 4) + new Vector<short>(8), middles);
+
+            public static short Flip => 0xD5;
+        }
+
+        internal struct MuLaw : ILaw
+        {
+            // The magnitude with the bias is 128 at least, and fits 16 bits unsigned.
+            public static ushort Bias => 132;
+
+            // At 32768 and over it's clipped to the loudest code.
+            public static Vector<short> Codes(Vector<short> segments, Vector<short> magnitudes) =>
+                Vector.Min(segments, new Vector<short>(127));
+
+            public static Vector<short> Magnitudes(Vector<short> middles, Vector<short> codes) => middles;
+
+            public static short Flip => 0xFF;
+        }
+
+        /// <summary>
+        /// Encodes as many samples as fill whole vectors of codes, and says how many. The codes are at least as
+        /// many as the samples.
+        /// </summary>
+        internal static int Encode<TLaw>(ReadOnlySpan<short> samples, Span<byte> codes) where TLaw : ILaw
+        {
+            nuint i = 0;
+            if (Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                var flip = new Vector<short>(TLaw.Flip);
+                ref short from = ref MemoryMarshal.GetReference(samples);
+                ref byte to = ref MemoryMarshal.GetReference(codes);
+                for (; i + (nuint)Vector<byte>.Count <= (nuint)samples.Length; i += (nuint)Vector<byte>.Count)
+                {
+                    var first = Codes<TLaw>(Vector.LoadUnsafe(ref from, i), flip);
+                    var second = Codes<TLaw>(Vector.LoadUnsafe(ref from, i + (nuint)Vector<short>.Count), flip);
+                    Vector.AsVectorByte(Vector.Narrow(first, second)).StoreUnsafe(ref to, i);
+                }
+            }
+            return (int)i;
+        }
+
+        static Vector<short> Codes<TLaw>(Vector<short> samples, Vector<short> flip) where TLaw : ILaw
+        {
+            var sign = Vector.ShiftRightArithmetic(samples, 15);
+            // ~sample for a negative sample, as in LinearToALawSample and LinearToMuLawSample
+            var magnitudes = samples ^ sign;
+            var biased = TLaw.Bias == 0 ? Vector.AsVectorUInt16(magnitudes) : Vector.AsVectorUInt16(magnitudes) + new Vector<ushort>(TLaw.Bias);
+            var segments = Segments(biased) - new Vector<short>(SEGMENT_ONE);
+            return TLaw.Codes(segments, magnitudes) ^ flip ^ (sign & new Vector<short>(0x80));
+        }
+
+        /// <summary>
+        /// Decodes as many codes as fill whole vectors, and says how many. The samples are at least as many as
+        /// the codes.
+        /// </summary>
+        internal static int Decode<TLaw>(ReadOnlySpan<byte> codes, Span<short> samples) where TLaw : ILaw
+        {
+            nuint i = 0;
+            if (Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+            {
+                ref byte from = ref MemoryMarshal.GetReference(codes);
+                ref short to = ref MemoryMarshal.GetReference(samples);
+                // Without its top bit Flip is never all ones, a constant the JIT would make again in the loop
+                // (on some x86 cores that took twice the time). A code flipped so is negative where its sample is
+                // positive, in both laws.
+                var flip = new Vector<byte>((byte)(TLaw.Flip ^ 0x80));
+                var whole = new Vector<float>(WHOLE - TLaw.Bias);
+                for (; i + (nuint)Vector<byte>.Count <= (nuint)codes.Length; i += (nuint)Vector<byte>.Count)
+                {
+                    Vector.Widen(Vector.AsVectorSByte(Vector.LoadUnsafe(ref from, i) ^ flip), out Vector<short> first, out Vector<short> second);
+                    Samples<TLaw>(first, whole).StoreUnsafe(ref to, i);
+                    Samples<TLaw>(second, whole).StoreUnsafe(ref to, i + (nuint)Vector<short>.Count);
+                }
+            }
+            return (int)i;
+        }
+
+        static Vector<short> Samples<TLaw>(Vector<short> flipped, Vector<float> whole) where TLaw : ILaw
+        {
+            var sevenBits = flipped & new Vector<short>(0x7F);
+            var magnitudes = TLaw.Magnitudes(Middles(sevenBits, whole), sevenBits);
+            // -1 where the sample is positive: -1 - ~magnitude is the magnitude, 0 - magnitude its negative.
+            var positive = Vector.ShiftRightArithmetic(flipped, 15);
+            return positive - (magnitudes ^ positive);
+        }
+    }
+#endif
 
     /// <summary>
     /// a-law decoder
@@ -188,6 +406,24 @@ namespace SIPSorcery.Media
         public static short ALawToLinearSample(byte aLaw)
         {
             return ALawDecompressTable[aLaw];
+        }
+
+        /// <summary>
+        /// Decodes a-law codes to 16 bit samples, one sample for each.
+        /// </summary>
+        /// <param name="codes">a-law codes</param>
+        /// <param name="samples">16 bit PCM samples, at least as many as the codes</param>
+        public static void ALawToLinear(ReadOnlySpan<byte> codes, Span<short> samples)
+        {
+            samples = samples.Slice(0, codes.Length);
+            int i = 0;
+#if NET8_0_OR_GREATER
+            i = G711Lanes.Decode<G711Lanes.ALaw>(codes, samples);
+#endif
+            for (; i < codes.Length; i++)
+            {
+                samples[i] = ALawDecompressTable[codes[i]];
+            }
         }
     }
 
@@ -245,6 +481,24 @@ namespace SIPSorcery.Media
         public static short MuLawToLinearSample(byte muLaw)
         {
             return MuLawDecompressTable[muLaw];
+        }
+
+        /// <summary>
+        /// Decodes mu-law codes to 16 bit samples, one sample for each.
+        /// </summary>
+        /// <param name="codes">mu-law codes</param>
+        /// <param name="samples">16 bit PCM samples, at least as many as the codes</param>
+        public static void MuLawToLinear(ReadOnlySpan<byte> codes, Span<short> samples)
+        {
+            samples = samples.Slice(0, codes.Length);
+            int i = 0;
+#if NET8_0_OR_GREATER
+            i = G711Lanes.Decode<G711Lanes.MuLaw>(codes, samples);
+#endif
+            for (; i < codes.Length; i++)
+            {
+                samples[i] = MuLawDecompressTable[codes[i]];
+            }
         }
     }
 }
