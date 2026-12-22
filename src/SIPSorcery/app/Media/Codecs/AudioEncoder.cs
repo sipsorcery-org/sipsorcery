@@ -187,13 +187,13 @@ namespace SIPSorcery.Media
                     // makes it consume every two mono samples as one stereo frame, halving the
                     // duration and doubling the pitch of the audio.
                     _opusEncoder = OpusCodecFactory.CreateEncoder(format.ClockRate, OPUS_STREAM_CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP);
-                    _opusEncoder.MaxBandwidth = GetOpusMaxBandwidth(format.Parameters);
+                    SetOpusMaxBandwidth(_opusEncoder, format.Parameters);
                     _opusEncoderParameters = format.Parameters;
                 }
                 else if (!string.Equals(format.Parameters, _opusEncoderParameters, StringComparison.Ordinal))
                 {
                     // The far end's fmtp changed (a re-INVITE, a new remote description).
-                    _opusEncoder.MaxBandwidth = GetOpusMaxBandwidth(format.Parameters);
+                    SetOpusMaxBandwidth(_opusEncoder, format.Parameters);
                     _opusEncoderParameters = format.Parameters;
                 }
 
@@ -213,6 +213,20 @@ namespace SIPSorcery.Media
             {
                 throw new ApplicationException($"Audio format {format.Codec} cannot be encoded.");
             }
+        }
+
+        /// <summary>
+        /// Keeps <paramref name="encoder"/> within the bandwidth the far end renders, see
+        /// <see cref="GetOpusMaxBandwidth"/>. CELT has no mediumband: an encoder that goes to CELT-only takes
+        /// mediumband up to wideband, 8 kHz of audio for a far end that renders 6. libopus does so after a few frames
+        /// of some signals, and Concentus uses the system's libopus where it finds one. So for mediumband the encoder
+        /// is kept to SILK, which has it; otherwise it picks its mode itself.
+        /// </summary>
+        internal static void SetOpusMaxBandwidth(IOpusEncoder encoder, string fmtp)
+        {
+            var maxBandwidth = GetOpusMaxBandwidth(fmtp);
+            encoder.MaxBandwidth = maxBandwidth;
+            encoder.ForceMode = maxBandwidth == OpusBandwidth.OPUS_BANDWIDTH_MEDIUMBAND ? OpusMode.MODE_SILK_ONLY : OpusMode.MODE_AUTO;
         }
 
         /// <summary>
