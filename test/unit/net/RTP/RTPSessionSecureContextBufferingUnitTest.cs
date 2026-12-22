@@ -14,8 +14,11 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
@@ -82,15 +85,23 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// Builds a minimal PCMU RTP packet. The payload ID is what the session uses to
-        /// match the packet to the audio stream.
+        /// match the packet to the audio stream. With a TWCC extension ID it also has the
+        /// sequence number as its transport-wide one.
         /// </summary>
-        private static byte[] CreateRtpPacket(ushort seqNum)
+        private static byte[] CreateRtpPacket(ushort seqNum, int twccID = 0)
         {
             var packet = new RTPPacket(80);
             packet.Header.PayloadType = (int)SDPWellKnownMediaFormatsEnum.PCMU;
             packet.Header.SequenceNumber = seqNum;
             packet.Header.SyncSource = 1234;
             packet.Header.Timestamp = (uint)(seqNum * 160);
+            if (twccID != 0)
+            {
+                packet.Header.HeaderExtensionFlag = 1;
+                packet.Header.ExtensionProfile = RTPHeader.ONE_BYTE_EXTENSION_PROFILE;
+                packet.Header.ExtensionLength = 1;
+                packet.Header.ExtensionPayload = new byte[] { (byte)((twccID << 4) | 1), (byte)(seqNum >> 8), (byte)seqNum, 0 };
+            }
             return packet.GetBytes();
         }
 
@@ -117,6 +128,55 @@ namespace SIPSorcery.Net.UnitTests
                 session.CompleteSecureContext();
 
                 Assert.Equal(new ushort[] { 1, 2, 3 }, received);
+            }
+        }
+
+        /// <summary>
+        /// A held packet keeps the time it was received: in its header, and in the transport-wide congestion control
+        /// feedback. A browser probes for bandwidth with its first packets, and works out what the path carries from
+        /// how far apart the feedback says they arrived. Timed when they were delivered instead, they all seemed to
+        /// arrive at once, so it threw the probe away and its bitrate took far longer to climb.
+        /// </summary>
+        [Fact]
+        public void HeldPackets_KeepTheTimeTheyWereReceived()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const int twccID = 5;
+            // Less than the sleeps between the packets, for the clocks' resolution.
+            const int minimumGapMilliseconds = 40;
+
+            using (var session = CreateSecureSession())
+            {
+                var stream = session.AudioStreamList[0];
+                stream.RemoteTrack = new MediaStreamTrack(
+                    SDPMediaTypesEnum.audio,
+                    true,
+                    new List<SDPAudioVideoMediaFormat> { new SDPAudioVideoMediaFormat(SDPWellKnownMediaFormatsEnum.PCMU) },
+                    MediaStreamStatusEnum.SendRecv,
+                    null,
+                    new Dictionary<int, RTPHeaderExtension> { { twccID, new TransportWideCCExtension(twccID) } });
+                stream.UpdateTransportWideCCHeaderExtension();
+
+                var receivedTimes = new List<DateTime>();
+                session.OnRtpPacketReceived += (ep, mediaType, pkt) => receivedTimes.Add(pkt.Header.ReceivedTime);
+
+                for (ushort i = 1; i <= 3; i++)
+                {
+                    session.Receive(CreateRtpPacket(i, twccID));
+                    Thread.Sleep(minimumGapMilliseconds + 10);
+                }
+
+                session.CompleteSecureContext();
+
+                var feedback = Assert.Single(stream.TransportWideCC.Feedback.Build(1));
+                Assert.Equal(3, feedback.PacketStatuses.Count);
+                Assert.All(feedback.PacketStatuses.Skip(1), x => Assert.True(x.Delta >= minimumGapMilliseconds * 1000,
+                    $"Packet {x.SequenceNumber} was reported {x.Delta} microseconds after the one before."));
+
+                Assert.Equal(3, receivedTimes.Count);
+                Assert.All(receivedTimes.Skip(1).Zip(receivedTimes, (next, previous) => next - previous),
+                    gap => Assert.True(gap.TotalMilliseconds >= minimumGapMilliseconds, $"A packet's received time was {gap} after the one before."));
             }
         }
 

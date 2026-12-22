@@ -1752,11 +1752,18 @@ namespace SIPSorcery.Net
             SendRtcpReport(reportBytes);
         }
 
-        public void OnReceiveRTPPacket(RTPHeader hdr, int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
-        {
-            // Timed before anything else is done with the packet, for the transport-wide congestion control feedback.
-            var arrival = TransportWideCC.Now;
+        public void OnReceiveRTPPacket(RTPHeader hdr, int localPort, IPEndPoint remoteEndPoint, byte[] buffer) =>
+            OnReceiveRTPPacket(hdr, localPort, remoteEndPoint, buffer, TransportWideCC.Now);
 
+        /// <summary>
+        /// Processes a received RTP packet that arrived at a given time, which for one held until the secure context
+        /// was ready is before now.
+        /// </summary>
+        /// <param name="arrival">When the packet arrived, on <see cref="TransportWideCC.Now"/>, for the transport-wide
+        /// congestion control feedback. The sender works out what the path carries from how far apart its packets
+        /// arrived, so the time they were held for mustn't count.</param>
+        internal void OnReceiveRTPPacket(RTPHeader hdr, int localPort, IPEndPoint remoteEndPoint, byte[] buffer, TimeSpan arrival)
+        {
             RTPPacket rtpPacket;
             if (MediaType == SDPMediaTypesEnum.audio &&
                 ((NegotiatedRtpEventPayloadID != 0 && hdr.PayloadType == NegotiatedRtpEventPayloadID) ||
