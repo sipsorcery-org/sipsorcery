@@ -25,6 +25,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Concentus;
 using Concentus.Enums;
+using Concentus.Structs;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Media;
 using SIPSorcery.UnitTests;
@@ -439,6 +440,117 @@ namespace SIPSorcery.Media.UnitTests
             var output = Enumerable.Repeat((short)7, 160).ToArray();
             Assert.False(new AudioEncoder().TryConcealAudio(new AudioFormat(codec), output));
             Assert.All(output, s => Assert.Equal(7, s));
+        }
+
+        private static AudioFormat FormatOf(AudioCodecsEnum codec) => codec switch
+        {
+            AudioCodecsEnum.OPUS => AudioCommonlyUsedFormats.OpusWebRTC,
+            AudioCodecsEnum.L16 => new AudioFormat(AudioCodecsEnum.L16, 118, 8000),
+            _ => new AudioFormat((SDPWellKnownMediaFormatsEnum)Enum.Parse(typeof(SDPWellKnownMediaFormatsEnum), codec.ToString())),
+        };
+
+        private static List<byte[]> EncodeTone(AudioFormat format, int packets, int milliseconds = 20)
+        {
+            var sender = new AudioEncoder(includeLinearFormats: true, includeOpus: true);
+            int samples = format.ClockRate * milliseconds / 1000;
+            var tone = CreateSineWavePcm(samples * packets, format.ClockRate, 300);
+            return Enumerable.Range(0, packets)
+                .Select(i => sender.EncodeAudio(tone.Skip(i * samples).Take(samples).ToArray(), format))
+                .ToList();
+        }
+
+        /// <summary>
+        /// A packet decoded into a buffer of the caller's comes out as <c>DecodeAudio</c> gives it in an array,
+        /// for every codec, with nothing allocated once the decoder is made. OPUS's decoder (Concentus) allocates
+        /// within each decode, so for OPUS only the array is saved.
+        /// </summary>
+        [Theory]
+        [InlineData(AudioCodecsEnum.PCMU)]
+        [InlineData(AudioCodecsEnum.PCMA)]
+        [InlineData(AudioCodecsEnum.G722)]
+        [InlineData(AudioCodecsEnum.G729)]
+        [InlineData(AudioCodecsEnum.L16)]
+        [InlineData(AudioCodecsEnum.OPUS)]
+        public void DecodeIntoABufferUnitTest(AudioCodecsEnum codec)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = FormatOf(codec);
+            var packets = EncodeTone(format, 10);
+            var byArray = new AudioEncoder(includeLinearFormats: true, includeOpus: true);
+            var bySpan = new AudioEncoder(includeLinearFormats: true, includeOpus: true);
+            var output = new short[format.ClockRate * 120 / 1000];
+
+            for (int i = 0; i < packets.Count; i++)
+            {
+                var expected = byArray.DecodeAudio(packets[i], format);
+#if NET
+                long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
+                int count = bySpan.DecodeAudio(packets[i], format, output);
+#if NET
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (i > 0 && codec != AudioCodecsEnum.OPUS)
+                {
+                    Assert.Equal(0, allocated);
+                }
+#endif
+                Assert.Equal(format.ClockRate / 50, count);
+                Assert.Equal(expected, output.Take(count));
+            }
+        }
+
+        /// <summary>
+        /// A buffer without room for the packet is turned down before anything is decoded: the decoder's
+        /// state is as it was, so the packet decodes as it would have.
+        /// </summary>
+        [Theory]
+        [InlineData(AudioCodecsEnum.G722)]
+        [InlineData(AudioCodecsEnum.G729)]
+        [InlineData(AudioCodecsEnum.OPUS)]
+        public void DecodeWithoutRoomLeavesTheDecoderAloneUnitTest(AudioCodecsEnum codec)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = FormatOf(codec);
+            var packets = EncodeTone(format, 3);
+            var straight = new AudioEncoder(includeOpus: true);
+            var turnedDown = new AudioEncoder(includeOpus: true);
+            var output = new short[format.ClockRate * 120 / 1000];
+
+            turnedDown.DecodeAudio(packets[0], format, output);
+            Assert.Throws<ArgumentException>(() => turnedDown.DecodeAudio(packets[1], format, new short[10]));
+            straight.DecodeAudio(packets[0], format);
+            for (int i = 1; i < packets.Count; i++)
+            {
+                int count = turnedDown.DecodeAudio(packets[i], format, output);
+                Assert.Equal(straight.DecodeAudio(packets[i], format), output.Take(count));
+            }
+        }
+
+        /// <summary>
+        /// An OPUS packet of 120 ms, the longest there is, decodes whole; an empty one decodes to nothing.
+        /// </summary>
+        [Fact]
+        public void OpusDecodesLongPacketsUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = AudioCommonlyUsedFormats.OpusWebRTC;
+            var halves = EncodeTone(format, 2, milliseconds: 60);
+            var repacketizer = new OpusRepacketizer();
+            foreach (var half in halves)
+            {
+                Assert.Equal(0, repacketizer.AddPacket(half, 0, half.Length));
+            }
+            var joined = new byte[halves.Sum(h => h.Length) + 16];
+            var packet = joined.AsSpan(0, repacketizer.CreatePacket(joined, 0, joined.Length)).ToArray();
+
+            Assert.Equal(OPUS_CLOCK_RATE * 120 / 1000, new AudioEncoder(includeOpus: true).DecodeAudio(packet, format).Length);
+            Assert.Empty(new AudioEncoder(includeOpus: true).DecodeAudio(Array.Empty<byte>(), format));
         }
     }
 }

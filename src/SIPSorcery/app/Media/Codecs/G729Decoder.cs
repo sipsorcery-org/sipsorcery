@@ -147,13 +147,13 @@ namespace SIPSorcery.Media
             }
         }
 
-        private void depacketize(byte[] inFrame, int inFrameOffset, short[] serial)
+        private void depacketize(ReadOnlySpan<byte> inFrame, short[] serial)
         {
             serial[0] = SYNC_WORD;
             serial[1] = SIZE_WORD;
             for (var s = 0; s < L_FRAME; s++)
             {
-                int in_ = inFrame[inFrameOffset + s / 8];
+                int in_ = inFrame[s / 8];
 
                 in_ &= 1 << (7 - s % 8);
                 serial[2 + s] = 0 != in_ ? BIT_1 : BIT_0;
@@ -256,6 +256,17 @@ namespace SIPSorcery.Media
         internal short[] Decode(byte[] source)
         {
             var speech = new short[source.Length / PACKET_BYTES * L_FRAME];
+            var written = Decode(source, speech);
+            return written == speech.Length ? speech : speech.AsSpan(0, written).ToArray();
+        }
+
+        /// <summary>The samples that a packet of this many bytes decodes to: 80 for each whole 10 byte frame.</summary>
+        internal static int DecodedSamples(int bytes) => bytes / PACKET_BYTES * L_FRAME;
+
+        /// <summary>Decodes the whole frames of a packet into speech, which has room for them.</summary>
+        /// <returns>The samples written: fewer than the frames hold if a frame fails to decode.</returns>
+        internal int Decode(ReadOnlySpan<byte> source, Span<short> speech)
+        {
             var written = 0;
 
             /*-----------------------------------------------------------------*
@@ -267,8 +278,8 @@ namespace SIPSorcery.Media
                 // Iterate over each frame 
                 for (var i = 0; i <= source.Length - PACKET_BYTES /* must have a complete frame left */; i += PACKET_BYTES)
                 {
-                    depacketize(source, i, serial);
-                    ProcessPacket(serial, speech.AsSpan(written, L_FRAME));
+                    depacketize(source.Slice(i, PACKET_BYTES), serial);
+                    ProcessPacket(serial, speech.Slice(written, L_FRAME));
                     written += L_FRAME;
                 }
             }
@@ -277,7 +288,7 @@ namespace SIPSorcery.Media
                 // No logging as we could get huge log files if any issues arises decoding
             }
 
-            return written == speech.Length ? speech : speech.AsSpan(0, written).ToArray();
+            return written;
         }
     }
 }

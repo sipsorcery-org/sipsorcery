@@ -215,7 +215,18 @@ namespace SIPSorcery.Media
         /// <param name="inputLength">Number of bytes in input G722 data to decode</param>
         /// <returns>Number of samples written into output buffer</returns>
         public int Decode(G722CodecState state, short[] outputBuffer, byte[] inputG722Data, int inputLength)
+            => Decode(state, outputBuffer, inputG722Data.AsSpan(0, inputLength));
+
+        /// <summary>
+        /// Decodes G722 into a buffer of the caller's: two samples for each byte at 64 kbit/s.
+        /// </summary>
+        /// <param name="state">Codec state</param>
+        /// <param name="outputBuffer">Output buffer (to contain decompressed PCM samples)</param>
+        /// <param name="inputG722Data">The G722 data to decode</param>
+        /// <returns>Number of samples written into output buffer</returns>
+        public int Decode(G722CodecState state, Span<short> outputBuffer, ReadOnlySpan<byte> inputG722Data)
         {
+            int inputLength = inputG722Data.Length;
             int dlowt;
             int rlow;
             int ihigh;
