@@ -88,6 +88,52 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Several threads send on one channel at once, as the streams of a session do: every send succeeds. The
+        /// runtime's SendToAsync that takes a SocketAddress fails now and then here (dotnet/runtime#138334).
+        /// </summary>
+        [Fact]
+        public void Send_FromSeveralThreadsOnOneChannel_EverySendSucceeds()
+        {
+            const int THREADS = 3;
+            const int SENDS = 40_000;
+
+            using var channel = new RTPChannel(false, IPAddress.Loopback, 0);
+            using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var destination = (IPEndPoint)receiver.LocalEndPoint;
+            channel.Start();
+
+            var failures = new ConcurrentBag<SocketError>();
+            Parallel.For(0, THREADS, new ParallelOptions { MaxDegreeOfParallelism = THREADS }, _ =>
+            {
+                byte[] packet = new byte[RTPHeader.MIN_HEADER_LEN + PAYLOAD_LENGTH];
+                for (int i = 0; i < SENDS; i++)
+                {
+                    var result = channel.Send(RTPChannelSocketsEnum.RTP, destination, packet);
+                    if (result != SocketError.Success)
+                    {
+                        failures.Add(result);
+                    }
+                }
+            });
+
+            Assert.Empty(failures);
+        }
+
+        [Theory]
+        [InlineData(0, 8)]
+        [InlineData(1, 127)]
+        public void WriteMinimal_WritesTheSameBytesAsAHeaderObject(int markerBit, int payloadType)
+        {
+            var header = new RTPHeader(65535, 0xFEDCBA98, 0x89ABCDEF) { MarkerBit = markerBit, PayloadType = payloadType };
+            byte[] written = new byte[RTPHeader.MIN_HEADER_LEN];
+
+            RTPHeader.WriteMinimal(written, markerBit, payloadType, header.SequenceNumber, header.Timestamp, header.SyncSource);
+
+            Assert.Equal(header.GetBytes(), written);
+        }
+
+        /// <summary>
         /// The header parsed from a received packet is used as it is. One that doesn't describe the packet, such as a
         /// header made by the caller, is parsed again.
         /// </summary>
@@ -126,12 +172,13 @@ namespace SIPSorcery.Net.UnitTests
         [Fact]
         public void IPEndPointMap_MapsAgainOnlyWhenTheEndPointChanges()
         {
-            var map = IPEndPointMap.ToIPv4();
-            var source = new IPEndPoint(IPAddress.Parse("::ffff:192.0.2.1"), 5004);
+            var map = IPEndPointMap.ToIPv6();
+            var source = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 5004);
 
             var mapped = map.Map(source);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("192.0.2.1"), 5004), mapped);
-            Assert.Same(mapped, map.Map(new IPEndPoint(IPAddress.Parse("::ffff:192.0.2.1"), 5004)));
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("::ffff:192.0.2.1"), 5004), mapped);
+            Assert.Same(mapped, map.Map(new IPEndPoint(IPAddress.Parse("192.0.2.1"), 5004)));
+            Assert.Equal(source, IPEndPointMap.ToIPv4().Map(mapped));
 
             source.Port = 5006; // The same object, modified.
             Assert.Equal(5006, map.Map(source).Port);

@@ -255,15 +255,11 @@ namespace SIPSorcery.Net
                         // from silence suppression. For video the marker bit DOES get set to 1 for the last packet
                         // in a frame.
                         int markerBit = 0;
-#if NETCOREAPP2_1_OR_GREATER && !NETFRAMEWORK
-                        var memorySegment = bufferSegment.Slice(offset, payloadLength);
-#else
-                        // The offset is relative to the start of the segment, as it is for Slice above.
-                        var memorySegment = new ArraySegment<byte>(bufferSegment.Array!, bufferSegment.Offset + offset, payloadLength);
-#endif
+
                         // Send this packet at the current LocalTrack.Timestamp, or for an explicit timestamp at the
                         // frame's timestamp plus the portion already sent.
-                        SendRtpRaw(memorySegment, rtpTimestamp.HasValue ? rtpTimestamp.Value + totalIncrement : LocalTrack.Timestamp, markerBit, payloadTypeID, true);
+                        SendRtpRaw(ReadOnlySpan<byte>.Empty, bufferSegment.AsSpan(offset, payloadLength),
+                            rtpTimestamp.HasValue ? rtpTimestamp.Value + totalIncrement : LocalTrack.Timestamp, markerBit, payloadTypeID);
 
                         // After sending, increment the timestamp by this packet's portion.
                         // This ensures the timestamp increments for the next packet, including the first one.

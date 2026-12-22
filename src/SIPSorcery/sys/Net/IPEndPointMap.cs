@@ -15,6 +15,10 @@ namespace SIPSorcery.Sys
 {
     internal static class IPEndPointMap
     {
+        /// <summary>Maps IPv4 end points to IPv6 ones, to send to them on an IPv6 socket.</summary>
+        public static IPEndPointMap<IPEndPoint> ToIPv6() =>
+            new IPEndPointMap<IPEndPoint>(source => new IPEndPoint(source.Address.MapToIPv6(), source.Port));
+
         /// <summary>Maps IPv4-mapped IPv6 end points back to the IPv4 ones they stand for.</summary>
         public static IPEndPointMap<IPEndPoint> ToIPv4() =>
             new IPEndPointMap<IPEndPoint>(source => new IPEndPoint(source.Address.MapToIPv4(), source.Port));
