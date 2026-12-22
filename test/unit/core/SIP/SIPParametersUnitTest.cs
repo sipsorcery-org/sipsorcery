@@ -378,5 +378,67 @@ namespace SIPSorcery.SIP.UnitTests
             SIPURI uri = SIPURI.ParseSIPURI("sip:100@host;user=phone;transport=tcp");
             Assert.Equal("sip:100@host;user=phone;transport=tcp", uri.CopyOf().ToString());
         }
+
+        /// <summary>
+        /// Two sets with many parameters are equal whatever their order, and differ in a single value.
+        /// </summary>
+        [Fact]
+        public void ManyParametersEqualityTest()
+        {
+            string Parameters(System.Collections.Generic.IEnumerable<int> order, int changed = -1) =>
+                string.Concat(order.Select(i => $";P{i}={(i == changed ? "other" : "v" + i)}"));
+
+            var forward = new SIPParameters(Parameters(Enumerable.Range(0, 100)), ';');
+            var backward = new SIPParameters(Parameters(Enumerable.Range(0, 100).Reverse()).ToLowerInvariant(), ';');
+            var changed = new SIPParameters(Parameters(Enumerable.Range(0, 100), changed: 50), ';');
+
+            Assert.Equal(100, forward.Count);
+            Assert.True(forward == backward);
+            Assert.False(forward == changed);
+
+            // The first value of a repeated name is kept, also once there are enough names to go in a set.
+            var repeated = new SIPParameters(Parameters(Enumerable.Range(0, 100)) + Parameters(Enumerable.Range(0, 100), changed: 7), ';');
+            Assert.Equal(forward.ToString(), repeated.ToString());
+        }
+
+#if NET
+        /// <summary>
+        /// A request near the largest datagram, whose Via holds thousands of parameters, is parsed in time and memory in
+        /// proportion to its length.
+        /// </summary>
+        [Fact]
+        public void ManyParametersParseInProportionTest()
+        {
+            var via = new System.Text.StringBuilder("SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bK1");
+            for (int i = 0; via.Length < SIPConstants.SIP_MAXIMUM_RECEIVE_LENGTH - 1000; i++)
+            {
+                via.Append(";p").Append(i);
+            }
+
+            string request =
+                "INVITE sip:dummy@127.0.0.1:12014 SIP/2.0\r\n" +
+                $"Via: {via}\r\n" +
+                "To: <sip:dummy@127.0.0.1:12014>\r\n" +
+                "From: <sip:unittest@sipsorcery.com>;tag=2062917371\r\n" +
+                "Call-ID: 8ae45c15425040179a4285d774ccbaf6\r\n" +
+                "CSeq: 1 INVITE\r\n" +
+                "Max-Forwards: 70\r\n" +
+                "Content-Length: 0\r\n\r\n";
+            var endPoint = new SIPEndPoint(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 5060));
+
+            SIPRequest Parse() => SIPRequest.ParseSIPRequest(SIPMessageBuffer.ParseSIPMessage(request, endPoint, endPoint));
+
+            Parse();
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            SIPRequest parsed = Parse();
+            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(parsed.Header.Vias.TopViaHeader.ViaParameters.Count > 10_000);
+            Assert.True(parsed.Header.Vias.TopViaHeader.ViaParameters.Has("p10000"));
+            // Strings of the parameters, the array that holds them and the set of their names: tens of bytes for each
+            // byte of the request, where copying the array for each parameter took tens of thousands.
+            Assert.True(allocated < 64L * request.Length, $"{allocated} bytes allocated to parse {request.Length}.");
+        }
+#endif
     }
 }

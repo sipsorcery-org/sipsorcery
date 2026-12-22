@@ -52,6 +52,10 @@ namespace SIPSorcery.SIP
         private const char BACK_SLASH = '\\';
         private const char DEFAULT_PARAMETER_DELIMITER = ';';
 
+        // Up to this many parameters a scan finds a name sooner than a hash set does; past it, as in a hostile message
+        // with thousands of them, the names go in a set so that parsing and comparing stay linear.
+        private const int SCAN_LIMIT = 8;
+
         private static readonly ILogger logger = LogFactory.CreateLogger<SIPParameters>();
 
         [DataMember]
@@ -90,6 +94,15 @@ namespace SIPSorcery.SIP
         {
             TagDelimiter = delimiter;
 
+            var sipParameters = sipString.AsSpan();
+            if (sipParameters.Trim().Length == 0)
+            {
+                return;
+            }
+
+            // The parameters are gathered here and set once at the end, so that a long list is not copied for each one.
+            var parsed = new Builder(CountOf(sipParameters.Trim().Trim(delimiter), delimiter) + 1);
+
             void AddKeyValuePair(ReadOnlySpan<char> keyValuePair, Span<Range> keyValueRange)
             {
                 if (keyValuePair.Trim().Length > 0)
@@ -97,45 +110,21 @@ namespace SIPSorcery.SIP
                     if (keyValuePair.Split(keyValueRange, TAG_NAME_VALUE_SEPERATOR) == 2)
                     {
                         // The first value of a repeated key is the one kept.
-                        Add(keyValuePair[keyValueRange[0]].Trim().ToString(), keyValuePair[keyValueRange[1]].Trim().ToString(), replace: false);
+                        parsed.Add(keyValuePair[keyValueRange[0]].Trim().ToString(), keyValuePair[keyValueRange[1]].Trim().ToString());
                     }
                     else
                     {
                         // Keys with no values are valid in SIP so they get added to the collection with a null value.
-                        Add(keyValuePair.ToString(), null, replace: false);
+                        parsed.Add(keyValuePair.ToString(), null);
                     }
                 }
-            }
-
-            static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
-            {
-                var remaining = value.Slice(startIndex);
-                var delimiterIndex = remaining.IndexOf(delimiter);
-                var quoteIndex = remaining.IndexOf(QUOTE);
-
-                if (delimiterIndex == -1)
-                {
-                    return quoteIndex == -1 ? -1 : startIndex + quoteIndex;
-                }
-
-                if (quoteIndex == -1)
-                {
-                    return startIndex + delimiterIndex;
-                }
-
-                return startIndex + Math.Min(delimiterIndex, quoteIndex);
-            }
-
-            var sipParameters = sipString.AsSpan();
-            if (sipParameters.Trim().Length == 0)
-            {
-                return;
             }
 
             Span<Range> keyValueRange = stackalloc Range[2];
             if (sipParameters.IndexOf(delimiter) == -1)
             {
                 AddKeyValuePair(sipParameters, keyValueRange);
+                Volatile.Write(ref m_parameters, parsed.ToArray());
                 return;
             }
 
@@ -201,6 +190,76 @@ namespace SIPSorcery.SIP
                 // Parameter delimiter found and not in quoted string therefore this is a parameter separator.
                 AddKeyValuePair(sipParameters.Slice(startParameterPosn), keyValueRange);
             }
+
+            Volatile.Write(ref m_parameters, parsed.ToArray());
+        }
+
+        /// <summary>
+        /// The index of the first delimiter or quote from startIndex on, or -1. The search stops at the first of the
+        /// two, so a list is gone through once however many parameters it holds.
+        /// </summary>
+        private static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
+        {
+            var index = value.Slice(startIndex).IndexOfAny(delimiter, QUOTE);
+            return index == -1 ? -1 : startIndex + index;
+        }
+
+        private static int CountOf(ReadOnlySpan<char> value, char c)
+        {
+            int count = 0;
+            for (int index; (index = value.IndexOf(c)) != -1; value = value.Slice(index + 1))
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// The parameters of a string being parsed, the first of each name kept, in an array as long as the string can
+        /// hold: one for each delimiter and one more.
+        /// </summary>
+        private struct Builder
+        {
+            private readonly KeyValuePair<string, string>[] m_items;
+            private int m_count;
+            private HashSet<string> m_names;
+
+            public Builder(int capacity)
+            {
+                m_items = new KeyValuePair<string, string>[capacity];
+                m_count = 0;
+                m_names = null;
+            }
+
+            public void Add(string name, string value)
+            {
+                if (m_names != null)
+                {
+                    if (!m_names.Add(name))
+                    {
+                        return;
+                    }
+                }
+                else if (IndexOf(m_items.AsSpan(0, m_count), name) != -1)
+                {
+                    return;
+                }
+                else if (m_count == SCAN_LIMIT)
+                {
+                    m_names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < m_count; i++)
+                    {
+                        m_names.Add(m_items[i].Key);
+                    }
+                    m_names.Add(name);
+                }
+
+                m_items[m_count++] = new KeyValuePair<string, string>(name, value);
+            }
+
+            /// <summary>The parameters, null if there are none.</summary>
+            public KeyValuePair<string, string>[] ToArray() =>
+                m_count == 0 ? null : m_count == m_items.Length ? m_items : m_items.AsSpan(0, m_count).ToArray();
         }
 
         public static string[] GetKeyValuePairsFromQuoted(string quotedString, char delimiter)
@@ -219,25 +278,6 @@ namespace SIPSorcery.SIP
                 }
                 else
                 {
-                    static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
-                    {
-                        var remaining = value.Slice(startIndex);
-                        var delimiterIndex = remaining.IndexOf(delimiter);
-                        var quoteIndex = remaining.IndexOf(QUOTE);
-
-                        if (delimiterIndex == -1)
-                        {
-                            return quoteIndex == -1 ? -1 : startIndex + quoteIndex;
-                        }
-
-                        if (quoteIndex == -1)
-                        {
-                            return startIndex + delimiterIndex;
-                        }
-
-                        return startIndex + Math.Min(delimiterIndex, quoteIndex);
-                    }
-
                     int startParameterPosn = 0;
                     int inParameterPosn = 0;
                     bool inQuotedStr = false;
@@ -417,9 +457,9 @@ namespace SIPSorcery.SIP
             while (Interlocked.CompareExchange(ref m_parameters, updated, current) != current);
         }
 
-        private static int IndexOf(KeyValuePair<string, string>[] parameters, string name)
+        private static int IndexOf(ReadOnlySpan<KeyValuePair<string, string>> parameters, string name)
         {
-            for (int i = 0; i < parameters?.Length; i++)
+            for (int i = 0; i < parameters.Length; i++)
             {
                 if (string.Equals(parameters[i].Key, name, StringComparison.OrdinalIgnoreCase))
                 {
@@ -527,11 +567,36 @@ namespace SIPSorcery.SIP
 
             KeyValuePair<string, string>[] xParameters = x.Parameters, yParameters = y.Parameters;
 
-            return xParameters.Length == yParameters.Length && xParameters.All(parameter =>
+            if (xParameters.Length != yParameters.Length)
             {
-                int index = IndexOf(yParameters, parameter.Key);
-                return index != -1 && String.Equals(parameter.Value, yParameters[index].Value, StringComparison.InvariantCultureIgnoreCase);
-            });
+                return false;
+            }
+
+            if (yParameters.Length <= SCAN_LIMIT)
+            {
+                return xParameters.All(parameter =>
+                {
+                    int index = IndexOf(yParameters, parameter.Key);
+                    return index != -1 && String.Equals(parameter.Value, yParameters[index].Value, StringComparison.InvariantCultureIgnoreCase);
+                });
+            }
+
+            // The names in a set of parameters are distinct.
+            var yValues = new Dictionary<string, string>(yParameters.Length, StringComparer.OrdinalIgnoreCase);
+            foreach (var parameter in yParameters)
+            {
+                yValues[parameter.Key] = parameter.Value;
+            }
+
+            foreach (var parameter in xParameters)
+            {
+                if (!yValues.TryGetValue(parameter.Key, out var value) ||
+                    !String.Equals(parameter.Value, value, StringComparison.InvariantCultureIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static bool operator !=(SIPParameters x, SIPParameters y)
