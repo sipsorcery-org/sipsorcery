@@ -163,14 +163,23 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Sends the far end's re-INVITE with the given SDP offer and returns the SDP answer.
+        /// Sends the far end's re-INVITE with the given SDP offer, acknowledges the 200 OK and returns the SDP
+        /// answer in it. Until the ACK the agent can't send a re-INVITE of its own (RFC 3261 section 14.1).
         /// </summary>
-        private Task<SDP> ReInviteAsync(SIPUserAgent agent, RecordingMockSIPChannel channel,
+        private async Task<SDP> ReInviteAsync(SIPUserAgent agent, RecordingMockSIPChannel channel,
             IPEndPoint channelEndPoint, string offer)
         {
             var reInvite = CreateReInvite(agent.Dialogue, ++_remoteCSeq, channelEndPoint, offer);
             Inject(channel, channelEndPoint, reInvite);
-            return WaitForOkAnswerAsync(channel, reInvite.Header.CallId, reInvite.Header.CSeq);
+            var answer = await WaitForOkAnswerAsync(channel, reInvite.Header.CallId, reInvite.Header.CSeq);
+
+            var ack = CreateReInvite(agent.Dialogue, reInvite.Header.CSeq, channelEndPoint, null);
+            ack.Method = SIPMethodsEnum.ACK;
+            ack.Header.CSeqMethod = SIPMethodsEnum.ACK;
+            ack.Header.ContentType = null;
+            Inject(channel, channelEndPoint, ack);
+
+            return answer;
         }
 
         /// <summary>
@@ -451,8 +460,9 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 agent.PutOnHold();
                 Assert.True(agent.IsOnLocalHold);
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, await WaitForReInviteAsync(channel, 1), RemoteSdp("recvonly", 1));
 
-                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 1)),
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
                     MediaStreamStatusEnum.SendOnly);
             }
             finally
@@ -485,14 +495,15 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await AnswerCallAsync(agent, channel, channelEndPoint, mediaSession, RemoteSdp("sendrecv", 0));
 
                 agent.PutOnHold();
+                await AcceptReInviteAsync(agent, channel, channelEndPoint, await WaitForReInviteAsync(channel, 1), RemoteSdp("recvonly", 1));
 
-                SDP answer = await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 1));
+                SDP answer = await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendonly", 2));
                 AssertDirection(answer, MediaStreamStatusEnum.Inactive);
                 SdpAssert.IsAccepted(SdpAssert.Audio(answer));
                 SdpAssert.IsAccepted(SdpAssert.Video(answer));
 
                 // The far end takes its hold off; this end's stays.
-                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 2)),
+                AssertDirection(await ReInviteAsync(agent, channel, channelEndPoint, RemoteSdp("sendrecv", 3)),
                     MediaStreamStatusEnum.SendOnly);
             }
             finally

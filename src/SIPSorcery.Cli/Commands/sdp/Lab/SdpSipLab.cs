@@ -179,7 +179,13 @@ internal sealed class SdpSipLab : SdpLab
 
         if (response.Header.CSeqMethod == SIPMethodsEnum.INVITE && (int)response.Status >= 300 && _ua.IsCallActive)
         {
-            Note($"They turned our re-INVITE down: {(int)response.Status} {response.ReasonPhrase}. The call goes on as it was.");
+            var then = response.Status switch
+            {
+                SIPResponseStatusCodesEnum.RequestPending => "It crossed a request of theirs. The first time, it's tried again in a few seconds (RFC 3261 section 14.1).",
+                SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist or SIPResponseStatusCodesEnum.RequestTimeout => "That ends the call (RFC 3261 section 12.2.1.2).",
+                _ => "The call goes on as it was.",
+            };
+            Note($"They turned our re-INVITE down: {(int)response.Status} {response.ReasonPhrase}. {then}");
         }
     }
 

@@ -2,9 +2,9 @@
 // Filename: SIPUserAgentSessionModificationUnitTest.cs
 //
 // Description: Tests for the ways SIPUserAgent changes an established call's
-// session other than a re-INVITE with an offer: a re-INVITE without one (RFC 3261
-// sections 13.2.1 and 14) and an UPDATE (RFC 3311), sent and received. The first
-// few run two user agents over loopback, the rest one with a scripted far end.
+// session: a re-INVITE with an offer or without one (RFC 3261 sections 13.2.1 and
+// 14) and an UPDATE (RFC 3311), sent and received. The first few run two user
+// agents over loopback, the rest one with a scripted far end.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -18,9 +18,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Net;
@@ -170,6 +172,47 @@ namespace SIPSorcery.SIP.App.UnitTests
             Assert.Equal(MediaStreamStatusEnum.SendRecv, AudioDirection(receiver.Dialogue.SDP));
             Assert.True(sender.IsCallActive && receiver.IsCallActive);
             AssertStable(sender, receiver);
+        }
+
+        /// <summary>
+        /// Both ends put the call on hold at the same time. Neither takes the other's re-INVITE while its own is out,
+        /// and each sends its own again at a different time (RFC 3261 section 14.1), so both holds get through.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task HoldsThatCrossBothGetThrough(bool isWebRtc)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await TwoAgents.CallAsync(isWebRtc);
+            var rejected = new List<int>();
+            var holds = new HashSet<(string From, int CSeq)>();
+
+            foreach (var transport in new[] { call.CallerTransport, call.CalleeTransport })
+            {
+                transport.SIPResponseInTraceEvent += (_, _, response) => { lock (rejected) { if (response.StatusCode >= 300) { rejected.Add(response.StatusCode); } } };
+                transport.SIPRequestOutTraceEvent += (_, _, request) => { lock (holds) { if (request.Method == SIPMethodsEnum.INVITE) { holds.Add((request.Header.From.FromTag, request.Header.CSeq)); } } };
+            }
+
+            call.Caller.PutOnHold();
+            call.Callee.PutOnHold();
+
+            // The first through is sendonly, the second then inactive.
+            await WaitForAsync(() => AudioDirection(call.Caller.Dialogue.SDP) == MediaStreamStatusEnum.Inactive && AudioDirection(call.Callee.Dialogue.SDP) == MediaStreamStatusEnum.Inactive &&
+                call.Caller.Dialogue.RemoteSDP == call.Callee.Dialogue.SDP && call.Callee.Dialogue.RemoteSDP == call.Caller.Dialogue.SDP, "The holds didn't both get through.");
+
+            // Both have to have had their own answered: the last to be sent is at most 4 seconds after its 491.
+            await WaitForAsync(() => { lock (holds) { return holds.Count == 4; } }, "Each end should have sent its hold twice.");
+
+            lock (rejected)
+            {
+                Assert.NotEmpty(rejected);
+                Assert.All(rejected, x => Assert.Equal(491, x));
+            }
+
+            Assert.True(call.Caller.IsCallActive && call.Callee.IsCallActive);
+            AssertStable(call.Caller, call.Callee);
         }
 
         /// <summary>
@@ -335,7 +378,7 @@ namespace SIPSorcery.SIP.App.UnitTests
 
         /// <summary>
         /// While our re-INVITE without an offer is out, a re-INVITE from the far end gets a 491 (RFC 3261 section
-        /// 14.2), and we don't start another change.
+        /// 14.2), and we don't start another change of that kind, nor an UPDATE.
         /// </summary>
         [Fact]
         public async Task ReInviteCrossingOurReInviteWithoutOfferIsRejected()
@@ -361,20 +404,307 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// Two re-INVITEs that cross and both have an offer are negotiated, as before.
+        /// A re-INVITE that crosses ours with an offer, or our UPDATE, gets a 491 (RFC 3261 section 14.2) and changes
+        /// nothing. Once ours is answered the far end's next one is taken.
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.INVITE)]
+        [InlineData(SIPMethodsEnum.UPDATE)]
+        public async Task ReInviteCrossingOurOfferIsRejected(SIPMethodsEnum ourMethod)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+
+            Assert.True(ourMethod == SIPMethodsEnum.UPDATE ? call.Agent.SendUpdate() : call.Agent.SendReInvite());
+            var ours = call.WaitForRequest(ourMethod, isInDialog: true);
+
+            Assert.Equal(491, call.Send(SIPMethodsEnum.INVITE, Sdp("sendonly")).StatusCode);
+            Assert.Equal(491, call.Send(SIPMethodsEnum.INVITE, null).StatusCode);
+            Assert.False(call.Agent.IsOnRemoteHold);
+
+            string answer = Sdp("sendrecv", version: 7);
+            call.Respond(ours, SIPResponseStatusCodesEnum.Ok, answer);
+            await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == answer, "The answer to our offer wasn't set.");
+
+            Assert.Equal(200, call.Send(SIPMethodsEnum.INVITE, Sdp("sendonly", version: 8)).StatusCode);
+            Assert.True(call.Agent.IsOnRemoteHold);
+        }
+
+        /// <summary>
+        /// An offer from the far end that arrives while ours is being made, before our request is sent, crosses it
+        /// too: it gets a 491 and ours still goes.
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.INVITE, SIPMethodsEnum.INVITE)]
+        [InlineData(SIPMethodsEnum.INVITE, SIPMethodsEnum.UPDATE)]
+        [InlineData(SIPMethodsEnum.UPDATE, SIPMethodsEnum.INVITE)]
+        [InlineData(SIPMethodsEnum.UPDATE, SIPMethodsEnum.UPDATE)]
+        public async Task OfferArrivingWhileOursIsMadeIsRejected(SIPMethodsEnum ourMethod, SIPMethodsEnum theirMethod)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            Task<SIPResponse> theirs = null;
+
+            ((RTPSession)call.Agent.MediaSession).OnDescriptionSet += record =>
+            {
+                if (record.IsLocal && record.Type == RTCSdpType.offer && theirs == null)
+                {
+                    theirs = Task.Run(() => call.Send(theirMethod, Sdp("sendonly", version: 7)));
+                    theirs.Wait(WAIT_TIMEOUT_MILLISECONDS);
+                }
+            };
+
+            Assert.True(Sender(call.Agent, ourMethod, hasOffer: true)());
+            Assert.Equal(491, (await theirs).StatusCode);
+            Assert.False(call.Agent.IsOnRemoteHold);
+
+            var ours = call.WaitForRequest(ourMethod, isInDialog: true);
+            string answer = Sdp("sendrecv", version: 8);
+            call.Respond(ours, SIPResponseStatusCodesEnum.Ok, answer);
+            await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == answer, "The answer to our offer wasn't set.");
+        }
+
+        /// <summary>
+        /// A change of ours doesn't start while the far end's offer is being answered. A re-INVITE goes after it.
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.INVITE)]
+        [InlineData(SIPMethodsEnum.UPDATE)]
+        public async Task OurChangeWaitsWhileTheirsIsAnswered(SIPMethodsEnum theirMethod)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            bool? isUpdateSent = null, isOfferlessSent = null, isReInviteTaken = null;
+
+            ((RTPSession)call.Agent.MediaSession).OnDescriptionSet += record =>
+            {
+                if (!record.IsLocal && record.Type == RTCSdpType.offer && isUpdateSent == null)
+                {
+                    isUpdateSent = call.Agent.SendUpdate();
+                    isOfferlessSent = call.Agent.SendReInviteWithoutOffer();
+                    isReInviteTaken = call.Agent.SendReInvite();
+                }
+            };
+
+            var response = call.Send(theirMethod, Sdp("sendonly", version: 7));
+            Assert.Equal(200, response.StatusCode);
+            Assert.Equal((false, false, true), (isUpdateSent, isOfferlessSent, isReInviteTaken));
+
+            if (theirMethod == SIPMethodsEnum.INVITE)
+            {
+                Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.To.ToTag != null, 200));
+                call.SendAck(response, null);
+            }
+
+            call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+        }
+
+        /// <summary>
+        /// Updates and re-INVITEs from several threads at once still have one request of ours out at a time.
         /// </summary>
         [Fact]
-        public async Task ReInvitesWithOffersThatCrossAreBothTaken()
+        public async Task ChangesFromSeveralThreadsGoOneAtATime()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            int last = 0;
+            SIPRequest Next(int timeoutMilliseconds) =>
+                new[] { SIPMethodsEnum.UPDATE, SIPMethodsEnum.INVITE }
+                    .Select(m => call.FindRequest(m, x => x.Header.To.ToTag != null && x.Header.CSeq > last, timeoutMilliseconds))
+                    .Where(x => x != null).OrderBy(x => x.Header.CSeq).FirstOrDefault();
+
+            for (int round = 0; round < 20; round++)
+            {
+                using var barrier = new Barrier(4);
+                var sent = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Task.Factory.StartNew(() =>
+                {
+                    barrier.SignalAndWait();
+                    return i switch
+                    {
+                        0 => call.Agent.SendReInviteWithoutOffer(),
+                        1 => call.Agent.SendReInvite(),
+                        _ => call.Agent.SendUpdate(),
+                    };
+                }, TaskCreationOptions.LongRunning)));
+
+                Assert.True(sent[1]);
+                Assert.InRange(sent.Count(x => x), 1, 2);
+
+                // One is out, and the re-INVITE waits unless it's the one.
+                for (var request = Next(50); request != null; request = Next(50))
+                {
+                    last = request.Header.CSeq;
+                    Assert.Null(Next(10));
+                    string sdp = Sdp("sendrecv", version: 10 + last);
+                    call.Respond(request, SIPResponseStatusCodesEnum.Ok, sdp);
+                    await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == sdp, "The response wasn't taken.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// A re-INVITE the application asks for while one of ours is out waits until that one is over (RFC 3261
+        /// section 14.1), however it ends. Several become one, with every change made by then.
+        /// </summary>
+        [Theory]
+        [InlineData(200)]
+        [InlineData(488)]
+        [InlineData(null)]
+        public async Task OurNextReInviteWaitsForOurLast(int? status)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             using var call = await ScriptedCall.PlacedAsync();
 
             Assert.True(call.Agent.SendReInvite());
+            var first = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            Assert.Equal(MediaStreamStatusEnum.SendRecv, AudioDirection(first.Body));
+
+            Assert.True(call.Agent.SendReInvite());
+            call.Agent.PutOnHold();
+            call.Agent.TakeOffHold();
+            call.Agent.PutOnHold();
+            Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > first.Header.CSeq, 300));
+
+            if (status == null)
+            {
+                call.Fail(first, SocketError.HostUnreachable);
+            }
+            else
+            {
+                call.Respond(first, (SIPResponseStatusCodesEnum)status, status == 200 ? Sdp("sendrecv", version: 7) : null);
+            }
+
+            var second = call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > first.Header.CSeq);
+            Assert.Equal(MediaStreamStatusEnum.SendOnly, AudioDirection(second.Body));
+
+            string answer = Sdp("recvonly", version: 8);
+            call.Respond(second, SIPResponseStatusCodesEnum.Ok, answer);
+            await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == answer, "The answer to the second wasn't set.");
+            Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > second.Header.CSeq, 300));
+
+            call.Agent.TakeOffHold();
+            var third = call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > second.Header.CSeq);
+            Assert.Equal(MediaStreamStatusEnum.SendRecv, AudioDirection(third.Body));
+        }
+
+        /// <summary>
+        /// Several threads asking for a re-INVITE at once still have one out at a time, and the last has all of
+        /// their changes.
+        /// </summary>
+        [Fact]
+        public async Task ReInvitesFromSeveralThreadsGoOneAtATime()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            int last = 0;
+
+            for (int round = 0; round < 20; round++)
+            {
+                using var barrier = new Barrier(4);
+                await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
+                {
+                    barrier.SignalAndWait();
+                    Assert.True(call.Agent.SendReInvite());
+                }, TaskCreationOptions.LongRunning)));
+
+                // One is out, and at most one waits.
+                for (int sent = 0; sent < 2; sent++)
+                {
+                    int after = last;
+                    var request = sent == 0 ? call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.To.ToTag != null && x.Header.CSeq > after) :
+                        call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.To.ToTag != null && x.Header.CSeq > after, 50);
+
+                    if (request == null)
+                    {
+                        break;
+                    }
+
+                    last = request.Header.CSeq;
+                    Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > last, 10));
+                    string answer = Sdp("sendrecv", version: 10 + last);
+                    call.Respond(request, SIPResponseStatusCodesEnum.Ok, answer);
+                    await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == answer, "The answer wasn't set.");
+                }
+
+                Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > last, 20));
+            }
+        }
+
+        /// <summary>
+        /// A re-INVITE of ours waits for one of the far end's until its ACK, whatever our response was and with the
+        /// answer in the ACK taken first if that's where it is. From a handler for the far end's hold, say.
+        /// </summary>
+        [Theory]
+        [InlineData(true, 200)]
+        [InlineData(false, 200)]
+        [InlineData(true, 488)]
+        public async Task OurReInviteWaitsForTheAckToTheirs(bool hasOffer, int status)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            int cseq = call.SendOnly(SIPMethodsEnum.INVITE, hasOffer ? Sdp("sendonly", version: 7, codec: status == 200 ? "0 PCMU/8000" : "3 GSM/8000") : null);
+            var response = call.WaitForResponse(SIPMethodsEnum.INVITE, cseq);
+            Assert.Equal(status, response.StatusCode);
+
+            Assert.True(call.Agent.SendReInvite());
+            Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.To.ToTag != null, 300));
+
+            string answer = hasOffer ? null : Sdp("sendonly", version: 7);
+            call.SendAck(response, answer);
             call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
 
-            Assert.Equal(200, call.Send(SIPMethodsEnum.INVITE, Sdp("sendonly")).StatusCode);
-            Assert.True(call.Agent.IsOnRemoteHold);
+            if (answer != null)
+            {
+                Assert.Equal(answer, call.Agent.Dialogue.RemoteSDP);
+                Assert.True(call.Agent.IsOnRemoteHold);
+            }
+        }
+
+        /// <summary>
+        /// A re-INVITE of ours waits for an ACK only until the far end's re-INVITE has timed out without one.
+        /// </summary>
+        [Fact]
+        public async Task OurReInviteIsSentWhenTheAckToTheirsIsLost()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            int cseq = call.SendOnly(SIPMethodsEnum.INVITE, Sdp("sendonly", version: 7));
+            Assert.Equal(200, call.WaitForResponse(SIPMethodsEnum.INVITE, cseq).StatusCode);
+
+            Assert.True(call.Agent.SendReInvite());
+            call.TimeOutTheirs(cseq);
+
+            call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            Assert.True(call.Agent.IsCallActive);
+        }
+
+        /// <summary>
+        /// A re-INVITE that's waiting when the call ends isn't sent, on that call or the next.
+        /// </summary>
+        [Fact]
+        public async Task WaitingReInviteEndsWithTheCall()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+
+            Assert.True(call.Agent.SendReInvite());
+            var first = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            Assert.True(call.Agent.SendReInvite());
+
+            await call.EndAsync();
+            await call.PlaceAsync(ALLOW_WITH_UPDATE);
+
+            call.Respond(first, SIPResponseStatusCodesEnum.Ok, Sdp("sendrecv", version: 7));
+            Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.To.ToTag != null && x.Header.CSeq != first.Header.CSeq, 500));
         }
 
         /// <summary>
@@ -412,20 +742,21 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// RFC 3311 section 5.3). The far end made the Call-ID, so we wait up to 2 seconds.
         /// </summary>
         [Theory]
-        [InlineData(SIPMethodsEnum.UPDATE)]
-        [InlineData(SIPMethodsEnum.INVITE)]
-        public async Task OurRequestIsTriedOnceMoreAfterCrossing(SIPMethodsEnum method)
+        [InlineData(SIPMethodsEnum.UPDATE, true)]
+        [InlineData(SIPMethodsEnum.INVITE, true)]
+        [InlineData(SIPMethodsEnum.INVITE, false)]
+        public async Task OurRequestIsTriedOnceMoreAfterCrossing(SIPMethodsEnum method, bool hasOffer)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             using var call = await ScriptedCall.ReceivedAsync();
 
-            Assert.True(method == SIPMethodsEnum.UPDATE ? call.Agent.SendUpdate() : call.Agent.SendReInviteWithoutOffer());
+            Assert.True(Sender(call.Agent, method, hasOffer)());
             var first = call.WaitForRequest(method);
             call.Respond(first, SIPResponseStatusCodesEnum.RequestPending, null);
 
             var second = call.WaitForRequest(method, x => x.Header.CSeq > first.Header.CSeq);
-            Assert.Equal(method == SIPMethodsEnum.UPDATE, second.Body != null);
+            Assert.Equal(hasOffer, second.Body != null);
             call.Respond(second, SIPResponseStatusCodesEnum.RequestPending, null);
 
             Assert.Null(call.FindRequest(method, x => x.Header.CSeq > second.Header.CSeq, 2500));
@@ -433,11 +764,86 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
-        /// An UPDATE with an offer before the application has answered the re-INVITE it's been given gets a 500 with
-        /// a Retry-After (RFC 3311 section 5.2).
+        /// A change the application asks for while our re-INVITE waits to be tried again goes with it, in one
+        /// re-INVITE at that time, which can be tried again too.
         /// </summary>
         [Fact]
-        public async Task UpdateBeforeTheApplicationHasAnsweredAReInviteHasToWait()
+        public async Task ChangeDuringTheWaitAfterCrossingGoesWithTheRetry()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // The user agent made the Call-ID, so it waits at least 2.1 seconds.
+            using var call = await ScriptedCall.PlacedAsync();
+
+            Assert.True(call.Agent.SendReInvite());
+            var first = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            var since = Stopwatch.StartNew();
+            call.Respond(first, SIPResponseStatusCodesEnum.RequestPending, null);
+            await WaitForAsync(() => call.IndexOf(SIPMethodsEnum.ACK, first.Header.CSeq) >= 0 || call.FindRequest(SIPMethodsEnum.ACK, x => x.Header.CSeq == first.Header.CSeq, 1000) != null, "The 491 wasn't acknowledged.");
+
+            call.Agent.PutOnHold();
+
+            // The others don't go ahead of it.
+            Assert.False(call.Agent.SendUpdate());
+            Assert.False(call.Agent.SendReInviteWithoutOffer());
+
+            var second = call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > first.Header.CSeq);
+            Assert.InRange(since.ElapsedMilliseconds, 2000, 5000);
+            Assert.Equal(MediaStreamStatusEnum.SendOnly, AudioDirection(second.Body));
+
+            call.Respond(second, SIPResponseStatusCodesEnum.RequestPending, null);
+            var third = call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > second.Header.CSeq);
+            Assert.Equal(MediaStreamStatusEnum.SendOnly, AudioDirection(third.Body));
+        }
+
+        /// <summary>
+        /// A request that's due to be tried again after a 491 while a re-INVITE of the far end's is in progress waits
+        /// for that one to be over. It's still the second attempt, so another 491 is the end of it.
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.UPDATE, true)]
+        [InlineData(SIPMethodsEnum.INVITE, true)]
+        [InlineData(SIPMethodsEnum.INVITE, false)]
+        public async Task RetryAfterCrossingWaitsForTheFarEndsChange(SIPMethodsEnum method, bool hasOffer)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // The user agent made the Call-ID, so it waits 2.1 to 4 seconds: time for the far end to start its change.
+            using var call = await ScriptedCall.PlacedAsync();
+
+            Assert.True(Sender(call.Agent, method, hasOffer)());
+            var first = call.WaitForRequest(method, isInDialog: true);
+            call.Respond(first, SIPResponseStatusCodesEnum.RequestPending, null);
+
+            // Without an offer, so its ACK has the answer and an UPDATE has to wait for that too. It gets a 491 itself
+            // until ours has been dealt with.
+            SIPResponse ok = null;
+            Assert.True(await RetryAsync(() => (ok = call.Send(SIPMethodsEnum.INVITE, null)).StatusCode == 200), "The far end's re-INVITE wasn't taken.");
+            Assert.Null(call.FindRequest(method, x => x.Header.CSeq > first.Header.CSeq, 4200));
+
+            string answer = Sdp("sendrecv", version: 7);
+            call.SendAck(ok, answer);
+
+            var second = call.WaitForRequest(method, x => x.Header.CSeq > first.Header.CSeq);
+            Assert.Equal(hasOffer, second.Body != null);
+            Assert.Equal(answer, call.Agent.Dialogue.RemoteSDP);
+            call.Respond(second, SIPResponseStatusCodesEnum.RequestPending, null);
+
+            // It isn't tried a third time, so the next change goes at once: it would have had to wait at least 2.1
+            // seconds.
+            Assert.True(await RetryAsync(Sender(call.Agent, method, hasOffer)), "The next change couldn't be sent.");
+            Assert.NotNull(call.FindRequest(method, x => x.Header.CSeq > second.Header.CSeq, 1500));
+            Assert.True(call.Agent.IsCallActive);
+        }
+
+        /// <summary>
+        /// A re-INVITE, or an UPDATE with an offer, before the application has answered the re-INVITE it's been given
+        /// gets a 500 with a Retry-After (RFC 3261 section 14.2, RFC 3311 section 5.2).
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.UPDATE)]
+        [InlineData(SIPMethodsEnum.INVITE)]
+        public async Task RequestBeforeTheApplicationHasAnsweredAReInviteHasToWait(SIPMethodsEnum method)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -449,12 +855,12 @@ namespace SIPSorcery.SIP.App.UnitTests
             call.SendOnly(SIPMethodsEnum.INVITE, Sdp("sendrecv") + VIDEO_MEDIA);
             await WaitForAsync(() => handed != null, "The application wasn't given the re-INVITE.");
 
-            var response = call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly"));
+            var response = call.Send(method, Sdp("sendonly"));
             Assert.Equal(500, response.StatusCode);
             Assert.InRange(int.Parse(response.Header.RetryAfter), 0, 10);
 
             handed.SendFinalResponse(SIPResponse.GetResponse(handed.TransactionRequest, SIPResponseStatusCodesEnum.NotAcceptableHere, null));
-            Assert.Equal(200, call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly")).StatusCode);
+            Assert.Equal(200, call.Send(method, Sdp("sendonly")).StatusCode);
         }
 
         #endregion
@@ -507,26 +913,35 @@ namespace SIPSorcery.SIP.App.UnitTests
         /// (RFC 3261 section 12.2.1.2, RFC 3311 section 5.3).
         /// </summary>
         [Theory]
-        [InlineData(SIPMethodsEnum.UPDATE, 488, true)]
-        [InlineData(SIPMethodsEnum.UPDATE, 501, true)]
-        [InlineData(SIPMethodsEnum.UPDATE, 481, false)]
-        [InlineData(SIPMethodsEnum.UPDATE, 408, false)]
-        [InlineData(SIPMethodsEnum.INVITE, 488, true)]
-        [InlineData(SIPMethodsEnum.INVITE, 481, false)]
-        [InlineData(SIPMethodsEnum.INVITE, 408, false)]
-        public async Task OurRequestIsTurnedDown(SIPMethodsEnum method, int status, bool isCallKept)
+        [InlineData(SIPMethodsEnum.UPDATE, true, 488, true)]
+        [InlineData(SIPMethodsEnum.UPDATE, true, 501, true)]
+        [InlineData(SIPMethodsEnum.UPDATE, true, 481, false)]
+        [InlineData(SIPMethodsEnum.UPDATE, true, 408, false)]
+        [InlineData(SIPMethodsEnum.INVITE, true, 488, true)]
+        [InlineData(SIPMethodsEnum.INVITE, true, 503, true)]
+        [InlineData(SIPMethodsEnum.INVITE, true, 481, false)]
+        [InlineData(SIPMethodsEnum.INVITE, true, 408, false)]
+        [InlineData(SIPMethodsEnum.INVITE, false, 488, true)]
+        [InlineData(SIPMethodsEnum.INVITE, false, 481, false)]
+        [InlineData(SIPMethodsEnum.INVITE, false, 408, false)]
+        public async Task OurRequestIsTurnedDown(SIPMethodsEnum method, bool hasOffer, int status, bool isCallKept)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             using var call = await ScriptedCall.PlacedAsync();
+            string sdp = call.Agent.Dialogue.SDP;
             string remoteSdp = call.Agent.Dialogue.RemoteSDP;
 
-            Assert.True(method == SIPMethodsEnum.UPDATE ? call.Agent.SendUpdate() : call.Agent.SendReInviteWithoutOffer());
+            call.Agent.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+            Assert.True(Sender(call.Agent, method, hasOffer)());
             var request = call.WaitForRequest(method, isInDialog: true);
+            Assert.Equal(hasOffer, call.Agent.Dialogue.SDP != sdp);
             call.Respond(request, (SIPResponseStatusCodesEnum)status, null);
 
             if (isCallKept)
             {
+                await WaitForAsync(() => call.Agent.Dialogue.SDP == sdp, "The dialogue still has the offer that was turned down.");
+
                 // The next one can be sent, so the first has been dealt with.
                 Assert.True(await RetryAsync(call.Agent.SendUpdate));
                 Assert.Equal(remoteSdp, call.Agent.Dialogue.RemoteSDP);
@@ -536,6 +951,56 @@ namespace SIPSorcery.SIP.App.UnitTests
             {
                 call.WaitForRequest(SIPMethodsEnum.BYE);
                 await WaitForAsync(() => !call.Agent.IsCallActive, "The call wasn't ended.");
+            }
+        }
+
+        /// <summary>
+        /// A re-INVITE that gets no response at all ends the call (RFC 3261 sections 12.2.1.2 and 14.1). One that got
+        /// a provisional response didn't time out in that sense, and one that couldn't be sent wasn't lost: the call
+        /// goes on after either.
+        /// </summary>
+        [Theory]
+        [InlineData(true, false, false)]
+        [InlineData(false, false, false)]
+        [InlineData(true, true, true)]
+        [InlineData(false, true, true)]
+        [InlineData(true, false, true)]
+        public async Task OurReInviteIsNotAnswered(bool hasOffer, bool isRinging, bool isCallKept)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+
+            Assert.True(Sender(call.Agent, SIPMethodsEnum.INVITE, hasOffer)());
+            var request = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+            Assert.True(call.Agent.SendReInvite());
+
+            if (isRinging)
+            {
+                call.Respond(request, SIPResponseStatusCodesEnum.Trying, null);
+                await WaitForAsync(() => call.GetTransaction(request).TransactionState == SIPTransactionStatesEnum.Proceeding, "The 100 wasn't taken.");
+            }
+
+            if (isCallKept && !isRinging)
+            {
+                call.Fail(request, SocketError.NetworkUnreachable);
+            }
+            else
+            {
+                call.GetTransaction(request).Expire(DateTime.Now);
+            }
+
+            Assert.Equal(isCallKept, call.Agent.IsCallActive);
+
+            if (isCallKept)
+            {
+                call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > request.Header.CSeq);
+            }
+            else
+            {
+                // The one that was waiting goes with the call.
+                call.WaitForRequest(SIPMethodsEnum.BYE);
+                Assert.Null(call.FindRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > request.Header.CSeq, 100));
             }
         }
 
@@ -620,6 +1085,45 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// A 200 whose answer to our offer can't be used, can't be read or isn't there leaves the call as it was, with
+        /// our offer withdrawn, and the next change can be made.
+        /// </summary>
+        [Theory]
+        [InlineData(SIPMethodsEnum.INVITE, "codec")]
+        [InlineData(SIPMethodsEnum.INVITE, "unreadable")]
+        [InlineData(SIPMethodsEnum.INVITE, null)]
+        [InlineData(SIPMethodsEnum.UPDATE, "codec")]
+        [InlineData(SIPMethodsEnum.UPDATE, "unreadable")]
+        [InlineData(SIPMethodsEnum.UPDATE, null)]
+        public async Task UnusableAnswerInTheOkKeepsTheCall(SIPMethodsEnum method, string answer)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            string sdp = call.Agent.Dialogue.SDP;
+            string remoteSdp = call.Agent.Dialogue.RemoteSDP;
+
+            call.Agent.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
+            Assert.True(Sender(call.Agent, method, true)());
+            var request = call.WaitForRequest(method, isInDialog: true);
+            Assert.NotEqual(sdp, call.Agent.Dialogue.SDP);
+            call.Respond(request, SIPResponseStatusCodesEnum.Ok, answer switch
+            {
+                "codec" => Sdp("sendonly", codec: "3 GSM/8000"),
+                "unreadable" => "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\nm=audio\r\n",
+                _ => null
+            });
+
+            await WaitForAsync(() => call.Agent.Dialogue.SDP == sdp, "Our offer wasn't withdrawn.");
+            Assert.Equal(remoteSdp, call.Agent.Dialogue.RemoteSDP);
+            Assert.False(call.Agent.IsOnRemoteHold);
+            Assert.True(call.Agent.IsCallActive);
+
+            Assert.True(call.Agent.SendReInvite());
+            call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CSeq > request.Header.CSeq);
+        }
+
+        /// <summary>
         /// An ACK whose answer to our offer can't be used, or that has none, leaves the call as it was.
         /// </summary>
         [Theory]
@@ -652,6 +1156,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             using var call = await ScriptedCall.PlacedAsync();
+            string sdp = call.Agent.Dialogue.SDP;
             call.SendResult = isSent ? SocketError.Success : SocketError.NetworkUnreachable;
 
             int cseq = call.SendOnly(SIPMethodsEnum.INVITE, null);
@@ -668,6 +1173,7 @@ namespace SIPSorcery.SIP.App.UnitTests
                 await WaitForAsync(() => call.GetTheirTransaction(cseq).TransactionState == SIPTransactionStatesEnum.Terminated, "Sending the 200 didn't fail.");
                 call.SendResult = SocketError.Success;
 
+                await WaitForAsync(() => call.Agent.Dialogue.SDP == sdp, "Our offer wasn't withdrawn.");
                 Assert.True(await RetryAsync(() => call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly", version: 7)).StatusCode == 200), "The far end's next offer wasn't taken.");
                 Assert.True(call.Agent.IsOnRemoteHold);
                 Assert.True(call.Agent.IsCallActive);
@@ -780,6 +1286,69 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// A re-INVITE is a target refresh whichever end sends it: the call's requests go to the Contact in the far
+        /// end's re-INVITE, or in its 2xx to ours, from then on (RFC 3261 section 12.2).
+        /// </summary>
+        [Theory]
+        [InlineData(true, true)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(false, false)]
+        public async Task ReInviteMovesTheRemoteTarget(bool isOurs, bool hasOffer)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const string NEW_CONTACT = "sip:bob@192.0.2.99:5080";
+            using var call = await ScriptedCall.PlacedAsync();
+            string sdp = Sdp("sendrecv", version: 7);
+
+            if (isOurs)
+            {
+                Assert.True(Sender(call.Agent, SIPMethodsEnum.INVITE, hasOffer)());
+                call.Respond(call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true), SIPResponseStatusCodesEnum.Ok, sdp, NEW_CONTACT);
+            }
+            else
+            {
+                var ok = call.Send(SIPMethodsEnum.INVITE, hasOffer ? sdp : null, NEW_CONTACT);
+                Assert.Equal(200, ok.StatusCode);
+                call.SendAck(ok, hasOffer ? null : sdp);
+            }
+
+            await WaitForAsync(() => call.Agent.Dialogue.RemoteSDP == sdp, "The exchange didn't complete.");
+            call.Agent.Hangup();
+            Assert.Equal(NEW_CONTACT, call.WaitForRequest(SIPMethodsEnum.BYE).URI.ToString());
+        }
+
+        /// <summary>
+        /// A re-INVITE that's turned down doesn't move the target, whichever end sent it.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task RejectedReInviteDoesNotMoveTheRemoteTarget(bool isOurs)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            const string NEW_CONTACT = "sip:bob@192.0.2.99:5080";
+            using var call = await ScriptedCall.PlacedAsync();
+            string target = call.Agent.Dialogue.RemoteTarget.ToString();
+
+            if (isOurs)
+            {
+                Assert.True(call.Agent.SendReInvite());
+                var ours = call.WaitForRequest(SIPMethodsEnum.INVITE, isInDialog: true);
+                call.Respond(ours, SIPResponseStatusCodesEnum.NotAcceptableHere, null, NEW_CONTACT);
+                call.WaitForRequest(SIPMethodsEnum.ACK, x => x.Header.CSeq == ours.Header.CSeq);
+            }
+            else
+            {
+                Assert.Equal(488, call.Send(SIPMethodsEnum.INVITE, Sdp("sendrecv", codec: "3 GSM/8000"), NEW_CONTACT).StatusCode);
+            }
+
+            Assert.Equal(target, call.Agent.Dialogue.RemoteTarget.ToString());
+        }
+
+        /// <summary>
         /// Each request that's challenged is sent again with the call's credentials and carries on from there: the
         /// answer to an offer is set, a re-INVITE's as well, which used to be dropped, and an offer is answered in
         /// the ACK. The next request's CSeq follows on. Credentials the far end turns down aren't tried again.
@@ -793,8 +1362,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             using var call = await ScriptedCall.PlacedAsync();
-            Func<bool> send = method == SIPMethodsEnum.UPDATE ? call.Agent.SendUpdate :
-                hasOffer ? call.Agent.SendReInvite : call.Agent.SendReInviteWithoutOffer;
+            var send = Sender(call.Agent, method, hasOffer);
 
             Assert.True(send());
             var request = call.WaitForRequest(method, isInDialog: true);
@@ -838,6 +1406,10 @@ namespace SIPSorcery.SIP.App.UnitTests
             $"m=audio 49170 RTP/AVP {codec.Split(' ')[0]}\r\n" +
             $"a=rtpmap:{codec}\r\n" +
             $"a={direction}\r\n";
+
+        private static Func<bool> Sender(SIPUserAgent agent, SIPMethodsEnum method, bool hasOffer) =>
+            method == SIPMethodsEnum.UPDATE ? agent.SendUpdate :
+            hasOffer ? agent.SendReInvite : agent.SendReInviteWithoutOffer;
 
         private static MediaStreamStatusEnum? AudioDirection(string sdp) =>
             SDP.ParseSDPDescription(sdp).Media.Single(x => x.Media == SDPMediaTypesEnum.audio).MediaStreamStatus;
@@ -1077,8 +1649,19 @@ namespace SIPSorcery.SIP.App.UnitTests
             /// <summary>
             /// Responds to a request from the user agent.
             /// </summary>
-            public void Respond(SIPRequest request, SIPResponseStatusCodesEnum status, string sdp) =>
-                _channel.Receive(FarEndPoint, CreateResponse(request, status, sdp).ToString());
+            public void Respond(SIPRequest request, SIPResponseStatusCodesEnum status, string sdp, string contact = FAR_CONTACT) =>
+                _channel.Receive(FarEndPoint, CreateResponse(request, status, sdp, contact).ToString());
+
+            /// <summary>
+            /// Our transaction for a request the user agent sent.
+            /// </summary>
+            public SIPTransaction GetTransaction(SIPRequest request) =>
+                _transport.m_transactionEngine.GetTransaction(CreateResponse(request, SIPResponseStatusCodesEnum.Ok, null));
+
+            /// <summary>
+            /// Has a request the user agent sent fail as if the transport couldn't send it.
+            /// </summary>
+            public void Fail(SIPRequest request, SocketError reason) => GetTransaction(request).Failed(reason);
 
             /// <summary>
             /// Times out the far end's INVITE, whose ACK never came.
@@ -1165,10 +1748,10 @@ namespace SIPSorcery.SIP.App.UnitTests
                 }
             }
 
-            private static SIPResponse CreateResponse(SIPRequest request, SIPResponseStatusCodesEnum status, string sdp)
+            private static SIPResponse CreateResponse(SIPRequest request, SIPResponseStatusCodesEnum status, string sdp, string contact = FAR_CONTACT)
             {
                 var response = SIPResponse.GetResponse(request, status, null);
-                response.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI(FAR_CONTACT)) };
+                response.Header.Contact = new List<SIPContactHeader> { new SIPContactHeader(null, SIPURI.ParseSIPURI(contact)) };
 
                 if (sdp != null)
                 {
