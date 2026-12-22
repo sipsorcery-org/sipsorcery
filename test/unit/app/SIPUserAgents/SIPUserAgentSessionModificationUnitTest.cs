@@ -1147,6 +1147,41 @@ namespace SIPSorcery.SIP.App.UnitTests
             Assert.True(call.Agent.IsCallActive);
         }
 
+        /// <summary>
+        /// Our 2xx to a re-INVITE without an offer, which has ours, that never gets an ACK ends the call (RFC 3261
+        /// section 13.3.1.4). One that couldn't be sent doesn't: the session goes on as it was, without our offer.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task OurOfferInTheOkIsNotAcknowledged(bool isSent)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = await ScriptedCall.PlacedAsync();
+            string sdp = call.Agent.Dialogue.SDP;
+            call.SendResult = isSent ? SocketError.Success : SocketError.NetworkUnreachable;
+
+            int cseq = call.SendOnly(SIPMethodsEnum.INVITE, null);
+            Assert.Equal(200, call.WaitForResponse(SIPMethodsEnum.INVITE, cseq).StatusCode);
+            call.SendResult = SocketError.Success;
+
+            if (isSent)
+            {
+                call.TimeOutTheirs(cseq);
+                call.WaitForRequest(SIPMethodsEnum.BYE);
+                Assert.False(call.Agent.IsCallActive);
+            }
+            else
+            {
+                await WaitForAsync(() => call.Agent.Dialogue.SDP == sdp, "Our offer wasn't withdrawn.");
+                Assert.True(await RetryAsync(() => call.Send(SIPMethodsEnum.UPDATE, Sdp("sendonly", version: 7)).StatusCode == 200), "The far end's next offer wasn't taken.");
+                Assert.True(call.Agent.IsOnRemoteHold);
+                Assert.True(call.Agent.IsCallActive);
+                Assert.Null(call.FindRequest(SIPMethodsEnum.BYE, null, 200));
+            }
+        }
+
         #endregion
 
         #region Hanging up.
@@ -1505,6 +1540,11 @@ namespace SIPSorcery.SIP.App.UnitTests
             private int _cseq = 100;
 
             public SIPUserAgent Agent { get; }
+
+            /// <summary>
+            /// What the transport gets for each message the user agent sends.
+            /// </summary>
+            public SocketError SendResult { set => _channel.SendResult = value; }
 
             private ScriptedCall()
             {
