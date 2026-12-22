@@ -157,14 +157,14 @@ namespace SIPSorcery.SIP.App
         /// has our Contact.
         /// </summary>
         internal SIPMessageBase LocalDialogMessage =>
-            m_uac != null ? m_uac.ServerTransaction?.TransactionRequest : (SIPMessageBase)m_uas?.ClientTransaction.TransactionFinalResponse;
+            m_uac is { } uac ? uac.ServerTransaction?.TransactionRequest : (SIPMessageBase)m_uas?.ClientTransaction.TransactionFinalResponse;
 
         /// <summary>
         /// The Allow header of the far end's message that set the dialog up: its answer to a call we placed or the
         /// INVITE of one we received. Null if it had none.
         /// </summary>
         internal string RemoteAllowHeader =>
-            m_uac != null ? m_uac.ServerTransaction?.TransactionFinalResponse?.Header.Allow : m_uas?.ClientTransaction.TransactionRequest.Header.Allow;
+            m_uac is { } uac ? uac.ServerTransaction?.TransactionFinalResponse?.Header.Allow : m_uas?.ClientTransaction.TransactionRequest.Header.Allow;
 
         /// <summary>
         /// While this user agent calls a transfer's target (it's the transferee), the client user agent
@@ -216,15 +216,8 @@ namespace SIPSorcery.SIP.App
         {
             get
             {
-                if (!IsCallActive && m_uac != null && m_uac.ServerTransaction != null)
-                {
-                    return m_uac.ServerTransaction.TransactionState == SIPTransactionStatesEnum.Calling ||
-                    m_uac.ServerTransaction.TransactionState == SIPTransactionStatesEnum.Trying;
-                }
-                else
-                {
-                    return false;
-                }
+                var state = CallAttemptState;
+                return state == SIPTransactionStatesEnum.Calling || state == SIPTransactionStatesEnum.Trying;
             }
         }
 
@@ -235,16 +228,15 @@ namespace SIPSorcery.SIP.App
         {
             get
             {
-                if (!IsCallActive && m_uac != null && m_uac.ServerTransaction != null)
-                {
-                    return m_uac.ServerTransaction.TransactionState == SIPTransactionStatesEnum.Proceeding;
-                }
-                else
-                {
-                    return false;
-                }
+                return CallAttemptState == SIPTransactionStatesEnum.Proceeding;
             }
         }
+
+        /// <summary>
+        /// The state of the INVITE transaction of a call this user agent is placing, null when there is none. The
+        /// client user agent is read once: the call can end on another thread, which clears it.
+        /// </summary>
+        private SIPTransactionStatesEnum? CallAttemptState => IsCallActive ? null : m_uac?.ServerTransaction?.TransactionState;
 
         /// <summary>
         /// Indicates whether the user agent is in the process of hanging up or cancelling a call.
@@ -253,7 +245,7 @@ namespace SIPSorcery.SIP.App
         {
             get
             {
-                return IsUacHangingUp(m_uac) || IsUacHangingUp(_endedUac) || (m_uas != null && m_uas.IsHangingUp);
+                return IsUacHangingUp(m_uac) || IsUacHangingUp(_endedUac) || m_uas?.IsHangingUp == true;
             }
         }
 
@@ -890,20 +882,19 @@ namespace SIPSorcery.SIP.App
         public void Cancel()
         {
             // Before the client user agent's cancel, which ends the call attempt and with it its media.
-            if (MediaSession != null)
-            {
-                MediaSession.Close("call cancelled");
-            }
+            MediaSession?.Close("call cancelled");
 
-            if (m_uac != null)
+            // Each read once: the far end can end the call on another thread, which clears them.
+            var uac = m_uac;
+            if (uac != null)
             {
-                if (m_uac.IsUACAnswered == false)
+                if (uac.IsUACAnswered == false)
                 {
-                    m_uac.Cancel();
+                    uac.Cancel();
                 }
                 else
                 {
-                    m_uac.Hangup();
+                    uac.Hangup();
                 }
             }
         }
@@ -917,22 +908,26 @@ namespace SIPSorcery.SIP.App
             {
                 m_cts.Cancel();
 
-                if (MediaSession != null && !MediaSession.IsClosed)
+                // Each read once: the far end can end the call on another thread, which clears them.
+                var mediaSession = MediaSession;
+                if (mediaSession != null && !mediaSession.IsClosed)
                 {
-                    MediaSession?.Close("call hungup");
+                    mediaSession.Close("call hungup");
                 }
 
                 string callID = null;
+                var uac = m_uac;
+                var uas = m_uas;
 
-                if (m_uac != null)
+                if (uac != null)
                 {
-                    callID = m_uac.SIPDialogue?.CallId;
-                    m_uac.Hangup();
+                    callID = uac.SIPDialogue?.CallId;
+                    uac.Hangup();
                 }
-                else if (m_uas != null)
+                else if (uas != null)
                 {
-                    callID = m_uas.SIPDialogue?.CallId;
-                    m_uas.Hangup(false);
+                    callID = uas.SIPDialogue?.CallId;
+                    uas.Hangup(false);
                 }
 
                 IsOnLocalHold = false;

@@ -1214,6 +1214,41 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// Our Hangup() at the same time as the far end's BYE, which ends the call on another thread and clears the
+        /// client or server user agent and the media session that Hangup() is using. Seen on CI as a
+        /// NullReferenceException in Hangup() when both ends of a call hung up at once. The window is a few
+        /// instructions wide, so this catches it only now and then: in about one run in five on an Apple M3.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task HangupWhileTheFarEndHangsUp(bool isPlaced)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            for (int round = 0; round < 300; round++)
+            {
+                using var call = isPlaced ? await ScriptedCall.PlacedAsync() : await ScriptedCall.ReceivedAsync();
+                var dialogue = call.Agent.Dialogue;
+                using var barrier = new Barrier(2);
+
+                await Task.WhenAll(
+                    Task.Factory.StartNew(() =>
+                    {
+                        barrier.SignalAndWait();
+                        call.SendOnly(SIPMethodsEnum.BYE, null, dialogue: dialogue);
+                    }, TaskCreationOptions.LongRunning),
+                    Task.Factory.StartNew(() =>
+                    {
+                        barrier.SignalAndWait();
+                        call.Agent.Hangup();
+                    }, TaskCreationOptions.LongRunning));
+
+                await WaitForAsync(() => !call.Agent.IsCallActive, "The call didn't end.");
+            }
+        }
+
+        /// <summary>
         /// For a call that never came up OnCallHungup is raised, without a dialogue, if the far end turned it down,
         /// and not if we cancelled it.
         /// </summary>
@@ -1630,9 +1665,10 @@ namespace SIPSorcery.SIP.App.UnitTests
                 return response;
             }
 
-            public int SendOnly(SIPMethodsEnum method, string sdp, string contact = FAR_CONTACT)
+            /// <param name="dialogue">The call's dialogue when the user agent may no longer have it.</param>
+            public int SendOnly(SIPMethodsEnum method, string sdp, string contact = FAR_CONTACT, SIPDialogue dialogue = null)
             {
-                var dialogue = Agent.Dialogue;
+                dialogue ??= Agent.Dialogue;
                 var request = CreateRequest(method, ++_cseq, sdp, contact, dialogue.CallId, dialogue.RemoteTag, dialogue.LocalTag);
                 _received.Add(request);
                 _channel.Receive(FarEndPoint, request.ToString());
