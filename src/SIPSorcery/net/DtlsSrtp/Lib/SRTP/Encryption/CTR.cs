@@ -95,24 +95,15 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
         public static void Encrypt(IBlockCipher engine, ReadOnlySpan<byte> input, Span<byte> output, Bytes iv)
         {
             var payloadSize = input.Length;
-            var cipher = ArrayPool<byte>.Shared.Rent(payloadSize);
+            var blockCount = (payloadSize + BLOCK_SIZE - 1) / BLOCK_SIZE;
+            var cipher = ArrayPool<byte>.Shared.Rent(blockCount * BLOCK_SIZE);
 
             try
             {
-                var blockNo = 0;
-                for (var i = 0; i < payloadSize / BLOCK_SIZE; i++)
+                for (var i = 0; i < blockCount; i++)
                 {
                     BinaryPrimitives.WriteUInt16BigEndian(iv.Slice(14, 2), (ushort)i);
-                    engine.ProcessBlock(iv, cipher.Slice(BLOCK_SIZE * blockNo, BLOCK_SIZE));
-                    blockNo++;
-                }
-
-                if (payloadSize % BLOCK_SIZE != 0)
-                {
-                    BinaryPrimitives.WriteUInt16BigEndian(iv.Slice(14, 2), (ushort)blockNo);
-                    var lastBlock = GC.AllocateUninitializedArray<byte>(BLOCK_SIZE);
-                    engine.ProcessBlock(iv, lastBlock);
-                    Buffer.BlockCopy(lastBlock, 0, cipher, BLOCK_SIZE * blockNo, payloadSize % BLOCK_SIZE);
+                    engine.ProcessBlock(iv, cipher.Slice(BLOCK_SIZE * i, BLOCK_SIZE));
                 }
 
                 BinaryExtensions.Xor(

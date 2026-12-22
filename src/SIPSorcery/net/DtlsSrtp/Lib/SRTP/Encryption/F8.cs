@@ -39,7 +39,28 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
     {
         public const int BLOCK_SIZE = 16;
 
-        public static void GenerateRtpMessageKeyIV(IBlockCipher engine, byte[] k_e, byte[] k_s, ReadOnlySpan<byte> rtpPacket, uint ROC, Bytes iv)
+        /// <summary>
+        /// The engine that turns a packet's IV into IV' = E(k_e XOR m, IV), with m = k_s || 0x55...55 (RFC 3711
+        /// section 4.1.2.2). Its key is the same for every packet under one session key, so it is set once here
+        /// instead of for each packet.
+        /// </summary>
+        /// <param name="k_e">The session encryption key.</param>
+        /// <param name="k_s">The session salting key.</param>
+        public static IBlockCipher CreateIvEngine(byte[] k_e, byte[] k_s)
+        {
+            var key = new byte[BLOCK_SIZE];
+            key.AsSpan().Fill(0x55);
+            k_s.CopyTo(key, 0);
+            BinaryExtensions.Xor128(key, k_e);
+
+            var engine = AES.CreateEngine();
+            engine.Init(true, new KeyParameter(key));
+            return engine;
+        }
+
+        /// <summary>Writes IV' for an RTP packet into <paramref name="iv"/>.</summary>
+        /// <param name="ivEngine">The session's engine from <see cref="CreateIvEngine"/>.</param>
+        public static void GenerateRtpMessageKeyIV(IBlockCipher ivEngine, ReadOnlySpan<byte> rtpPacket, uint ROC, Bytes iv)
         {
 #if NET8_0_OR_GREATER
             Span<byte> rtpIV = stackalloc byte[BLOCK_SIZE];
@@ -48,7 +69,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
 #endif
             GenerateRtpIV(rtpIV, rtpPacket, ROC);
 
-            GenerateIV2(engine, k_e, k_s, rtpIV, iv);
+            ivEngine.ProcessBlock(rtpIV, iv);
         }
 
         private static void GenerateRtpIV(Span<byte> iv, ReadOnlySpan<byte> rtpPacket, uint ROC)
@@ -62,20 +83,18 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
             BinaryPrimitives.WriteUInt32BigEndian(iv.Slice(12, 4), ROC);
         }
 
-        public static byte[] GenerateRtcpMessageKeyIV(IBlockCipher engine, byte[] k_e, byte[] k_s, ReadOnlySpan<byte> rtcpPacket, uint index)
+        /// <summary>Writes IV' for an RTCP packet into <paramref name="iv"/>.</summary>
+        /// <param name="ivEngine">The session's engine from <see cref="CreateIvEngine"/>.</param>
+        public static void GenerateRtcpMessageKeyIV(IBlockCipher ivEngine, ReadOnlySpan<byte> rtcpPacket, uint index, Bytes iv)
         {
 #if NET8_0_OR_GREATER
-            Span<byte> iv = stackalloc byte[BLOCK_SIZE];
+            Span<byte> rtcpIV = stackalloc byte[BLOCK_SIZE];
 #else
-            var iv = new byte[BLOCK_SIZE];
+            var rtcpIV = new byte[BLOCK_SIZE];
 #endif
-            GenerateRtcpIV(iv, rtcpPacket, index);
+            GenerateRtcpIV(rtcpIV, rtcpPacket, index);
 
-            byte[] iv2 = new byte[BLOCK_SIZE];
-
-            GenerateIV2(engine, k_e, k_s, iv, iv2);
-
-            return iv2;
+            ivEngine.ProcessBlock(rtcpIV, iv);
         }
 
         private static void GenerateRtcpIV(Span<byte> iv, ReadOnlySpan<byte> rtcpPacket, uint index)
@@ -90,38 +109,25 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
             rtcpPacket.Slice(0, 8).CopyTo(iv.Slice(BLOCK_SIZE - 8, 8));
         }
 
-        private static void GenerateIV2(IBlockCipher engine, byte[] k_e, byte[] k_s, ReadOnlyBytes iv, Bytes iv2)
-        {
-            // IV' = E(k_e XOR m, IV)
-            k_e.CopyTo(iv2);
-
-            // m = k_s || 0x555..5
-            Span<byte> k_s_temp = stackalloc byte[BLOCK_SIZE];
-            k_s_temp.Fill(0x55);
-            k_s.CopyTo(k_s_temp);
-
-            BinaryExtensions.Xor128(iv2, k_s_temp);
-
-            engine.Init(true, new KeyParameter(iv2));
-            engine.ProcessBlock(iv, iv2);
-        }
-
         public static void Encrypt(IBlockCipher aes, ReadOnlySpan<byte> input, Span<byte> output, ReadOnlySpan<byte> iv)
         {
             int payloadSize = input.Length;
             int blockCount = (payloadSize + BLOCK_SIZE - 1) / BLOCK_SIZE;
-            byte[] cipher = ArrayPool<byte>.Shared.Rent(blockCount * BLOCK_SIZE);
+
+            // the keystream, then one more block for the input of each block's encryption
+            int ivOffset = blockCount * BLOCK_SIZE;
+            byte[] cipher = ArrayPool<byte>.Shared.Rent(ivOffset + BLOCK_SIZE);
 
             try
             {
                 int blockNo = 0;
-                byte[] iv2 = GC.AllocateUninitializedArray<byte>(iv.Length);
+                var iv2 = cipher.AsSpan(ivOffset, BLOCK_SIZE);
                 for (uint j = 0; j < blockCount; j++)
                 {
                     iv.CopyTo(iv2);
 
                     // IV' xor j
-                    BinaryExtensions.Xor32(iv2.AsSpan(12, 4), j);
+                    BinaryExtensions.Xor32(iv2.Slice(12, 4), j);
 
                     // IV' xor S(-1) xor j
                     if (blockNo > 0)
@@ -130,7 +136,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP.Encryption
                         BinaryExtensions.Xor128(iv2, cipher.AsSpan(previousBlockIndex + 0));
                     }
 
-                    aes.ProcessBlock(iv2, 0, cipher, BLOCK_SIZE * blockNo);
+                    aes.ProcessBlock(cipher, ivOffset, cipher, BLOCK_SIZE * blockNo);
                     blockNo++;
                 }
 

@@ -19,30 +19,66 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE 
 // SOFTWARE.
 
-using Org.BouncyCastle.Crypto.Macs;
 using System;
+using System.Security.Cryptography;
 #if NET8_0_OR_GREATER
+using HMac = System.Security.Cryptography.IncrementalHash;
 using ReadOnlyBytes = System.ReadOnlySpan<byte>;
 #else
+using Org.BouncyCastle.Crypto.Digests;
+using Org.BouncyCastle.Crypto.Macs;
+using Org.BouncyCastle.Crypto.Parameters;
 using ReadOnlyBytes = System.ArraySegment<byte>;
 #endif
 
 namespace SIPSorcery.Net.SharpSRTP.SRTP.Authentication
 {
+    /// <summary>
+    /// HMAC-SHA1 with a key that is set once: on the platform's library, which uses the CPU's SHA instructions, where
+    /// it can be given spans, otherwise on BouncyCastle. An <see cref="HMac"/> can only be used by one thread at a time.
+    /// </summary>
     internal static class HMAC
     {
-        public static byte[] GenerateAuthTag(HMac hmac, ReadOnlyBytes payload)
+        private const int MAC_SIZE = 20;
+
+        /// <remarks>
+        /// The platform's hash holds a native handle. Nothing disposes of an SRTP context, as packets can still be in
+        /// it when a call ends, so the handle is released by its finaliser.
+        /// </remarks>
+        public static HMac Create(byte[] key)
         {
 #if NET8_0_OR_GREATER
-            hmac.BlockUpdate(payload);
+            return HMac.CreateHMAC(HashAlgorithmName.SHA1, key);
 #else
-            hmac.BlockUpdate(payload.Array, payload.Offset, payload.Count);
+            var hmac = new HMac(new Sha1Digest());
+            hmac.Init(new KeyParameter(key));
+            return hmac;
 #endif
+        }
 
-            byte[] output = new byte[hmac.GetMacSize()];
-            hmac.DoFinal(output, 0);
+        /// <summary>Writes the authentication tag: as many of the first bytes of the HMAC as fit in <paramref name="tag"/>.</summary>
+        public static void GenerateAuthTag(HMac hmac, ReadOnlyBytes payload, Span<byte> tag)
+        {
+#if NET8_0_OR_GREATER
+            Span<byte> mac = stackalloc byte[MAC_SIZE];
+            hmac.AppendData(payload);
+            hmac.GetHashAndReset(mac);
+#else
+            var mac = new byte[MAC_SIZE];
+            hmac.BlockUpdate(payload.Array, payload.Offset, payload.Count);
+            hmac.DoFinal(mac, 0);
+#endif
+            mac.Slice(0, tag.Length).CopyTo(tag);
+        }
 
-            return output;
+        /// <summary>Whether <paramref name="tag"/> is the payload's authentication tag, in a time that doesn't depend on where they differ.</summary>
+        public static bool VerifyAuthTag(HMac hmac, ReadOnlyBytes payload, ReadOnlySpan<byte> tag)
+        {
+            Span<byte> expected = stackalloc byte[MAC_SIZE];
+            expected = expected.Slice(0, tag.Length);
+            GenerateAuthTag(hmac, payload, expected);
+
+            return CryptographicOperations.FixedTimeEquals(expected, tag);
         }
     }
 }

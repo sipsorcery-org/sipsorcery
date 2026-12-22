@@ -20,9 +20,7 @@
 // SOFTWARE.
 
 using Org.BouncyCastle.Crypto;
-using Org.BouncyCastle.Crypto.Digests;
 using Org.BouncyCastle.Crypto.Engines;
-using Org.BouncyCastle.Crypto.Macs;
 using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
 using SIPSorcery.Net.SharpSRTP.SRTP.Readers;
@@ -32,9 +30,11 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Threading;
 #if NET8_0_OR_GREATER
+using HMac = System.Security.Cryptography.IncrementalHash;
 using ReadOnlyBytes = System.ReadOnlySpan<byte>;
 using Bytes = System.Span<byte>;
 #else
+using HMac = Org.BouncyCastle.Crypto.Macs.HMac;
 using ReadOnlyBytes = System.ArraySegment<byte>;
 using Bytes = byte[];
 #endif
@@ -300,6 +300,12 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
         public IBlockCipher PayloadCTR { get; private set; }
         public IBlockCipher PayloadF8 { get; private set; }
         public IAeadBlockCipher PayloadAEAD { get; private set; }
+#if NET8_0_OR_GREATER
+        /// <summary>
+        /// Does the work of <see cref="PayloadAEAD"/> for the single AEAD_AES and AEAD_ARIA GCM ciphers.
+        /// </summary>
+        private Encryption.GcmEngine _payloadGcm;
+#endif
 
         public byte[] Iv12 { get; } = new byte[Encryption.AEAD.BLOCK_SIZE];
         public byte[] Iv16 { get; } = new byte[Encryption.CTR.BLOCK_SIZE];
@@ -442,7 +448,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                 case SrtpCiphers.DOUBLE_AEAD_AES_128_GCM_AEAD_AES_128_GCM:
                 case SrtpCiphers.DOUBLE_AEAD_AES_256_GCM_AEAD_AES_256_GCM:
                     {
-                        var aesKeys = AesUtilities.CreateEngine();
+                        var aesKeys = Encryption.AES.CreateEngine();
                         this.K_e = GenerateSessionKey(aesKeys, Cipher, MasterKey, MasterSalt, N_e, labelBaseValue + 0, index, KeyDerivationRate, Iv16);
                         this.K_a = GenerateSessionKey(aesKeys, Cipher, MasterKey, MasterSalt, N_a, labelBaseValue + 1, index, KeyDerivationRate, Iv16);
                         this.K_s = GenerateSessionKey(aesKeys, Cipher, MasterKey, MasterSalt, N_s, labelBaseValue + 2, index, KeyDerivationRate, Iv16);
@@ -451,37 +457,43 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                         if (Cipher >= SrtpCiphers.DOUBLE_AEAD_AES_128_GCM_AEAD_AES_128_GCM)
                         {
-                            var aesPayload = AesUtilities.CreateEngine();
+                            var aesPayload = Encryption.AES.CreateEngine();
                             aesPayload.Init(true, new KeyParameter(K_e, K_e.Length / 2, K_e.Length / 2));
                             this.PayloadCTR = aesPayload;
 
-                            var aesHeader = AesUtilities.CreateEngine();
+                            var aesHeader = Encryption.AES.CreateEngine();
                             aesHeader.Init(true, new KeyParameter(K_he, K_he.Length / 2, K_he.Length / 2));
                             this.HeaderCTR = aesHeader;
                         }
                         else
                         {
-                            var aesPayload = AesUtilities.CreateEngine();
+                            var aesPayload = Encryption.AES.CreateEngine();
                             aesPayload.Init(true, new KeyParameter(K_e));
                             this.PayloadCTR = aesPayload;
 
-                            var aesHeader = AesUtilities.CreateEngine();
+                            var aesHeader = Encryption.AES.CreateEngine();
                             aesHeader.Init(true, new KeyParameter(K_he));
                             this.HeaderCTR = aesHeader;
                         }
 
                         if (Cipher == SrtpCiphers.AES_128_F8)
                         {
-                            this.PayloadF8 = AesUtilities.CreateEngine();
-                            this.HeaderF8 = AesUtilities.CreateEngine();
+                            this.PayloadF8 = Encryption.F8.CreateIvEngine(K_e, K_s);
+                            this.HeaderF8 = Encryption.F8.CreateIvEngine(K_he, K_hs);
                         }
                         else if (Cipher == SrtpCiphers.AEAD_AES_128_GCM || Cipher == SrtpCiphers.AEAD_AES_256_GCM)
                         {
-                            this.PayloadAEAD = new GcmBlockCipher(AesUtilities.CreateEngine());
+                            this.PayloadAEAD = new GcmBlockCipher(Encryption.AES.CreateEngine());
+#if NET8_0_OR_GREATER
+                            if (Encryption.GcmEngine.IsSupported)
+                            {
+                                this._payloadGcm = new Encryption.GcmEngine(Encryption.AES.CreateEngine(), K_e, N_tag);
+                            }
+#endif
                         }
                         else if (Cipher == SrtpCiphers.DOUBLE_AEAD_AES_128_GCM_AEAD_AES_128_GCM || Cipher == SrtpCiphers.DOUBLE_AEAD_AES_256_GCM_AEAD_AES_256_GCM)
                         {
-                            this.PayloadAEAD = new GcmBlockCipher(AesUtilities.CreateEngine());
+                            this.PayloadAEAD = new GcmBlockCipher(Encryption.AES.CreateEngine());
                         }
                     }
                     break;
@@ -509,6 +521,12 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                         if (Cipher == SrtpCiphers.AEAD_ARIA_128_GCM || Cipher == SrtpCiphers.AEAD_ARIA_256_GCM)
                         {
                             this.PayloadAEAD = new GcmBlockCipher(new AriaEngine());
+#if NET8_0_OR_GREATER
+                            if (Encryption.GcmEngine.IsSupported)
+                            {
+                                this._payloadGcm = new Encryption.GcmEngine(new AriaEngine(), K_e, N_tag);
+                            }
+#endif
                         }
                     }
                     break;
@@ -554,11 +572,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                     break;
 
                 case SrtpAuth.HMAC_SHA1:
-                    {
-                        var hmac = new HMac(new Sha1Digest());
-                        hmac.Init(new KeyParameter(K_a));
-                        this.HMAC = hmac;
-                    }
+                    this.HMAC = Authentication.HMAC.Create(K_a);
                     break;
 
                 default:
@@ -702,7 +716,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                 case SrtpCiphers.AES_128_F8:
                     {
-                        SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.PayloadF8, context.K_e, context.K_s, input, roc, context.Iv16);
+                        SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.PayloadF8, input, roc, context.Iv16);
                         SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, length - offset), output.Slice(offset, length - offset), context.Iv16);
                     }
                     break;
@@ -727,7 +741,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                 case SrtpCiphers.SEED_128_GCM:
                     {
                         SRTP.Encryption.AEAD.GenerateMessageKeyIV(context.K_s, ssrc, index, context.Iv12);
-                        SRTP.Encryption.AEAD.Encrypt(context.PayloadAEAD, true, input.Slice(offset, length - offset), output.Slice(offset), context.Iv12, context.K_e, context.N_tag, output.Slice(0, offset));
+                        EncryptAead(true, input.Slice(offset, length - offset), output, offset, output.Slice(0, offset));
                         length += context.N_tag;
                     }
                     break;
@@ -789,24 +803,22 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                     }
             }
 
-            byte[] auth = null;
+            var mki = context.Mki;
             if (context.Auth != SrtpAuth.NONE)
             {
+                // the ROC is authenticated but not sent: the MKI and the tag take its place
                 BinaryPrimitives.WriteUInt32BigEndian(output.Slice(length, 4), roc);
-
-                auth = SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, output.Slice(0, length + 4));
+                SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, output.Slice(0, length + 4), output.Slice(length + mki.Length, context.N_tag));
             }
 
-            var mki = context.Mki;
             if (mki.Length > 0)
             {
                 mki.Span.CopyTo(output.Slice(length, mki.Length));
                 length += mki.Length;
             }
 
-            if (auth != null)
+            if (context.Auth != SrtpAuth.NONE)
             {
-                auth.AsSpan(0, context.N_tag).CopyTo(output.Slice(length, context.N_tag)); // we don't append ROC in SRTP
                 length += context.N_tag;
             }
 
@@ -816,6 +828,22 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             outputBufferLength = length;
 
             return 0;
+        }
+
+        /// <summary>
+        /// Encrypts or decrypts with the payload key of a single AEAD cipher and the IV in <see cref="Iv12"/>. Throws
+        /// if the packet isn't authentic, see <see cref="Encryption.AEAD.IsAuthenticationFailure"/>.
+        /// </summary>
+        private void EncryptAead(bool encrypt, ReadOnlyBytes input, Bytes output, int outputOffset, ReadOnlyBytes associatedData)
+        {
+#if NET8_0_OR_GREATER
+            if (_payloadGcm != null)
+            {
+                _payloadGcm.Encrypt(encrypt, input, output.Slice(outputOffset), Iv12, associatedData);
+                return;
+            }
+#endif
+            SRTP.Encryption.AEAD.Encrypt(PayloadAEAD, encrypt, input, output.Slice(outputOffset), Iv12, K_e, N_tag, associatedData);
         }
 
         public int ProtectUnprotectRtpHeaderExtensions(ReadOnlySpan<byte> payload, Span<byte> rtpExtensions, ReadOnlySpan<byte> rtpExtensionsMask, uint ssrc, uint roc, ulong index)
@@ -834,7 +862,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                     case SrtpCiphers.AES_128_F8:
                         {
-                            SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.HeaderF8, context.K_he, context.K_hs, payload, roc, context.Iv16);
+                            SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.HeaderF8, payload, roc, context.Iv16);
                             SRTP.Encryption.F8.Encrypt(context.HeaderCTR, rtpExtensions, rtpExtensionsEncrypted.AsSpan(0, rtpExtensions.Length), context.Iv16);
                         }
                         break;
@@ -933,20 +961,17 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
             if (context.Auth != SrtpAuth.NONE)
             {
                 var authenticatedLen = length - mki.Length - context.N_tag;
+                // hashing the ROC with a second call costs more than this copy
                 var msgAuth = ArrayPool<byte>.Shared.Rent(authenticatedLen + 4);
                 try
                 {
                     input.Slice(0, authenticatedLen).CopyTo(msgAuth.AsSpan(0, authenticatedLen));
                     BinaryPrimitives.WriteUInt32BigEndian(msgAuth.AsSpan(authenticatedLen, 4), roc);
 
-                    var auth = SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, msgAuth.Slice(0, authenticatedLen + 4));
-                    for (var i = 0; i < context.N_tag; i++)
+                    if (!SRTP.Authentication.HMAC.VerifyAuthTag(context.HMAC, msgAuth.Slice(0, authenticatedLen + 4), inputSpan.Slice(authenticatedLen + mki.Length, context.N_tag)))
                     {
-                        if (inputSpan[authenticatedLen + mki.Length + i] != auth[i])
-                        {
-                            outputBufferLength = 0;
-                            return ERROR_HMAC_CHECK_FAILED;
-                        }
+                        outputBufferLength = 0;
+                        return ERROR_HMAC_CHECK_FAILED;
                     }
                 }
                 finally
@@ -979,7 +1004,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                     case SrtpCiphers.AES_128_F8:
                         {
-                            SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.PayloadF8, context.K_e, context.K_s, input, roc, context.Iv16);
+                            SRTP.Encryption.F8.GenerateRtpMessageKeyIV(context.PayloadF8, input, roc, context.Iv16);
                             var decLen = length - mki.Length - context.N_tag;
                             input.Slice(0, offset).CopyTo(output.Slice(0, offset));
                             SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, decLen - offset), output.Slice(offset, decLen - offset), context.Iv16);
@@ -1011,7 +1036,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                         {
                             SRTP.Encryption.AEAD.GenerateMessageKeyIV(context.K_s, ssrc, index, context.Iv12);
                             input.Slice(0, offset).CopyTo(output.Slice(0, offset));
-                            SRTP.Encryption.AEAD.Encrypt(context.PayloadAEAD, false, input.Slice(offset, length - mki.Length - offset), output.Slice(offset), context.Iv12, context.K_e, context.N_tag, input.Slice(0, offset));
+                            EncryptAead(false, input.Slice(offset, length - mki.Length - offset), output, offset, input.Slice(0, offset));
                             outputBufferLength = length - mki.Length - context.N_tag;
                         }
                         break;
@@ -1114,7 +1139,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                         }
                 }
             }
-            catch (Org.BouncyCastle.Crypto.InvalidCipherTextException)
+            catch (Exception excp) when (SRTP.Encryption.AEAD.IsAuthenticationFailure(excp))
             {
                 // AEAD (GCM/CCM) authentication failed. Drop the packet WITHOUT advancing the replay
                 // window / ROC, so a single unauthenticated, corrupted or reordered packet cannot desync
@@ -1205,9 +1230,9 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
                 case SrtpCiphers.AES_128_F8:
                     {
-                        var iv = SRTP.Encryption.F8.GenerateRtcpMessageKeyIV(context.PayloadF8, context.K_e, context.K_s, input, index);
+                        SRTP.Encryption.F8.GenerateRtcpMessageKeyIV(context.PayloadF8, input, index, context.Iv16);
                         input.Slice(0, offset).CopyTo(output.Slice(0, offset));
-                        SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, length - offset), output.Slice(offset, length - offset), iv);
+                        SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, length - offset), output.Slice(offset, length - offset), context.Iv16);
                     }
                     break;
 
@@ -1238,7 +1263,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                             input.Slice(0, offset).CopyTo(associatedDataRented.AsSpan(0, offset));
                             BinaryPrimitives.WriteUInt32BigEndian(associatedDataRented.AsSpan(offset, 4), index);
                             input.Slice(0, offset).CopyTo(output.Slice(0, offset));
-                            SRTP.Encryption.AEAD.Encrypt(context.PayloadAEAD, true, input.Slice(offset, length - offset), output.Slice(offset), context.Iv12, context.K_e, context.N_tag, associatedDataRented.Slice(0, offset + 4));
+                            EncryptAead(true, input.Slice(offset, length - offset), output, offset, associatedDataRented.Slice(0, offset + 4));
                             length += context.N_tag;
                         }
                         finally
@@ -1290,8 +1315,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
             if (context.Auth != SrtpAuth.NONE)
             {
-                var auth = SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, output.Slice(0, length));
-                auth.AsSpan(0, context.N_tag).CopyTo(output.Slice(length, context.N_tag));
+                SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, output.Slice(0, length), output.Slice(length, context.N_tag));
                 length += context.N_tag;
             }
 
@@ -1365,14 +1389,10 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
 
             if (context.Auth != SrtpAuth.NONE)
             {
-                var auth = SRTP.Authentication.HMAC.GenerateAuthTag(context.HMAC, input.Slice(0, length - context.N_tag - mki.Length));
-                for (var i = 0; i < context.N_tag; i++)
+                if (!SRTP.Authentication.HMAC.VerifyAuthTag(context.HMAC, input.Slice(0, length - context.N_tag - mki.Length), inputSpan.Slice(length - context.N_tag, context.N_tag)))
                 {
-                    if (inputSpan[length - context.N_tag + i] != auth[i])
-                    {
-                        outputBufferLength = 0;
-                        return ERROR_HMAC_CHECK_FAILED;
-                    }
+                    outputBufferLength = 0;
+                    return ERROR_HMAC_CHECK_FAILED;
                 }
             }
 
@@ -1399,9 +1419,9 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                         case SrtpCiphers.AES_128_F8:
                             {
                                 var decLen = length - 4 - context.N_tag - mki.Length;
-                                var iv = SRTP.Encryption.F8.GenerateRtcpMessageKeyIV(context.PayloadF8, context.K_e, context.K_s, input, originalIndex);
+                                SRTP.Encryption.F8.GenerateRtcpMessageKeyIV(context.PayloadF8, input, originalIndex, context.Iv16);
                                 input.Slice(0, offset).CopyTo(output.Slice(0, offset));
-                                SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, decLen - offset), output.Slice(offset, decLen - offset), iv);
+                                SRTP.Encryption.F8.Encrypt(context.PayloadCTR, input.Slice(offset, decLen - offset), output.Slice(offset, decLen - offset), context.Iv16);
                                 outputBufferLength = decLen;
                             }
                             break;
@@ -1435,7 +1455,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                                     input.Slice(0, offset).CopyTo(associatedDataRented.AsSpan(0, offset));
                                     BinaryPrimitives.WriteUInt32BigEndian(associatedDataRented.AsSpan(offset, 4), originalIndex);
                                     input.Slice(0, offset).CopyTo(output.Slice(0, offset));
-                                    SRTP.Encryption.AEAD.Encrypt(context.PayloadAEAD, false, input.Slice(offset, length - 4 - mki.Length - offset), output.Slice(offset), context.Iv12, context.K_e, context.N_tag, associatedDataRented.Slice(0, offset + 4));
+                                    EncryptAead(false, input.Slice(offset, length - 4 - mki.Length - offset), output, offset, associatedDataRented.Slice(0, offset + 4));
                                     outputBufferLength = length - 4 - context.N_tag - mki.Length;
                                 }
                                 finally
@@ -1475,7 +1495,7 @@ namespace SIPSorcery.Net.SharpSRTP.SRTP
                             }
                     }
                 }
-                catch (Org.BouncyCastle.Crypto.InvalidCipherTextException)
+                catch (Exception excp) when (SRTP.Encryption.AEAD.IsAuthenticationFailure(excp))
                 {
                     // AEAD (GCM/CCM) authentication failed. Drop the packet WITHOUT advancing the replay
                     // window / ROC, so a single unauthenticated, corrupted or reordered packet cannot desync
