@@ -127,9 +127,9 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(1, second.PacketsIn);
             Assert.Equal(HEADER_LENGTH + PAYLOAD_LENGTH, second.BytesIn);
             Assert.Equal(first.Since, second.Since);
-            Assert.NotNull(second.LastIn);
-            Assert.Equal(DateTimeKind.Utc, second.LastIn.Value.Kind);
-            Assert.InRange(second.LastIn.Value, second.Since, DateTime.UtcNow);
+            var lastIn = Assert.NotNull(second.LastIn);
+            Assert.Equal(DateTimeKind.Utc, lastIn.Kind);
+            Assert.InRange(lastIn, second.Since, DateTime.UtcNow);
             Assert.Equal(0, second.PacketsOut);
             Assert.Null(second.LastOut);
         }
@@ -297,7 +297,8 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(3 * (HEADER_LENGTH + 8 + PAYLOAD_LENGTH + (secure ? SRTP_TAG_LENGTH : 0)), counters.BytesOut);
             Assert.Equal(Counts((PCMU, 3)), counters.PacketsOutByPayloadType);
             Assert.Equal(Counts((AUDIO_LEVEL_ID, 3)), counters.ExtensionIdsOut);
-            Assert.InRange(counters.LastOut.Value, counters.Since, DateTime.UtcNow);
+            var lastOut = Assert.NotNull(counters.LastOut);
+            Assert.InRange(lastOut, counters.Since, DateTime.UtcNow);
             Assert.Equal(0, counters.PacketsIn);
         }
 
