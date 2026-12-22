@@ -269,7 +269,7 @@ namespace SIPSorcery.Net
         /// <param name="rtpTimestamp">The timestamp in the RTP header.</param>
         /// <param name="arrivalTimestamp">The current timestamp in the SAME units as the RTP timestamp.
         /// For example for 8Khz audio the arrival timestamp needs 8000 ticks per second.</param>
-        internal void RtpPacketReceived(ushort seq, uint rtpTimestamp, uint arrivalTimestamp)
+        internal void RtpPacketReceived(ushort seq, uint rtpTimestamp, uint arrivalTimestamp, bool measureJitter = true)
         {
             // Sequence number calculations and cycles as per RFC3550 Appendix A.1.
             //if (m_received == 0)
@@ -323,6 +323,11 @@ namespace SIPSorcery.Net
             }
 
             // Estimating the Interarrival Jitter as defined in RFC3550 Appendix A.8.
+            if (!measureJitter)
+            {
+                return;
+            }
+
             uint transit = arrivalTimestamp - rtpTimestamp;
 
             if (!m_transitSet)
