@@ -14,12 +14,12 @@
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using Polyfills;
 using SIPSorcery.Sys;
@@ -57,18 +57,21 @@ namespace SIPSorcery.SIP
         [DataMember]
         public char TagDelimiter = DEFAULT_PARAMETER_DELIMITER;
 
-        //[DataMember]
-        private readonly ConcurrentDictionary<string, string> m_dictionary;
+        // The parameters in the order they were added, null if there are none. A change replaces the array, so threads
+        // can read while another one makes it and copies can share it. A SIP message holds dozens of these objects and
+        // most have no parameter or one, which takes less to go through than a dictionary takes to look up.
+        private KeyValuePair<string, string>[] m_parameters;
+
+        private KeyValuePair<string, string>[] Parameters => Volatile.Read(ref m_parameters) ?? Array.Empty<KeyValuePair<string, string>>();
 
         [IgnoreDataMember]
         public int Count
         {
-            get { return (m_dictionary != null) ? m_dictionary.Count : 0; }
+            get { return Parameters.Length; }
         }
 
         internal SIPParameters()
         {
-            m_dictionary = new ConcurrentDictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
         }
 
         /// <summary>
@@ -93,22 +96,13 @@ namespace SIPSorcery.SIP
                 {
                     if (keyValuePair.Split(keyValueRange, TAG_NAME_VALUE_SEPERATOR) == 2)
                     {
-                        var keyName = keyValuePair[keyValueRange[0]].Trim().ToString();
-
-                        // If this is not the parameter that is being removed put it back on.
-                        if (!m_dictionary.ContainsKey(keyName))
-                        {
-                            m_dictionary.TryAdd(keyName, keyValuePair[keyValueRange[1]].Trim().ToString());
-                        }
+                        // The first value of a repeated key is the one kept.
+                        Add(keyValuePair[keyValueRange[0]].Trim().ToString(), keyValuePair[keyValueRange[1]].Trim().ToString(), replace: false);
                     }
                     else
                     {
                         // Keys with no values are valid in SIP so they get added to the collection with a null value.
-                        var keyName = keyValuePair.ToString();
-                        if (!m_dictionary.ContainsKey(keyName))
-                        {
-                            m_dictionary.TryAdd(keyName, null);
-                        }
+                        Add(keyValuePair.ToString(), null, replace: false);
                     }
                 }
             }
@@ -394,94 +388,98 @@ namespace SIPSorcery.SIP
 
         public void Set(string name, string value)
         {
-            if (m_dictionary.ContainsKey(name))
+            Add(name ?? throw new ArgumentNullException(nameof(name)), value, replace: true);
+        }
+
+        /// <param name="replace">Whether the value replaces that of a parameter already there with this name.</param>
+        private void Add(string name, string value, bool replace)
+        {
+            KeyValuePair<string, string>[] current, updated;
+            do
             {
-                m_dictionary[name] = value;
+                current = Volatile.Read(ref m_parameters);
+                int index = IndexOf(current, name);
+
+                if (index == -1)
+                {
+                    updated = [.. current ?? [], new KeyValuePair<string, string>(name, value)];
+                }
+                else if (replace)
+                {
+                    updated = [.. current];
+                    updated[index] = new KeyValuePair<string, string>(current[index].Key, value);
+                }
+                else
+                {
+                    return;
+                }
             }
-            else
+            while (Interlocked.CompareExchange(ref m_parameters, updated, current) != current);
+        }
+
+        private static int IndexOf(KeyValuePair<string, string>[] parameters, string name)
+        {
+            for (int i = 0; i < parameters?.Length; i++)
             {
-                m_dictionary.TryAdd(name, value);
+                if (string.Equals(parameters[i].Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
             }
+            return -1;
         }
 
         public string Get(string name)
         {
-            if (m_dictionary != null && m_dictionary.Count > 0)
-            {
-                if (m_dictionary.ContainsKey(name))
-                {
-                    return SIPEscape.SIPURIParameterUnescape(m_dictionary[name]);
-                }
-                else
-                {
-                    return null;
-                }
-            }
-            else
-            {
-                return null;
-            }
+            var parameters = Parameters;
+            int index = IndexOf(parameters, name);
+            return index == -1 ? null : SIPEscape.SIPURIParameterUnescape(parameters[index].Value);
         }
 
         public bool Has(string name)
         {
-            if (m_dictionary != null)
-            {
-                return m_dictionary.ContainsKey(name);
-            }
-            else
-            {
-                return false;
-            }
+            return IndexOf(Parameters, name) != -1;
         }
 
         public void Remove(string name)
         {
-            if (name != null)
+            KeyValuePair<string, string>[] current, updated;
+            do
             {
-                m_dictionary.TryRemove(name, out string ignore);
+                current = Volatile.Read(ref m_parameters);
+                int index = IndexOf(current, name);
+                if (index == -1)
+                {
+                    return;
+                }
+                updated = current.Where((_, i) => i != index).ToArray();
             }
+            while (Interlocked.CompareExchange(ref m_parameters, updated, current) != current);
         }
 
         public void RemoveAll()
         {
-            m_dictionary.Clear();
+            Volatile.Write(ref m_parameters, null);
         }
 
         public string[] GetKeys()
         {
-            if (m_dictionary == null || m_dictionary.Count == 0)
-            {
-                return null;
-            }
-            else
-            {
-                string[] keys = new string[m_dictionary.Count];
-                int index = 0;
-                foreach (KeyValuePair<string, string> entry in m_dictionary)
-                {
-                    keys[index++] = entry.Key as string;
-                }
-
-                return keys;
-            }
+            var parameters = Parameters;
+            return parameters.Length == 0 ? null : Array.ConvertAll(parameters, x => x.Key);
         }
 
         public override string ToString()
         {
             var paramStr = default(StringBuilder);
 
-            if (m_dictionary != null)
+            foreach (KeyValuePair<string, string> param in Parameters)
             {
-                foreach (KeyValuePair<string, string> param in m_dictionary)
-                {
-                    paramStr ??= new StringBuilder();
-                    paramStr.Append(TagDelimiter).Append(param.Key);
+                paramStr ??= new StringBuilder();
+                paramStr.Append(TagDelimiter).Append(param.Key);
 
-                    if (!string.IsNullOrWhiteSpace(param.Value))
-                    {
-                        paramStr.Append(TAG_NAME_VALUE_SEPERATOR).Append(SIPEscape.SIPURIParameterEscape(param.Value));
-                    }
+                if (!string.IsNullOrWhiteSpace(param.Value))
+                {
+                    paramStr.Append(TAG_NAME_VALUE_SEPERATOR).Append(SIPEscape.SIPURIParameterEscape(param.Value));
                 }
             }
 
@@ -490,17 +488,15 @@ namespace SIPSorcery.SIP
 
         public override int GetHashCode()
         {
-            return (m_dictionary == null) ? 0 : m_dictionary.GetHashCode();
+            // Each set its own, as the dictionary's hash was before.
+            return base.GetHashCode();
         }
 
         public SIPParameters CopyOf()
         {
             SIPParameters copy = new SIPParameters();
             copy.TagDelimiter = this.TagDelimiter;
-            foreach (var kvp in this.m_dictionary)
-            {
-                copy.m_dictionary.TryAdd(kvp.Key, kvp.Value);
-            }
+            copy.m_parameters = Volatile.Read(ref m_parameters);
             return copy;
         }
 
@@ -528,20 +524,14 @@ namespace SIPSorcery.SIP
             {
                 return false;
             }
-            else if (x.m_dictionary == null && y.m_dictionary == null)
-            {
-                return true;
-            }
-            else if (x.m_dictionary == null || y.m_dictionary == null)
-            {
-                return false;
-            }
 
-            return x.m_dictionary.Count == y.m_dictionary.Count &&
-               x.m_dictionary.Keys.All(k => y.m_dictionary.ContainsKey(k)
-               && String.Equals(x.m_dictionary[k], y.m_dictionary[k], StringComparison.InvariantCultureIgnoreCase));
+            KeyValuePair<string, string>[] xParameters = x.Parameters, yParameters = y.Parameters;
 
-            //return x.m_dictionary.Count == y.m_dictionary.Count && !x.m_dictionary.Except(y.m_dictionary).Any();
+            return xParameters.Length == yParameters.Length && xParameters.All(parameter =>
+            {
+                int index = IndexOf(yParameters, parameter.Key);
+                return index != -1 && String.Equals(parameter.Value, yParameters[index].Value, StringComparison.InvariantCultureIgnoreCase);
+            });
         }
 
         public static bool operator !=(SIPParameters x, SIPParameters y)

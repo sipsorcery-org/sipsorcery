@@ -9,6 +9,7 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System.Linq;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
 using Xunit;
@@ -310,6 +311,72 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.True(reparsed.Has("lr"), "The lr flag parameter did not survive the round-trip.");
             Assert.Equal("hippo", reparsed.Get("server"));
             Assert.Equal("12345", reparsed.Get("ftag"));
+        }
+
+        /// <summary>
+        /// A parameter set that never had a parameter behaves as one whose parameters were all removed.
+        /// </summary>
+        [Fact]
+        public void EmptyParametersTest()
+        {
+            SIPParameters never = new SIPParameters(null, ';');
+            SIPParameters removed = new SIPParameters(";lr", ';');
+            removed.Remove("LR");
+
+            foreach (SIPParameters empty in new[] { never, removed, never.CopyOf() })
+            {
+                Assert.Equal(0, empty.Count);
+                Assert.False(empty.Has("lr"));
+                Assert.Null(empty.Get("lr"));
+                Assert.Null(empty.GetKeys());
+                Assert.Null(empty.ToString());
+                Assert.True(empty == never);
+                Assert.False(empty == new SIPParameters(";lr", ';'));
+                empty.Remove("lr");
+                empty.RemoveAll();
+            }
+
+            never.Set("a", "1");
+            never.Set("A", "2");
+            Assert.Equal("2", never.Get("a"));
+            Assert.Equal(1, never.Count);
+        }
+
+        /// <summary>
+        /// The first parameters can be set from several threads at once.
+        /// </summary>
+        [Fact]
+        public void SetParametersConcurrentlyTest()
+        {
+            for (int round = 0; round < 200; round++)
+            {
+                SIPParameters parameters = new SIPParameters(null, ';');
+                System.Threading.Tasks.Parallel.For(0, 8, i => parameters.Set("p" + i, "v"));
+                Assert.Equal(8, parameters.Count);
+            }
+        }
+
+        /// <summary>
+        /// The parameters stay in the order they came in, also in a copy: the digest of an authenticated request is made
+        /// from its URI and has to match the one sent, which is a copy. A copy can be changed on its own.
+        /// </summary>
+        [Fact]
+        public void OrderIsKeptTest()
+        {
+            string text = string.Concat(System.Linq.Enumerable.Range(0, 20).Select(i => $";{(char)('t' - i)}{i}=v{i}"));
+            SIPParameters parameters = new SIPParameters(text, ';');
+            Assert.Equal(text, parameters.ToString());
+
+            SIPParameters copy = parameters.CopyOf();
+            Assert.Equal(text, copy.ToString());
+
+            copy.Set("T0", "changed");
+            copy.Set("last", null);
+            Assert.Equal(text.Replace("=v0", "=changed") + ";last", copy.ToString());
+            Assert.Equal(text, parameters.ToString());
+
+            SIPURI uri = SIPURI.ParseSIPURI("sip:100@host;user=phone;transport=tcp");
+            Assert.Equal("sip:100@host;user=phone;transport=tcp", uri.CopyOf().ToString());
         }
     }
 }
