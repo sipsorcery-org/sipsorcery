@@ -20,6 +20,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Concentus;
 using Concentus.Enums;
+using Concentus.Structs;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 using SIPSorceryMedia.Abstractions;
@@ -256,6 +257,29 @@ namespace SIPSorcery.Media
         /// <param name="format">The audio format of the encoded packets.</param>
         public short[] DecodeAudio(byte[] encodedSample, AudioFormat format)
         {
+            var pcm = new short[DecodedSampleCount(encodedSample, format)];
+            int written = DecodeAudio(encodedSample, format, pcm);
+            return written == pcm.Length ? pcm : pcm.AsSpan(0, written).ToArray();
+        }
+
+        /// <summary>
+        /// Decodes a received packet into a buffer of the caller's, so that nothing is allocated for it.
+        /// </summary>
+        /// <param name="encodedSample">The packet's payload.</param>
+        /// <param name="format">The audio format of the encoded packets.</param>
+        /// <param name="output">Where to put the decoded samples. Room for 120 ms at the format's clock
+        /// rate is always enough.</param>
+        /// <returns>How many samples were put in <paramref name="output"/>.</returns>
+        /// <exception cref="ArgumentException">The output has no room for the packet. Nothing was decoded,
+        /// so the decoder's state is as it was.</exception>
+        public int DecodeAudio(ReadOnlySpan<byte> encodedSample, AudioFormat format, Span<short> output)
+        {
+            int count = DecodedSampleCount(encodedSample, format);
+            if (count > output.Length)
+            {
+                throw new ArgumentException($"The output has room for {output.Length} samples, the packet decodes to {count}.", nameof(output));
+            }
+
             if (format.Codec == AudioCodecsEnum.G722)
             {
                 // Same ordered, double-checked init as EncodeAudio: never pass a null state to Decode.
@@ -272,11 +296,7 @@ namespace SIPSorcery.Media
                     }
                 }
 
-                short[] decodedPcm = new short[encodedSample.Length * 2];
-                int decodedSampleCount = g722Decoder.Decode(g722DecoderState, decodedPcm, encodedSample, encodedSample.Length);
-
-                // At 64 kbit/s each byte is two samples, so the array is full.
-                return decodedSampleCount == decodedPcm.Length ? decodedPcm : decodedPcm.AsSpan(0, decodedSampleCount).ToArray();
+                return g722Decoder.Decode(g722DecoderState, output, encodedSample);
             }
             if (format.Codec == AudioCodecsEnum.G729)
             {
@@ -285,33 +305,29 @@ namespace SIPSorcery.Media
                     _g729Decoder = new G729Decoder();
                 }
 
-                return _g729Decoder.Decode(encodedSample);
+                return _g729Decoder.Decode(encodedSample, output);
             }
             else if (format.Codec == AudioCodecsEnum.PCMA)
             {
-                var decodedPcm = new short[encodedSample.Length];
                 for (int i = 0; i < encodedSample.Length; i++)
                 {
-                    decodedPcm[i] = ALawDecoder.ALawToLinearSample(encodedSample[i]);
+                    output[i] = ALawDecoder.ALawToLinearSample(encodedSample[i]);
                 }
-                return decodedPcm;
+                return count;
             }
             else if (format.Codec == AudioCodecsEnum.PCMU)
             {
-                var decodedPcm = new short[encodedSample.Length];
                 for (int i = 0; i < encodedSample.Length; i++)
                 {
-                    decodedPcm[i] = MuLawDecoder.MuLawToLinearSample(encodedSample[i]);
+                    output[i] = MuLawDecoder.MuLawToLinearSample(encodedSample[i]);
                 }
-                return decodedPcm;
+                return count;
             }
             else if (format.Codec == AudioCodecsEnum.L16 || format.Codec == AudioCodecsEnum.PCM_S16LE)
             {
                 // The cast leaves out half a sample at the end.
-                var samples = MemoryMarshal.Cast<byte, short>(encodedSample.AsSpan());
-                var decodedPcm = new short[samples.Length];
-                CopyLinearSamples(samples, decodedPcm, format.Codec);
-                return decodedPcm;
+                CopyLinearSamples(MemoryMarshal.Cast<byte, short>(encodedSample), output, format.Codec);
+                return count;
             }
             else if (format.Codec == AudioCodecsEnum.OPUS)
             {
@@ -325,27 +341,23 @@ namespace SIPSorcery.Media
                     _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
                 }
 
-                int maxSamples = OPUS_MAXIMUM_INPUT_SAMPLES_PER_CHANNEL * _opusDecoder.NumChannels;
-                Span<float> floatBuf = stackalloc float[maxSamples];
-
-                // Decode returns the number of samples per channel.
-                int samplesPerChannel = _opusDecoder.Decode(
-                    encodedSample,
-                    floatBuf,
-                    floatBuf.Length,
-                    false);
-
-                int totalFloats = samplesPerChannel * _opusDecoder.NumChannels;
-
-                // Convert to 16-bit interleaved PCM.
-                short[] pcm16 = new short[totalFloats];
-                for (int i = 0; i < totalFloats; i++)
+                if (encodedSample.IsEmpty)
                 {
-                    var f = ClampToFloat(floatBuf[i], -1.0f, 1.0f);
-                    pcm16[i] = (short)(f * 32767);
+                    return 0;   // No audio: TryConcealAudio is what makes up a lost packet.
                 }
 
-                return pcm16;
+                // A mono decoder: as many samples as the packet has per channel, up to 120 ms. One that
+                // isn't valid counts none, and the decoder turns it down.
+                Span<float> floatBuf = stackalloc float[count];
+                int decoded = _opusDecoder.Decode(encodedSample, floatBuf, count, false);
+
+                for (int i = 0; i < decoded; i++)
+                {
+                    var f = ClampToFloat(floatBuf[i], -1.0f, 1.0f);
+                    output[i] = (short)(f * 32767);
+                }
+
+                return decoded;
             }
             else
             {
@@ -354,10 +366,35 @@ namespace SIPSorcery.Media
         }
 
         /// <summary>
+        /// The samples a packet decodes to, as <see cref="DecodeAudio(ReadOnlySpan{byte}, AudioFormat, Span{short})"/>
+        /// gives them out: none for an OPUS packet that isn't valid.
+        /// </summary>
+        internal static int DecodedSampleCount(ReadOnlySpan<byte> encodedSample, AudioFormat format)
+        {
+            switch (format.Codec)
+            {
+                case AudioCodecsEnum.G722:
+                    return encodedSample.Length * 2;    // At 64 kbit/s each byte is two samples.
+                case AudioCodecsEnum.G729:
+                    return G729Decoder.DecodedSamples(encodedSample.Length);
+                case AudioCodecsEnum.PCMA:
+                case AudioCodecsEnum.PCMU:
+                    return encodedSample.Length;
+                case AudioCodecsEnum.L16:
+                case AudioCodecsEnum.PCM_S16LE:
+                    return encodedSample.Length / 2;
+                case AudioCodecsEnum.OPUS:
+                    return encodedSample.IsEmpty ? 0 : Math.Max(0, OpusPacketInfo.GetNumSamples(encodedSample, format.ClockRate));
+                default:
+                    throw new ApplicationException($"Audio format {format.Codec} cannot be decoded.");
+            }
+        }
+
+        /// <summary>
         /// Makes up the audio of lost packets with the codec's own concealment, where it has one:
         /// G.729's frame erasure concealment and OPUS's packet loss concealment. Both carry on from
         /// the decoder's state and keep it in step, so call this in the lost packets' place, between
-        /// the <see cref="DecodeAudio"/> calls of the packets around them. For the codecs without
+        /// the <see cref="DecodeAudio(byte[], AudioFormat)"/> calls of the packets around them. For the codecs without
         /// one, conceal the decoded audio instead, as <c>PcmLossConcealer</c> does.
         /// </summary>
         /// <param name="format">The audio format of the lost packets.</param>

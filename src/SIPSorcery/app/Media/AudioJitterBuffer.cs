@@ -106,8 +106,6 @@ namespace SIPSorcery.Media
         private int _packetTicks;           // The last packet's duration, in timestamp units.
         private int _concealed;             // Samples made up in a row, up to _audible.
         private bool _comfortNoise;         // The last packet given out was comfort noise.
-        private short[] _kept;              // A decoded packet too long for the reader's output,
-        private long _keptSeq = long.MinValue;  // and which.
         private double _windowStart = double.NaN;  // Of the 500 ms in which the largest delay is taken.
         private double _windowMax;
 
@@ -313,11 +311,12 @@ namespace SIPSorcery.Media
                 slot.ArrivalMs = arrivalMs;
                 slot.IsAudio = payloadType == Format.FormatID &&
                     !(Format.Codec == AudioCodecsEnum.G729 && payload.Length < G729FrameBytes);
-                if (slot.Payload == null || slot.Payload.Length != payload.Length)
+                if (slot.Payload == null || slot.Payload.Length < payload.Length)
                 {
                     slot.Payload = new byte[payload.Length];
                 }
                 payload.CopyTo(slot.Payload);
+                slot.Length = payload.Length;
             }
         }
 
@@ -450,42 +449,30 @@ namespace SIPSorcery.Media
             _probation = -1;
         }
 
-        // Takes the head packet off and decodes it into output. One that doesn't fit is put back, decoded.
+        // Takes the head packet off and decodes it straight into output. One without room stays where it is.
         private int Decoded(ref Slot slot, Span<short> output)
         {
+            var payload = slot.Payload.AsSpan(0, slot.Length);
+            int count = AudioEncoder.DecodedSampleCount(payload, Format);
+            if (count > output.Length)
+            {
+                throw new ArgumentException($"The output has room for {output.Length} samples, a packet decodes to {count}.", nameof(output));
+            }
             slot.Used = false;
             _nextSeq++;
-            var pcm = slot.Seq == _keptSeq ? _kept : _decoder.DecodeAudio(slot.Payload, Format);
-            _kept = null;
-            _keptSeq = long.MinValue;
-            if (pcm.Length > output.Length)
-            {
-                // Decoded once: the codecs' state has moved on past it.
-                slot.Used = true;
-                _nextSeq--;
-                _kept = pcm;
-                _keptSeq = slot.Seq;
-                throw new ArgumentException($"The output has room for {output.Length} samples, a packet decodes to {pcm.Length}.", nameof(output));
-            }
-            if (pcm.Length == 0)
+            int decoded = _decoder.DecodeAudio(payload, Format, output);
+            if (decoded == 0)
             {
                 return 0;
             }
 
-            var due = pcm.AsSpan();
-            if (_concealer != null)
-            {
-                _concealer.Process(due, output);
-            }
-            else
-            {
-                due.CopyTo(output);
-            }
-            _packetTicks = pcm.Length / _samplesPerTick;
+            var due = output.Slice(0, decoded);
+            _concealer?.Process(due, due);  // In place: it reads each piece before it writes it.
+            _packetTicks = decoded / _samplesPerTick;
             _playTs = slot.Ts + _packetTicks;
             _concealed = 0;
             _comfortNoise = false;
-            return due.Length;
+            return decoded;
         }
 
         private int Conceal(long ticks, Span<short> output, out AudioFrameKind kind)
@@ -597,6 +584,7 @@ namespace SIPSorcery.Media
             public long Ts;
             public double ArrivalMs;
             public byte[] Payload;
+            public int Length;              // Of the payload: the array is as long as the longest packet the slot has held.
         }
 
         /// <summary>
