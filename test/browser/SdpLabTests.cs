@@ -172,11 +172,16 @@ namespace SIPSorcery.BrowserTests
 
             // Loaded again, the browser's page has a new session, and the inspector page starts afresh.
             var first = _host.Lab;
+            Script("window.beforeReload = true;");
             Driver.SwitchTo().Window(_peer);
             Driver.Navigate().Refresh();
             await UntilAsync(() => _host.Lab != first && TheirSide?["page"]!.GetValue<string>() == "here", "the page to join a new session");
             Driver.SwitchTo().Window(_inspector);
-            await UntilAsync(() => Texts("#grid tbody tr").Length == 2 && Cells("audio 0").Length == 0, "the inspector page to start again");
+
+            // One script, so it's all of one page: the page may be loading itself again now, when Firefox's driver
+            // has null for a script's result.
+            await UntilAsync(() => Script("return !window.beforeReload && document.querySelectorAll('#grid tbody tr').length === 2" +
+                " && !document.querySelector('#grid tbody td');") is true, "the inspector page to start again");
         }
 
         public void Dispose()
