@@ -43,6 +43,8 @@ Sherbrooke.  All rights reserved.
  */
 
 using System;
+using System.Buffers.Binary;
+using System.Numerics;
 using SIPSorcery.Media.G729Codec;
 
 namespace SIPSorcery.Media
@@ -50,11 +52,6 @@ namespace SIPSorcery.Media
     public class G729Decoder : Ld8k
     {
         private static readonly int PACKET_BYTES = L_FRAME / 8;
-
-        /**
-         * Serial stream
-         */
-        private readonly short[] serial = new short[SERIAL_SIZE];
 
         /**
          * Synthesis parameters + BFI
@@ -131,7 +128,29 @@ namespace SIPSorcery.Media
          */
         private static void floats2shorts(float[] floats, Span<short> shorts)
         {
-            for (var i = 0; i < floats.Length; i++)
+            var i = 0;
+            if (Vector.IsHardwareAccelerated)
+            {
+                // The same steps in every lane: adding -0.5 is subtracting 0.5, the clamps keep the value in
+                // range, and the conversion truncates as the cast does.
+                var width = Vector<float>.Count;
+                var half = new Vector<float>(0.5f);
+                var minusHalf = new Vector<float>(-0.5f);
+                var max = new Vector<float>(32767.0f);
+                var min = new Vector<float>(-32768.0f);
+                var input = floats.AsSpan();
+                for (; i <= input.Length - 2 * width; i += 2 * width)
+                {
+                    var f0 = Lanes.load(input, i);
+                    var f1 = Lanes.load(input, i + width);
+                    f0 += Vector.ConditionalSelect(Vector.GreaterThanOrEqual(f0, Vector<float>.Zero), half, minusHalf);
+                    f1 += Vector.ConditionalSelect(Vector.GreaterThanOrEqual(f1, Vector<float>.Zero), half, minusHalf);
+                    f0 = Vector.Max(Vector.Min(f0, max), min);
+                    f1 = Vector.Max(Vector.Min(f1, max), min);
+                    Lanes.store(shorts, i, Vector.Narrow(Vector.ConvertToInt32(f0), Vector.ConvertToInt32(f1)));
+                }
+            }
+            for (; i < floats.Length; i++)
             {
                 /* round and convert to int */
                 var f = floats[i];
@@ -147,36 +166,36 @@ namespace SIPSorcery.Media
             }
         }
 
-        private void depacketize(ReadOnlySpan<byte> inFrame, short[] serial)
+        /// <summary>
+        /// The parameters of one packet, read straight from its 80 bits, most significant first, as
+        /// bits2prm_ld8k reads them from the ITU serial words; parm[0] = 0, the frame is not erased.
+        /// </summary>
+        private void unpack(ReadOnlySpan<byte> packet)
         {
-            serial[0] = SYNC_WORD;
-            serial[1] = SIZE_WORD;
-            for (var s = 0; s < L_FRAME; s++)
+            // The packet's 80 bits, most significant first: bits 0-63 in hi, 64-79 at the top of lo.
+            var hi = BinaryPrimitives.ReadUInt64BigEndian(packet);
+            var lo = (ulong)BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(8)) << 48;
+            var bitsno = TabLd8k.bitsno;
+            var bit = 0;
+            parm[0] = 0;
+            for (var i = 0; i < PRM_SIZE; i++)
             {
-                int in_ = inFrame[s / 8];
-
-                in_ &= 1 << (7 - s % 8);
-                serial[2 + s] = 0 != in_ ? BIT_1 : BIT_0;
+                // The 64 bits from this field's first one on; the field is at their top.
+                var window = bit == 0 ? hi : bit < 64 ? hi << bit | lo >> (64 - bit) : lo << (bit - 64);
+                var n = bitsno[i];
+                parm[i + 1] = (int)(window >> (64 - n));
+                bit += n;
             }
         }
 
         /**
          * Process <code>SERIAL_SIZE</code> short of speech.
          *
-         * @param serial    input : serial array encoded in bits_ld8k
          * @param sp16      output : speech short array
          */
-        private void ProcessPacket(short[] serial, Span<short> sp16)
+        private void ProcessPacket(Span<short> sp16)
         {
-            Bits.bits2prm_ld8k(serial, 2, parm, 1);
-
-            /* the hardware detects frame erasures by checking if all bits
-             * are set to zero
-             */
-            parm[0] = 0; /* No frame erasure */
-            for (var i = 2; i < SERIAL_SIZE; i++)
-                if (serial[i] == 0)
-                    parm[0] = 1; /* frame erased     */
+            /* parm[] holds the parameters, parm[0] = 1 if the frame is erased (unpack, Conceal) */
 
             /* check parity and put 1 in parm[4] if parity error */
 
@@ -187,22 +206,35 @@ namespace SIPSorcery.Media
             /* Post-filter and decision on voicing parameter */
             voicing = 0;
 
-            var ptr_Az = Az_dec; /* Decoded Az for post-filter */
-            var ptr_Az_offset = 0;
+            // The reference synthesises both subframes, then post-filters each. Its recursive filters are
+            // run here in that order for each chain, but those that do not wait for each other run
+            // together (Filter.syn_filt with several), each to the bit as on its own:
+            // synthesis of subframe 0, with the post-filter's impulse responses of both subframes;
+            // synthesis of subframe 1, with the post-filter's 1/A(gamma1) filtering of subframe 0;
+            // the 1/A(gamma1) filtering of subframe 1.
+            Filter.syn_filt(decLd8k.synthesis(0, Az_dec, synth, synth_offset), postfil.prepare(0, Az_dec, 0),
+                postfil.prepare(1, Az_dec, MP1), L_SUBFR);
 
-            for (var i = 0; i < L_FRAME; i += L_SUBFR)
-            {
-                int sf_voic; /* voicing for subframe */
+            int sf_voic = postfil.post_before(0, t0_first, synth, synth_offset); /* voicing for subframe */
+            if (sf_voic != 0)
+                voicing = sf_voic;
+            Filter.syn_filt(decLd8k.synthesis(1, Az_dec, synth, synth_offset), postfil.post_filter(0), L_SUBFR);
+            postfil.post_after(synth, synth_offset, pst_out, 0);
 
-                sf_voic = postfil.post(t0_first, synth, synth_offset + i, ptr_Az, ptr_Az_offset, pst_out, i);
-                if (sf_voic != 0)
-                    voicing = sf_voic;
-                ptr_Az_offset += MP1;
-            }
+            sf_voic = postfil.post_before(1, t0_first, synth, synth_offset + L_SUBFR);
+            if (sf_voic != 0)
+                voicing = sf_voic;
+            // The high-pass post-processing of subframe 0 and subframe 1's 1/A(gamma1) filtering are two
+            // chains that wait on their own last outputs: a sample of each in the same loop, the processor
+            // runs them side by side. Each still sees its samples in order.
+            var highPass = postPro.high_pass(pst_out, 0);
+            postfil.post_filter(1).Run(L_SUBFR, ref highPass);
+            postPro.save(highPass);
+            postfil.post_after(synth, synth_offset + L_SUBFR, pst_out, L_SUBFR);
 
             Util.copy(synth_buf, L_FRAME, synth_buf, M);
 
-            postPro.post_process(pst_out, L_FRAME);
+            postPro.post_process(pst_out, L_SUBFR, L_SUBFR);
 
             floats2shorts(pst_out, sp16);
         }
@@ -243,13 +275,12 @@ namespace SIPSorcery.Media
                 throw new ArgumentException($"G.729 conceals whole {L_FRAME} sample frames.", nameof(output));
             }
 
-            // A frame is erased when its serial words hold no bits (ProcessPacket).
-            serial[0] = SYNC_WORD;
-            serial[1] = SIZE_WORD;
-            Array.Clear(serial, 2, SERIAL_SIZE - 2);
             for (int i = 0; i < output.Length; i += L_FRAME)
             {
-                ProcessPacket(serial, output.Slice(i, L_FRAME));
+                // What the ITU decoder reads from a frame whose serial words hold no bits: an erased frame, every parameter 0.
+                Array.Clear(parm, 0, parm.Length);
+                parm[0] = 1;
+                ProcessPacket(output.Slice(i, L_FRAME));
             }
         }
 
@@ -278,8 +309,8 @@ namespace SIPSorcery.Media
                 // Iterate over each frame 
                 for (var i = 0; i <= source.Length - PACKET_BYTES /* must have a complete frame left */; i += PACKET_BYTES)
                 {
-                    depacketize(source.Slice(i, PACKET_BYTES), serial);
-                    ProcessPacket(serial, speech.Slice(written, L_FRAME));
+                    unpack(source.Slice(i, PACKET_BYTES));
+                    ProcessPacket(speech.Slice(written, L_FRAME));
                     written += L_FRAME;
                 }
             }

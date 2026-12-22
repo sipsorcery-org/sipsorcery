@@ -37,6 +37,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class PreProc
@@ -100,24 +102,32 @@ namespace SIPSorcery.Media.G729Codec
             int lg
         )
         {
-            var a140 = TabLd8k.a140;
-            var b140 = TabLd8k.b140;
+            float a1 = TabLd8k.a140[1], a2 = TabLd8k.a140[2];
+            float b0 = TabLd8k.b140[0], b1 = TabLd8k.b140[1], b2 = TabLd8k.b140[2];
 
+            // The filter's state in registers while it runs.
+            float x0 = this.x0, x1 = this.x1, y1 = this.y1, y2 = this.y2;
             float x2;
             float y0;
 
-            for (int i = signal_offset, toIndex = lg + signal_offset; i < toIndex; i++)
+            var samples = signal.AsSpan(signal_offset, lg);
+            for (int i = 0; i < samples.Length; i++)
             {
                 x2 = x1;
                 x1 = x0;
-                x0 = signal[i];
+                x0 = samples[i];
 
-                y0 = y1 * a140[1] + y2 * a140[2] + x0 * b140[0] + x1 * b140[1] + x2 * b140[2];
+                y0 = y1 * a1 + y2 * a2 + x0 * b0 + x1 * b1 + x2 * b2;
 
-                signal[i] = y0;
+                samples[i] = y0;
                 y2 = y1;
                 y1 = y0;
             }
+
+            this.x0 = x0;
+            this.x1 = x1;
+            this.y1 = y1;
+            this.y2 = y2;
         }
     }
 }

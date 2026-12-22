@@ -22,10 +22,30 @@
 /**
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using static SIPSorcery.Media.G729Codec.Lanes;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class PredLt3
     {
+        /** TapsByPhase[p][i] = inter_3l[p + i*UP_SAMP] in every lane, for the phases 0..UP_SAMP. */
+        private static readonly Vector<float>[][] TapsByPhase = taps();
+
+        private static Vector<float>[][] taps()
+        {
+            var phases = new Vector<float>[Ld8k.UP_SAMP + 1][];
+            for (var p = 0; p < phases.Length; p++)
+            {
+                phases[p] = new Vector<float>[Ld8k.L_INTER10];
+                for (var i = 0; i < Ld8k.L_INTER10; i++)
+                    phases[p][i] = new Vector<float>(TabLd8k.inter_3l[p + i * Ld8k.UP_SAMP]);
+            }
+            return phases;
+        }
+
 
         /* ITU-T G.729 Software Package Release 2 (November 2006) */
         /*
@@ -88,6 +108,33 @@ namespace SIPSorcery.Media.G729Codec
             {
                 frac += UP_SAMP;
                 x0--;
+            }
+
+            // Output j reads up to exc[x0 + j + L_INTER10]: with a delay above the vector's width plus
+            // L_INTER10 - 1 the outputs of one vector only read samples that are final, those before
+            // it. Each lane then adds its products in the order of the loop below.
+            int width = Vector<float>.Count;
+            if (Vector.IsHardwareAccelerated && t0 >= width + L_INTER10 && l_subfr >= width)
+            {
+                var c1k = TapsByPhase[frac];
+                var c2k = TapsByPhase[UP_SAMP - frac];
+                // Every sample the outputs read, exc[x0 - (L_INTER10 - 1)] .. exc[x0 + l_subfr + L_INTER10 - 1],
+                // checked once here.
+                ref var past = ref MemoryMarshal.GetReference(exc.AsSpan(x0 - (L_INTER10 - 1), l_subfr + 2 * L_INTER10 - 1));
+                var output = exc.AsSpan(exc_offset, l_subfr);
+
+                for (j = 0; ; j += width)
+                {
+                    // The last vector overlaps the one before rather than leaving a remainder; the
+                    // outputs it writes again come out the same, as they read the same samples.
+                    j = Math.Min(j, l_subfr - width);
+                    var sum = Vector<float>.Zero;
+                    for (i = 0; i < L_INTER10; i++)
+                        sum += load(ref past, j + L_INTER10 - 1 - i) * c1k[i] + load(ref past, j + L_INTER10 + i) * c2k[i];
+                    store(output, j, sum);
+                    if (j == l_subfr - width) break;
+                }
+                return;
             }
 
             for (j = 0; j < l_subfr; j++)

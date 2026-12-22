@@ -25,6 +25,10 @@
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
 using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using static SIPSorcery.Media.G729Codec.Lanes;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -531,8 +535,8 @@ namespace SIPSorcery.Media.G729Codec
  */
             int i0, i1, i2, i3, ip0, ip1, ip2, ip3;
             int i, j, time;
-            float ps0, ps1, ps2, ps3, alp0, alp1, alp2, alp3;
-            float ps3c, psc, alpha;
+            float ps0, ps1, ps2, alp0, alp1, alp2;
+            float psc, alpha;
             float average, max0, max1, max2, thres;
             Span<float> p_sign = stackalloc float[L_SUBFR];
 
@@ -541,7 +545,7 @@ namespace SIPSorcery.Media.G729Codec
             int rri1i2, rri1i3, rri1i4;
             int rri2i3, rri2i4;
 
-            int ptr_ri0i0, ptr_ri1i1, ptr_ri2i2, ptr_ri3i3, ptr_ri4i4;
+            int ptr_ri0i0, ptr_ri1i1;
             int ptr_ri0i1, ptr_ri0i2, ptr_ri0i3, ptr_ri0i4;
             int ptr_ri1i2, ptr_ri1i3, ptr_ri1i4;
             int ptr_ri2i3, ptr_ri2i4;
@@ -605,53 +609,44 @@ namespace SIPSorcery.Media.G729Codec
             average *= 0.125f; /* 1/8 */
             thres = average + (max0 - average) * THRESHFCB;
 
+            // The third pulse's track and the fourth pulse's two, each eight positions in a row, for the search below.
+            Span<float> dn2 = stackalloc float[NB_POS];
+            Span<float> dn3 = stackalloc float[NB_POS];
+            Span<float> dn4 = stackalloc float[NB_POS];
+            Span<float> ps2s = stackalloc float[NB_POS];
+            Span<float> alp2s = stackalloc float[NB_POS];
+            Span<int> aboveThres = stackalloc int[NB_POS];
+            Span<float> pair3 = stackalloc float[NB_POS];
+            Span<float> pair4 = stackalloc float[NB_POS];
+            for (i = 0; i < NB_POS; i++)
+            {
+                dn2[i] = dn[2 + i * STEP];
+                dn3[i] = dn[3 + i * STEP];
+                dn4[i] = dn[4 + i * STEP];
+            }
+
             /*-------------------------------------------------------------------*
     * Modification of rrixiy to take into account signs.                *
     *-------------------------------------------------------------------*/
-            ptr_ri0i1 = rri0i1;
-            ptr_ri0i2 = rri0i2;
-            ptr_ri0i3 = rri0i3;
-            ptr_ri0i4 = rri0i4;
-
-            for (i0 = 0; i0 < L_SUBFR; i0 += STEP)
-            for (i1 = 1; i1 < L_SUBFR; i1 += STEP)
-            {
-                rr[ptr_ri0i1] *= p_sign[i0] * p_sign[i1];
-                ptr_ri0i1++;
-                rr[ptr_ri0i2] *= p_sign[i0] * p_sign[i1 + 1];
-                ptr_ri0i2++;
-                rr[ptr_ri0i3] *= p_sign[i0] * p_sign[i1 + 2];
-                ptr_ri0i3++;
-                rr[ptr_ri0i4] *= p_sign[i0] * p_sign[i1 + 3];
-                ptr_ri0i4++;
-            }
-
-            ptr_ri1i2 = rri1i2;
-            ptr_ri1i3 = rri1i3;
-            ptr_ri1i4 = rri1i4;
-
-            for (i1 = 1; i1 < L_SUBFR; i1 += STEP)
-            for (i2 = 2; i2 < L_SUBFR; i2 += STEP)
-            {
-                rr[ptr_ri1i2] *= p_sign[i1] * p_sign[i2];
-                ptr_ri1i2++;
-                rr[ptr_ri1i3] *= p_sign[i1] * p_sign[i2 + 1];
-                ptr_ri1i3++;
-                rr[ptr_ri1i4] *= p_sign[i1] * p_sign[i2 + 2];
-                ptr_ri1i4++;
-            }
-
-            ptr_ri2i3 = rri2i3;
-            ptr_ri2i4 = rri2i4;
-
-            for (i2 = 2; i2 < L_SUBFR; i2 += STEP)
-            for (i3 = 3; i3 < L_SUBFR; i3 += STEP)
-            {
-                rr[ptr_ri2i3] *= p_sign[i2] * p_sign[i3];
-                ptr_ri2i3++;
-                rr[ptr_ri2i4] *= p_sign[i2] * p_sign[i3 + 1];
-                ptr_ri2i4++;
-            }
+            // rr[ix][iy] *= p_sign[ix] * p_sign[iy], one 8 x 8 block for each pair of tracks, a row of
+            // vectors at a time; a product of signs is +1 or -1, so each value is the reference's.
+            Span<float> trackSigns = stackalloc float[5 * NB_POS];
+            for (i = 0; i < L_SUBFR; i++)
+                trackSigns[(i % STEP) * NB_POS + i / STEP] = p_sign[i];
+            var track0 = trackSigns.Slice(0, NB_POS);
+            var track1 = trackSigns.Slice(1 * NB_POS, NB_POS);
+            var track2 = trackSigns.Slice(2 * NB_POS, NB_POS);
+            var track3 = trackSigns.Slice(3 * NB_POS, NB_POS);
+            var track4 = trackSigns.Slice(4 * NB_POS, NB_POS);
+            apply_signs(rr.Slice(rri0i1, MSIZE), track0, track1);
+            apply_signs(rr.Slice(rri0i2, MSIZE), track0, track2);
+            apply_signs(rr.Slice(rri0i3, MSIZE), track0, track3);
+            apply_signs(rr.Slice(rri0i4, MSIZE), track0, track4);
+            apply_signs(rr.Slice(rri1i2, MSIZE), track1, track2);
+            apply_signs(rr.Slice(rri1i3, MSIZE), track1, track3);
+            apply_signs(rr.Slice(rri1i4, MSIZE), track1, track4);
+            apply_signs(rr.Slice(rri2i3, MSIZE), track2, track3);
+            apply_signs(rr.Slice(rri2i4, MSIZE), track2, track4);
 
             /*-------------------------------------------------------------------*
   * Search the optimum positions of the four  pulses which maximize   *
@@ -699,85 +694,70 @@ namespace SIPSorcery.Media.G729Codec
                     ptr_ri1i1++;
                     ptr_ri0i1++;
 
-                    ptr_ri2i2 = rri2i2; /* Init. pointers that depend on third loop */
-                    ptr_ri2i3 = rri2i3;
-                    ptr_ri2i4 = rri2i4;
-
-                    for (i2 = 2; i2 < L_SUBFR; i2 += STEP)
+                    // Without a third pulse above the threshold the fourth loop is never entered.
+                    if (!AnyAbove(ps1, dn2, thres))
                     {
-                        ps2 = ps1 + dn[i2];
-                        alp2 = alp1 + rr[ptr_ri2i2] + 2.0f * (rr[ptr_ri0i2] + rr[ptr_ri1i2]);
-                        ptr_ri2i2++;
-                        ptr_ri0i2++;
-                        ptr_ri1i2++;
+                        ptr_ri1i2 += NB_POS;
+                        ptr_ri1i3 += NB_POS;
+                        ptr_ri1i4 += NB_POS;
+                        continue;
+                    }
 
-                        if (ps2 > thres)
+                    // The third pulse's eight positions, each lane in the reference's order, then the
+                    // positions above the threshold listed in order without a branch for each: the
+                    // fourth loop goes through them as the reference does.
+                    ThirdPulse(ps1, alp1, dn2, rr.Slice(rri2i2, NB_POS), rr.Slice(ptr_ri0i2, NB_POS),
+                        rr.Slice(ptr_ri1i2, NB_POS), ps2s, alp2s);
+                    int above = 0;
+                    for (int k = 0; k < NB_POS; k++)
+                    {
+                        aboveThres[above] = k;
+                        above += ps2s[k] > thres ? 1 : 0;
+                    }
+                    ptr_ri1i2 += NB_POS;
+
+                    // rr[i1][i3] + rr[i0][i3], the first sum in the fourth pulse's energy, is the same
+                    // for every third pulse: worked out once here, in the reference's order.
+                    if (above > 0)
+                    {
+                        add(rr.Slice(ptr_ri1i3, NB_POS), rr.Slice(ptr_ri0i3, NB_POS), pair3);
+                        add(rr.Slice(ptr_ri1i4, NB_POS), rr.Slice(ptr_ri0i4, NB_POS), pair4);
+                    }
+
+                    for (int a = 0; a < above; a++)
+                    {
+                        int k = aboveThres[a];
+                        i2 = 2 + k * STEP;
+                        ps2 = ps2s[k];
+                        alp2 = alp2s[k];
+                        ptr_ri2i3 = rri2i3 + k * NB_POS;
+                        ptr_ri2i4 = rri2i4 + k * NB_POS;
                         {
-                            ptr_ri3i3 = rri3i3; /* Init. pointers that depend on 4th loop */
-
-                            for (i3 = 3; i3 < L_SUBFR; i3 += STEP)
+                            i3 = FourthPulse(ps2, alp2, dn3, rr.Slice(rri3i3, NB_POS), pair3,
+                                rr.Slice(ptr_ri2i3, NB_POS), ref psc, ref alpha);
+                            if (i3 >= 0)
                             {
-                                ps3 = ps2 + dn[i3];
-                                alp3 = alp2 + rr[ptr_ri3i3] + 2.0f * (rr[ptr_ri1i3] + rr[ptr_ri0i3] + rr[ptr_ri2i3]);
-                                ptr_ri3i3++;
-                                ptr_ri1i3++;
-                                ptr_ri0i3++;
-                                ptr_ri2i3++;
+                                ip0 = i0;
+                                ip1 = i1;
+                                ip2 = i2;
+                                ip3 = 3 + i3 * STEP;
+                            }
 
-                                ps3c = ps3 * ps3;
-                                if (ps3c * alpha > psc * alp3)
-                                {
-                                    psc = ps3c;
-                                    alpha = alp3;
-                                    ip0 = i0;
-                                    ip1 = i1;
-                                    ip2 = i2;
-                                    ip3 = i3;
-                                }
-                            } /*  end of for i3 = */
-
-                            ptr_ri0i3 -= NB_POS;
-                            ptr_ri1i3 -= NB_POS;
-
-                            ptr_ri4i4 = rri4i4; /* Init. pointers that depend on 4th loop */
-
-                            for (i3 = 4; i3 < L_SUBFR; i3 += STEP)
+                            i3 = FourthPulse(ps2, alp2, dn4, rr.Slice(rri4i4, NB_POS), pair4,
+                                rr.Slice(ptr_ri2i4, NB_POS), ref psc, ref alpha);
+                            if (i3 >= 0)
                             {
-                                ps3 = ps2 + dn[i3];
-                                alp3 = alp2 + rr[ptr_ri4i4] + 2.0f * (rr[ptr_ri1i4] + rr[ptr_ri0i4] + rr[ptr_ri2i4]);
-                                ptr_ri4i4++;
-                                ptr_ri1i4++;
-                                ptr_ri0i4++;
-                                ptr_ri2i4++;
-
-                                ps3c = ps3 * ps3;
-                                if (ps3c * alpha > psc * alp3)
-                                {
-                                    psc = ps3c;
-                                    alpha = alp3;
-                                    ip0 = i0;
-                                    ip1 = i1;
-                                    ip2 = i2;
-                                    ip3 = i3;
-                                }
-                            } /*  end of for i3 = */
-
-                            ptr_ri0i4 -= NB_POS;
-                            ptr_ri1i4 -= NB_POS;
+                                ip0 = i0;
+                                ip1 = i1;
+                                ip2 = i2;
+                                ip3 = 4 + i3 * STEP;
+                            }
 
                             time--;
                             if (time <= 0) goto end_search; /* Maximum time finish */
-
-                        } /* end of if >thres */
-                        else
-                        {
-                            ptr_ri2i3 += NB_POS;
-                            ptr_ri2i4 += NB_POS;
                         }
-
                     } /* end of for i2 = */
 
-                    ptr_ri0i2 -= NB_POS;
                     ptr_ri1i3 += NB_POS;
                     ptr_ri1i4 += NB_POS;
 
@@ -851,6 +831,157 @@ namespace SIPSorcery.Media.G729Codec
             i = ip0 + (ip1 << 3) + (ip2 << 6) + (ip3 << 9);
 
             return i;
+        }
+
+        /// <summary>
+        /// The search over the fourth pulse's eight positions on one track. Each position's
+        /// correlation and energy are worked out with the same operations, in the same order, as the
+        /// reference, so the result is the same to the bit. Most positions do not beat the best so
+        /// far: vectors test several at once against it, and the positions are only gone through one
+        /// by one, as the reference does, from the first group where one of them wins.
+        /// </summary>
+        /// <returns>The last position that improved the criterion, or -1 if none did.</returns>
+        private static int FourthPulse(float ps2, float alp2, ReadOnlySpan<float> dn, ReadOnlySpan<float> rr33,
+            ReadOnlySpan<float> rr13rr03, ReadOnlySpan<float> rr23, ref float psc, ref float alpha)
+        {
+            const int positions = 8;
+            int k = 0;
+
+            if (Vector.IsHardwareAccelerated && Vector<float>.Count <= positions)
+            {
+                int width = Vector<float>.Count;
+                var vps2 = new Vector<float>(ps2);
+                var valp2 = new Vector<float>(alp2);
+                var two = new Vector<float>(2.0f);
+                var vpsc = new Vector<float>(psc);
+                var valpha = new Vector<float>(alpha);
+                for (; k + width <= positions; k += width)
+                {
+                    var ps3 = vps2 + load_unchecked(dn, k);
+                    var alp3 = valp2 + load_unchecked(rr33, k) + two * (load_unchecked(rr13rr03, k) + load_unchecked(rr23, k));
+                    if (Vector.GreaterThanAny(ps3 * ps3 * valpha, vpsc * alp3))
+                    {
+                        break;
+                    }
+                }
+            }
+
+            int best = -1;
+            for (; k < positions; k++)
+            {
+                float ps3 = ps2 + dn[k];
+                float alp3 = alp2 + rr33[k] + 2.0f * (rr13rr03[k] + rr23[k]);
+                float ps3c = ps3 * ps3;
+                if (ps3c * alpha > psc * alp3)
+                {
+                    psc = ps3c;
+                    alpha = alp3;
+                    best = k;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>sum[k] = a[k] + b[k] over eight positions.</summary>
+        private static void add(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> sum)
+        {
+            const int positions = 8;
+            int k = 0;
+            if (Vector.IsHardwareAccelerated && Vector<float>.Count <= positions)
+            {
+                for (; k + Vector<float>.Count <= positions; k += Vector<float>.Count)
+                    store(sum, k, load_unchecked(a, k) + load_unchecked(b, k));
+            }
+            for (; k < positions; k++)
+                sum[k] = a[k] + b[k];
+        }
+
+        /// <summary>
+        /// block[r * 8 + c] *= rows[r] * columns[c] over an 8 x 8 block, the signs' product first, as the
+        /// reference does it.
+        /// </summary>
+        private static void apply_signs(Span<float> block, ReadOnlySpan<float> rows, ReadOnlySpan<float> columns)
+        {
+            const int positions = 8;
+            int width = Vector<float>.Count;
+            if (Vector.IsHardwareAccelerated && positions % width == 0)
+            {
+                var vectors = MemoryMarshal.Cast<float, Vector<float>>(block);
+                Span<Vector<float>> columnSigns = stackalloc Vector<float>[positions / width];
+                for (int v = 0; v < columnSigns.Length; v++)
+                    columnSigns[v] = load_unchecked(columns, v * width);
+                for (int r = 0, v = 0; r < positions; r++)
+                {
+                    var rowSign = new Vector<float>(rows[r]);
+                    for (int c = 0; c < columnSigns.Length; c++, v++)
+                        vectors[v] *= rowSign * columnSigns[c];
+                }
+                return;
+            }
+
+            for (int r = 0; r < positions; r++)
+                for (int c = 0; c < positions; c++)
+                    block[r * positions + c] *= rows[r] * columns[c];
+        }
+
+        /// <summary>
+        /// The correlation and energy with a third pulse at each of its track's eight positions:
+        /// ps2 = ps1 + dn[i2] and alp2 = alp1 + rr[i2][i2] + 2 (rr[i0][i2] + rr[i1][i2]), every lane
+        /// with the reference's operations in the reference's order.
+        /// </summary>
+        private static void ThirdPulse(float ps1, float alp1, ReadOnlySpan<float> dn, ReadOnlySpan<float> rr22,
+            ReadOnlySpan<float> rr02, ReadOnlySpan<float> rr12, Span<float> ps2, Span<float> alp2)
+        {
+            const int positions = 8;
+            int k = 0;
+            if (Vector.IsHardwareAccelerated && Vector<float>.Count <= positions)
+            {
+                int width = Vector<float>.Count;
+                var vps1 = new Vector<float>(ps1);
+                var valp1 = new Vector<float>(alp1);
+                var two = new Vector<float>(2.0f);
+                for (; k + width <= positions; k += width)
+                {
+                    store(ps2, k, vps1 + load_unchecked(dn, k));
+                    store(alp2, k, valp1 + load_unchecked(rr22, k) + two * (load_unchecked(rr02, k) + load_unchecked(rr12, k)));
+                }
+            }
+            for (; k < positions; k++)
+            {
+                ps2[k] = ps1 + dn[k];
+                alp2[k] = alp1 + rr22[k] + 2.0f * (rr02[k] + rr12[k]);
+            }
+        }
+
+        /// <summary>
+        /// Whether the correlation with a third pulse, ps1 + dn[i2], is above the threshold at one of
+        /// its track's eight positions at least: the same sum, in the same precision, as the search.
+        /// </summary>
+        private static bool AnyAbove(float ps1, ReadOnlySpan<float> dn2, float thres)
+        {
+            const int positions = 8;
+            int k = 0;
+            if (Vector.IsHardwareAccelerated && Vector<float>.Count <= positions)
+            {
+                int width = Vector<float>.Count;
+                var vps1 = new Vector<float>(ps1);
+                var vthres = new Vector<float>(thres);
+                for (; k + width <= positions; k += width)
+                {
+                    if (Vector.GreaterThanAny(vps1 + load_unchecked(dn2, k), vthres))
+                    {
+                        return true;
+                    }
+                }
+            }
+            for (; k < positions; k++)
+            {
+                if (ps1 + dn2[k] > thres)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

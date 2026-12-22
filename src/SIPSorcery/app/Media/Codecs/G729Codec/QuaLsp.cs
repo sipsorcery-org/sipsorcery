@@ -25,6 +25,8 @@
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
 using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -275,34 +277,8 @@ namespace SIPSorcery.Media.G729Codec
             float[][ /* M */] lspcb1
         )
         {
-            var FLT_MAX_G729 = Ld8k.FLT_MAX_G729;
-            var M = Ld8k.M;
-            var NC0 = Ld8k.NC0;
-
-            int i, j;
-            float dmin, dist, temp;
-
-            /* calculate the distortion */
-
-            var cand = 0; /*output: selected code            */
-            dmin = FLT_MAX_G729;
-            for (i = 0; i < NC0; i++)
-            {
-                dist = 0.0f;
-                for (j = 0; j < M; j++)
-                {
-                    temp = rbuf[j] - lspcb1[i][j];
-                    dist += temp * temp;
-                }
-
-                if (dist < dmin)
-                {
-                    dmin = dist;
-                    cand = i;
-                }
-            }
-
-            return cand;
+            return nearest(rbuf, ReadOnlySpan<float>.Empty, lspcb1 == TabLd8k.lspcb1 ? Lspcb1ByCoefficient : transpose(lspcb1),
+                Ld8k.NC0, 0, Ld8k.M);
         }
 
         /**
@@ -321,38 +297,16 @@ namespace SIPSorcery.Media.G729Codec
             float[][ /* M */] lspcb2
         )
         {
-            var FLT_MAX_G729 = Ld8k.FLT_MAX_G729;
             var M = Ld8k.M;
             var NC = Ld8k.NC;
-            var NC1 = Ld8k.NC1;
 
-            int j, k1;
+            int j;
             Span<float> buf = stackalloc float[M];
-            float dist, dmin, tmp;
 
             for (j = 0; j < NC; j++)
                 buf[j] = rbuf[j] - lspcb1[j];
 
-            var index = 0; /*output: selected codebook index     */
-            dmin = FLT_MAX_G729;
-            for (k1 = 0; k1 < NC1; k1++)
-            {
-                /* calculate the distortion */
-                dist = 0.0f;
-                for (j = 0; j < NC; j++)
-                {
-                    tmp = buf[j] - lspcb2[k1][j];
-                    dist += wegt[j] * tmp * tmp;
-                }
-
-                if (dist < dmin)
-                {
-                    dmin = dist;
-                    index = k1;
-                }
-            }
-
-            return index;
+            return nearest(buf, wegt, lspcb2 == TabLd8k.lspcb2 ? Lspcb2ByCoefficient : transpose(lspcb2), Ld8k.NC1, 0, NC);
         }
 
         /**
@@ -371,36 +325,101 @@ namespace SIPSorcery.Media.G729Codec
             float[][ /* M */] lspcb2
         )
         {
-            var FLT_MAX_G729 = Ld8k.FLT_MAX_G729;
             var M = Ld8k.M;
             var NC = Ld8k.NC;
-            var NC1 = Ld8k.NC1;
 
-            int j, k1;
+            int j;
             Span<float> buf = stackalloc float[M];
-            float dist, dmin, tmp;
 
             for (j = NC; j < M; j++)
                 buf[j] = rbuf[j] - lspcb1[j];
 
-            var index = 0; /*output: selected codebook index    */
-            dmin = FLT_MAX_G729;
-            for (k1 = 0; k1 < NC1; k1++)
-            {
-                dist = 0.0f;
-                for (j = NC; j < M; j++)
-                {
-                    tmp = buf[j] - lspcb2[k1][j];
-                    dist += wegt[j] * tmp * tmp;
-                }
+            return nearest(buf, wegt, lspcb2 == TabLd8k.lspcb2 ? Lspcb2ByCoefficient : transpose(lspcb2), Ld8k.NC1, NC, M - NC);
+        }
 
-                if (dist < dmin)
+        private static readonly float[] Lspcb1ByCoefficient = transpose(TabLd8k.lspcb1);
+        private static readonly float[] Lspcb2ByCoefficient = transpose(TabLd8k.lspcb2);
+
+        /// <summary>
+        /// A codebook laid out coefficient by coefficient, table[j * codes + i] = codebook[i][j], so
+        /// that one vector holds the same coefficient of several codes.
+        /// </summary>
+        private static float[] transpose(float[][] codebook)
+        {
+            int codes = codebook.Length, m = codebook[0].Length;
+            var table = new float[m * codes];
+            for (int i = 0; i < codes; i++)
+            {
+                for (int j = 0; j < m; j++)
                 {
-                    dmin = dist;
-                    index = k1;
+                    table[j * codes + i] = codebook[i][j];
                 }
             }
+            return table;
+        }
 
+        /// <summary>
+        /// The code nearest to the target over the coefficients first to first + count - 1: the first
+        /// of the codes with the smallest distortion, the sum over j in order of tmp * tmp, or of
+        /// weight[j] * tmp * tmp when there are weights, with tmp = target[j] - codebook[i][j]. Vector
+        /// lanes take one code each and do those operations in that order, so the sums are the
+        /// reference's to the bit; the choice then goes through the codes in order.
+        /// </summary>
+        private static int nearest(ReadOnlySpan<float> target, ReadOnlySpan<float> weight, float[] table, int codes,
+            int first, int count)
+        {
+            Span<float> dist = stackalloc float[codes];
+            int width = Vector<float>.Count;
+            int i = 0;
+            if (Vector.IsHardwareAccelerated && codes % width == 0)
+            {
+                // Coefficient by coefficient over all the codes, so that no sum waits for the one before.
+                var sums = MemoryMarshal.Cast<float, Vector<float>>(dist);
+                for (int j = first; j < first + count; j++)
+                {
+                    var t = new Vector<float>(target[j]);
+                    var column = MemoryMarshal.Cast<float, Vector<float>>(table.AsSpan(j * codes, codes));
+                    if (weight.IsEmpty)
+                    {
+                        for (int v = 0; v < sums.Length; v++)
+                        {
+                            var tmp = t - column[v];
+                            sums[v] += tmp * tmp;
+                        }
+                    }
+                    else
+                    {
+                        var w = new Vector<float>(weight[j]);
+                        for (int v = 0; v < sums.Length; v++)
+                        {
+                            var tmp = t - column[v];
+                            sums[v] += w * tmp * tmp;
+                        }
+                    }
+                }
+                i = codes;
+            }
+            for (; i < codes; i++)
+            {
+                float d = 0.0f;
+                for (int j = first; j < first + count; j++)
+                {
+                    float tmp = target[j] - table[j * codes + i];
+                    d += weight.IsEmpty ? tmp * tmp : weight[j] * tmp * tmp;
+                }
+                dist[i] = d;
+            }
+
+            var index = 0;
+            var dmin = Ld8k.FLT_MAX_G729;
+            for (i = 0; i < codes; i++)
+            {
+                if (dist[i] < dmin)
+                {
+                    dmin = dist[i];
+                    index = i;
+                }
+            }
             return index;
         }
 

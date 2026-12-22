@@ -35,6 +35,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class DecLd8k : Ld8k
@@ -168,6 +170,9 @@ namespace SIPSorcery.Media.G729Codec
  * @param synth_offset  input : synthesized speech offset
  * @param A_t           output: two sets of A(z) coefficients length=2*MP1
  * @return              output: integer delay of first subframe
+ *
+ * The synthesis filter is not run here: synthesis() gives it for each subframe, for the caller to run
+ * beside other filters (G729Decoder.ProcessPacket), in subframe order.
  */
 
         public int decod_ld8k(
@@ -322,26 +327,8 @@ namespace SIPSorcery.Media.G729Codec
                 else
                 {
                     /* No frame errors */
-                    for (i = 0; i < L_SUBFR; i++)
-                        exc[exc_offset + i + i_subfr] =
-                            gain_pitch.value * exc[exc_offset + i + i_subfr] + gain_code.value * code[i];
+                    Util.mix(exc.AsSpan(exc_offset + i_subfr, L_SUBFR), code.AsSpan(0, L_SUBFR), gain_pitch.value, gain_code.value);
                 }
-
-                /*-------------------------------------------------------*
-     * - Find synthesis speech corresponding to exc[].       *
-     *-------------------------------------------------------*/
-
-                Filter.syn_filt(
-                    Az,
-                    Az_offset,
-                    exc,
-                    exc_offset + i_subfr,
-                    synth,
-                    synth_offset + i_subfr,
-                    L_SUBFR,
-                    mem_syn,
-                    0,
-                    1);
 
                 Az_offset += MP1; /* interpolated LPC parameters for next subframe */
             }
@@ -352,6 +339,17 @@ namespace SIPSorcery.Media.G729Codec
     *--------------------------------------------------*/
             Util.copy(old_exc, L_FRAME, old_exc, PIT_MAX + L_INTERPOL);
             return t0_first;
+        }
+
+        /// <summary>
+        /// The synthesis filter 1/A(z) of one subframe of the frame decod_ld8k decoded last, over its
+        /// excitation, into synth; mem_syn carries on from one subframe to the next, so they run in order.
+        /// </summary>
+        internal Filter.SynFilt synthesis(int subframe, float[] A_t, float[] synth, int synth_offset)
+        {
+            // decod_ld8k has shifted exc[] left by L_FRAME: the frame's excitation now starts L_FRAME earlier.
+            return new Filter.SynFilt(A_t, subframe * MP1, exc, exc_offset - L_FRAME + subframe * L_SUBFR,
+                synth, synth_offset + subframe * L_SUBFR, mem_syn, 0, true);
         }
     }
 }
