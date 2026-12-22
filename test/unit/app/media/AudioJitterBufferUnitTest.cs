@@ -254,6 +254,44 @@ public class AudioJitterBufferUnitTest
     private static long Ticks(double milliseconds) => (long)(milliseconds * Stopwatch.Frequency / 1000);
 
     /// <summary>
+    /// For OPUS with in-band FEC, a lost packet is recovered from the packet after it, rather than made up.
+    /// </summary>
+    [Fact]
+    public void OpusLossIsRecoveredFromInBandFecUnitTest()
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        var opus = AudioCommonlyUsedFormats.OpusWebRTC;
+        var packets = AudioEncoderUnitTest.EncodeWithInBandFec(11);
+        var buffer = new AudioJitterBuffer(opus);
+        var output = new short[5760];
+        var frames = new List<(AudioFrameKind, int)>();
+        void ReadAll(double atMs)
+        {
+            int count;
+            while ((count = buffer.Read(Ticks(atMs), output, out var kind)) > 0)
+            {
+                frames.Add((kind, count));
+            }
+        }
+
+        foreach (int i in Enumerable.Range(0, 11).Where(i => i != 8))
+        {
+            buffer.Add(Ssrc, (ushort)(100 + i), (uint)(5000 + i * 960), opus.FormatID, packets[i], Ticks(i * 20));
+            ReadAll(i * 20);
+        }
+        ReadAll(201);
+
+        Assert.Equal(Enumerable.Repeat((AudioFrameKind.Received, 960), 8)
+            .Append((AudioFrameKind.Recovered, 960))
+            .Concat(Enumerable.Repeat((AudioFrameKind.Received, 960), 2)), frames);
+        Assert.Equal(1, buffer.LostPackets);
+        Assert.Equal(1, buffer.RecoveredPackets);
+        Assert.Equal(0, buffer.ConcealedSamples);
+    }
+
+    /// <summary>
     /// A timestamp far ahead on the next packet is the sender's timestamps jumping, not an hour's pause: the
     /// silence given out is no longer than the time that passed, and packets from before the jump keep their place.
     /// </summary>

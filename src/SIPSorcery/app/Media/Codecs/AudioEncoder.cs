@@ -442,6 +442,80 @@ namespace SIPSorcery.Media
             return false;
         }
 
+        /// <summary>
+        /// Recovers the audio of a lost packet from the redundancy that the packet after it carries:
+        /// OPUS's in-band FEC, which a sender adds when it is told of loss (<c>useinbandfec=1</c>, as
+        /// browsers ask for). Call it in the lost packet's place, before decoding the packet after it.
+        /// </summary>
+        /// <param name="format">The audio format of the packets.</param>
+        /// <param name="nextPacket">The packet after the lost one.</param>
+        /// <param name="output">Where to put the audio, as many samples as were lost: whole 10 ms frames,
+        /// no more than 120 ms. The audio the next packet carries again goes at the end of it, and any time
+        /// before that is concealed.</param>
+        /// <returns>True if the audio was recovered; false if the codec has no such redundancy or the next
+        /// packet doesn't carry it, in which case nothing was decoded.</returns>
+        public bool TryRecoverAudio(AudioFormat format, ReadOnlySpan<byte> nextPacket, Span<short> output)
+        {
+            int recoverable = RecoverableSampleCount(nextPacket, format);
+            if (recoverable == 0 || output.Length < recoverable)
+            {
+                return false;
+            }
+
+            int tenMilliseconds = format.ClockRate / 100;
+            if (output.Length % tenMilliseconds != 0 || output.Length > 12 * tenMilliseconds)
+            {
+                throw new ArgumentException($"OPUS recovers whole 10 ms frames ({tenMilliseconds} samples), up to 120 ms.", nameof(output));
+            }
+
+            if (_opusDecoder == null)
+            {
+                _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
+            }
+            _opusDecoder.Decode(nextPacket, output, output.Length, true);
+            return true;
+        }
+
+        /// <summary>
+        /// How many samples of the lost packet before it a packet carries again: those of one of its frames
+        /// for an OPUS packet with in-band FEC (LBRR) data, as libopus's <c>opus_packet_has_lbrr</c> finds it;
+        /// otherwise none.
+        /// </summary>
+        internal static int RecoverableSampleCount(ReadOnlySpan<byte> packet, AudioFormat format)
+        {
+            if (format.Codec != AudioCodecsEnum.OPUS || packet.IsEmpty ||
+                OpusPacketInfo.GetEncoderMode(packet) == OpusMode.MODE_CELT_ONLY)
+            {
+                return 0;
+            }
+
+            byte[] first;
+            try
+            {
+                var frames = OpusPacketInfo.ParseOpusPacket(packet).Frames;
+                first = frames.Count > 0 ? frames[0] : null;
+            }
+            catch (OpusException)
+            {
+                return 0;
+            }
+            if (first == null || first.Length == 0)
+            {
+                return 0;
+            }
+
+            // SILK starts a frame with a voice activity bit for each of its 20 ms frames, then the LBRR bit,
+            // and the same again for the side channel of a stereo packet.
+            int frameSize = OpusPacketInfo.GetNumSamplesPerFrame(packet, 48000);
+            int silkFrames = frameSize > 960 ? frameSize / 960 : 1;
+            bool lbrr = ((first[0] >> (7 - silkFrames)) & 1) != 0;
+            if (OpusPacketInfo.GetNumEncodedChannels(packet) == 2)
+            {
+                lbrr |= ((first[0] >> (6 - 2 * silkFrames)) & 1) != 0;
+            }
+            return lbrr ? OpusPacketInfo.GetNumSamplesPerFrame(packet, format.ClockRate) : 0;
+        }
+
         [Obsolete("No longer used. Use SIPSorcery.Media.PcmResampler.Resample instead.")]
         public short[] Resample(short[] pcm, int inRate, int outRate)
         {
