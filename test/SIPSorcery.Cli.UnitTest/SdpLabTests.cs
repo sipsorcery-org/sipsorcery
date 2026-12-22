@@ -514,4 +514,49 @@ public class SdpLabTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public async Task ATraceFileThatCantBeWrittenStopsAndThePageGoesOn()
+    {
+        var file = new FullDisk(lines: 2);
+        var told = new List<Exception>();
+
+        using var log = new SdpLabLog(file, told.Add);
+        using var lab = Loopback(log);
+        var (_, _, next) = log.Since(0);
+        var state = await Act(lab, "offer", "ours");
+
+        Assert.Null(state["error"]);
+        Assert.Equal(new[] { "our offer OK", "their answer OK" }, Descriptions(log));
+        Assert.True(next.IsCompleted);
+        Assert.Equal("The disk is full.", Assert.Single(told).Message);
+        Assert.Equal(log.Since(0).Lines.Take(2), file.Written);
+        Assert.True(file.IsDisposed);
+    }
+
+    /// <summary>A file with room for so many lines, whose Dispose fails as well, as a StreamWriter's does.</summary>
+    private sealed class FullDisk(int lines) : TextWriter
+    {
+        public List<string?> Written { get; } = new();
+
+        public bool IsDisposed { get; private set; }
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void WriteLine(string? value)
+        {
+            if (Written.Count == lines)
+            {
+                throw new IOException("The disk is full.");
+            }
+
+            Written.Add(value);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            throw new IOException("The disk is full.");
+        }
+    }
 }

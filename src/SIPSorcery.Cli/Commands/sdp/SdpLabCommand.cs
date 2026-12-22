@@ -284,7 +284,8 @@ public sealed class SdpLabCommand : CommandBase
 
         try
         {
-            host = new SdpLabHost(log => Create(options, log, logger), options.TracePath);
+            host = new SdpLabHost(log => Create(options, log, logger), options.TracePath,
+                (path, excp) => stderr.WriteLine($"The trace in {path} stops here, as it couldn't be written: {excp.Message} The page still has all of it."));
         }
         catch (Exception excp) when (options.TracePath != null && (excp is IOException || excp is UnauthorizedAccessException))
         {

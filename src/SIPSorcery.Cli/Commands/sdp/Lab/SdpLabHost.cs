@@ -26,6 +26,7 @@ internal sealed class SdpLabHost : IDisposable
     private readonly object _lock = new();
     private readonly Func<SdpLabLog, SdpLab>? _create;
     private readonly string? _tracePath;
+    private readonly Action<string, Exception>? _traceFailed;
     private SdpLabLog? _log;
     private volatile SdpLab _lab;
     private int _count = 1;
@@ -37,11 +38,13 @@ internal sealed class SdpLabHost : IDisposable
     /// </summary>
     /// <param name="create">Makes a lab that writes to a log.</param>
     /// <param name="tracePath">A file to write the trace to as well, or null.</param>
-    public SdpLabHost(Func<SdpLabLog, SdpLab> create, string? tracePath = null)
+    /// <param name="traceFailed">Told the file, and why, if it can't be written part-way through.</param>
+    public SdpLabHost(Func<SdpLabLog, SdpLab> create, string? tracePath = null, Action<string, Exception>? traceFailed = null)
     {
         _create = create;
         _tracePath = tracePath;
-        _log = new SdpLabLog(OpenTrace(1));
+        _traceFailed = traceFailed;
+        _log = NewLog(OpenTrace(1), 1);
 
         try
         {
@@ -70,6 +73,9 @@ internal sealed class SdpLabHost : IDisposable
     private TextWriter? OpenTrace(int n)
         => _tracePath == null ? null : new StreamWriter(TracePathOf(_tracePath, n), false) { NewLine = "\n" };
 
+    private SdpLabLog NewLog(TextWriter? file, int n)
+        => new(file, excp => _traceFailed?.Invoke(TracePathOf(_tracePath!, n), excp));
+
     /// <summary>
     /// A new lab in place of one that's over: the one there is, if that's been done already or can't be.
     /// </summary>
@@ -97,7 +103,7 @@ internal sealed class SdpLabHost : IDisposable
                 failure = $"This session's trace couldn't be written to {TracePathOf(_tracePath!, _count)}: {excp.Message}";
             }
 
-            var log = new SdpLabLog(file);
+            var log = NewLog(file, _count);
 
             try
             {
