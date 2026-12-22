@@ -1052,7 +1052,7 @@ namespace SIPSorcery.Net
         /// 4.1.10.1): the final response's answer completes the exchange.
         /// </summary>
         internal override SetDescriptionResultEnum SetRemoteProvisionalAnswer(SDP sessionDescription)
-            => RecordDescription(false, RTCSdpType.pranswer, () => sessionDescription?.ToString(), () =>
+            => RecordDescription(false, RTCSdpType.pranswer, () => SdpDescriptionRecorder.GetReceivedText(sessionDescription), () =>
             {
                 if (sessionDescription == null)
                 {
@@ -1071,7 +1071,7 @@ namespace SIPSorcery.Net
             if (signalingState == RTCSignalingState.have_remote_pranswer && _pendingRemoteDescription?.sdp != null)
             {
                 var answer = _pendingRemoteDescription.sdp;
-                return RecordDescription(false, RTCSdpType.answer, () => answer.ToString(), () => SetRemoteDescription(RTCSdpType.answer, answer));
+                return RecordDescription(false, RTCSdpType.answer, () => SdpDescriptionRecorder.GetReceivedText(answer), () => SetRemoteDescription(RTCSdpType.answer, answer));
             }
 
             return SetDescriptionResultEnum.OK;
@@ -1156,7 +1156,7 @@ namespace SIPSorcery.Net
         {
             var type = sdpType == SdpType.answer ? RTCSdpType.answer : RTCSdpType.offer;
 
-            return RecordDescription(false, type, () => sessionDescription?.ToString(), () =>
+            return RecordDescription(false, type, () => SdpDescriptionRecorder.GetReceivedText(sessionDescription), () =>
             {
                 if (sessionDescription == null)
                 {

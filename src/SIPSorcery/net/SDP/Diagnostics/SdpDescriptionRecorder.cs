@@ -82,6 +82,19 @@ namespace SIPSorcery.Net
         /// <summary>The SDP of the description being set, where the call worked it out.</summary>
         public void SetSdp(string sdp) => _current?.SetSdp(sdp);
 
+        /// <summary>
+        /// The text of a remote description a call was given parsed, for its record: what was received, as the
+        /// parsed SDP has only what we keep of it. An SDP changed since it was parsed, or never parsed, is written
+        /// out as it is, since that's what is set.
+        /// </summary>
+        public static string GetReceivedText(SDP sdp)
+        {
+            var given = sdp?.ToString();
+            var received = sdp?.RawString();
+
+            return received == given || SDP.ParseSDPDescription(received)?.ToString() == given ? received : given;
+        }
+
         /// <summary>What the negotiator decided for the remote description being set.</summary>
         public void SetNegotiation(SdpNegotiationResult negotiation) => _current?.SetNegotiation(negotiation);
 

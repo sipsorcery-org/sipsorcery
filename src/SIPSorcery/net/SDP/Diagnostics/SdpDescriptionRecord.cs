@@ -43,9 +43,10 @@ namespace SIPSorcery.Net
         public RTCSdpType Type { get; internal set; }
 
         /// <summary>
-        /// The SDP as the call was given it: the remote party's text where the call had it as text, our
-        /// offer or answer as it was created, or null for a rollback. It has what the SDP has, ICE
-        /// credentials, DTLS fingerprints and SDES keys included: redact it before it's shared.
+        /// The SDP as the call was given it: the remote party's text as it was received, whether the call had it
+        /// as text or parsed (one changed since it was parsed is written out as it was set), our offer or answer
+        /// as it was created, or null for a rollback. It has what the SDP has, ICE credentials, DTLS
+        /// fingerprints and SDES keys included: redact it before it's shared.
         /// </summary>
         public string Sdp { get; internal set; }
 
