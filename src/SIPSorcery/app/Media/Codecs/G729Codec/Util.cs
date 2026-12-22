@@ -26,10 +26,27 @@
  */
 using System.IO;
 
+using System;
+using System.Numerics;
+
 namespace SIPSorcery.Media.G729Codec
 {
     public class Util
     {
+        /** The total excitation: exc[i] = gain_pitch * exc[i] + gain_code * code[i], each sample on its own, so lanes give the same bits. */
+        internal static void mix(Span<float> exc, ReadOnlySpan<float> code, float gain_pitch, float gain_code)
+        {
+            var i = 0;
+            if (Vector.IsHardwareAccelerated)
+            {
+                var gp = new Vector<float>(gain_pitch);
+                var gc = new Vector<float>(gain_code);
+                for (; i <= exc.Length - Vector<float>.Count; i += Vector<float>.Count)
+                    Lanes.store(exc, i, gp * Lanes.load(exc, i) + gc * Lanes.load(code, i));
+            }
+            for (; i < exc.Length; i++)
+                exc[i] = gain_pitch * exc[i] + gain_code * code[i];
+        }
 
         /* Random generator  */
         private static short seed = 21845;
@@ -145,9 +162,14 @@ namespace SIPSorcery.Media.G729Codec
  */
         public static void copy(float[] x, int x_offset, float[] y, int y_offset, int L)
         {
-            int i;
+            if (x != y || x_offset >= y_offset)
+            {
+                // What the loop below gives, when no sample it writes is read after.
+                Array.Copy(x, x_offset, y, y_offset, L);
+                return;
+            }
 
-            for (i = 0; i < L; i++)
+            for (int i = 0; i < L; i++)
                 y[y_offset + i] = x[x_offset + i];
         }
 

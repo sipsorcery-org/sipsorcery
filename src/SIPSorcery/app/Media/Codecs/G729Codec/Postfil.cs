@@ -46,6 +46,8 @@
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
 using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -78,11 +80,6 @@ namespace SIPSorcery.Media.G729Codec
 
         /* Static arrays and variables */
         /**
- * s.t. numerator coeff.
- */
-        private readonly float[] apond2 = new float[LONG_H_ST];
-
-        /**
  * for gain adjustment
  */
         private float gain_prec;
@@ -107,10 +104,8 @@ namespace SIPSorcery.Media.G729Codec
         private readonly float[] res2 = new float[SIZ_RES2];
 
         /* What post() works on, kept here so as not to allocate it for each subframe */
-        private readonly float[] apond1 = new float[MP1]; /* s.t. denominator coeff.      */
         private readonly float[] sig_ltp = new float[L_SUBFRP1]; /* H0 output signal             */
         private readonly float[] y_up = new float[SIZ_Y_UP];
-        private readonly float[] h = new float[LONG_H_ST];
         private readonly IntReference _ltpdel = new IntReference(), _phase = new IntReference(), _off_yup = new IntReference();
         private readonly FloatReference _num_gltp = new FloatReference(), _den_gltp = new FloatReference();
         private readonly FloatReference _num2_gltp = new FloatReference(), _den2_gltp = new FloatReference();
@@ -137,9 +132,6 @@ namespace SIPSorcery.Media.G729Codec
             ptr_mem_stp = mem_stp;
             ptr_mem_stp_offset = M - 1;
 
-            /* fill apond2[M+1->LONG_H_ST-1] with zeroes */
-            for (i = MP1; i < LONG_H_ST; i++) apond2[i] = 0.0f;
-
             /* null memory to compute i.r. of A(gamma2)/A(gamma1) */
             for (i = 0; i < M; i++) mem_zero[i] = 0.0f;
 
@@ -160,30 +152,55 @@ namespace SIPSorcery.Media.G729Codec
  * @return                  voicing decision 0 = uv,  > 0 delay
  */
 
-        public int post(
-            int t0,
-            float[] signal_ptr,
-            int signal_ptr_offset,
-            float[] coeff,
-            int coeff_offset,
-            float[] sig_out,
-            int sig_out_offset
-        )
+        /*
+         * The reference's post() is here in four parts, so that its two recursive filters, the impulse
+         * response of A(gamma2)/A(gamma1) and the 1/A(gamma1) filtering, can run beside other filters
+         * (G729Decoder.ProcessPacket). For each subframe, in order: prepare (its filter runs before
+         * post_before), post_before, post_filter (its filter runs before post_after), post_after.
+         */
+
+        /* Both subframes' weighted coefficients, with A(gamma2) followed by zeros, and impulse responses */
+        private readonly float[][] apond1s = { new float[MP1], new float[MP1] };
+        private readonly float[][] apond2s = { new float[L_SUBFR], new float[L_SUBFR] };
+        private readonly float[][] hs = { new float[L_SUBFR], new float[L_SUBFR] };
+        private float parcor0;
+
+        /**
+         * Computes the weighted LPC coefficients of a subframe, and gives the filter of its impulse
+         * response of A(gamma2)/A(gamma1); of the L_SUBFR samples it writes, the first LONG_H_ST count.
+         *
+         * @param subframe      input : 0 or 1
+         * @param coeff         input : LPC coefficients for the subframe
+         * @param coeff_offset  input : LPC coefficients offset
+         */
+        internal Filter.SynFilt prepare(int subframe, float[] coeff, int coeff_offset)
+        {
+            /* Compute weighted LPC coefficients */
+            Lpcfunc.weight_az(coeff, coeff_offset, GAMMA1_PST, M, apond1s[subframe]);
+            Lpcfunc.weight_az(coeff, coeff_offset, GAMMA2_PST, M, apond2s[subframe]);
+
+            /* computes impulse response of apond1 / apond2 */
+            return new Filter.SynFilt(apond1s[subframe], 0, apond2s[subframe], 0, hs[subframe], 0, mem_zero, 0, false);
+        }
+
+        /**
+         * post() up to its 1/A(gamma1) filtering, once prepare's filter has run.
+         *
+         * @param subframe          input : 0 or 1
+         * @param t0                input : pitch delay given by coder
+         * @param signal_ptr        input : input signal (pointer to current subframe)
+         * @param signal_ptr_offset input : input signal offset
+         * @return                  voicing decision 0 = uv,  > 0 delay
+         */
+        internal int post_before(int subframe, int t0, float[] signal_ptr, int signal_ptr_offset)
         {
             int vo; /* output: voicing decision 0 = uv,  > 0 delay */
-
-            int sig_ltp_ptr;
-            float parcor0;
-
-            /* Compute weighted LPC coefficients */
-            Lpcfunc.weight_az(coeff, coeff_offset, GAMMA1_PST, M, apond1);
-            Lpcfunc.weight_az(coeff, coeff_offset, GAMMA2_PST, M, apond2);
+            var sig_ltp_ptr = 1;
 
             /* Compute A(gamma2) residual */
-            Filter.residu(apond2, 0, signal_ptr, signal_ptr_offset, res2, res2_ptr, L_SUBFR);
+            Filter.residu(apond2s[subframe], 0, signal_ptr, signal_ptr_offset, res2, res2_ptr, L_SUBFR);
 
             /* Harmonic filtering */
-            sig_ltp_ptr = 1;
             vo = pst_ltp(t0, res2, res2_ptr, sig_ltp, sig_ltp_ptr);
 
             /* Save last output of 1/A(gamma1)  */
@@ -191,11 +208,27 @@ namespace SIPSorcery.Media.G729Codec
             sig_ltp[0] = ptr_mem_stp[ptr_mem_stp_offset];
 
             /* Control short term pst filter gain and compute parcor0   */
-            parcor0 = calc_st_filt(apond2, apond1, sig_ltp, sig_ltp_ptr);
+            parcor0 = calc_st_filt(hs[subframe], sig_ltp, sig_ltp_ptr);
 
-            /* 1/A(gamma1) filtering, mem_stp is updated */
-            Filter.syn_filt(apond1, 0, sig_ltp, sig_ltp_ptr, sig_ltp, sig_ltp_ptr, L_SUBFR, mem_stp, 0, 1);
+            return vo;
+        }
 
+        /** The 1/A(gamma1) filtering of the subframe post_before worked on; mem_stp is updated. */
+        internal Filter.SynFilt post_filter(int subframe)
+        {
+            return new Filter.SynFilt(apond1s[subframe], 0, sig_ltp, 1, sig_ltp, 1, mem_stp, 0, true);
+        }
+
+        /**
+         * post() after its 1/A(gamma1) filtering, once post_filter's filter has run.
+         *
+         * @param signal_ptr        input : input signal (pointer to current subframe)
+         * @param signal_ptr_offset input : input signal offset
+         * @param sig_out           output: postfiltered output
+         * @param sig_out_offset    input: postfiltered output offset
+         */
+        internal void post_after(float[] signal_ptr, int signal_ptr_offset, float[] sig_out, int sig_out_offset)
+        {
             /* (1 + mu z-1) tilt filtering */
             filt_mu(sig_ltp, sig_out, sig_out_offset, parcor0);
 
@@ -204,8 +237,6 @@ namespace SIPSorcery.Media.G729Codec
 
             /* Update for next frame */
             Util.copy(res2, L_SUBFR, res2, MEM_RES2);
-
-            return vo;
         }
 
         /**
@@ -288,6 +319,7 @@ namespace SIPSorcery.Media.G729Codec
                     {
 
                         /* select short filter */
+                        phase_row(phase);
                         ptr_y_up = y_up;
                         ptr_y_up_offset = (phase - 1) * L_SUBFRP1 + off_yup;
                     }
@@ -320,6 +352,131 @@ namespace SIPSorcery.Media.G729Codec
             return vo;
         }
 
+        /* The phases padded to whole vectors, and tab_hup_s laid out tap by tap: [k * PhaseLanes + p] = tab_hup_s[p * LH2_S + k] */
+        private static readonly int PhaseLanes = (F_UP_PST - 1 + Vector<float>.Count - 1) / Vector<float>.Count * Vector<float>.Count;
+        private static readonly float[] HupByTap = hup_by_tap();
+
+        private static float[] hup_by_tap()
+        {
+            var table = new float[LH2_S * PhaseLanes];
+            for (var p = 0; p < F_UP_PST - 1; p++)
+                for (var k = 0; k < LH2_S; k++)
+                    table[k * PhaseLanes + p] = TabLd8k.tab_hup_s[p * LH2_S + k];
+            return table;
+        }
+
+        /// <summary>
+        /// For every phase p (1 to F_UP_PST - 1, at p - 1): y_up, the reference's interpolation
+        /// tab_hup_s · sig_in backwards from past0; the energy common to den0 and den1, the sum of
+        /// y_up[n]² for n from 1 to L_SUBFR - 1; and the numerators, the sums of sig[n] y_up[n] and of
+        /// sig[n] y_up[n + 1] for n from 0 to L_SUBFR - 1. Every sum in the reference's order from 0;
+        /// vectors take one phase per lane, so each value is the reference's, to the bit.
+        /// y_up is left in y_rows, sample by sample (y_rows[n * PhaseLanes + p - 1]); phase_row puts
+        /// the one phase pst_ltp keeps where the reference has it, in y_up.
+        /// </summary>
+        private void phases(float[] sig_in, int past0, ReadOnlySpan<float> sig, Span<float> common,
+            Span<float> nums0, Span<float> nums1)
+        {
+            var count = F_UP_PST - 1;
+            if (!Vector.IsHardwareAccelerated || PhaseLanes > 2 * Vector<float>.Count || LH2_S != 4)
+            {
+                for (var p = 0; p < count; p++)
+                {
+                    CorFunc.sums_of_products(TabLd8k.tab_hup_s.AsSpan(p * LH2_S, LH2_S), sig_in, past0, -1,
+                        y_up.AsSpan(p * L_SUBFRP1, L_SUBFRP1));
+                    var y = y_up.AsSpan(p * L_SUBFRP1, L_SUBFRP1);
+                    float c = 0.0f, a = 0.0f, b = 0.0f;
+                    for (var n = 1; n < L_SUBFR; n++) c += y[n] * y[n];
+                    for (var n = 0; n < L_SUBFR; n++) a += sig[n] * y[n];
+                    for (var n = 0; n < L_SUBFR; n++) b += sig[n] * y[n + 1];
+                    common[p] = c;
+                    nums0[p] = a;
+                    nums1[p] = b;
+                    for (var n = 0; n < L_SUBFRP1; n++) y_rows[n * PhaseLanes + p] = y[n];
+                }
+                return;
+            }
+
+            // One or two vectors of phases, both in the same loop so that their sums run side by side
+            // (with one, the second set works the same vector out again). Sample n of every phase is
+            // ((0 + h0 x[n]) + h1 x[n-1]) + h2 x[n-2]) + h3 x[n-3], x[n] = sig_in[past0 + n]: each
+            // sample is broadcast once and moves down the four taps.
+            var lanes = PhaseLanes;
+            var groups = lanes / Vector<float>.Count;
+            var g1 = groups - 1;
+            var hup = MemoryMarshal.Cast<float, Vector<float>>(HupByTap.AsSpan());
+            Vector<float> h00 = hup[0], h01 = hup[groups], h02 = hup[2 * groups], h03 = hup[3 * groups];
+            Vector<float> h10 = hup[g1], h11 = hup[groups + g1], h12 = hup[2 * groups + g1], h13 = hup[3 * groups + g1];
+            var rows = MemoryMarshal.Cast<float, Vector<float>>(y_rows.AsSpan(0, L_SUBFRP1 * lanes));
+            var x = sig_in.AsSpan(past0 - 3, L_SUBFRP1 + 3); /* x[n - k] is x[n + 3 - k] here */
+            var s = sig.Slice(0, L_SUBFR);
+
+            Vector<float> x3 = new Vector<float>(x[0]), x2 = new Vector<float>(x[1]), x1 = new Vector<float>(x[2]);
+            var x0 = new Vector<float>(x[3]);
+            var prev0 = ((Vector<float>.Zero + h00 * x0 + h01 * x1) + h02 * x2) + h03 * x3;
+            var prev1 = ((Vector<float>.Zero + h10 * x0 + h11 * x1) + h12 * x2) + h13 * x3;
+            rows[0] = prev0;
+            rows[g1] = prev1;
+            x3 = x2; x2 = x1; x1 = x0; x0 = new Vector<float>(x[4]);
+            var cur0 = ((Vector<float>.Zero + h00 * x0 + h01 * x1) + h02 * x2) + h03 * x3;
+            var cur1 = ((Vector<float>.Zero + h10 * x0 + h11 * x1) + h12 * x2) + h13 * x3;
+            rows[groups] = cur0;
+            rows[groups + g1] = cur1;
+
+            // sums over m from 0: a = sig[m] y[m], b = sig[m] y[m + 1]; c = y[m]² from m = 1
+            var sm = new Vector<float>(s[0]);
+            Vector<float> c0 = Vector<float>.Zero, c1 = Vector<float>.Zero;
+            Vector<float> a0 = Vector<float>.Zero + sm * prev0, a1 = Vector<float>.Zero + sm * prev1;
+            Vector<float> b0 = Vector<float>.Zero + sm * cur0, b1 = Vector<float>.Zero + sm * cur1;
+            for (var n = 2; n < L_SUBFRP1; n++)
+            {
+                prev0 = cur0;
+                prev1 = cur1;
+                x3 = x2; x2 = x1; x1 = x0; x0 = new Vector<float>(x[n + 3]);
+                cur0 = ((Vector<float>.Zero + h00 * x0 + h01 * x1) + h02 * x2) + h03 * x3;
+                cur1 = ((Vector<float>.Zero + h10 * x0 + h11 * x1) + h12 * x2) + h13 * x3;
+                rows[n * groups] = cur0;
+                rows[n * groups + g1] = cur1;
+                sm = new Vector<float>(s[n - 1]);
+                c0 += prev0 * prev0;
+                c1 += prev1 * prev1;
+                a0 += sm * prev0;
+                a1 += sm * prev1;
+                b0 += sm * cur0;
+                b1 += sm * cur1;
+            }
+
+            var results = MemoryMarshal.Cast<float, Vector<float>>(phase_sums.AsSpan());
+            results[0] = c0;
+            results[g1] = c1;
+            results[groups] = a0;
+            results[groups + g1] = a1;
+            results[2 * groups] = b0;
+            results[2 * groups + g1] = b1;
+            phase_sums.AsSpan(0, count).CopyTo(common);
+            phase_sums.AsSpan(lanes, count).CopyTo(nums0);
+            phase_sums.AsSpan(2 * lanes, count).CopyTo(nums1);
+        }
+
+        /* y_up of every phase, sample by sample (phases) */
+        private readonly float[] y_rows = new float[L_SUBFRP1 * PhaseLanes];
+
+        /* phases' sums, a vector of phases each: common, nums0, nums1 */
+        private readonly float[] phase_sums = new float[3 * PhaseLanes];
+
+        /* search_del's values per phase */
+        private readonly float[] search_tab_den0 = new float[F_UP_PST - 1], search_tab_den1 = new float[F_UP_PST - 1];
+        private readonly float[] search_common = new float[F_UP_PST - 1];
+        private readonly float[] search_nums0 = new float[F_UP_PST - 1], search_nums1 = new float[F_UP_PST - 1];
+
+        /** Puts y_up of one phase (1 to F_UP_PST - 1) where the reference keeps it, at y_up[(phase - 1) * L_SUBFRP1]. */
+        private void phase_row(int phase)
+        {
+            var row = y_up.AsSpan((phase - 1) * L_SUBFRP1, L_SUBFRP1);
+            for (var n = 0; n < row.Length; n++)
+                row[n] = y_rows[n * PhaseLanes + phase - 1];
+        }
+
         /**
  * Computes best (shortest) integer LTP delay + fine search
  *
@@ -345,15 +502,11 @@ namespace SIPSorcery.Media.G729Codec
             IntReference off_yup
         )
         {
-            var tab_hup_s = TabLd8k.tab_hup_s;
-
-            /* pointers on tables of constants */
-            int ptr_h;
-
             /* Variables and local arrays */
-            Span<float> tab_den0 = stackalloc float[F_UP_PST - 1], tab_den1 = stackalloc float[F_UP_PST - 1];
+            var tab_den0 = search_tab_den0;
+            var tab_den1 = search_tab_den1;
             int ptr_den0, ptr_den1;
-            int ptr_sig_past, ptr_sig_past0;
+            int ptr_sig_past0;
 
             int i, n, ioff, i_max;
             float ener, num, numsq, den0, den1;
@@ -365,9 +518,26 @@ namespace SIPSorcery.Media.G729Codec
             int ptr_y_up;
 
             /* Compute current signal energy         */
+            /* and the numerators and denominators of the 3 integer delays around t0 (only the best one's  */
+            /* denominator is used below), each sum in the order of the reference                          */
+            lambda = t0 - 1;
+            var sig = ptr_sig_in.AsSpan(ptr_sig_in_offset, L_SUBFR);
+            var past = ptr_sig_in.AsSpan(ptr_sig_in_offset - lambda - 2, L_SUBFR + 2);
             ener = 0.0f;
-            for (i = 0; i < L_SUBFR; i++)
-                ener += ptr_sig_in[ptr_sig_in_offset + i] * ptr_sig_in[ptr_sig_in_offset + i];
+            float num0 = 0.0f, num1 = 0.0f, num2 = 0.0f;
+            float den_0 = 0.0f, den_1 = 0.0f, den_2 = 0.0f;
+            for (n = 0; n < L_SUBFR; n++)
+            {
+                float s = sig[n];
+                float p0 = past[n + 2], p1 = past[n + 1], p2 = past[n];
+                ener += s * s;
+                num0 += s * p0;
+                num1 += s * p1;
+                num2 += s * p2;
+                den_0 += p0 * p0;
+                den_1 += p1 * p1;
+                den_2 += p2 * p2;
+            }
             if (ener < 0.1f)
             {
                 num_gltp.value = 0.0f;
@@ -381,26 +551,18 @@ namespace SIPSorcery.Media.G729Codec
             /* Maximum of 3 numerators around t0 */
             /* coder LTP delay                   */
 
-            lambda = t0 - 1;
-
-            ptr_sig_past = ptr_sig_in_offset - lambda;
-
             num_int = -1.0e30f;
 
             /* initialization used only to suppress Microsoft Visual C++ warnings */
             i_max = 0;
             for (i = 0; i < 3; i++)
             {
-                num = 0.0f;
-                for (n = 0; n < L_SUBFR; n++)
-                    num += ptr_sig_in[ptr_sig_in_offset + n] * ptr_sig_in[ptr_sig_past + n];
+                num = i == 0 ? num0 : i == 1 ? num1 : num2;
                 if (num > num_int)
                 {
                     i_max = i;
                     num_int = num;
                 }
-
-                ptr_sig_past--;
             }
 
             if (num_int <= 0.0f)
@@ -414,10 +576,7 @@ namespace SIPSorcery.Media.G729Codec
 
             /* Calculates denominator for lambda_max */
             lambda += i_max;
-            ptr_sig_past = ptr_sig_in_offset - lambda;
-            den_int = 0.0f;
-            for (n = 0; n < L_SUBFR; n++)
-                den_int += ptr_sig_in[ptr_sig_past + n] * ptr_sig_in[ptr_sig_past + n];
+            den_int = i_max == 0 ? den_0 : i_max == 1 ? den_1 : den_2;
             if (den_int < 0.1f)
             {
                 num_gltp.value = 0.0f;
@@ -433,38 +592,38 @@ namespace SIPSorcery.Media.G729Codec
             den_max = den_int;
             ptr_den0 = 0;
             ptr_den1 = 0;
-            ptr_h = 0;
             ptr_sig_past0 = ptr_sig_in_offset + LH_UP_S - 1 - lambda; /* points on lambda_max+1 */
+
+            /* y_up for every phase, the energies common to den0 and den1, and the numerators for       */
+            /* lambda_max+1 and lambda_max, of all the phases at once                                    */
+            var common = search_common;
+            var nums0 = search_nums0;
+            var nums1 = search_nums1;
+            phases(ptr_sig_in, ptr_sig_past0, sig, common, nums0, nums1);
+            ptr_y_up = 0;
 
             /* loop on phase  */
             for (phi = 1; phi < F_UP_PST; phi++)
             {
 
-                /* Computes criterion for (lambda_max+1) - phi/F_UP_PST     */
-                /* and lambda_max - phi/F_UP_PST                            */
-                ptr_sig_past = ptr_sig_past0;
-                /* computes y_up[n] */
-                CorFunc.sums_of_products(
-                    tab_hup_s.AsSpan(ptr_h, LH2_S), ptr_sig_in, ptr_sig_past, -1, y_up.AsSpan(ptr_y_up, L_SUBFRP1));
-
                 /* recursive computation of den0 (lambda_max+1) and den1 (lambda_max) */
 
                 /* common part to den0 and den1 */
-                temp0 = 0.0f;
-                for (n = 1; n < L_SUBFR; n++)
-                    temp0 += y_up[ptr_y_up + n] * y_up[ptr_y_up + n];
+                temp0 = common[phi - 1];
 
                 /* den0 */
-                den0 = temp0 + y_up[ptr_y_up + 0] * y_up[ptr_y_up + 0];
+                var first = y_rows[phi - 1];                        /* y_up[ptr_y_up + 0] */
+                var last = y_rows[L_SUBFR * PhaseLanes + phi - 1];  /* y_up[ptr_y_up + L_SUBFR] */
+                den0 = temp0 + first * first;
                 tab_den0[ptr_den0] = den0;
                 ptr_den0++;
 
                 /* den1 */
-                den1 = temp0 + y_up[ptr_y_up + L_SUBFR] * y_up[ptr_y_up + L_SUBFR];
+                den1 = temp0 + last * last;
                 tab_den1[ptr_den1] = den1;
                 ptr_den1++;
 
-                if (Math.Abs(y_up[ptr_y_up + 0]) > Math.Abs(y_up[ptr_y_up + L_SUBFR]))
+                if (Math.Abs(first) > Math.Abs(last))
                 {
                     if (den0 > den_max)
                         den_max = den0;
@@ -476,7 +635,6 @@ namespace SIPSorcery.Media.G729Codec
                 }
 
                 ptr_y_up += L_SUBFRP1;
-                ptr_h += LH2_S;
             }
 
             if (den_max < 0.1f)
@@ -511,9 +669,7 @@ namespace SIPSorcery.Media.G729Codec
             {
 
                 /* computes num for lambda_max+1 - phi/F_UP_PST */
-                num = 0.0f;
-                for (n = 0; n < L_SUBFR; n++)
-                    num += ptr_sig_in[ptr_sig_in_offset + n] * y_up[ptr_y_up + n];
+                num = nums0[phi - 1];
                 if (num < 0.0f) num = 0.0f;
                 numsq = num * num;
 
@@ -532,10 +688,7 @@ namespace SIPSorcery.Media.G729Codec
                 }
 
                 /* computes num for lambda_max - phi/F_UP_PST */
-                ptr_y_up++;
-                num = 0.0f;
-                for (n = 0; n < L_SUBFR; n++)
-                    num += ptr_sig_in[ptr_sig_in_offset + n] * y_up[ptr_y_up + n];
+                num = nums1[phi - 1];
                 if (num < 0.0f) num = 0.0f;
                 numsq = num * num;
 
@@ -666,17 +819,18 @@ namespace SIPSorcery.Media.G729Codec
             CorFunc.sums_of_products(
                 tab_hup_l.AsSpan(ptr_h, LH2_L), s_in, ptr2, -1, y_up.AsSpan(y_up_offset, L_SUBFR));
 
+            /* Compute num and den, side by side, each in the reference's order */
+            var y = y_up.AsSpan(y_up_offset, L_SUBFR);
+            var s = s_in.AsSpan(s_in_offset, L_SUBFR);
             var _num = 0.0f;
-            /* Compute num */
-            for (var n = 0; n < L_SUBFR; n++)
-                _num += y_up[y_up_offset + n] * s_in[s_in_offset + n];
+            var _den = 0.0f;
+            for (var n = 0; n < y.Length; n++)
+            {
+                _num += y[n] * s[n];
+                _den += y[n] * y[n];
+            }
             if (_num < 0.0f) _num = 0.0f;
             num.value = _num;
-
-            var _den = 0.0f;
-            /* Compute den */
-            for (int n = y_up_offset, toIndex = y_up_offset + L_SUBFR; n < toIndex; n++)
-                _den += y_up[n] * y_up[n];
             den.value = _den;
         }
 
@@ -706,19 +860,17 @@ namespace SIPSorcery.Media.G729Codec
         }
 
         /**
- * Computes impulse response of A(gamma2) / A(gamma1).
+ * From the impulse response of A(gamma2) / A(gamma1) (prepare's filter),
  * controls gain : computation of energy impulse response as
  *                    SUMn  (abs (h[n])) and computes parcor0
  *
- * @param apond2                input : coefficients of numerator
- * @param apond1                input : coefficients of denominator
+ * @param h                     input : impulse response of A(gamma2) / A(gamma1)
  * @param sig_ltp_ptr           in/out: input of 1/A(gamma1) : scaled by 1/g0
  * @param sig_ltp_ptr_offset    input : input of 1/A(gamma1) ... offset
  * @return  1st parcor calcul. on composed filter
  */
         private float calc_st_filt(
-            float[] apond2,
-            float[] apond1,
+            float[] h,
             float[] sig_ltp_ptr,
             int sig_ltp_ptr_offset
         )
@@ -726,26 +878,38 @@ namespace SIPSorcery.Media.G729Codec
             float parcor0; /* output: 1st parcor calcul. on composed filter */
             float g0, temp;
 
-            /* computes impulse response of  apond1 / apond2 */
-            Filter.syn_filt(apond1, 0, apond2, 0, h, 0, LONG_H_ST, mem_zero, 0, 0);
-
             /* computes 1st parcor */
             parcor0 = calc_rc0_h(h);
 
             /* computes gain g0 */
             g0 = 0.0f;
-            for (var i = 0; i < LONG_H_ST; i++)
-                g0 += Math.Abs(h[i]);
+            foreach (var x in h.AsSpan(0, LONG_H_ST))
+                g0 += Math.Abs(x);
 
             /* Scale signal input of 1/A(gamma1) */
             if (g0 > 1.0f)
             {
                 temp = 1.0f / g0;
-                for (int i = sig_ltp_ptr_offset, toIndex = sig_ltp_ptr_offset + L_SUBFR; i < toIndex; i++)
-                    sig_ltp_ptr[i] = sig_ltp_ptr[i] * temp;
+                scale(sig_ltp_ptr.AsSpan(sig_ltp_ptr_offset, L_SUBFR), temp);
             }
 
             return parcor0;
+        }
+
+        /** x[i] = x[i] * k, each product on its own, so lanes give the same bits. */
+        private static void scale(Span<float> x, float k)
+        {
+            var i = 0;
+            if (Vector.IsHardwareAccelerated)
+            {
+                var vk = new Vector<float>(k);
+                var lanes = MemoryMarshal.Cast<float, Vector<float>>(x);
+                for (var v = 0; v < lanes.Length; v++)
+                    lanes[v] *= vk;
+                i = lanes.Length * Vector<float>.Count;
+            }
+            for (; i < x.Length; i++)
+                x[i] *= k;
         }
 
         /**
@@ -759,26 +923,18 @@ namespace SIPSorcery.Media.G729Codec
         )
         {
             float acf0, acf1;
-            float temp, temp2;
-            int ptrs;
             int i;
 
             /* computation of the autocorrelation function acf */
-            temp = 0.0f;
-            for (i = 0; i < LONG_H_ST; i++)
-                temp += h[i] * h[i];
-            acf0 = temp;
-
-            temp = 0.0f;
-            ptrs = 0;
-            for (i = 0; i < LONG_H_ST - 1; i++)
+            /* both sums side by side, each in the reference's order */
+            var r = h.AsSpan(0, LONG_H_ST);
+            acf0 = r[0] * r[0];
+            acf1 = 0.0f;
+            for (i = 1; i < r.Length; i++)
             {
-                temp2 = h[ptrs];
-                ptrs++;
-                temp += temp2 * h[ptrs];
+                acf0 += r[i] * r[i];
+                acf1 += r[i - 1] * r[i];
             }
-
-            acf1 = temp;
 
             /* Initialisation of the calculation */
             if (acf0 == 0.0f)
@@ -808,7 +964,6 @@ namespace SIPSorcery.Media.G729Codec
         {
             int n;
             float mu, ga, temp;
-            int ptrs;
 
             if (parcor0 > 0.0f)
                 mu = parcor0 * GAMMA3_PLUS;
@@ -816,13 +971,27 @@ namespace SIPSorcery.Media.G729Codec
                 mu = parcor0 * GAMMA3_MINUS;
             ga = 1.0f / (1.0f - Math.Abs(mu));
 
-            ptrs = 0; /* points on sig_in(-1) */
-            for (n = 0; n < L_SUBFR; n++)
+            /* sig_in starts at sample -1; every output is its own temp = mu*x[n-1]; temp += x[n]; out = ga*temp */
+            var previous = sig_in.AsSpan(0, L_SUBFR);
+            var current = sig_in.AsSpan(1, L_SUBFR);
+            var output = sig_out.AsSpan(sig_out_offset, L_SUBFR);
+            n = 0;
+            if (Vector.IsHardwareAccelerated)
             {
-                temp = mu * sig_in[ptrs];
-                ptrs++;
-                temp += sig_in[ptrs];
-                sig_out[sig_out_offset + n] = ga * temp;
+                var vmu = new Vector<float>(mu);
+                var vga = new Vector<float>(ga);
+                for (; n <= L_SUBFR - Vector<float>.Count; n += Vector<float>.Count)
+                {
+                    var t = vmu * Lanes.load(previous, n);
+                    t += Lanes.load(current, n);
+                    Lanes.store(output, n, vga * t);
+                }
+            }
+            for (; n < L_SUBFR; n++)
+            {
+                temp = mu * previous[n];
+                temp += current[n];
+                output[n] = ga * temp;
             }
         }
 
@@ -850,8 +1019,15 @@ namespace SIPSorcery.Media.G729Codec
 
             /* compute input gain */
             gain_in = 0.0f;
-            for (int i = sig_in_offset, toIndex = sig_in_offset + L_SUBFR; i < toIndex; i++)
-                gain_in += Math.Abs(sig_in[i]);
+            gain_out = 0.0f;
+            var input = sig_in.AsSpan(sig_in_offset, L_SUBFR);
+            var output = sig_out.AsSpan(sig_out_offset, L_SUBFR);
+            /* with the output gain side by side, each in the reference's order; it only counts when gain_in is not 0 */
+            for (int i = 0; i < input.Length; i++)
+            {
+                gain_in += Math.Abs(input[i]);
+                gain_out += Math.Abs(output[i]);
+            }
             if (gain_in == 0.0f)
             {
                 g0 = 0.0f;
@@ -860,9 +1036,6 @@ namespace SIPSorcery.Media.G729Codec
             {
 
                 /* Compute output gain */
-                gain_out = 0.0f;
-                for (int i = sig_out_offset, toIndex = sig_out_offset + L_SUBFR; i < toIndex; i++)
-                    gain_out += Math.Abs(sig_out[i]);
                 if (gain_out == 0.0f)
                 {
                     gain_prec = 0.0f;
@@ -875,11 +1048,11 @@ namespace SIPSorcery.Media.G729Codec
 
             /* compute gain(n) = AGC_FAC gain(n-1) + (1-AGC_FAC)gain_in/gain_out */
             /* sig_out(n) = gain(n) sig_out(n)                                   */
-            for (int i = sig_out_offset, toIndex = sig_out_offset + L_SUBFR; i < toIndex; i++)
+            for (int i = 0; i < output.Length; i++)
             {
                 gain_prec *= AGC_FAC;
                 gain_prec += g0;
-                sig_out[i] *= gain_prec;
+                output[i] *= gain_prec;
             }
 
             return gain_prec;

@@ -37,6 +37,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class CodLd8k : Ld8k
@@ -230,6 +232,11 @@ namespace SIPSorcery.Media.G729Codec
         /* Other vectors */
         private readonly float[] synth = new float[L_FRAME]; /* Buffer for synthesis speech        */
         private readonly float[] h1 = new float[L_SUBFR]; /* Impulse response h1[]              */
+        /* Both subframes' weighting filters, the impulses that start their h1[], and their h1[] */
+        private readonly float[][] ap1s = { new float[MP1], new float[MP1] };
+        private readonly float[][] ap2s = { new float[MP1], new float[MP1] };
+        private readonly float[][] impulses = { new float[L_SUBFR], new float[L_SUBFR] };
+        private readonly float[][] h1s = { new float[L_SUBFR], new float[L_SUBFR] };
         private readonly float[] xn = new float[L_SUBFR]; /* Target vector for pitch search     */
         private readonly float[] xn2 = new float[L_SUBFR]; /* Target vector for codebook search  */
         private readonly float[] code = new float[L_SUBFR]; /* Fixed codebook excitation          */
@@ -318,15 +325,26 @@ namespace SIPSorcery.Media.G729Codec
   * - Set the range for searching closed-loop pitch in 1st subframe      *
   *----------------------------------------------------------------------*/
 
-            Lpcfunc.weight_az(A_t, 0, gamma1[0], M, Ap1);
-            Lpcfunc.weight_az(A_t, 0, gamma2[0], M, Ap2);
-            Filter.residu(Ap1, 0, speech, speech_offset, wsp, wsp_offset, L_SUBFR);
-            Filter.syn_filt(Ap2, 0, wsp, wsp_offset, wsp, wsp_offset, L_SUBFR, mem_w, 0, 1);
-
-            Lpcfunc.weight_az(A_t, MP1, gamma1[1], M, Ap1);
-            Lpcfunc.weight_az(A_t, MP1, gamma2[1], M, Ap2);
-            Filter.residu(Ap1, 0, speech, speech_offset + L_SUBFR, wsp, wsp_offset + L_SUBFR, L_SUBFR);
-            Filter.syn_filt(Ap2, 0, wsp, wsp_offset + L_SUBFR, wsp, wsp_offset + L_SUBFR, L_SUBFR, mem_w, 0, 1);
+            // The weighted speech of both subframes and, beside it, the impulse responses h1[] of the
+            // weighted synthesis filter of both subframes (computed in the subframe loop by the reference):
+            // independent filters, which syn_filt runs together, each to the bit as on its own.
+            for (i = 0; i < 2; i++)
+            {
+                Lpcfunc.weight_az(A_t, i * MP1, gamma1[i], M, ap1s[i]);
+                Lpcfunc.weight_az(A_t, i * MP1, gamma2[i], M, ap2s[i]);
+                Filter.residu(ap1s[i], 0, speech, speech_offset + i * L_SUBFR, wsp, wsp_offset + i * L_SUBFR, L_SUBFR);
+                Array.Copy(ap1s[i], impulses[i], MP1); /* A(z/gamma1) followed by zeros */
+            }
+            Filter.syn_filt(
+                new Filter.SynFilt(ap2s[0], 0, wsp, wsp_offset, wsp, wsp_offset, mem_w, 0, true),
+                new Filter.SynFilt(Aq_t, 0, impulses[0], 0, h1s[0], 0, zero, zero_offset, false),
+                new Filter.SynFilt(Aq_t, MP1, impulses[1], 0, h1s[1], 0, zero, zero_offset, false),
+                L_SUBFR);
+            Filter.syn_filt(
+                new Filter.SynFilt(ap2s[1], 0, wsp, wsp_offset + L_SUBFR, wsp, wsp_offset + L_SUBFR, mem_w, 0, true),
+                new Filter.SynFilt(ap2s[0], 0, h1s[0], 0, h1s[0], 0, zero, zero_offset, false),
+                new Filter.SynFilt(ap2s[1], 0, h1s[1], 0, h1s[1], 0, zero, zero_offset, false),
+                L_SUBFR);
 
             /* Find open loop pitch lag for whole speech frame */
 
@@ -384,9 +402,7 @@ namespace SIPSorcery.Media.G729Codec
     * Compute impulse response, h1[], of weighted synthesis filter  *
     *---------------------------------------------------------------*/
 
-                for (i = 0; i <= M; i++) ai_zero[i] = Ap1[i];
-                Filter.syn_filt(Aq, Aq_offset, ai_zero, 0, h1, 0, L_SUBFR, zero, zero_offset, 0);
-                Filter.syn_filt(Ap2, 0, h1, 0, h1, 0, L_SUBFR, zero, zero_offset, 0);
+                Array.Copy(h1s[i_subfr / L_SUBFR], h1, L_SUBFR); /* worked out with the weighted speech */
 
                 /*------------------------------------------------------------------------*
     *                                                                        *
@@ -519,8 +535,7 @@ namespace SIPSorcery.Media.G729Codec
      *   update error function for taming process           *
      *------------------------------------------------------*/
 
-                for (i = 0; i < L_SUBFR; i++)
-                    exc[exc_offset + i + i_subfr] = gain_pit * exc[exc_offset + i + i_subfr] + gain_code * code[i];
+                Util.mix(exc.AsSpan(exc_offset + i_subfr, L_SUBFR), code.AsSpan(0, L_SUBFR), gain_pit, gain_code);
 
                 this.taming.update_exc_err(gain_pit, t0);
 

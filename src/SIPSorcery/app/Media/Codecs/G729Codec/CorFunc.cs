@@ -28,6 +28,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using static SIPSorcery.Media.G729Codec.Lanes;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -107,18 +108,6 @@ namespace SIPSorcery.Media.G729Codec
                     s += a[i] * Unsafe.Add(ref bk, j);
                 sums[k] = s;
             }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector<float> load(ref float source, int offset)
-        {
-            return Unsafe.ReadUnaligned<Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref source, offset)));
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void store(Span<float> destination, int offset, Vector<float> value)
-        {
-            MemoryMarshal.Cast<float, Vector<float>>(destination.Slice(offset))[0] = value;
         }
 
         /* ITU-T G.729 Software Package Release 2 (November 2006) */

@@ -35,6 +35,8 @@
  *
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
+using System;
+
 namespace SIPSorcery.Media.G729Codec
 {
     internal class PostPro
@@ -88,32 +90,67 @@ namespace SIPSorcery.Media.G729Codec
  * Post Process
  *
  * @param signal        (i/o)  : signal
+ * @param offset        (i)    : where the samples start in signal
  * @param lg            (i)    : lenght of signal
  */
 
         public void post_process(
             float[] signal,
+            int offset,
             int lg
         )
         {
-            var a100 = TabLd8k.a100;
-            var b100 = TabLd8k.b100;
+            var filter = high_pass(signal, offset);
+            for (int i = 0; i < lg; i++)
+                filter.Step(i);
+            save(filter);
+        }
 
-            int i;
-            float x2;
-            float y0;
+        /** The filter from where it stands, over signal from offset on; save puts its state back once it has run. */
+        internal HighPass high_pass(float[] signal, int offset) => new HighPass(signal, offset, x0, x1, y1, y2);
 
-            for (i = 0; i < lg; i++)
+        internal void save(in HighPass filter)
+        {
+            x0 = filter.X0;
+            x1 = filter.X1;
+            y1 = filter.Y1;
+            y2 = filter.Y2;
+        }
+
+        /** post_process a sample at a time, its state in registers while it runs. */
+        internal struct HighPass : Filter.ISampleStep
+        {
+            private readonly float[] signal;
+            private readonly int offset;
+            private readonly float a1, a2, b0, b1, b2;
+            public float X0, X1, Y1, Y2;
+
+            public HighPass(float[] signal, int offset, float x0, float x1, float y1, float y2)
             {
-                x2 = x1;
-                x1 = x0;
-                x0 = signal[i];
+                this.signal = signal;
+                this.offset = offset;
+                a1 = TabLd8k.a100[1];
+                a2 = TabLd8k.a100[2];
+                b0 = TabLd8k.b100[0];
+                b1 = TabLd8k.b100[1];
+                b2 = TabLd8k.b100[2];
+                X0 = x0;
+                X1 = x1;
+                Y1 = y1;
+                Y2 = y2;
+            }
 
-                y0 = y1 * a100[1] + y2 * a100[2] + x0 * b100[0] + x1 * b100[1] + x2 * b100[2];
+            public void Step(int i)
+            {
+                var x2 = X1;
+                X1 = X0;
+                X0 = signal[offset + i];
 
-                signal[i] = y0;
-                y2 = y1;
-                y1 = y0;
+                var y0 = Y1 * a1 + Y2 * a2 + X0 * b0 + X1 * b1 + x2 * b2;
+
+                signal[offset + i] = y0;
+                Y2 = Y1;
+                Y1 = y0;
             }
         }
     }

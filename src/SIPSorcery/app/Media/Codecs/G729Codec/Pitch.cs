@@ -25,6 +25,10 @@
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
 using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using static SIPSorcery.Media.G729Codec.Lanes;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -310,6 +314,12 @@ namespace SIPSorcery.Media.G729Codec
 
             Filter.convolve(exc, k, h, excf, l_subfr);
 
+            if (Vector.IsHardwareAccelerated && l_subfr == L_SUBFR)
+            {
+                norm_corr_lanes(exc, k, xn, h, excf, t_max - t_min + 1, corr_norm.Slice(corr_norm_offset + t_min));
+                return;
+            }
+
             /* loop for every possible period */
 
             for (i = t_min; i <= t_max; i++)
@@ -340,6 +350,68 @@ namespace SIPSorcery.Media.G729Codec
                         excf[j] = excf[j - 1] + exc[k] * h[j];
                     excf[0] = exc[k];
                 }
+            }
+        }
+
+        /// <summary>
+        /// norm_corr with one vector lane for each delay. The filtered excitation of each delay comes
+        /// from that of the delay before, excf[j] = excf[j - 1] + exc[k] * h[j], and its energy and
+        /// correlation are sums over j in order: every lane does those operations in that order, so
+        /// each delay's result is the reference's to the bit. Row j holds sample j of every delay.
+        /// </summary>
+        private static void norm_corr_lanes(float[] exc, int k, float[] xn, float[] h, ReadOnlySpan<float> excf,
+            int delays, Span<float> corr_norm)
+        {
+            int L_SUBFR = Ld8k.L_SUBFR;
+            int width = Vector<float>.Count;
+            int lanes = (delays + width - 1) / width * width;
+            int stride = lanes + width;
+
+            Span<float> rows = stackalloc float[L_SUBFR * stride];
+            Span<float> past = stackalloc float[stride]; // exc[k - n], the excitation sample delay n adds
+            for (int n = 0; n < delays; n++)
+            {
+                past[n] = exc[k - n];
+            }
+
+            for (int j = 0; j < L_SUBFR; j++)
+            {
+                rows[j * stride] = excf[j];
+            }
+            for (int n = 1; n < delays; n++)
+            {
+                rows[n] = past[n];
+            }
+            for (int j = 1; j < L_SUBFR; j++)
+            {
+                var hj = new Vector<float>(h[j]);
+                var above = rows.Slice((j - 1) * stride);
+                var row = rows.Slice(j * stride);
+                for (int n = 1; n < delays; n += width)
+                {
+                    store(row, n, load(above, n - 1) + load(past, n) * hj);
+                }
+            }
+
+            Span<float> energy = stackalloc float[lanes];
+            Span<float> correlation = stackalloc float[lanes];
+            for (int n = 0; n < delays; n += width)
+            {
+                var alp = new Vector<float>(0.01f);
+                var s = Vector<float>.Zero;
+                for (int j = 0; j < L_SUBFR; j++)
+                {
+                    var e = load(rows, j * stride + n);
+                    alp += e * e;
+                    s += new Vector<float>(xn[j]) * e;
+                }
+                store(energy, n, alp);
+                store(correlation, n, s);
+            }
+
+            for (int n = 0; n < delays; n++)
+            {
+                corr_norm[n] = correlation[n] * inv_sqrt(energy[n]);
             }
         }
 

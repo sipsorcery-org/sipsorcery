@@ -27,6 +27,8 @@
  * @author Lubomir Marinov (translation of ITU-T C source code to Java)
  */
 using System;
+using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace SIPSorcery.Media.G729Codec
 {
@@ -219,10 +221,16 @@ namespace SIPSorcery.Media.G729Codec
             nf = 0; /* number of found frequencies */
             ip = 0; /* flag to first polynomial   */
 
+            // Both polynomials at every grid point, worked out up front, in vectors when there are.
+            Span<float> grid1 = stackalloc float[PaddedGrid.Length], grid2 = stackalloc float[PaddedGrid.Length];
+            chebyshev_grid(f1, grid1);
+            chebyshev_grid(f2, grid2);
+            scoped Span<float> values = grid1;
+
             coef = f1; /* start with F1(z) */
 
             xlow = grid[0];
-            ylow = chebyshev(xlow, coef, NC);
+            ylow = values[0];
 
             j = 0;
             while (nf < M && j < GRID_POINTS)
@@ -231,7 +239,7 @@ namespace SIPSorcery.Media.G729Codec
                 xhigh = xlow;
                 yhigh = ylow;
                 xlow = grid[j];
-                ylow = chebyshev(xlow, coef, NC);
+                ylow = values[j];
 
                 if (ylow * yhigh <= 0.0f) /* if sign change new root exists */
                 {
@@ -264,6 +272,7 @@ namespace SIPSorcery.Media.G729Codec
 
                     ip = 1 - ip; /* flag to other polynomial    */
                     coef = ip != 0 ? f2 : f1; /* pointer to other polynomial */
+                    values = ip != 0 ? grid2 : grid1;
 
                     xlow = xint;
                     ylow = chebyshev(xlow, coef, NC);
@@ -276,6 +285,52 @@ namespace SIPSorcery.Media.G729Codec
             if (nf < M)
                 for (i = 0; i < M; i++)
                     lsp[i] = old_lsp[i];
+        }
+
+        /// <summary>The grid points, padded with zeros to a whole number of vectors.</summary>
+        private static readonly float[] PaddedGrid = padded_grid();
+
+        private static float[] padded_grid()
+        {
+            var width = Vector<float>.Count;
+            var grid = new float[(TabLd8k.grid.Length + width - 1) / width * width];
+            Array.Copy(TabLd8k.grid, grid, TabLd8k.grid.Length);
+            return grid;
+        }
+
+        /// <summary>
+        /// chebyshev(grid[j], f, NC) for every grid point j, each lane doing the same operations in the
+        /// same order as chebyshev, so each value is the one it returns, to the bit.
+        /// </summary>
+        private static void chebyshev_grid(ReadOnlySpan<float> f, Span<float> values)
+        {
+            var n = Ld8k.NC;
+            var width = Vector<float>.Count;
+            if (!Vector.IsHardwareAccelerated)
+            {
+                for (var j = 0; j < TabLd8k.grid.Length; j++)
+                    values[j] = chebyshev(TabLd8k.grid[j], f, n);
+                return;
+            }
+
+            var two = new Vector<float>(2.0f);
+            var one = new Vector<float>(1.0f);
+            var last = new Vector<float>(0.5f * f[n]);
+            var output = MemoryMarshal.Cast<float, Vector<float>>(values);
+            for (var k = 0; k < PaddedGrid.Length / width; k++)
+            {
+                var x = new Vector<float>(PaddedGrid, k * width);
+                var x2 = two * x;
+                var b2 = one;
+                var b1 = x2 + new Vector<float>(f[1]);
+                for (var i = 2; i < n; i++)
+                {
+                    var b0 = x2 * b1 - b2 + new Vector<float>(f[i]);
+                    b2 = b1;
+                    b1 = b0;
+                }
+                output[k] = x * b1 - b2 + last;
+            }
         }
 
         /**
