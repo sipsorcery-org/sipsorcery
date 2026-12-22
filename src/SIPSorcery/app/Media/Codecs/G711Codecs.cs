@@ -56,8 +56,9 @@ namespace SIPSorcery.Media
         public static byte LinearToMuLawSample(short sample)
         {
             int sign = (sample >> 8) & 0x80;
-            // An int, because -32768 has no positive counterpart in a short.
-            int magnitude = sign != 0 ? -sample : sample;
+            // A negative sample's magnitude is ~sample, as in the ITU-T reference (G.191 STL): the 16 bit range is
+            // symmetric about -1/2, so -1 is the counterpart of 0 and -32768 that of 32767.
+            int magnitude = sign != 0 ? ~sample : sample;
             if (magnitude > cClip)
             {
                 magnitude = cClip;
@@ -111,8 +112,9 @@ namespace SIPSorcery.Media
             byte compressedByte;
 
             sign = ((~sample) >> 8) & 0x80;
-            // An int, because -32768 has no positive counterpart in a short.
-            int magnitude = sign == 0 ? -sample : sample;
+            // A negative sample's magnitude is ~sample, as in the ITU-T reference (G.191 STL): the 16 bit range is
+            // symmetric about -1/2, so -1 is the counterpart of 0 and -32768 that of 32767.
+            int magnitude = sign == 0 ? ~sample : sample;
             if (magnitude > cClip)
             {
                 magnitude = cClip;
@@ -216,7 +218,7 @@ namespace SIPSorcery.Media
                -372,  -356,  -340,  -324,  -308,  -292,  -276,  -260,
                -244,  -228,  -212,  -196,  -180,  -164,  -148,  -132,
                -120,  -112,  -104,   -96,   -88,   -80,   -72,   -64,
-                -56,   -48,   -40,   -32,   -24,   -16,    -8,     -1,
+                -56,   -48,   -40,   -32,   -24,   -16,    -8,      0,
               32124, 31100, 30076, 29052, 28028, 27004, 25980, 24956,
               23932, 22908, 21884, 20860, 19836, 18812, 17788, 16764,
               15996, 15484, 14972, 14460, 13948, 13436, 12924, 12412,
