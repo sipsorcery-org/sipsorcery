@@ -60,10 +60,7 @@ namespace SIPSorcery.Media
             float[] scratch = ArrayPool<float>.Shared.Rent(2 * taps);
             try
             {
-                for (int i = 0; i < pcm.Length; i++)
-                {
-                    input[taps + i] = pcm[i];
-                }
+                ResamplerKernel.ToFloats(pcm, input.AsSpan(taps));
 
                 // Beyond its edges the block goes on as its mirror image turned upside down
                 // around the edge sample, which keeps both the level and the slope there.
@@ -75,12 +72,11 @@ namespace SIPSorcery.Media
                 }
 
                 var resampled = new short[outLength];
+                int centre = taps, phase = 0;
                 for (int i = 0; i < outLength; i++)
                 {
-                    long position = (long)i * kernel.M;
-                    int centre = taps + (int)(position / kernel.L);
-                    int phase = (int)(position % kernel.L);
                     resampled[i] = ResamplerKernel.ToSample(kernel.Apply(input, centre, phase, scratch));
+                    kernel.Advance(ref centre, ref phase);
                 }
                 return resampled;
             }
