@@ -744,12 +744,23 @@ namespace SIPSorcery.SIP.App
             transaction.OnAckReceived += (localEP, remoteEP, tx, ack) => AnswerInAckReceived(ack);
             transaction.UASInviteTransactionFailed += (tx, reason) =>
             {
-                if (IsForCurrentCall(request))
+                if (!IsForCurrentCall(request))
+                {
+                    return;
+                }
+
+                RollbackLocalOffer();
+
+                if (tx.HasTimedOut)
                 {
                     // RFC 3261 section 13.3.1.4.
                     logger.LogWarning("The ACK with the answer to our offer didn't arrive, hanging up.");
-                    RollbackLocalOffer();
                     _userAgent.Hangup();
+                }
+                else
+                {
+                    // Not a sign that the far end has gone: our network may just have changed.
+                    logger.LogWarning("The response with our offer couldn't be sent, {FailureReason}. The session is unchanged.", reason);
                 }
             };
 
