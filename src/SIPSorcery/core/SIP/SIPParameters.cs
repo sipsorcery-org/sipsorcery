@@ -14,12 +14,12 @@
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using Polyfills;
 using SIPSorcery.Sys;
@@ -52,23 +52,30 @@ namespace SIPSorcery.SIP
         private const char BACK_SLASH = '\\';
         private const char DEFAULT_PARAMETER_DELIMITER = ';';
 
+        // Up to this many parameters a scan finds a name sooner than a hash set does; past it, as in a hostile message
+        // with thousands of them, the names go in a set so that parsing and comparing stay linear.
+        private const int SCAN_LIMIT = 8;
+
         private static readonly ILogger logger = LogFactory.CreateLogger<SIPParameters>();
 
         [DataMember]
         public char TagDelimiter = DEFAULT_PARAMETER_DELIMITER;
 
-        //[DataMember]
-        private readonly ConcurrentDictionary<string, string> m_dictionary;
+        // The parameters in the order they were added, null if there are none. A change replaces the array, so threads
+        // can read while another one makes it and copies can share it. A SIP message holds dozens of these objects and
+        // most have no parameter or one, which takes less to go through than a dictionary takes to look up.
+        private KeyValuePair<string, string>[] m_parameters;
+
+        private KeyValuePair<string, string>[] Parameters => Volatile.Read(ref m_parameters) ?? Array.Empty<KeyValuePair<string, string>>();
 
         [IgnoreDataMember]
         public int Count
         {
-            get { return (m_dictionary != null) ? m_dictionary.Count : 0; }
+            get { return Parameters.Length; }
         }
 
         internal SIPParameters()
         {
-            m_dictionary = new ConcurrentDictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
         }
 
         /// <summary>
@@ -87,61 +94,37 @@ namespace SIPSorcery.SIP
         {
             TagDelimiter = delimiter;
 
-            void AddKeyValuePair(ReadOnlySpan<char> keyValuePair, Span<Range> keyValueRange)
-            {
-                if (keyValuePair.Trim().Length > 0)
-                {
-                    if (keyValuePair.Split(keyValueRange, TAG_NAME_VALUE_SEPERATOR) == 2)
-                    {
-                        var keyName = keyValuePair[keyValueRange[0]].Trim().ToString();
-
-                        // If this is not the parameter that is being removed put it back on.
-                        if (!m_dictionary.ContainsKey(keyName))
-                        {
-                            m_dictionary.TryAdd(keyName, keyValuePair[keyValueRange[1]].Trim().ToString());
-                        }
-                    }
-                    else
-                    {
-                        // Keys with no values are valid in SIP so they get added to the collection with a null value.
-                        var keyName = keyValuePair.ToString();
-                        if (!m_dictionary.ContainsKey(keyName))
-                        {
-                            m_dictionary.TryAdd(keyName, null);
-                        }
-                    }
-                }
-            }
-
-            static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
-            {
-                var remaining = value.Slice(startIndex);
-                var delimiterIndex = remaining.IndexOf(delimiter);
-                var quoteIndex = remaining.IndexOf(QUOTE);
-
-                if (delimiterIndex == -1)
-                {
-                    return quoteIndex == -1 ? -1 : startIndex + quoteIndex;
-                }
-
-                if (quoteIndex == -1)
-                {
-                    return startIndex + delimiterIndex;
-                }
-
-                return startIndex + Math.Min(delimiterIndex, quoteIndex);
-            }
-
             var sipParameters = sipString.AsSpan();
             if (sipParameters.Trim().Length == 0)
             {
                 return;
             }
 
+            // The parameters are gathered here and set once at the end, so that a long list is not copied for each one.
+            var parsed = new Builder(CountOf(sipParameters.Trim().Trim(delimiter), delimiter) + 1);
+
+            void AddKeyValuePair(ReadOnlySpan<char> keyValuePair, Span<Range> keyValueRange)
+            {
+                if (keyValuePair.Trim().Length > 0)
+                {
+                    if (keyValuePair.Split(keyValueRange, TAG_NAME_VALUE_SEPERATOR) == 2)
+                    {
+                        // The first value of a repeated key is the one kept.
+                        parsed.Add(keyValuePair[keyValueRange[0]].Trim().ToString(), keyValuePair[keyValueRange[1]].Trim().ToString());
+                    }
+                    else
+                    {
+                        // Keys with no values are valid in SIP so they get added to the collection with a null value.
+                        parsed.Add(keyValuePair.ToString(), null);
+                    }
+                }
+            }
+
             Span<Range> keyValueRange = stackalloc Range[2];
             if (sipParameters.IndexOf(delimiter) == -1)
             {
                 AddKeyValuePair(sipParameters, keyValueRange);
+                Volatile.Write(ref m_parameters, parsed.ToArray());
                 return;
             }
 
@@ -207,6 +190,76 @@ namespace SIPSorcery.SIP
                 // Parameter delimiter found and not in quoted string therefore this is a parameter separator.
                 AddKeyValuePair(sipParameters.Slice(startParameterPosn), keyValueRange);
             }
+
+            Volatile.Write(ref m_parameters, parsed.ToArray());
+        }
+
+        /// <summary>
+        /// The index of the first delimiter or quote from startIndex on, or -1. The search stops at the first of the
+        /// two, so a list is gone through once however many parameters it holds.
+        /// </summary>
+        private static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
+        {
+            var index = value.Slice(startIndex).IndexOfAny(delimiter, QUOTE);
+            return index == -1 ? -1 : startIndex + index;
+        }
+
+        private static int CountOf(ReadOnlySpan<char> value, char c)
+        {
+            int count = 0;
+            for (int index; (index = value.IndexOf(c)) != -1; value = value.Slice(index + 1))
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// The parameters of a string being parsed, the first of each name kept, in an array as long as the string can
+        /// hold: one for each delimiter and one more.
+        /// </summary>
+        private struct Builder
+        {
+            private readonly KeyValuePair<string, string>[] m_items;
+            private int m_count;
+            private HashSet<string> m_names;
+
+            public Builder(int capacity)
+            {
+                m_items = new KeyValuePair<string, string>[capacity];
+                m_count = 0;
+                m_names = null;
+            }
+
+            public void Add(string name, string value)
+            {
+                if (m_names != null)
+                {
+                    if (!m_names.Add(name))
+                    {
+                        return;
+                    }
+                }
+                else if (IndexOf(m_items.AsSpan(0, m_count), name) != -1)
+                {
+                    return;
+                }
+                else if (m_count == SCAN_LIMIT)
+                {
+                    m_names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < m_count; i++)
+                    {
+                        m_names.Add(m_items[i].Key);
+                    }
+                    m_names.Add(name);
+                }
+
+                m_items[m_count++] = new KeyValuePair<string, string>(name, value);
+            }
+
+            /// <summary>The parameters, null if there are none.</summary>
+            public KeyValuePair<string, string>[] ToArray() =>
+                m_count == 0 ? null : m_count == m_items.Length ? m_items : m_items.AsSpan(0, m_count).ToArray();
         }
 
         public static string[] GetKeyValuePairsFromQuoted(string quotedString, char delimiter)
@@ -225,25 +278,6 @@ namespace SIPSorcery.SIP
                 }
                 else
                 {
-                    static int IndexOfDelimiterOrQuote(ReadOnlySpan<char> value, int startIndex, char delimiter)
-                    {
-                        var remaining = value.Slice(startIndex);
-                        var delimiterIndex = remaining.IndexOf(delimiter);
-                        var quoteIndex = remaining.IndexOf(QUOTE);
-
-                        if (delimiterIndex == -1)
-                        {
-                            return quoteIndex == -1 ? -1 : startIndex + quoteIndex;
-                        }
-
-                        if (quoteIndex == -1)
-                        {
-                            return startIndex + delimiterIndex;
-                        }
-
-                        return startIndex + Math.Min(delimiterIndex, quoteIndex);
-                    }
-
                     int startParameterPosn = 0;
                     int inParameterPosn = 0;
                     bool inQuotedStr = false;
@@ -394,94 +428,98 @@ namespace SIPSorcery.SIP
 
         public void Set(string name, string value)
         {
-            if (m_dictionary.ContainsKey(name))
+            Add(name ?? throw new ArgumentNullException(nameof(name)), value, replace: true);
+        }
+
+        /// <param name="replace">Whether the value replaces that of a parameter already there with this name.</param>
+        private void Add(string name, string value, bool replace)
+        {
+            KeyValuePair<string, string>[] current, updated;
+            do
             {
-                m_dictionary[name] = value;
+                current = Volatile.Read(ref m_parameters);
+                int index = IndexOf(current, name);
+
+                if (index == -1)
+                {
+                    updated = [.. current ?? [], new KeyValuePair<string, string>(name, value)];
+                }
+                else if (replace)
+                {
+                    updated = [.. current];
+                    updated[index] = new KeyValuePair<string, string>(current[index].Key, value);
+                }
+                else
+                {
+                    return;
+                }
             }
-            else
+            while (Interlocked.CompareExchange(ref m_parameters, updated, current) != current);
+        }
+
+        private static int IndexOf(ReadOnlySpan<KeyValuePair<string, string>> parameters, string name)
+        {
+            for (int i = 0; i < parameters.Length; i++)
             {
-                m_dictionary.TryAdd(name, value);
+                if (string.Equals(parameters[i].Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
             }
+            return -1;
         }
 
         public string Get(string name)
         {
-            if (m_dictionary != null && m_dictionary.Count > 0)
-            {
-                if (m_dictionary.ContainsKey(name))
-                {
-                    return SIPEscape.SIPURIParameterUnescape(m_dictionary[name]);
-                }
-                else
-                {
-                    return null;
-                }
-            }
-            else
-            {
-                return null;
-            }
+            var parameters = Parameters;
+            int index = IndexOf(parameters, name);
+            return index == -1 ? null : SIPEscape.SIPURIParameterUnescape(parameters[index].Value);
         }
 
         public bool Has(string name)
         {
-            if (m_dictionary != null)
-            {
-                return m_dictionary.ContainsKey(name);
-            }
-            else
-            {
-                return false;
-            }
+            return IndexOf(Parameters, name) != -1;
         }
 
         public void Remove(string name)
         {
-            if (name != null)
+            KeyValuePair<string, string>[] current, updated;
+            do
             {
-                m_dictionary.TryRemove(name, out string ignore);
+                current = Volatile.Read(ref m_parameters);
+                int index = IndexOf(current, name);
+                if (index == -1)
+                {
+                    return;
+                }
+                updated = current.Where((_, i) => i != index).ToArray();
             }
+            while (Interlocked.CompareExchange(ref m_parameters, updated, current) != current);
         }
 
         public void RemoveAll()
         {
-            m_dictionary.Clear();
+            Volatile.Write(ref m_parameters, null);
         }
 
         public string[] GetKeys()
         {
-            if (m_dictionary == null || m_dictionary.Count == 0)
-            {
-                return null;
-            }
-            else
-            {
-                string[] keys = new string[m_dictionary.Count];
-                int index = 0;
-                foreach (KeyValuePair<string, string> entry in m_dictionary)
-                {
-                    keys[index++] = entry.Key as string;
-                }
-
-                return keys;
-            }
+            var parameters = Parameters;
+            return parameters.Length == 0 ? null : Array.ConvertAll(parameters, x => x.Key);
         }
 
         public override string ToString()
         {
             var paramStr = default(StringBuilder);
 
-            if (m_dictionary != null)
+            foreach (KeyValuePair<string, string> param in Parameters)
             {
-                foreach (KeyValuePair<string, string> param in m_dictionary)
-                {
-                    paramStr ??= new StringBuilder();
-                    paramStr.Append(TagDelimiter).Append(param.Key);
+                paramStr ??= new StringBuilder();
+                paramStr.Append(TagDelimiter).Append(param.Key);
 
-                    if (!string.IsNullOrWhiteSpace(param.Value))
-                    {
-                        paramStr.Append(TAG_NAME_VALUE_SEPERATOR).Append(SIPEscape.SIPURIParameterEscape(param.Value));
-                    }
+                if (!string.IsNullOrWhiteSpace(param.Value))
+                {
+                    paramStr.Append(TAG_NAME_VALUE_SEPERATOR).Append(SIPEscape.SIPURIParameterEscape(param.Value));
                 }
             }
 
@@ -490,17 +528,15 @@ namespace SIPSorcery.SIP
 
         public override int GetHashCode()
         {
-            return (m_dictionary == null) ? 0 : m_dictionary.GetHashCode();
+            // Each set its own, as the dictionary's hash was before.
+            return base.GetHashCode();
         }
 
         public SIPParameters CopyOf()
         {
             SIPParameters copy = new SIPParameters();
             copy.TagDelimiter = this.TagDelimiter;
-            foreach (var kvp in this.m_dictionary)
-            {
-                copy.m_dictionary.TryAdd(kvp.Key, kvp.Value);
-            }
+            copy.m_parameters = Volatile.Read(ref m_parameters);
             return copy;
         }
 
@@ -528,20 +564,39 @@ namespace SIPSorcery.SIP
             {
                 return false;
             }
-            else if (x.m_dictionary == null && y.m_dictionary == null)
-            {
-                return true;
-            }
-            else if (x.m_dictionary == null || y.m_dictionary == null)
+
+            KeyValuePair<string, string>[] xParameters = x.Parameters, yParameters = y.Parameters;
+
+            if (xParameters.Length != yParameters.Length)
             {
                 return false;
             }
 
-            return x.m_dictionary.Count == y.m_dictionary.Count &&
-               x.m_dictionary.Keys.All(k => y.m_dictionary.ContainsKey(k)
-               && String.Equals(x.m_dictionary[k], y.m_dictionary[k], StringComparison.InvariantCultureIgnoreCase));
+            if (yParameters.Length <= SCAN_LIMIT)
+            {
+                return xParameters.All(parameter =>
+                {
+                    int index = IndexOf(yParameters, parameter.Key);
+                    return index != -1 && String.Equals(parameter.Value, yParameters[index].Value, StringComparison.InvariantCultureIgnoreCase);
+                });
+            }
 
-            //return x.m_dictionary.Count == y.m_dictionary.Count && !x.m_dictionary.Except(y.m_dictionary).Any();
+            // The names in a set of parameters are distinct.
+            var yValues = new Dictionary<string, string>(yParameters.Length, StringComparer.OrdinalIgnoreCase);
+            foreach (var parameter in yParameters)
+            {
+                yValues[parameter.Key] = parameter.Value;
+            }
+
+            foreach (var parameter in xParameters)
+            {
+                if (!yValues.TryGetValue(parameter.Key, out var value) ||
+                    !String.Equals(parameter.Value, value, StringComparison.InvariantCultureIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static bool operator !=(SIPParameters x, SIPParameters y)
