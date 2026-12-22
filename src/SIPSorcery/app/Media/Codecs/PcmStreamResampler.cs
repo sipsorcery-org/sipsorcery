@@ -84,10 +84,7 @@ namespace SIPSorcery.Media
             }
 
             EnsureCapacity(_count + input.Length);
-            for (int i = 0; i < input.Length; i++)
-            {
-                _buffer[_count + i] = input[i];
-            }
+            ResamplerKernel.ToFloats(input, _buffer.AsSpan(_count));
             _count += input.Length;
 
             return Drain();
@@ -115,14 +112,14 @@ namespace SIPSorcery.Media
             int length = 0;
             for (int centre = _centre, phase = _phase; centre + taps < _count; length++)
             {
-                Advance(ref centre, ref phase);
+                _kernel.Advance(ref centre, ref phase);
             }
 
             var output = new short[length];
             for (int i = 0; i < output.Length; i++)
             {
                 output[i] = ResamplerKernel.ToSample(_kernel.Apply(_buffer, _centre, _phase, _scratch));
-                Advance(ref _centre, ref _phase);
+                _kernel.Advance(ref _centre, ref _phase);
             }
 
             // Drop the input no future output sample can reach.
@@ -135,13 +132,6 @@ namespace SIPSorcery.Media
             }
 
             return output;
-        }
-
-        private void Advance(ref int centre, ref int phase)
-        {
-            phase += _kernel.M;
-            centre += phase / _kernel.L;
-            phase %= _kernel.L;
         }
 
         private void EnsureCapacity(int needed)

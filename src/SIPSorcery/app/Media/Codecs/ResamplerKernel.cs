@@ -53,6 +53,11 @@ namespace SIPSorcery.Media
         /// <summary>Input samples in a cycle of the two rates.</summary>
         public readonly int M;
 
+        // An output sample is M / L input samples after the one before: _step whole ones, and
+        // _remainder / L of one.
+        private readonly int _step;
+        private readonly int _remainder;
+
         /// <summary>
         /// The filter from <paramref name="inputRate"/> to <paramref name="outputRate"/>. A
         /// filter doesn't change, so all the streams with the same rates share one.
@@ -67,6 +72,8 @@ namespace SIPSorcery.Media
             int divisor = GreatestCommonDivisor(inputRate, outputRate);
             L = outputRate / divisor;
             M = inputRate / divisor;
+            _step = M / L;
+            _remainder = M % L;
 
             _cutoff = Math.Min(1.0, (double)outputRate / inputRate) * PASS_BAND;
             _halfWidth = ZERO_CROSSINGS / _cutoff;
@@ -132,7 +139,46 @@ namespace SIPSorcery.Media
             return _cutoff * sinc * window;
         }
 
-        /// <summary>The sum of the products of two spans of the same length.</summary>
+        /// <summary>Moves on to the next output sample, at input sample centre plus phase / L.</summary>
+        public void Advance(ref int centre, ref int phase)
+        {
+            centre += _step;
+            phase += _remainder;
+            if (phase >= L)
+            {
+                phase -= L;
+                centre++;
+            }
+        }
+
+        /// <summary>Converts samples to floats, whole vectors at a time where it can.</summary>
+        public static void ToFloats(ReadOnlySpan<short> samples, Span<float> floats)
+        {
+            floats = floats.Slice(0, samples.Length);
+            int i = 0;
+#if NET8_0_OR_GREATER
+            if (Vector.IsHardwareAccelerated)
+            {
+                ref short from = ref MemoryMarshal.GetReference(samples);
+                ref float to = ref MemoryMarshal.GetReference(floats);
+                for (; i + Vector<short>.Count <= samples.Length; i += Vector<short>.Count)
+                {
+                    Vector.Widen(Vector.LoadUnsafe(ref from, (nuint)i), out Vector<int> low, out Vector<int> high);
+                    Vector.ConvertToSingle(low).StoreUnsafe(ref to, (nuint)i);
+                    Vector.ConvertToSingle(high).StoreUnsafe(ref to, (nuint)(i + Vector<int>.Count));
+                }
+            }
+#endif
+            for (; i < samples.Length; i++)
+            {
+                floats[i] = samples[i];
+            }
+        }
+
+        /// <summary>
+        /// The sum of the products of two spans of the same length. Four sums run side by side: one
+        /// alone would wait for each addition to finish before the next could start.
+        /// </summary>
         internal static float Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
         {
             int i = 0;
@@ -141,13 +187,21 @@ namespace SIPSorcery.Media
             if (Vector.IsHardwareAccelerated && a.Length >= Vector<float>.Count)
             {
                 var va = MemoryMarshal.Cast<float, Vector<float>>(a);
-                var vb = MemoryMarshal.Cast<float, Vector<float>>(b);
-                var vsum = Vector<float>.Zero;
-                for (int v = 0; v < va.Length; v++)
+                var vb = MemoryMarshal.Cast<float, Vector<float>>(b.Slice(0, a.Length));
+                Vector<float> s0 = Vector<float>.Zero, s1 = Vector<float>.Zero, s2 = Vector<float>.Zero, s3 = Vector<float>.Zero;
+                int v = 0;
+                for (; v + 4 <= va.Length; v += 4)
                 {
-                    vsum += va[v] * vb[v];
+                    s0 = MultiplyAdd(va[v], vb[v], s0);
+                    s1 = MultiplyAdd(va[v + 1], vb[v + 1], s1);
+                    s2 = MultiplyAdd(va[v + 2], vb[v + 2], s2);
+                    s3 = MultiplyAdd(va[v + 3], vb[v + 3], s3);
                 }
-                sum = Vector.Dot(vsum, Vector<float>.One);
+                for (; v < va.Length; v++)
+                {
+                    s0 = MultiplyAdd(va[v], vb[v], s0);
+                }
+                sum = Vector.Dot((s0 + s1) + (s2 + s3), Vector<float>.One);
                 i = va.Length * Vector<float>.Count;
             }
 
@@ -157,6 +211,16 @@ namespace SIPSorcery.Media
             }
 
             return sum;
+        }
+
+        /// <summary>a * b + c, in one instruction where the processor has one.</summary>
+        private static Vector<float> MultiplyAdd(Vector<float> a, Vector<float> b, Vector<float> c)
+        {
+#if NET9_0_OR_GREATER
+            return Vector.MultiplyAddEstimate(a, b, c);
+#else
+            return a * b + c;
+#endif
         }
 
         private static int GreatestCommonDivisor(int a, int b)
