@@ -163,12 +163,8 @@ public class RTPHeader
         // destination held before.
         header.Clear();
 
-        UInt16 firstWord = Convert.ToUInt16(Version * 16384 + PaddingFlag * 8192 + HeaderExtensionFlag * 4096 + CSRCCount * 256 + MarkerBit * 128 + PayloadType);
-
-        BinaryPrimitives.WriteUInt16BigEndian(header, firstWord);
-        BinaryPrimitives.WriteUInt16BigEndian(header.Slice(2), SequenceNumber);
-        BinaryPrimitives.WriteUInt32BigEndian(header.Slice(4), Timestamp);
-        BinaryPrimitives.WriteUInt32BigEndian(header.Slice(8), SyncSource);
+        WriteFixedFields(header, Version * 16384 + PaddingFlag * 8192 + HeaderExtensionFlag * 4096 + CSRCCount * 256 + MarkerBit * 128 + PayloadType,
+            SequenceNumber, Timestamp, SyncSource);
 
         if (HeaderExtensionFlag == 1)
         {
@@ -182,6 +178,21 @@ public class RTPHeader
         }
 
         return length;
+    }
+
+    /// <summary>
+    /// Writes the header of a packet with no CSRCs, padding or extensions, the <see cref="MIN_HEADER_LEN"/> bytes that
+    /// <see cref="WriteTo"/> would write for it, without the need for a header object.
+    /// </summary>
+    internal static void WriteMinimal(Span<byte> destination, int markerBit, int payloadType, ushort sequenceNumber, uint timestamp, uint syncSource) =>
+        WriteFixedFields(destination, RTP_VERSION * 16384 + markerBit * 128 + payloadType, sequenceNumber, timestamp, syncSource);
+
+    private static void WriteFixedFields(Span<byte> destination, int firstWord, ushort sequenceNumber, uint timestamp, uint syncSource)
+    {
+        BinaryPrimitives.WriteUInt16BigEndian(destination, Convert.ToUInt16(firstWord));
+        BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(2), sequenceNumber);
+        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(4), timestamp);
+        BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(8), syncSource);
     }
 
     /// <summary>
