@@ -2,7 +2,7 @@
 
 **The SDP inspector's types may still change.**
 
-Two pieces of the SDP inspector planned in [docs/sdp-inspector.md](../sdp-inspector.md) are in
+Three pieces of the SDP inspector planned in [docs/sdp-inspector.md](../sdp-inspector.md) are in
 the library, for diagnostics:
 
 - `RTPSession.GetMediaSnapshot()` returns a `MediaSessionSnapshot`: a read-only copy of what the
@@ -12,16 +12,20 @@ the library, for diagnostics:
   the negotiation decided for each of a remote description's m-lines, and a snapshot before and
   after. For a peer connection it comes after the signalling state change and the track events,
   which `OnRemoteDescriptionChanged` doesn't.
+- `MediaStream.GetCounters()` returns an `RtpStreamCounters`: a copy of the counts of the RTP packets
+  the stream has sent and received, by payload type and header extension ID, the SSRCs received and
+  the packets dropped. The counting starts with the first call, which returns zeros.
 
-The method, the event and their types (`MediaSessionSnapshot`, `PeerConnectionSnapshot`,
+The methods, the event and their types (`MediaSessionSnapshot`, `PeerConnectionSnapshot`,
 `DataChannelSnapshot`, `MediaStreamSnapshot`, `FormatSnapshot`, `FecSnapshot`,
 `HeaderExtensionSnapshot`, `MediaStreamSecurity`, `SdpDescriptionRecord`, `SdpMediaDecision`,
-`SdpMediaOutcome`, `SdpCryptoDecision`, `SdpCryptoOutcome` and `SdpOmittedStream`) are marked
+`SdpMediaOutcome`, `SdpCryptoDecision`, `SdpCryptoOutcome`, `SdpOmittedStream` and
+`RtpStreamCounters`) are marked
 with [`ExperimentalAttribute`](https://learn.microsoft.com/dotnet/api/system.diagnostics.codeanalysis.experimentalattribute),
 so using them is a compile error until this diagnostic is suppressed.
 
-That isn't because they're unsafe. Taking a snapshot or a record changes nothing in the session,
-and they hold only values (strings, numbers, times, enums and lists of those), so keeping one
+That isn't because they're unsafe. Taking one changes nothing in the session, other than to start
+the counting, and they hold only values (strings, numbers, times, enums and lists of those), so keeping one
 keeps nothing else alive. A record's `Sdp` is the SDP, though, with whatever it has: ICE
 credentials, DTLS fingerprints and SDES keys. Redact it before it's shared. It's because the inspector is new: while it's being built, properties may be
 renamed, moved or added in a minor release without a breaking-change note. The mark is meant to
@@ -66,6 +70,21 @@ peerConnection.OnDescriptionSet += record =>
         Console.WriteLine($"  m-line {media.MLineIndex} {media.Kind}[{media.StreamIndex}]: {media.Outcome}, we {media.LocalStatus}, they {media.RemoteStatus}");
     }
 };
+```
+
+To see whether the packets are what was agreed, compare the counters with the snapshot:
+
+```csharp
+var audio = peerConnection.AudioStream;
+audio.GetCounters();        // Start counting.
+await Task.Delay(1000);
+var counters = audio.GetCounters();
+
+foreach (var (payloadType, packets) in counters.PacketsInByPayloadType)
+{
+    Console.WriteLine($"received {packets} packets with payload type {payloadType}");
+}
+Console.WriteLine($"dropped {counters.UnknownPayloadTypeIn} for their payload type");
 ```
 
 A snapshot taken on another thread while a description is being set may have some streams from

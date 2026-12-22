@@ -36,6 +36,7 @@
   </Folder>
   <Folder Name="/benchmarks/SIPSorcery/">
     <Project Path="benchmarks/SIPSorcery/IceBenchmarks/IceBenchmarks.csproj" />
+    <Project Path="benchmarks/SIPSorcery/RtpBenchmarks/RtpBenchmarks.csproj" />
     <Project Path="benchmarks/SIPSorcery/SdpBenchmarks/SdpBenchmarks.csproj" />
   </Folder>
   <Folder Name="/benchmarks/SIPSorcery.H264/">

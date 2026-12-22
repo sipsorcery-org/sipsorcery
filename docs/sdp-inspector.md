@@ -14,7 +14,9 @@ and step 1, a record per description (`RTPSession.OnDescriptionSet`), are done, 
 step 4, `sipsorcery sdp lab` (loopback and SIP, live, with controls), and step 5, its browser and
 WHIP modes and the *peer says* layer, are done; their [steps](#6-steps) say where they differ.
 The page has since been made simpler: it opens as [four lanes](#310-the-four-lanes), and the screen
-of [3.1](#31-the-screen) is its Details. Steps 6 to 8 aren't started.
+of [3.1](#31-the-screen) is its Details. The first half of step 6, the packet counters
+(`MediaStream.GetCounters`), is done, as [4.3](#43-counters-step-6) has it; nothing in the CLI reads
+them yet. The rest of step 6 and steps 7 and 8 aren't started.
 
 ## Summary
 
@@ -631,26 +633,64 @@ differs from the sketch:
 
 ### 4.3 Counters (step 6)
 
+`MediaStream.GetCounters()` returns a copy, an `RtpStreamCounters`, marked `SIPSORCERY002` as the
+snapshot and the record are:
+
 ```csharp
 public sealed class RtpStreamCounters
 {
-    public long PacketsIn, PacketsOut, BytesIn, BytesOut;
-    public IReadOnlyList<long> PacketsInByPayloadType { get; }      // 128 entries
-    public IReadOnlyList<long> PacketsOutByPayloadType { get; }
-    public IReadOnlyList<long> ExtensionIdsIn { get; }              // 256 entries: one-byte IDs 1-14, two-byte 1-255
-    public IReadOnlyList<long> ExtensionIdsOut { get; }
-    public IReadOnlyList<uint> SsrcsIn { get; }                     // the last few seen
-    public long DroppedIn { get; }                                  // failed SRTP, unknown payload type, wrong SSRC
-    public DateTime? LastIn, LastOut;
+    public DateTime Since { get; }                                          // when the counting started
+    public long PacketsIn { get; }                                          // and PacketsOut, BytesIn, BytesOut
+    public IReadOnlyDictionary<int, long> PacketsInByPayloadType { get; }   // and PacketsOutByPayloadType
+    public IReadOnlyDictionary<int, long> ExtensionIdsIn { get; }           // and ExtensionIdsOut
+    public IReadOnlyList<uint> SsrcsIn { get; }                             // the last eight new ones
+    public long UnknownPayloadTypeIn { get; }                               // dropped, in PacketsIn
+    public long UndecryptedWithoutKeys { get; }                             // dropped, not in PacketsIn
+    public long UndecryptedWithKeys { get; }                                // dropped, not in PacketsIn
+    public DateTime? LastIn { get; }                                        // and LastOut
 }
 ```
 
-`MediaStream.GetCounters()` returns a copy. The counts are plain `long` arrays in the stream,
-incremented with `Interlocked` or not at all when nothing has asked (a flag set by the first
-`GetCounters()`), in a new partial file `MediaStream.Counters.cs`. They have to be in the
-library: no event is raised for a packet sent, and `OnRtpPacketReceived` is raised only for
-packets the session keeps, so the dropped ones, which are often the mismatch, would be missed
-(which packets are dropped before that event was not checked in detail).
+They have to be in the library: no event is raised for a packet sent, and `OnRtpPacketReceived` is
+raised only for packets the session keeps.
+
+- **Off until asked.** The first `GetCounters()` starts the counting and returns zeros. Until then a
+  packet costs a check for null, and a stream none of the 6 KB of counts, which matters to a server with
+  thousands of streams that nobody will inspect.
+- **On the wire.** What's counted is each packet as it's handed to the transport or arrives: RED and
+  ULPFEC under their own payload types, padding, RTP events, and packets sent again for a NACK. RTCP isn't.
+  SRTP leaves the header in the clear, so a packet sent is read from the bytes that go out, in one place.
+- **What's dropped**, from reading the receive path. A stream drops a packet it can't decrypt, with or
+  without keys to try, and one whose payload type it has no format for. The sketch's "wrong SSRC" isn't
+  a drop: a stream takes packets from any SSRC the session routes to it, so `SsrcsIn` is where a second one shows.
+  A packet that can't be decrypted is only counted. Its payload type, extensions and SSRC aren't, as
+  anyone could have sent it.
+- **Not counted.** A packet the session can't match to a stream, by SSRC, MID, payload type or port, has
+  no stream to be counted on; it's logged, as before. Nor are the packets that the session throws away
+  while it waits for keys, if there are too many or they're too old, or those that a stream's jitter
+  buffer or FEC leaves out.
+- **Differences from the sketch.** Dictionaries of what was seen, not lists of 128 and 256 that are nearly
+  all zeros, since a trace writes them once a second. Three drop counts in place of `DroppedIn`, because the rule
+  about SRTP failures has to leave out those before the keys were in. `Since`, because the counts start late.
+
+`RtpPacketCounter` (204 lines) does the counting, with `Interlocked` and no lock (one only for a change of
+SSRC), and allocates nothing for a packet. `MediaStream.Counters.cs` (42) has the method, and
+`MediaStream.cs` six one-line calls. `RTPHeader.GetHeaderExtensions` and the counter read the elements with
+the same code, `TryReadExtensionElement`, which was the loop in the first.
+
+**What it costs.** `benchmarks/SIPSorcery/RtpBenchmarks`, a packet at a time on a Core i9-10900 with .NET 10,
+with no SRTP and, but for the third row, no network, so the counting is as large a part as it can be:
+
+| A packet | Not counting | Counting | |
+|---|---|---|---|
+| Audio sent, with an audio level | 83 ns | 122 ns | +39 ns |
+| Video sent | 94 ns | 125 ns | +31 ns |
+| Audio sent on a real socket | 3,171 ns | 3,223 ns | +1.6% |
+| Audio received, with an audio level | 104 ns | 144 ns | +40 ns |
+| Video received | 144 ns | 170 ns | +26 ns |
+
+What's allocated is the same either way. Against master, a stream that isn't counting sends in the same
+time and takes 1 to 7 ns more to receive a packet, over two runs of each.
 
 ### 4.4 Lines per class
 
@@ -658,12 +698,12 @@ packets the session keeps, so the dropped ones, which are often the mismatch, wo
 |---|---|---|---|---|
 | `RTPSession` | 4,245 | ~4,285 | 0, 1 | **Flag.** Already over. Only `GetMediaSnapshot`, raising the event, and the call sites |
 | `RTCPeerConnection` | 3,114 | ~3,160 | 0, 1 | **Flag.** Already over. The override and raising the event at the end of its two setters |
-| `MediaStream` (`MediaStream.cs`) | 2,406 | ~2,430 | 0, 6 | `TryGetSendingFormat` and the counter calls; the counters themselves in a new partial (~150) |
+| `MediaStream` (`MediaStream.cs`) | 2,406 | ~2,430 | 0, 6 | `TryGetSendingFormat` and the counter calls; the counters themselves in a new partial. As built: 2,581 before step 6 and 2,591 after, the growth to 2,581 being other work |
 | `AudioStream`, `VideoStream` | — | +~10 each | 0 | their sending format without side effects |
 | `SdpNegotiationResult` | 216 | 216 | 1 | unchanged; the mapper is a new file |
 | New: snapshot types, builder | — | ~350, ~250 | 0 | |
 | New: record types, mapper | — | ~250, ~120 | 1 | |
-| New: `RtpStreamCounters` | — | ~100 | 6 | |
+| New: `RtpStreamCounters`, `RtpPacketCounter` | — | 98, 204 | 6 | as built |
 | `SdpGolden` (tests) | 802 | 76 | 0, 2 | the snapshot prints from the new type; the checks, printer and runner move to the CLI (step 2's as-built) |
 
 ## 5. Where it lives
@@ -974,9 +1014,16 @@ flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSoc
   to every job. Tried by hand: every control against Chrome 156, and `ffmpeg -f whip` streaming,
   deleting, coming back, and killed.
 
-**Step 6 – the observed layer.** The counters of [4.3](#43-counters-step-6) and a benchmark for
-them, then the mismatch rules of [3.2](#32-layers-and-mismatches) in the CLI (~250), drawn in the
-grid and the detail.
+**Step 6 – the observed layer.** Two PRs. The first, the counters of [4.3](#43-counters-step-6) and a
+benchmark for them, is done. The second is the mismatch rules of [3.2](#32-layers-and-mismatches) in the
+CLI (~250), for a live `sdp lab`, and has them drawn on the [four lanes](#310-the-four-lanes) rather than
+the grid: its look is to be mocked up first.
+
+*As built (the counters).* `RtpStreamCountersUnitTest` (14 tests): each way by payload type, header
+extension IDs in both of RFC 8285's forms, packets that can't be decrypted with and without keys, one held
+for the keys and counted once, SSRCs, FEC, a protection failure, several threads at once, no allocation, and
+two sessions over a socket with SDES, where what one counts as sent the other counts as received. The
+NACK test checks that a packet sent again is counted again.
 
 **Step 7 – export, and the softphone's traces.** Markdown for an issue (~150) and the golden test
 (~200: a `SdpCorpus` entry per remote SDP and a test method that replays the sequence). The
@@ -998,17 +1045,17 @@ gets a Save trace button.
 - **Steps 3 to 5**: a smoke test in `test/browser` that opens the page, runs one renegotiation
   in browser mode, and reads the grid's cells back through the DOM. The page's modules get a few
   unit tests for the SDP diff and the cell rules, run with Node where it's installed.
-- **Step 6**: the counters are on the packet path: a benchmark in `benchmarks/` sends and
-  receives audio and video packets with and without them, and the cost must be lost in the noise.
+- **Step 6**: the counters are on the packet path: a benchmark, `benchmarks/SIPSorcery/RtpBenchmarks`,
+  sends and receives audio and video packets with and without them. Its results are in
+  [4.3](#43-counters-step-6).
 
 ## 8. Risks
 
 - **Public API.** The snapshot and record types are new public surface that package validation
   will hold us to. They're records of facts that already exist, so they should be stable, but
   their shape will change while the inspector is young. See [open question 1](#9-open-questions).
-- **The packet path.** Step 6 adds work per packet. A fixed array per stream indexed by payload
-  type (128) and by extension ID (1–14 one-byte, up to 255 two-byte), incremented without
-  a lock, keeps it to a few nanoseconds; the benchmark decides.
+- **The packet path.** Step 6 adds work per packet. It's off until something asks for the counts, and
+  then it's 26 to 40 ns a packet with nothing allocated ([4.3](#43-counters-step-6)).
 - **Privacy.** Traces go into public issues. Redaction is the default, and it's tested.
 - **Drift from the goldens.** Avoided by printing the goldens from the same snapshot type and
   compiling the same checks.
