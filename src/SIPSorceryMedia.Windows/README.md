@@ -112,5 +112,5 @@ custom `IVideoEncoder`) and feed the encoded samples into
 
 ## License
 
-BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE) at the
+BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE.md) at the
 repo root.

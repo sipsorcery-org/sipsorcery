@@ -87,5 +87,5 @@ modify existing ones in breaking ways.
 
 ## License
 
-BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE) at the
+BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE.md) at the
 repo root.
