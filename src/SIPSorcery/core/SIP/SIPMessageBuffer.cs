@@ -43,13 +43,6 @@ namespace SIPSorcery.SIP
         private static string m_CRLF = SIPConstants.CRLF;
         private static string m_sipMessageDelimiter = SIPConstants.CRLF + SIPConstants.CRLF;    // The delimiting character sequence for messages in a stream.
 
-        /// <summary>
-        /// The largest Content-Length value this framing code will accept. The transport refuses any
-        /// message longer than SIP_MAXIMUM_RECEIVE_LENGTH, so a Content-Length above it can only ever
-        /// describe a message that was never going to be delivered.
-        /// </summary>
-        private const int MAX_CONTENTLENGTH_VALUE = SIPConstants.SIP_MAXIMUM_RECEIVE_LENGTH;
-
         private static readonly ILogger logger = LogFactory.CreateLogger<SIPMessageBuffer>();
 
         public string RawMessage
@@ -233,14 +226,29 @@ namespace SIPSorcery.SIP
         /// <param name="start">The position in the buffer to start parsing for a SIP message.</param>
         /// <param name="length">The position in the buffer that indicates the end of the received bytes.</param>
         /// <param name="sipEncoding"></param>
-        /// <returns>A byte array holding a full SIP message or if no full SIP messages are available null.</returns>
+        /// <returns>A byte array holding a full SIP message or if no full SIP messages are available null. If the message has
+        /// a Content-Length that can't be relied on then it's returned without a body, and parsing its headers will fail. In
+        /// that case there's no way to know where the next message starts.</returns>
         public static byte[] ParseSIPMessageFromStream(
             byte[] receiveBuffer,
             int start, 
             int length, 
             Encoding sipEncoding,
-            out int bytesSkipped)
+            out int bytesSkipped) =>
+            ParseSIPMessageFromStream(receiveBuffer, start, length, sipEncoding, out bytesSkipped, out _);
+
+        /// <param name="contentLengthError">Null, or if the message has a Content-Length that can't be relied on, the reason.
+        /// The caller must not process anything else it has received, as where the next message starts isn't known.</param>
+        internal static byte[] ParseSIPMessageFromStream(
+            byte[] receiveBuffer,
+            int start,
+            int length,
+            Encoding sipEncoding,
+            out int bytesSkipped,
+            out string contentLengthError)
         {
+            contentLengthError = null;
+
             // NAT keep-alives can be interspersed between SIP messages. Treat any non-letter character
             // at the start of a receive as a non SIP transmission and skip over it.
             bytesSkipped = 0;
@@ -263,7 +271,7 @@ namespace SIPSorcery.SIP
                 int endMessageIndex = BufferUtils.GetStringPosition(receiveBuffer, start, length, m_sipMessageDelimiter, null);
                 if (endMessageIndex != -1)
                 {
-                    int contentLength = GetContentLength(receiveBuffer, start, endMessageIndex, sipEncoding);
+                    TryGetContentLength(receiveBuffer, start, endMessageIndex, sipEncoding, out int contentLength, out contentLengthError);
                     int messageLength = endMessageIndex - start + m_sipMessageDelimiter.Length + contentLength;
 
                     if (length - start >= messageLength)
@@ -282,13 +290,13 @@ namespace SIPSorcery.SIP
             GetContentLength(buffer, start, end, SIPConstants.DEFAULT_ENCODING);
 
         /// <summary>
-        /// Attempts to find the Content-Length header is a SIP header and extract it.
+        /// Attempts to find the Content-Length header in a SIP message and extract it.
         /// </summary>
         /// <param name="buffer">The buffer to search in.</param>
         /// <param name="start">The position in the buffer to start the search from.</param>
         /// <param name="end">The position in the buffer to stop the search at.</param>
         /// <param name="sipEncoding"></param>
-        /// <returns>If the Content-Length header is found the value if contains otherwise 0.</returns>
+        /// <returns>The value of the Content-Length header, or 0 if there isn't one or it can't be relied on.</returns>
         public static int GetContentLength(byte[] buffer, int start, int end,Encoding sipEncoding)
         {
             if (buffer == null || start > end || buffer.Length < end)
@@ -297,119 +305,39 @@ namespace SIPSorcery.SIP
             }
             else
             {
-                byte[] contentHeaderBytes = sipEncoding.GetBytes(m_CRLF + SIPSorcery.SIP.SIPHeaders.SIP_HEADER_CONTENTLENGTH.ToUpper());
-                byte[] compactContentHeaderBytes = sipEncoding.GetBytes(m_CRLF + SIPSorcery.SIP.SIPHeaders.SIP_COMPACTHEADER_CONTENTLENGTH.ToUpper());
+                int endHeaderPosn = BufferUtils.GetStringPosition(buffer, start, end, m_sipMessageDelimiter, null);
 
-                int inContentHeaderPosn = 0;
-                int inCompactContentHeaderPosn = 0;
-                bool possibleHeaderFound = false;
-                int contentLengthValueStartPosn = 0;
-
-                for (int index = start; index < end; index++)
+                if (!TryGetContentLength(buffer, start, (endHeaderPosn != -1) ? endHeaderPosn : end, sipEncoding, out int contentLength, out string error))
                 {
-                    if (possibleHeaderFound)
-                    {
-                        // A possible match has been found for the Content-Length header. The next characters can only be whitespace or colon.
-                        if (buffer[index] == ':')
-                        {
-                            // The Content-Length header has been found.
-                            contentLengthValueStartPosn = index + 1;
-                            break;
-                        }
-                        else if (buffer[index] == ' ' || buffer[index] == '\t')
-                        {
-                            // Skip any whitespace between the header and the colon.
-                            continue;
-                        }
-                        else
-                        {
-                            // Additional characters indicate this is not the Content-Length header.
-                            possibleHeaderFound = false;
-                            inContentHeaderPosn = 0;
-                            inCompactContentHeaderPosn = 0;
-                        }
-                    }
-
-                    if (buffer[index] == contentHeaderBytes[inContentHeaderPosn] || buffer[index] == contentHeaderBytes[inContentHeaderPosn] + 32)
-                    {
-                        inContentHeaderPosn++;
-
-                        if (inContentHeaderPosn == contentHeaderBytes.Length)
-                        {
-                            possibleHeaderFound = true;
-                        }
-                    }
-                    else
-                    {
-                        inContentHeaderPosn = 0;
-                    }
-
-                    if (buffer[index] == compactContentHeaderBytes[inCompactContentHeaderPosn] || buffer[index] == compactContentHeaderBytes[inCompactContentHeaderPosn] + 32)
-                    {
-                        inCompactContentHeaderPosn++;
-
-                        if (inCompactContentHeaderPosn == compactContentHeaderBytes.Length)
-                        {
-                            possibleHeaderFound = true;
-                        }
-                    }
-                    else
-                    {
-                        inCompactContentHeaderPosn = 0;
-                    }
+                    logger.LogWarning("The {ContentLengthHeader} was ignored. {Error}", SIPSorcery.SIP.SIPHeaders.SIP_HEADER_CONTENTLENGTH, error);
                 }
 
-                if (contentLengthValueStartPosn != 0)
-                {
-                    // The Content-Length header has been found, this block extracts the value of the header.
-                    // The digit run is accumulated into a long and bounded as it goes, so that neither the
-                    // number of digits nor the value they represent can take the conversion out of range. A
-                    // value that does not fit is discarded and reported as no header, which is how the header
-                    // parser already treats a Content-Length it cannot parse.
-                    //
-                    // This is framing code that runs on every receive on every stream channel, so it is not a
-                    // safe place to throw from: a receive loop that unwinds through here is left holding a
-                    // buffer it can never make progress on. See GHSA-j5j8-rhcm-7fp9.
-                    long contentLength = 0;
-                    bool haveDigits = false;
-                    bool outOfRange = false;
-
-                    for (int index = contentLengthValueStartPosn; index < end; index++)
-                    {
-                        if (!haveDigits && (buffer[index] == ' ' || buffer[index] == '\t'))
-                        {
-                            // Skip any whitespace at the start of the header value.
-                            continue;
-                        }
-                        else if (buffer[index] >= '0' && buffer[index] <= '9')
-                        {
-                            haveDigits = true;
-
-                            if (!outOfRange)
-                            {
-                                contentLength = contentLength * 10 + (buffer[index] - '0');
-                                outOfRange = contentLength > MAX_CONTENTLENGTH_VALUE;
-                            }
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-
-                    if (haveDigits && outOfRange)
-                    {
-                        logger.LogWarning("The {ContentLengthHeader} value exceeded the maximum of {MaximumContentLength} and was ignored.",
-                            SIPSorcery.SIP.SIPHeaders.SIP_HEADER_CONTENTLENGTH, MAX_CONTENTLENGTH_VALUE);
-                    }
-                    else if (haveDigits)
-                    {
-                        return (int)contentLength;
-                    }
-                }
-
-                return 0;
+                return contentLength;
             }
+        }
+
+        /// <summary>
+        /// Gets the Content-Length of the message whose first line starts at start and whose headers stop at end. The
+        /// header lines are taken from the buffer in the same way as <see cref="ParseSIPMessage(byte[], Encoding, Encoding, SIPEndPoint, SIPEndPoint)"/>
+        /// does it, so that the header parser gets the same result.
+        /// </summary>
+        /// <remarks>
+        /// This runs on every receive on every stream channel. It must not throw, as a receive loop that unwinds through
+        /// here is left holding a buffer it can never make progress on. See GHSA-j5j8-rhcm-7fp9.
+        /// </remarks>
+        private static bool TryGetContentLength(byte[] buffer, int start, int end, Encoding sipEncoding, out int contentLength, out string error)
+        {
+            int endFirstLinePosn = Array.IndexOf(buffer, (byte)'\n', start, end - start);
+
+            if (endFirstLinePosn == -1)
+            {
+                contentLength = 0;
+                error = null;
+                return true;
+            }
+
+            string headers = sipEncoding.GetString(buffer, endFirstLinePosn + 1, end - (endFirstLinePosn + 1));
+            return SIPContentLength.TryGet(SIPHeader.SplitHeaders(headers), out contentLength, out error);
         }
     }
 }

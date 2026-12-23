@@ -284,6 +284,11 @@ namespace SIPSorcery.SIP
                     OnSIPStreamDisconnected(sipStreamConnection, SocketError.Fault);
                 }
             }
+            catch (SIPValidationException sipExcp)
+            {
+                logger.LogWarning("SIP {ProtDescr} stream from {RemoteSIPEndPoint} is being closed as the end of a message can't be found. {ErrorMessage}", ProtDescr, sipStreamConnection.RemoteSIPEndPoint, sipExcp.Message);
+                OnSIPStreamDisconnected(sipStreamConnection, SocketError.Fault);
+            }
             catch (Exception excp)
             {
                 logger.LogWarning(excp, "Exception SIPTLSChannel OnReadCallback. {ErrorMessage}", excp.Message);

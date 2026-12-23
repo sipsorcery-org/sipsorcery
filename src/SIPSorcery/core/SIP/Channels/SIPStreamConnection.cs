@@ -145,12 +145,15 @@ namespace SIPSorcery.SIP
         /// <param name="buffer">The buffer holding the current data from the stream. Note that the buffer can 
         /// stretch over multiple receives.</param>
         /// <param name="bytesRead">The bytes that were read by the latest receive operation (the new bytes available).</param>
+        /// <exception cref="SIPValidationException">A message has a Content-Length that can't be relied on. Where the next
+        /// message starts isn't known, so the connection has to be closed.</exception>
         public void ExtractSIPMessages(SIPChannel recvChannel, byte[] buffer, int bytesRead)
         {
             RecvEndPosn += bytesRead;
 
             int bytesSkipped = 0;
-            byte[] sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(buffer, RecvStartPosn, RecvEndPosn, m_sipEncoding, out bytesSkipped);
+            byte[] sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(buffer, RecvStartPosn, RecvEndPosn, m_sipEncoding, out bytesSkipped, out string contentLengthError);
+            ThrowIfFramingLost(contentLengthError);
 
             while (sipMsgBuffer != null)
             {
@@ -174,8 +177,17 @@ namespace SIPSorcery.SIP
                 else
                 {
                     // Try and extract another SIP message from the receive buffer.
-                    sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(buffer, RecvStartPosn, RecvEndPosn, m_sipEncoding, out bytesSkipped);
+                    sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(buffer, RecvStartPosn, RecvEndPosn, m_sipEncoding, out bytesSkipped, out contentLengthError);
+                    ThrowIfFramingLost(contentLengthError);
                 }
+            }
+        }
+
+        private static void ThrowIfFramingLost(string contentLengthError)
+        {
+            if (contentLengthError != null)
+            {
+                throw new SIPValidationException(SIPValidationFieldsEnum.Headers, contentLengthError);
             }
         }
     }
