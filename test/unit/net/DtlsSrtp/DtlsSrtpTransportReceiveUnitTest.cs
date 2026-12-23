@@ -217,5 +217,109 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE, received);
         }
+
+        /// <summary>
+        /// A datagram too big for the buffer is dropped, and the same receive goes on to return the next
+        /// one. Copying it threw, which BouncyCastle takes as fatal. See GHSA-x8r5-6rjr-439p.
+        /// </summary>
+        [Fact]
+        public void Receive_OversizedPacket_DroppedAndNextReturned()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new DtlsSrtpTransport(new DtlsSrtpClient(new BcTlsCrypto()));
+            transport.WriteToRecvStream(new byte[7]);
+            transport.WriteToRecvStream(new byte[] { 1, 2, 3, 4, 5, 6 });
+
+            // Room for six bytes, not the eight of the whole array.
+            var buffer = new byte[8];
+            int received = transport.Receive(buffer, 1, 6, LONG_WAIT_MILLISECONDS);
+
+            Assert.Equal(6, received);
+            Assert.Equal(new byte[] { 0, 1, 2, 3, 4, 5, 6, 0 }, buffer);
+        }
+
+        /// <summary>
+        /// Oversized datagrams that keep arriving don't extend the wait, otherwise they could hold off the
+        /// handshake's retransmissions.
+        /// </summary>
+        [Fact]
+        public async Task Receive_OversizedPacketsKeepArriving_StillTimesOut()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new DtlsSrtpTransport(new DtlsSrtpClient(new BcTlsCrypto()));
+
+            using (var stop = new CancellationTokenSource())
+            {
+                var writeTask = Task.Factory.StartNew(() =>
+                {
+                    while (!stop.IsCancellationRequested)
+                    {
+                        transport.WriteToRecvStream(new byte[DtlsSrtpTransport.MAXIMUM_MTU + 1]);
+                        Thread.Sleep(10);
+                    }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+                var receiveTask = Task.Factory.StartNew(
+                    () => transport.Receive(new byte[DtlsSrtpTransport.MAXIMUM_MTU], 0, DtlsSrtpTransport.MAXIMUM_MTU, 300),
+                    CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+                var winner = await Task.WhenAny(receiveTask, Task.Delay(LONG_WAIT_MILLISECONDS));
+                stop.Cancel();
+                await writeTask;
+
+                Assert.True(winner == receiveTask, "Receive did not time out while oversized datagrams were arriving.");
+                Assert.Equal(DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE, await receiveTask);
+            }
+        }
+
+        /// <summary>
+        /// Oversized datagrams, which anyone able to send from the remote peer's address can produce, neither
+        /// fail the handshake nor stop data being received once it has completed.
+        /// </summary>
+        [Fact]
+        public async Task Receive_OversizedPacket_HandshakeAndDataSurvive()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var client = new DtlsSrtpTransport(new DtlsSrtpClient(new BcTlsCrypto()));
+            var server = new DtlsSrtpTransport(new DtlsSrtpServer(new BcTlsCrypto()));
+            client.TimeoutMilliseconds = LONG_WAIT_MILLISECONDS;
+            server.TimeoutMilliseconds = LONG_WAIT_MILLISECONDS;
+
+            // A handshake record's content type and version, then zeros.
+            var oversized = new byte[DtlsSrtpTransport.MAXIMUM_MTU + 1];
+            oversized[0] = 22;
+            oversized[1] = 254;
+            oversized[2] = 253;
+
+            // One ahead of every flight, in both directions.
+            client.OnDataReady += data => { server.WriteToRecvStream(oversized); server.WriteToRecvStream(data); };
+            server.OnDataReady += data => { client.WriteToRecvStream(oversized); client.WriteToRecvStream(data); };
+
+            var serverTask = Task.Factory.StartNew(() => server.DoHandshake(out _),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var clientTask = Task.Factory.StartNew(() => client.DoHandshake(out _),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            var bothTask = Task.WhenAll(serverTask, clientTask);
+            Assert.True(await Task.WhenAny(bothTask, Task.Delay(LONG_WAIT_MILLISECONDS)) == bothTask, "Handshake timed out.");
+            Assert.True(await serverTask);
+            Assert.True(await clientTask);
+
+            // The encrypted send goes through OnDataReady, so it too is behind an oversized datagram.
+            client.Transport.Send(new byte[] { 1, 2, 3 }, 0, 3);
+
+            var buffer = new byte[DtlsSrtpTransport.MAXIMUM_MTU];
+            int received = DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE;
+            for (int i = 0; i < 10 && received == DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE; i++)
+            {
+                received = server.Transport.Receive(buffer, 0, buffer.Length, 500);
+            }
+
+            Assert.Equal(3, received);
+            Assert.Equal(new byte[] { 1, 2, 3 }, buffer.Take(3));
+        }
     }
 }
