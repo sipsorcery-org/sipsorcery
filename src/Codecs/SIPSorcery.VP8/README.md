@@ -111,5 +111,5 @@ The repository includes two end-to-end demos that use this package:
 
 ## License
 
-BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE) at the
+BSD 3-Clause License. See [LICENSE](https://github.com/sipsorcery-org/sipsorcery/blob/master/LICENSE.md) at the
 repo root.
