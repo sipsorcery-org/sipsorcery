@@ -13,6 +13,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,12 +37,14 @@ namespace SIPSorcery.Net.UnitTests
         /// must each have their own content.
         /// </summary>
         [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task SendAudio_BurstOverSockets_EveryPacketArrivesIntact(bool secure)
+        [InlineData(false, 0)]
+        [InlineData(true, 0)]
+        [InlineData(false, 1)]
+        [InlineData(true, 1)]
+        public async Task SendAudio_BurstOverSockets_EveryPacketArrivesIntact(bool secure, int receiveThreads)
         {
-            using var sendChannel = new RTPChannel(false, IPAddress.Loopback, 0);
-            using var receiveChannel = new RTPChannel(false, IPAddress.Loopback, 0);
+            using var sendChannel = CreateChannel(receiveThreads);
+            using var receiveChannel = CreateChannel(receiveThreads);
 
             var received = new ConcurrentQueue<byte[]>();
             using var allReceived = new SemaphoreSlim(0);
@@ -158,6 +161,91 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.True(stream.EnsureBufferUnprotected(padded, new RTPHeader(padded), out packet));
             Assert.Equal(payload, packet.Payload);
+        }
+
+        /// <summary>
+        /// With threads to receive on, which only Linux has: a channel that is closed gets nothing more and leaves the
+        /// others alone, also the next one on its port.
+        /// </summary>
+        [Fact]
+        public async Task ReceiveThread_ChannelsComeAndGo_EachGetsItsOwnPackets()
+        {
+            using var sendChannel = CreateChannel(receiveThreads: 1);
+            sendChannel.Start();
+            int port = 0;
+
+            for (byte i = 0; i < 20; i++)
+            {
+                using var receiveChannel = CreateChannel(receiveThreads: 1, port);
+                port = receiveChannel.RTPPort;
+                var received = new TaskCompletionSource<(IPEndPoint, byte[])>(TaskCreationOptions.RunContinuationsAsynchronously);
+                receiveChannel.OnRTPDataReceived += (_, remoteEndPoint, packet) =>
+                {
+                    received.TrySetResult((remoteEndPoint, packet));
+                    // A handler that throws loses its packet, not the thread.
+                    throw new InvalidOperationException("Thrown by the test.");
+                };
+                receiveChannel.Start();
+
+                byte[] sent = Packet(new byte[] { i }, padding: 0);
+                Assert.Equal(SocketError.Success, sendChannel.Send(RTPChannelSocketsEnum.RTP, receiveChannel.RTPLocalEndPoint, sent));
+                Assert.Same(received.Task, await Task.WhenAny(received.Task, Task.Delay(TimeSpan.FromSeconds(10))));
+
+                var (from, packet) = await received.Task;
+                Assert.Equal(sendChannel.RTPLocalEndPoint, from);
+                Assert.Equal(sent, packet);
+            }
+        }
+
+#if NET
+        /// <summary>
+        /// With threads to receive on, a send that finds the socket's send buffer full is queued rather than lost, as
+        /// are the sends after it until the queue has gone. The buffer fills while the kernel resolves the link layer
+        /// address of a neighbour that never answers: an address on the link that nobody has. Loopback never fills
+        /// it, as the kernel lets go of a datagram there as soon as it is sent. Only on Linux with an IPv6 link.
+        /// </summary>
+        [Fact]
+        public void ReceiveThread_SendBufferFull_SendsAreQueued()
+        {
+            if (!OperatingSystem.IsLinux())
+            {
+                return;
+            }
+
+            var link = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(x => x.OperationalStatus == OperationalStatus.Up && x.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .SelectMany(x => x.GetIPProperties().UnicastAddresses)
+                .Select(x => x.Address)
+                .FirstOrDefault(x => x.IsIPv6LinkLocal);
+            if (link == null)
+            {
+                return;
+            }
+
+            using var channel = CreateChannel(receiveThreads: 1, bindAddress: IPAddress.IPv6Any);
+            channel.RtpSocket.SendBufferSize = 16 * 1024;
+            channel.Start();
+            var nobody = new IPEndPoint(new IPAddress(IPAddress.Parse("fe80::5ee:d0e5:c0de:1").GetAddressBytes(), link.ScopeId), 5004);
+
+            byte[] packet = new byte[1000];
+            var results = Enumerable.Range(0, 600).Select(_ => channel.Send(RTPChannelSocketsEnum.RTP, nobody, packet)).ToList();
+
+            Assert.All(results, result => Assert.Equal(SocketError.Success, result));
+        }
+#endif
+
+        private static RTPChannel CreateChannel(int receiveThreads, int port = 0, IPAddress bindAddress = null)
+        {
+            // Read when a channel is created. One that another test creates meanwhile works either way.
+            RTPChannel.ReceiveThreads = receiveThreads;
+            try
+            {
+                return new RTPChannel(false, bindAddress ?? IPAddress.Loopback, port);
+            }
+            finally
+            {
+                RTPChannel.ReceiveThreads = 0;
+            }
         }
 
         [Fact]

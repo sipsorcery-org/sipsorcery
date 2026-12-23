@@ -22,6 +22,7 @@ using System.Buffers;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
@@ -50,6 +51,30 @@ public class RTPChannel : IDisposable
     private bool m_controlReceiverStarted = false;
     private bool m_isClosed;
     private readonly IPEndPointMap<IPEndPoint> m_mapToIPv6 = IPEndPointMap.ToIPv6();
+
+#if NET8_0_OR_GREATER
+    // For the non-blocking sends of a channel with a receive loop: one for each socket, as each sends to an end point
+    // of its own.
+    private readonly IPEndPointMap<SocketAddress> m_rtpSocketAddress = IPEndPointMap.ToSocketAddress();
+    private readonly IPEndPointMap<SocketAddress> m_controlSocketAddress = IPEndPointMap.ToSocketAddress();
+
+    /// <summary>
+    /// The thread that receives on both sockets, null for the thread pool to do it.
+    /// </summary>
+    private readonly LinuxReceiveLoop m_receiveLoop = LinuxReceiveLoop.Next(ReceiveThreads);
+
+    // The async sends queued in the runtime, as the send buffer was full. While there are any, a packet is queued after
+    // them rather than sent at once, so that it doesn't overtake them.
+    private int m_queuedSends;
+#endif
+
+    /// <summary>
+    /// How many threads to receive on for all the channels created from now on. With the default of zero the thread
+    /// pool does it. Threads of their own take much less CPU time and don't have to wait when the rest of the
+    /// application keeps the pool busy, but the handlers of the packets received must not block: each thread serves
+    /// many channels. One thread is enough for over a thousand calls. Only used on Linux with .NET 8 or later.
+    /// </summary>
+    public static int ReceiveThreads { get; set; }
 
     /// <summary>
     /// Whether this is a channel with no <see cref="Send"/> of its own. A derived class may keep the arrays it is
@@ -190,6 +215,14 @@ public class RTPChannel : IDisposable
 
         m_portRange = rtpPortRange;
         m_portRange?.Hold(RtpSocket);
+
+#if NET8_0_OR_GREATER
+        if (m_receiveLoop != null)
+        {
+            RtpSocket.Blocking = false;
+            m_controlSocket?.Blocking = false;
+        }
+#endif
     }
 
     /// <summary>
@@ -212,7 +245,7 @@ public class RTPChannel : IDisposable
 
             logger.LogDebug("RTPChannel for {LocalEndPoint} started.", RtpSocket.LocalEndPoint);
 
-            m_rtpReceiver = new UdpReceiver(RtpSocket);
+            m_rtpReceiver = CreateReceiver(RtpSocket);
             m_rtpReceiver.OnPacketReceived += OnRTPPacketReceived;
             m_rtpReceiver.OnClosed += Close;
             m_rtpReceiver.BeginReceiveFrom();
@@ -228,11 +261,22 @@ public class RTPChannel : IDisposable
         {
             m_controlReceiverStarted = true;
 
-            m_controlReceiver = new UdpReceiver(m_controlSocket);
+            m_controlReceiver = CreateReceiver(m_controlSocket);
             m_controlReceiver.OnPacketReceived += OnControlPacketReceived;
             m_controlReceiver.OnClosed += Close;
             m_controlReceiver.BeginReceiveFrom();
         }
+    }
+
+    private UdpReceiver CreateReceiver(Socket socket)
+    {
+#if NET8_0_OR_GREATER
+        if (m_receiveLoop != null)
+        {
+            return new UdpReceiver(socket, m_receiveLoop);
+        }
+#endif
+        return new UdpReceiver(socket);
     }
 
     /// <summary>
@@ -382,6 +426,16 @@ public class RTPChannel : IDisposable
                     m_rtpReceiver.BeginReceiveFrom();
                 }
 
+#if NET8_0_OR_GREATER
+                // An async send makes the runtime watch the socket too, and wake up for every datagram sent on it
+                // from then on. So with a receive loop it's only for when the send buffer is full, and for the
+                // packets after that until those queued have gone.
+                if (m_receiveLoop != null && Volatile.Read(ref m_queuedSends) == 0 &&
+                    TrySendNow(sendSocket, buffer, length, (sendOn == RTPChannelSocketsEnum.Control ? m_controlSocketAddress : m_rtpSocketAddress).Map(networkEndPoint)))
+                {
+                    return SocketError.Success;
+                }
+#endif
 #if NET6_0_OR_GREATER
                 // A datagram nearly always goes straight into the socket's send buffer. Then the send has completed
                 // here, and only the socket address the runtime makes of the end point was allocated for it. The
@@ -395,7 +449,16 @@ public class RTPChannel : IDisposable
                 else
                 {
                     isPending = true;
-                    _ = EndSendToAsync(send, sendOn, networkEndPoint, returnToPool ? buffer : null);
+#if NET8_0_OR_GREATER
+                    bool isQueued = m_receiveLoop != null;
+                    if (isQueued)
+                    {
+                        Interlocked.Increment(ref m_queuedSends);
+                    }
+#else
+                    const bool isQueued = false;
+#endif
+                    _ = EndSendToAsync(send, sendOn, networkEndPoint, returnToPool ? buffer : null, isQueued);
                 }
 #else
                 sendSocket.BeginSendTo(buffer, 0, length, SocketFlags.None, networkEndPoint, EndSendTo,
@@ -445,10 +508,30 @@ public class RTPChannel : IDisposable
     }
 
 #if NET6_0_OR_GREATER
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Sends a datagram on a non-blocking socket at once, if its send buffer has room for it.
+    /// </summary>
+    /// <returns>False if the buffer is full, which the socket reports as WouldBlock: the caller queues it instead.</returns>
+    private static bool TrySendNow(Socket socket, byte[] buffer, int length, SocketAddress socketAddress)
+    {
+        try
+        {
+            socket.SendTo(new ReadOnlySpan<byte>(buffer, 0, length), SocketFlags.None, socketAddress);
+            return true;
+        }
+        catch (SocketException sockExcp) when (sockExcp.SocketErrorCode == SocketError.WouldBlock)
+        {
+            return false;
+        }
+    }
+#endif
+
     /// <summary>
     /// Ends a send on one of the channel's sockets that failed or could not complete at once.
     /// </summary>
-    private static async Task EndSendToAsync(ValueTask<int> send, RTPChannelSocketsEnum sendOn, IPEndPoint destinationEndPoint, byte[] rented)
+    /// <param name="isQueued">Whether it was counted among the sends queued by a channel with a receive loop.</param>
+    private async Task EndSendToAsync(ValueTask<int> send, RTPChannelSocketsEnum sendOn, IPEndPoint destinationEndPoint, byte[] rented, bool isQueued)
     {
         try
         {
@@ -460,6 +543,12 @@ public class RTPChannel : IDisposable
         }
         finally
         {
+#if NET8_0_OR_GREATER
+            if (isQueued)
+            {
+                Interlocked.Decrement(ref m_queuedSends);
+            }
+#endif
             if (rented != null)
             {
                 ArrayPool<byte>.Shared.Return(rented);
