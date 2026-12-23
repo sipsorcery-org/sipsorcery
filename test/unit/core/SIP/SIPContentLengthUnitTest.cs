@@ -94,6 +94,17 @@ namespace SIPSorcery.SIP.UnitTests
             Assert.Equal(new[] { "outer", "last" }, requests.ConvertAll(x => x.URI.User));
         }
 
+        /// <summary>
+        /// Lines that didn't come from SplitHeaders can still have a header's value on continuation lines.
+        /// </summary>
+        [Fact]
+        public void ContinuationLinesNotJoined_AreRead()
+        {
+            Assert.True(SIPContentLength.TryGet(new[] { "Subject: a", " 5", "Content-Length:", " ", " 42", "X-A: 1", " 7" }, out int length, out _));
+            Assert.Equal(42, length);
+            Assert.False(SIPContentLength.TryGet(new[] { "Content-Length: 4", " 2" }, out _, out _));
+        }
+
         [Fact]
         public void BareCarriageReturn_DoesNotStartANewHeader()
         {

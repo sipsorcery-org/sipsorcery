@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace SIPSorcery.SIP
@@ -51,7 +52,8 @@ namespace SIPSorcery.SIP
 
             bool isFound = false;
             string name = null;
-            string value = null;
+            int firstLine = 0;
+            int delimiterIndex = -1;
 
             // One more pass than there are lines, as a header is complete only when the next one starts.
             for (int i = 0; i <= headerLines.Count; i++)
@@ -75,14 +77,15 @@ namespace SIPSorcery.SIP
                     if (line[0] == ' ' && name != null)
                     {
                         // A continuation line that SplitHeaders hasn't joined to the one before.
-                        value += line;
                         continue;
                     }
                 }
 
                 if (name != null && IsContentLength(name))
                 {
-                    if (!TryParseValue(value, out int parsed))
+                    string header = string.Concat(headerLines.Skip(firstLine).Take(i - firstLine));
+
+                    if (!TryParseValue(header.Substring(delimiterIndex + 1), out int parsed))
                     {
                         error = $"The Content-Length header is not a number from 0 to {MAX_VALUE}.";
                     }
@@ -101,9 +104,9 @@ namespace SIPSorcery.SIP
                     contentLength = parsed;
                 }
 
-                int delimiterIndex = (line != null) ? line.IndexOf(SIPConstants.HEADER_DELIMITER_CHAR) : -1;
+                firstLine = i;
+                delimiterIndex = (line != null) ? line.IndexOf(SIPConstants.HEADER_DELIMITER_CHAR) : -1;
                 name = (delimiterIndex != -1) ? line.Substring(0, delimiterIndex).Trim() : null;
-                value = (delimiterIndex != -1) ? line.Substring(delimiterIndex + 1) : null;
             }
 
             return true;
