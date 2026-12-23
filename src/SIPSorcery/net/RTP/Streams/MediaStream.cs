@@ -1355,6 +1355,8 @@ namespace SIPSorcery.Net
 
         private void SendOnRtpChannel(byte[] rtpBuffer)
         {
+            _packetCounter?.RecordSent(rtpBuffer);
+
             if (IsUsingRelayEndPoint)
             {
                 rtpChannel.SendRelay(RTPChannelSocketsEnum.RTP, DestinationEndPoint, rtpBuffer, RtpRelayEndPoint.RelayServerEndPoint);
@@ -1791,10 +1793,14 @@ namespace SIPSorcery.Net
                 {
                     // Cache pending packages to use it later to prevent missing frames
                     // when DTLS was not completed yet as a Server bt already completed as a client
-                    AddPendingPackage(hdr, localPort, remoteEndPoint, buffer);
+                    if (!AddPendingPackage(hdr, localPort, remoteEndPoint, buffer))
+                    {
+                        _packetCounter?.RecordUndecrypted(SecureContext != null);
+                    }
                     return;
                 }
 
+                _packetCounter?.RecordReceived(rtpPacket.Header, buffer.Length);
                 RecordTransportWideCCArrival(rtpPacket.Header, arrival);
 
                 // Events share the audio's sequence numbers, so leaving them out would show up as lost packets.
@@ -1825,8 +1831,11 @@ namespace SIPSorcery.Net
 
             if (!EnsureBufferUnprotected(buffer, hdr, out rtpPacket))
             {
+                _packetCounter?.RecordUndecrypted(SecureContext != null);
                 return;
             }
+
+            _packetCounter?.RecordReceived(rtpPacket.Header, buffer.Length);
 
             // Header extensions are read once the packet has passed SRTP authentication, so a forged packet can't
             // raise them (an audio level, say, to show someone talking).
@@ -1891,6 +1900,7 @@ namespace SIPSorcery.Net
                 // Still a sign of life: some gateways send nothing but comfort noise (payload type 13) that was never
                 // negotiated while the caller is silent, and the call must not time out then.
                 RtcpSession?.RecordRtpPacketReceived(rtpPacket);
+                _packetCounter?.RecordUnknownPayloadType();
 
                 // Reported once for each change of payload type, not for every packet.
                 if (_reportedUnknownPayloadType != rtpPacket.Header.PayloadType)

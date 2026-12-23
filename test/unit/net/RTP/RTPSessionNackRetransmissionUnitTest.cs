@@ -150,6 +150,8 @@ public class RTPSessionNackRetransmissionUnitTest
     public async Task RetransmitsTheProtectedPacketsANackReports()
     {
         using var sender = await CreateSender(true);
+#pragma warning disable SIPSORCERY002 // The counters are the library's own experimental API.
+        sender.Session.VideoStream.GetCounters();
         var sent = SendPackets(sender);
         ushort first = sent.Keys.Min();
         var lost = new[] { (ushort)(first + 1), (ushort)(first + 3), (ushort)(first + 4) };
@@ -172,6 +174,12 @@ public class RTPSessionNackRetransmissionUnitTest
         Assert.Equal(lost.Length, metrics.PacketsRetransmitted);
         Assert.Equal(lost.Sum(seq => sent[seq].Length), metrics.WireBytesRetransmitted);
         Assert.Equal((uint)(PACKETS_SENT + lost.Length), sender.Session.VideoStream.RtcpSession.PacketsSentCount);
+
+        // The packets sent again went out on the wire, so the counters have them too.
+        var counters = sender.Session.VideoStream.GetCounters();
+#pragma warning restore SIPSORCERY002
+        Assert.Equal(PACKETS_SENT + lost.Length, counters.PacketsOut);
+        Assert.Equal(sent.Values.Sum(packet => packet.Length) + lost.Sum(seq => sent[seq].Length), counters.BytesOut);
     }
 
     /// <summary>

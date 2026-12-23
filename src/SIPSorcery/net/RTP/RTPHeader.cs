@@ -220,73 +220,98 @@ public class RTPHeader
 
         var extensions = new List<RTPHeaderExtensionData>();
 
-        bool isOneByte = ExtensionProfile == ONE_BYTE_EXTENSION_PROFILE;
-
-        // RFC 8285 Section 4.3: the low 4 bits of the two-byte profile are "appbits" and are ignored.
-        bool isTwoByte = (ExtensionProfile & 0xFFF0) == TWO_BYTE_EXTENSION_PROFILE;
-
-        if (ExtensionPayload == null || (!isOneByte && !isTwoByte))
+        if (ExtensionPayload == null)
         {
-            // We don't recognize this extension, ignore it.
             return extensions;
         }
 
-        var type = isOneByte ? RTPHeaderExtensionType.OneByte : RTPHeaderExtensionType.TwoByte;
-        int i = 0;
+        var type = ExtensionProfile == ONE_BYTE_EXTENSION_PROFILE ? RTPHeaderExtensionType.OneByte : RTPHeaderExtensionType.TwoByte;
+        int offset = 0;
 
-        while (i < ExtensionPayload.Length)
+        while (TryReadExtensionElement(ExtensionPayload, ExtensionProfile, ref offset, out int id, out var data))
         {
-            byte first = ExtensionPayload[i];
-
-            if (first == 0)
-            {
-                // RFC 8285 Section 4.1.2: a padding byte supplies no ID or length and is skipped.
-                i++;
-                continue;
-            }
-
-            int id;
-            int len;
-
-            if (isOneByte)
-            {
-                id = first >> 4;
-
-                // RFC 8285 Section 4.1.2 and 4.2: ID 0 with a non-zero length, and the reserved ID 15,
-                // end the processing of the whole extension block.
-                if (id == 0 || id == 15)
-                {
-                    break;
-                }
-
-                // The one-byte form's 4-bit length is the number of data bytes minus one.
-                len = (first & 0x0F) + 1;
-                i++;
-            }
-            else
-            {
-                if (i + 1 >= ExtensionPayload.Length)
-                {
-                    break;
-                }
-
-                // The two-byte form's 8-bit length is the number of data bytes and can be 0.
-                id = first;
-                len = ExtensionPayload[i + 1];
-                i += 2;
-            }
-
-            if (i + len > ExtensionPayload.Length)
-            {
-                // The element runs past the end of the extension block.
-                break;
-            }
-
-            extensions.Add(new RTPHeaderExtensionData(id, ExtensionPayload.AsSpan(i, len).ToArray(), type));
-            i += len;
+            extensions.Add(new RTPHeaderExtensionData(id, data.ToArray(), type));
         }
 
         return extensions;
+    }
+
+    /// <summary>
+    /// Reads the next element of a header extension block (RFC 8285), without copying it.
+    /// </summary>
+    /// <param name="block">The extension block, after its profile and length.</param>
+    /// <param name="profile">The block's profile, which says which form its elements have.</param>
+    /// <param name="offset">Where to read from, 0 for the first element. Moved on to the next one.</param>
+    /// <param name="id">The element's ID: 1 to 14 in the one-byte form, 1 to 255 in the two-byte form.</param>
+    /// <param name="data">The element's data, which in the two-byte form can be empty.</param>
+    /// <returns>False if there are no more elements, or the profile isn't one of RFC 8285's.</returns>
+    internal static bool TryReadExtensionElement(ReadOnlySpan<byte> block, int profile, ref int offset, out int id, out ReadOnlySpan<byte> data)
+    {
+        id = 0;
+        data = default;
+
+        bool isOneByte = profile == ONE_BYTE_EXTENSION_PROFILE;
+
+        // RFC 8285 Section 4.3: the low 4 bits of the two-byte profile are "appbits" and are ignored.
+        bool isTwoByte = (profile & 0xFFF0) == TWO_BYTE_EXTENSION_PROFILE;
+
+        if (!isOneByte && !isTwoByte)
+        {
+            // We don't recognize this extension, ignore it.
+            return false;
+        }
+
+        // RFC 8285 Section 4.1.2: a padding byte supplies no ID or length and is skipped.
+        while (offset < block.Length && block[offset] == 0)
+        {
+            offset++;
+        }
+
+        if (offset >= block.Length)
+        {
+            return false;
+        }
+
+        int length;
+        int start;
+
+        if (isOneByte)
+        {
+            id = block[offset] >> 4;
+
+            // RFC 8285 Section 4.1.2 and 4.2: ID 0 with a non-zero length, and the reserved ID 15,
+            // end the processing of the whole extension block.
+            if (id == 0 || id == 15)
+            {
+                return false;
+            }
+
+            // The one-byte form's 4-bit length is the number of data bytes minus one.
+            length = (block[offset] & 0x0F) + 1;
+            start = offset + 1;
+        }
+        else
+        {
+            if (offset + 1 >= block.Length)
+            {
+                return false;
+            }
+
+            // The two-byte form's 8-bit length is the number of data bytes and can be 0.
+            id = block[offset];
+            length = block[offset + 1];
+            start = offset + 2;
+        }
+
+        if (start + length > block.Length)
+        {
+            // The element runs past the end of the extension block.
+            return false;
+        }
+
+        data = block.Slice(start, length);
+        offset = start + length;
+        return true;
     }
 
     public static bool TryParse(

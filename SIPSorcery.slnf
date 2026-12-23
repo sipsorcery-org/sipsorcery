@@ -3,6 +3,7 @@
     "path": "SIPSorcery.slnx",
     "projects": [
       "benchmarks\\SIPSorcery\\IceBenchmarks\\IceBenchmarks.csproj",
+      "benchmarks\\SIPSorcery\\RtpBenchmarks\\RtpBenchmarks.csproj",
       "benchmarks\\SIPSorcery\\SdpBenchmarks\\SdpBenchmarks.csproj",
       "benchmarks\\SIPSorceryMedia.Abstractions\\PixelConverterBenchmarks\\PixelConverterBenchmarks.csproj",
       "src\\SIPSorceryMedia.Abstractions\\SIPSorceryMedia.Abstractions.csproj",
