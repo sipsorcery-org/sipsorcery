@@ -5,8 +5,9 @@
 // other two (one edited here, or from different exchanges) the CLI is asked (SdpWhatIf.cs). This page only reads each
 // SDP's own text.
 
-import { DIRECTION, dirOf, kindOf, parse, sayError, streamsOf, tidy, validate } from "./sdptext.js";
+import { DIRECTION, dirOf, kindOf, parse, sayError, streamsOf, tidy, validate, whichOf } from "./sdptext.js";
 import { explain, factKey, gone, headline, sections, sideBySide } from "./explain.js";
+import { sayPackets, streamAt, withPackets } from "./packets.js";
 
 export const SIDES = ["ours", "theirs"];
 const other = (side) => (side === "ours" ? "theirs" : "ours");
@@ -17,7 +18,8 @@ const Our = { ours: "Our", theirs: "Their" }, our = { ours: "our", theirs: "thei
 
 // { webRtc, name (theirs), ours, theirs (each side's SDPs in order), steps (all of them in order) }. A step is
 // { side, type: offer|answer, early (a provisional answer), text, result, reason, marks, snapshot (our streams after it),
-// withdrawn (an offer rolled back), at: { ours, theirs } (how many each side has had by then) }.
+// observed (what their packets did from then until the next one, or null if they weren't counted), withdrawn (an offer
+// rolled back), at: { ours, theirs } (how many each side has had by then) }.
 export function readTrace({ header, events }) {
   const model = { webRtc: header.ours?.session === "RTCPeerConnection", name: header.theirs?.name ?? "the far end", ours: [], theirs: [], steps: [] };
   let last = null;
@@ -27,12 +29,14 @@ export function readTrace({ header, events }) {
       if (offer?.type === "offer") { offer.withdrawn = true; offer.marks.push(...(e.marks ?? [])); }
     } else if (e.event === "description" && e.sdp) {
       const side = e.isLocal ? "ours" : "theirs";
-      last = { side, type: e.type === "offer" ? "offer" : "answer", early: e.type === "pranswer", text: tidy(e.sdp), result: e.result ?? "OK", reason: e.failureReason ?? null, marks: [...(e.marks ?? [])], snapshot: null, withdrawn: false };
+      last = { side, type: e.type === "offer" ? "offer" : "answer", early: e.type === "pranswer", text: tidy(e.sdp), result: e.result ?? "OK", reason: e.failureReason ?? null, marks: [...(e.marks ?? [])], snapshot: null, observed: null, withdrawn: false };
       model[side].push(last);
       last.at = each((x) => model[x].length);
       model.steps.push(last);
     } else if (e.event === "snapshot" && last && e.snapshot && e.cause !== "change") {
       last.snapshot = e.snapshot;
+    } else if (e.event === "observed" && last && isDone(last)) {
+      last.observed = e.streams;
     } else if (e.event === "note" && last && e.marks?.length) {
       last.marks.push(...e.marks);
     } else if (e.event === "peer" && e.browser?.browser) {
@@ -49,14 +53,14 @@ const textOf = (model, side, n) => (n < 1 ? "" : model[side][n - 1].text);
 const typeOf = (model, side, n) => model[side][n - 1]?.type ?? null;
 
 // What the trace has of a step that's done: { failed, result, reason, marks, snapshot, side and type (whose, and what was
-// answered or refused) }.
+// answered or refused), step (its number, from 1: its packets are still being counted if it's a lab's last) }.
 function outcomeAt(model, h) {
   const step = model.steps[h - 1], marks = [...step.marks];
   if (step.type === "answer") {
     const offer = model.steps.slice(0, h - 1).reverse().find((x) => x.side !== step.side && x.type === "offer");
     marks.unshift(...(offer?.marks ?? []));
   }
-  return { failed: step.result !== "OK", result: step.result, reason: step.reason, marks: [...new Set(marks)], snapshot: step.snapshot, side: step.side, type: step.type };
+  return { failed: step.result !== "OK", result: step.result, reason: step.reason, marks: [...new Set(marks)], snapshot: step.snapshot, side: step.side, type: step.type, step: h };
 }
 
 // ---- Where the page is ----
@@ -281,11 +285,15 @@ export function cardsOf(model, s, side) {
 
 const SENDS = new Set(["SendRecv", "SendOnly"]), TAKES = new Set(["SendRecv", "RecvOnly"]);
 
+// What the packets did after what's applied, or null: two SDPs that weren't exchanged have none.
+const observedOf = (model, s) => model.steps[s.outcome?.step - 1]?.observed ?? null;
+
 // The arrows between the streams, from our session as it was after the exchange: { key, left (they send), right (we
-// send), label, says }, or null for one that isn't drawn, as nothing has come of these SDPs yet.
+// send), label, says, and with its packets counted, packets, note and wrong (packets.js) }, or null for one that isn't
+// drawn, as nothing has come of these SDPs yet.
 export function linksOf(model, s) {
-  const then = each((side) => streamsOf(s.applied[side].text)), shown = !isPending(model, s) && !!s.outcome;
-  return Array.from({ length: countOf(model, s) }, (_, i) => (shown ? arrowOf(s.outcome, then.ours[i], then.theirs[i], i) : null));
+  const then = each((side) => streamsOf(s.applied[side].text)), shown = !isPending(model, s) && !!s.outcome, observed = observedOf(model, s) ?? [];
+  return Array.from({ length: countOf(model, s) }, (_, i) => (shown ? withPackets(arrowOf(s.outcome, then.ours[i], then.theirs[i], i), streamAt(observed, i, then.ours[i]?.mid)) : null));
 }
 
 function arrowOf(outcome, a, b, i) {
@@ -295,8 +303,7 @@ function arrowOf(outcome, a, b, i) {
   const both = (label) => ({ key, left: true, right: true, label, says: `${label}, both ways` });
   if (a.kind === "application") return both("data channel");
 
-  const streams = outcome.snapshot?.streams ?? [];
-  const stream = streams.find((x) => x.remoteMLineIndex === i) ?? streams.find((x) => x.remoteMLineIndex == null && x.mid != null && x.mid === a.mid);
+  const stream = streamAt(outcome.snapshot?.streams ?? [], i, a.mid);
   if (!stream?.localStatus || !stream.remoteStatus) return none("not agreed");
   if (stream.isRejected) return none("closed");
   const right = SENDS.has(stream.localStatus) && TAKES.has(stream.remoteStatus), left = SENDS.has(stream.remoteStatus) && TAKES.has(stream.localStatus);
@@ -314,14 +321,15 @@ export function sayMark(mark, streams) {
 
 function sayLine(words, streams) {
   return words.replace(/\bm= line (\d+)/g, (line, i) => {
-    const stream = streams[+i], same = streams.filter((x) => x.kind === stream?.kind);
-    return stream ? `the ${same.length > 1 ? `${["1st", "2nd", "3rd"][same.indexOf(stream)] ?? `${same.indexOf(stream) + 1}th`} ` : ""}${kindOf(stream).name.toLowerCase()} m= line` : line;
+    const stream = streams[+i];
+    return stream ? `the ${[whichOf(streams, stream), kindOf(stream).name.toLowerCase()].filter(Boolean).join(" ")} m= line` : line;
   });
 }
 
-// What's wrong with the negotiation, for the box above Link: { state: "quiet"|"fine"|"odd"|"bad", title, items }. Bad is
-// for one that failed, or can't work, and odd for one that SIPSorcery took though it isn't what the standards say. An
-// SDP that isn't valid is there as soon as it's typed.
+// What's wrong with the negotiation, or with the packets after it, for the box above Link: { state: "quiet"|"fine"|"odd"|
+// "bad", title, items }. Bad is for one that failed, or can't work, or that a side isn't keeping to, and odd for one that
+// SIPSorcery took though it isn't what the standards say, or with packets worth a look. An SDP that isn't valid is there
+// as soon as it's typed.
 export function problemsOf(model, s) {
   const quiet = (title) => ({ state: "quiet", title, items: [] }), bad = (title, items) => ({ state: "bad", title, items });
   const invalid = SIDES.map((side) => ({ side, errors: s[side] ? validate(nowOf(model, s, side).text).filter((e) => !e.ignored) : [] })).filter((x) => x.errors.length);
@@ -346,8 +354,13 @@ export function problemsOf(model, s) {
     const what = side ? `${Our[side]} ${type} was refused${result ? ` (${result})` : ""}` : "", why = sayLine(reason ?? (what ? "" : result), streams);
     return bad("Negotiation failed", [`${what}${what && why ? ": " : ""}${why}`.replace(/([^.!?])$/, "$1."), ...items]);
   }
-  if (!items.length) return { state: "fine", title: "No problems", items: [] };
-  return breaks.length ? bad("Agreed, but it can’t work", items) : { state: "odd", title: `Agreed, with ${departures(items.length)}`, items };
+  const packets = sayPackets(observedOf(model, s) ?? [], streams), more = [...packets.bad, ...packets.odd, ...items, ...packets.info];
+  if (breaks.length) return bad("Agreed, but it can’t work", [...items, ...packets.bad, ...packets.odd, ...packets.info]);
+  if (packets.bad.length) return bad(`${packets.bad.length} problem${packets.bad.length > 1 ? "s" : ""} with the packets`, more);
+  if (packets.odd.length) return { state: "odd", title: "Agreed, with something to check", items: more };
+  if (items.length) return { state: "odd", title: `Agreed, with ${departures(items.length)}`, items: more };
+  if (packets.waiting) return { state: "quiet", title: "Agreed, waiting for packets", items: more };
+  return { state: "fine", title: packets.flowing ? "No problems, and the packets match" : "No problems", items: more };
 }
 
 // The marks for what stops the media although both sides took it (SdpChecks.cs).

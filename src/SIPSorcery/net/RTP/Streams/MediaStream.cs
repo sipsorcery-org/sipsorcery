@@ -1333,6 +1333,8 @@ namespace SIPSorcery.Net
                 var resendBuffer = _resendBuffer;
                 if (resendBuffer == null && !IsUsingRelayEndPoint)
                 {
+                    // Before it's sent: the buffer isn't ours afterwards.
+                    _packetCounter?.RecordSent(rtpBuffer.AsSpan(0, length));
                     rtpChannel.SendRented(DestinationEndPoint, rtpBuffer, length);
                 }
                 else

@@ -124,11 +124,26 @@ function drawArrows() {
     + (pending ? `<div class="pending">${pending.canApply ? button("apply", "", "Apply", { cls: "apply" }) : ""}<p>${esc(pending.text)}</p></div>` : ""));
 }
 
-const arrowHtml = (k) => (k.left || k.right
+// Half of an arrow that shows its packets: solid while they're going, hollow while there are none, and red while they
+// weren't agreed or are no use. Alone, it's the whole arrow; a red half stands apart from one that isn't.
+function halfHtml(half, seen, alone, apart) {
+  if (!seen) return "";
+  const x = (n) => (half === "left" ? n : 140 - n), end = alone ? (seen === "hollow" ? 135 : 136) : apart ? 68 : 70.5;
+  return seen === "hollow"
+    ? `<path class="hollow" d="M${x(end)} 12 H${x(20)} V5 L${x(4.5)} 15 L${x(20)} 25 V18 H${x(end)}${alone ? " Z" : ""}"/>`
+    : `<path class="${seen}" d="M${x(2)} 15 L${x(20)} 3 V12.5 H${x(end)} V17.5 H${x(20)} V27 Z"/>`;
+}
+
+const packetsHtml = (k) => {
+  const { left, right } = k.packets, alone = !left || !right, apart = (left === "wrong") !== (right === "wrong");
+  return `<svg class="packets" width="140" height="30" viewBox="0 0 140 30" role="img" aria-label="${esc(k.says)}">${halfHtml("left", left, alone, apart)}${halfHtml("right", right, alone, apart)}</svg>`;
+};
+
+const arrowHtml = (k) => (k.packets ? packetsHtml(k) : k.left || k.right
   ? `<svg width="140" height="30" viewBox="0 0 140 30" role="img" aria-label="${esc(k.says)}"><path d="M${k.left ? 16 : 4} 15 H${k.right ? 124 : 136}" stroke="currentColor" stroke-width="5"/>`
     + (k.left ? `<path d="M2 15 L20 3 L20 27 Z" fill="currentColor"/>` : "") + (k.right ? `<path d="M138 15 L120 3 L120 27 Z" fill="currentColor"/>` : "") + `</svg>`
   : `<svg class="none" width="140" height="30" viewBox="0 0 140 30" role="img" aria-label="${esc(k.says)}"><path d="M6 15 H54 M86 15 H134" stroke="currentColor" stroke-width="3" stroke-dasharray="5 5"/><path d="M62 7 L78 23 M78 7 L62 23" stroke="currentColor" stroke-width="3"/></svg>`)
-  + `<span class="arrow-label">${esc(k.label)}</span>`;
+  + `<span class="arrow-label">${esc(k.label)}</span>` + (k.note ? `<span class="arrow-note${k.wrong ? " wrong" : ""}">${esc(k.note)}</span>` : "");
 
 function drawTogether() {
   const can = SIDES.every((side) => state[side] > 0), on = can && state.explain.both;

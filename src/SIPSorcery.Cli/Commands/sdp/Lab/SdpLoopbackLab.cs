@@ -36,6 +36,7 @@ namespace SIPSorcery.Cli.Commands.Sdp;
 internal sealed class SdpLoopbackLab : SdpSignallingLab
 {
     private readonly SdpLabSide _theirSide;
+    private readonly SdpLabMedia _theirMedia;
     private string? _lastPeer;
 
     public SdpLoopbackLab(SdpProfile ours, SdpProfile theirs, SdpLabLog log, bool redact, ILogger logger)
@@ -43,6 +44,7 @@ internal sealed class SdpLoopbackLab : SdpSignallingLab
             new JsonObject { ["name"] = $"loopback: {theirs.Name ?? "a profile"}", ["profile"] = JsonNode.Parse(theirs.ToJson()) }, logger)
     {
         _theirSide = new SdpLabSide(SdpLabSide.THEIRS, theirs.CreateSession(), theirs, x => Note(x));
+        _theirMedia = new SdpLabMedia(Theirs, x => Note($"Their side: {x}"));
         WritePeer();
     }
 
@@ -56,7 +58,28 @@ internal sealed class SdpLoopbackLab : SdpSignallingLab
     protected override async Task ActCoreAsync(string action, JsonObject request)
     {
         await base.ActCoreAsync(action, request).ConfigureAwait(false);
+        await StartAsync().ConfigureAwait(false);
         WritePeer();
+    }
+
+    /// <summary>
+    /// Starts sessions that aren't peer connections once they've an answer, as a SIP user agent does when a call's
+    /// answered. It leaves the streams that have been started as they are.
+    /// </summary>
+    private async Task StartAsync()
+    {
+        if (!IsWebRtc && Steps.Any(x => x.Record?.Type == RTCSdpType.answer && x.Record.Result == SetDescriptionResultEnum.OK))
+        {
+            await Ours.Start().ConfigureAwait(false);
+            await Theirs.Start().ConfigureAwait(false);
+        }
+    }
+
+    protected override void UpdateMedia()
+    {
+        base.UpdateMedia();
+        // The watch can look before the constructor's done.
+        _theirMedia?.Update();
     }
 
     protected override Task DeliverAsync(SdpLabSide from, SdpLabDescription description, string sdp)
@@ -80,6 +103,8 @@ internal sealed class SdpLoopbackLab : SdpSignallingLab
 
     public override void Dispose()
     {
+        _theirMedia.Dispose();
+
         if (Theirs is RTCPeerConnection pc)
         {
             pc.close();

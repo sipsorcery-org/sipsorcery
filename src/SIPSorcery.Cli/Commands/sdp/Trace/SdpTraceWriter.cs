@@ -20,9 +20,13 @@
 //                page reports (browser; page/peerreport.js has its shape).
 //   transport    sdp lab: our peer connection's ICE, DTLS and SCTP states, when
 //                they change.
+//   observed     sdp lab: what our streams' packets show against what the last
+//                exchange agreed (SdpPacketWatch.cs), with their counts
+//                (RtpStreamCounters): when it changes, and otherwise every
+//                ten seconds.
 //
-// Step 6 adds observed events; a reader skips events it doesn't know. A trace
-// is redacted (SdpTraceRedactor) unless asked not to be.
+// A reader skips events it doesn't know. A trace is redacted
+// (SdpTraceRedactor) unless asked not to be.
 //
 // Author(s):
 // Aaron Clauson (aaron@sipsorcery.com)
@@ -31,6 +35,7 @@
 // 21 Dec 2026  Aaron Clauson   Created, for SDP inspector step 3.
 // 21 Dec 2026  Aaron Clauson   WriteStep and WritePeer, for sdp lab (step 4).
 // 22 Dec 2026  Aaron Clauson   WriteBrowser and WriteTransport, for its browser and WHIP modes (step 5).
+// 22 Dec 2026  Aaron Clauson   WriteObserved, for what the packets show (step 6).
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -203,6 +208,19 @@ internal sealed partial class SdpTraceWriter
             ["isDtlsClient"] = pc.IsDtlsClient,
             ["isDtlsComplete"] = pc.IsDtlsComplete,
             ["sctpState"] = pc.SctpState?.ToString(),
+        });
+    }
+
+    /// <summary>
+    /// What the packets of our streams show against what was agreed, with their counts.
+    /// </summary>
+    public void WriteObserved(IReadOnlyList<SdpObservedStream> streams, DateTime at)
+    {
+        Write(new JsonObject
+        {
+            ["event"] = "observed",
+            ["at"] = at.ToUniversalTime(),
+            ["streams"] = JsonSerializer.SerializeToNode(streams, SdpTraceFormat.JsonOptions),
         });
     }
 

@@ -14,6 +14,7 @@
 // History:
 // 22 Dec 2026	Aaron Clauson	Created, for SDP inspector step 5.
 // 22 Dec 2026	Aaron Clauson	Added the four lanes.
+// 22 Dec 2026	Aaron Clauson	Added the packets, for step 6.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -111,6 +112,14 @@ namespace SIPSorcery.BrowserTests
         /// <summary>The arrows between the streams in the four lanes, as they're said to a screen reader.</summary>
         private string Arrows() => (string)Script("return [...document.querySelectorAll('.arrow svg')].map(x => x.getAttribute('aria-label')).join(' | ');")!;
 
+        /// <summary>The halves of the arrows that have packets going, and those that don't, or have ones that weren't agreed.</summary>
+        private string Halves() => (string)Script("const n = (x) => document.querySelectorAll(x).length;" +
+            "return `${n('.arrow .solid')} solid, ${n('.arrow .hollow')} hollow, ${n('.arrow .wrong')} wrong`;")!;
+
+        /// <summary>What the lab last made of the packets: each stream's, theirs and then ours.</summary>
+        private string? Packets => SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events.LastOrDefault(x => x["event"]!.GetValue<string>() == "observed") is JsonNode last
+            ? string.Join(", ", last["streams"]!.AsArray().Select(x => $"{x!["kind"]} {x["in"] ?? "-"} {x["out"] ?? "-"}")) : null;
+
         private Task PressAsync(string selector) => UntilAsync(
             () => Script("const b = document.querySelector(arguments[0]); if (!b || b.disabled) return false; b.click(); return true;", selector) is true, selector);
 
@@ -164,6 +173,7 @@ namespace SIPSorcery.BrowserTests
                 $"the browser's SSRC {ssrc} on both sides of the State tab");
             await UntilAsync(() => Texts("#detail .both tr").Any(x => x.StartsWith("DTLS handshake done", StringComparison.Ordinal) && x.Contains("connected")),
                 "DTLS to be done on both sides of the State tab");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
 
             // Its video's direction, from here: the browser does it, and offers.
             await UntilAsync(() => Script(
@@ -204,11 +214,13 @@ namespace SIPSorcery.BrowserTests
         {
             _lanes = Open(_server.Url);
             await UntilAsync(() => Arrows() == "opus, both ways | VP8, from us to them", "the second exchange's arrows");
+            await UntilAsync(() => Halves() == "3 solid, 0 hollow, 0 wrong", "the second exchange's packets");
             Assert.Equal(new[] { "sendrecv", "recvonly" }, Texts("#theirs-cards .card-dir"));
             Assert.Equal(new[] { "Valid", "Valid" }, Texts("#ours-mark, #theirs-mark"));
 
             await PressAsync("#theirs-timeline .step:first-child");
             await UntilAsync(() => Arrows() == "opus, both ways | VP8, both ways", "the first exchange's arrows");
+            Assert.Equal("4 solid, 0 hollow, 0 wrong", Halves());
 
             var described = _host.Lab.Log.Text.Split("\"event\":\"description\"").Length;
             await PressAsync("[data-do=edit][data-side=theirs]");
