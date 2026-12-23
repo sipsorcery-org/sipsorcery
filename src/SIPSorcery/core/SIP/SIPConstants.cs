@@ -352,6 +352,7 @@ namespace SIPSorcery.SIP
         public const string AUTH_NONCECOUNT_KEY = "nc";
         public const string AUTH_QOP_KEY = "qop";
         public const string AUTH_OPAQUE_KEY = "opaque";
+        public const string AUTH_STALE_KEY = "stale";
     }
 
     /// <summary>

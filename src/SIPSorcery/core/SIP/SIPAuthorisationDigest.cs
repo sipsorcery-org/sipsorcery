@@ -14,6 +14,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -75,6 +76,12 @@ namespace SIPSorcery.SIP
         public string Qop;           // Quality of Protection. Values permitted are auth (authentication) and auth-int (authentication with integrity protection).
         public int NonceCount = 0;  // Client nonce count.
         public string Opaque;
+
+        /// <summary>
+        /// Only used in a challenge. True means the credentials were right but the nonce can't be used any more, so
+        /// the client can try again with the new nonce without asking the user for a password.
+        /// </summary>
+        public bool Stale;
 
         public DigestAlgorithmsEnum DigestAlgorithm = DigestAlgorithmsEnum.MD5;
 
@@ -138,7 +145,8 @@ namespace SIPSorcery.SIP
                     }
                     else if (string.Equals(headerName, AuthHeaders.AUTH_NONCECOUNT_KEY, StringComparison.OrdinalIgnoreCase))
                     {
-                        Int32.TryParse(headerValue, out authRequest.NonceCount);
+                        // Eight hexadecimal digits, RFC 2617 section 3.2.2.
+                        Int32.TryParse(headerValue, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out authRequest.NonceCount);
                     }
                     else if (string.Equals(headerName, AuthHeaders.AUTH_QOP_KEY, StringComparison.OrdinalIgnoreCase))
                     {
@@ -147,6 +155,10 @@ namespace SIPSorcery.SIP
                     else if (string.Equals(headerName, AuthHeaders.AUTH_OPAQUE_KEY, StringComparison.OrdinalIgnoreCase))
                     {
                         authRequest.Opaque = headerValue;
+                    }
+                    else if (string.Equals(headerName, AuthHeaders.AUTH_STALE_KEY, StringComparison.OrdinalIgnoreCase))
+                    {
+                        authRequest.Stale = string.Equals(headerValue, "true", StringComparison.OrdinalIgnoreCase);
                     }
                     else if (string.Equals(headerName, AuthHeaders.AUTH_ALGORITHM_KEY, StringComparison.OrdinalIgnoreCase))
                     {
@@ -329,9 +341,25 @@ namespace SIPSorcery.SIP
                 AppendParameter(AuthHeaders.AUTH_NONCECOUNT_KEY, GetPaddedNonceCount(NonceCount));
             }
 
+            bool isChallenge = Response == null &&
+                (AuthorisationType == SIPAuthorisationHeadersEnum.WWWAuthenticate || AuthorisationType == SIPAuthorisationHeadersEnum.ProxyAuthenticate);
+
             if (Qop != null)
             {
-                AppendParameter(AuthHeaders.AUTH_QOP_KEY, Qop);
+                // RFC 3261 section 25.1: a challenge has a quoted list of options, a response has a single unquoted value.
+                if (isChallenge)
+                {
+                    AppendQuotedParameter(AuthHeaders.AUTH_QOP_KEY, Qop);
+                }
+                else
+                {
+                    AppendParameter(AuthHeaders.AUTH_QOP_KEY, Qop);
+                }
+            }
+
+            if (Stale && isChallenge)
+            {
+                AppendParameter(AuthHeaders.AUTH_STALE_KEY, "true");
             }
 
             if (Opaque != null)
@@ -357,6 +385,7 @@ namespace SIPSorcery.SIP
             copy.Qop = Qop;
             copy.NonceCount = NonceCount;
             copy.Opaque = Opaque;
+            copy.Stale = Stale;
 
             return copy;
         }
@@ -368,7 +397,7 @@ namespace SIPSorcery.SIP
 
         private string GetPaddedNonceCount(int count)
         {
-            return $"{"00000000".Substring(0, 8 - NonceCount.ToString().Length)}{count}";
+            return count.ToString("x8", CultureInfo.InvariantCulture);
         }
     }
 
