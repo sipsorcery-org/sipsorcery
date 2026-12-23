@@ -1,7 +1,8 @@
 // sdp lab's part of the page: the trace's lines as the CLI writes them (server-sent events from lab/events), the
 // lab's controls, drawn from the state it sends (what can be done now), and the lab log, every note in the trace in
 // order. An action is a POST to lab, as JSON; the answer is the state after it. inspector.js draws the trace. The
-// browser's peer page (peer.js) draws its controls with the same functions.
+// browser's peer page (peer.js) draws its controls with the same functions. No DOM is touched until something's drawn,
+// so the order the states come in is tested with Node.
 
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 
@@ -17,6 +18,10 @@ export async function connectLab(handlers) {
   const first = await response.json();
   handlers.state(first);
 
+  // A state comes as an action's answer, and is pushed when it changes, so the two can cross: the lab numbers them, and
+  // one that's older than the newest there's been isn't shown.
+  let newest = first;
+
   // Lines come a few at a time: they're handed on together. A timer, not the next frame, as a page in a tab that
   // isn't showing has no frames.
   let batch = [];
@@ -30,14 +35,25 @@ export async function connectLab(handlers) {
     const state = JSON.parse(event.data);
     // A lab started since the page was opened has a trace of its own.
     if (state.started !== first.started) { location.reload(); return; }
+    if (state.version < newest.version) return;
+    newest = state;
     handlers.state(state);
   });
   source.onopen = () => handlers.status(null);
   source.onerror = () => handlers.status("The lab isn't answering: is it still running? Trying again…");
-  return { act };
+  return {
+    async act(body) {
+      const state = await post(body);
+      if (!state.actions) return state;
+      // Its error is still for whoever took the action.
+      if (state.version < newest.version) return { ...newest, error: state.error ?? newest.error };
+      newest = state;
+      return state;
+    },
+  };
 }
 
-async function act(body) {
+async function post(body) {
   try {
     const response = await fetch("lab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return await response.json();

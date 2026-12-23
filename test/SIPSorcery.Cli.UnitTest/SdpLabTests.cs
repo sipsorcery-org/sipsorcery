@@ -546,6 +546,104 @@ public class SdpLabTests
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.SendAsync(Post($"{viewer.Url}lab", action, viewer.Origin))).StatusCode);
     }
 
+    private static int Version(JsonObject state) => state["version"]!.GetValue<int>();
+
+    [Fact]
+    public async Task AStatesVersionGoesUpWhenTheStateChanges()
+    {
+        using var log = new SdpLabLog();
+        using var lab = Loopback(log, "webrtc-audio", "webrtc-audio");
+
+        // Reading it changes nothing, and nor does a line in the trace.
+        var first = lab.State();
+        lab.Note("A line in the trace.");
+        Assert.Equal(first.ToJsonString(), lab.State().ToJsonString());
+
+        var held = await Act(lab, "hold-before-sending", value: "on");
+        Assert.True(Version(held) > Version(first));
+
+        // Back to what it was, it's a new state all the same: an older one mustn't be taken for it.
+        var again = await Act(lab, "hold-before-sending", value: "off");
+        Assert.True(Version(again) > Version(held));
+        again["version"] = Version(first);
+        Assert.Equal(first.ToJsonString(), again.ToJsonString());
+
+        // An error is part of it.
+        var failed = await Act(lab, "send", "ours");
+        Assert.NotNull(failed["error"]);
+        Assert.True(Version(failed) > Version(held));
+    }
+
+    [Fact]
+    public async Task ThePageServerPushesAStateOnlyWhenItChanges()
+    {
+        using var log = new SdpLabLog();
+        using var lab = Loopback(log);
+        using var server = new SdpViewServer(FreePort(), lab, "lab.jsonl");
+        server.Start();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var events = await http.GetAsync($"{server.Url}lab/events?from=0", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await events.Content.ReadAsStreamAsync());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pushed = new List<JsonObject>();
+
+        // Reads the events up to and including the first line of data that's wanted, keeping the states.
+        async Task ReadTo(Func<JsonObject, bool> isWanted)
+        {
+            var name = string.Empty;
+
+            while (true)
+            {
+                var line = await reader.ReadLineAsync(cts.Token) ?? throw new EndOfStreamException();
+
+                if (line.StartsWith("data: "))
+                {
+                    var data = JsonNode.Parse(line["data: ".Length..])!.AsObject();
+
+                    if (name == "event: lab")
+                    {
+                        pushed.Add(data);
+                    }
+
+                    if (isWanted(data))
+                    {
+                        return;
+                    }
+                }
+
+                name = line;
+            }
+        }
+
+        // A state is what has actions: the trace's header has a version as well.
+        await ReadTo(x => x["actions"] != null);
+
+        // Lines go one at a time, each a turn of the stream, and the state isn't sent again with them.
+        for (var i = 0; i < 5; i++)
+        {
+            lab.Note($"Line {i}.");
+            await ReadTo(x => x["text"]?.GetValue<string>() == $"Line {i}.");
+        }
+
+        Assert.Single(pushed);
+
+        // What the page has last is the newest there is: the last push's version is the answer's or a later one.
+        var response = await http.SendAsync(Post($"{server.Url}lab", "{\"action\":\"offer\",\"side\":\"ours\"}", server.Origin));
+        var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsObject();
+        await ReadTo(x => x["actions"] != null && Version(x) >= Version(answer));
+
+        Assert.True(Version(answer) > Version(pushed[0]));
+        Assert.Equal(pushed.Select(Version).Distinct().Order(), pushed.Select(Version));
+        Assert.Equal(lab.State().ToJsonString(), pushed[^1].ToJsonString());
+
+        // Nor is it sent with what the packets show, a line the lab writes by itself: a state would be before the note.
+        var count = pushed.Count;
+        await ReadTo(x => x["event"]?.GetValue<string>() == "observed");
+        lab.Note("After the packets.");
+        await ReadTo(x => x["text"]?.GetValue<string>() == "After the packets.");
+        Assert.Equal(count, pushed.Count);
+    }
+
     /// <summary>A file another writer has open.</summary>
     private static string ReadShared(string path)
     {

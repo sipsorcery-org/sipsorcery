@@ -89,7 +89,8 @@ internal abstract class SdpLab : IDisposable
     private readonly SdpLabMedia _media;
     private readonly SdpPacketWatch _packets;
     private string? _error;
-    private JsonObject? _lastState;
+    private string? _lastState;
+    private int _stateVersion;
     private string? _lastSnapshot;
     private string? _lastTransport;
     private bool _disposed;
@@ -317,23 +318,26 @@ internal abstract class SdpLab : IDisposable
     }
 
     /// <summary>
-    /// What the page needs to draw the controls: the mode, what can be done now, and the last error.
+    /// What the page needs to draw the controls: the mode, what can be done now, and the last error. And its version,
+    /// which goes up when the state is different from the last one read: a page is sent states two ways, and tells by
+    /// it which is the newer.
     /// </summary>
     public JsonObject State()
     {
-        var state = new JsonObject
+        // All of it is read, and numbered, before another is: a higher version is never the older state.
+        lock (Sync)
         {
-            ["mode"] = Mode,
-            ["started"] = Started,
-            ["session"] = IsWebRtc ? "RTCPeerConnection" : "RTPSession",
-            ["busy"] = _acting.CurrentCount == 0,
-            ["error"] = _error,
-        };
-
-        try
-        {
-            lock (Sync)
+            try
             {
+                var state = new JsonObject
+                {
+                    ["mode"] = Mode,
+                    ["started"] = Started,
+                    ["session"] = IsWebRtc ? "RTCPeerConnection" : "RTPSession",
+                    ["busy"] = _acting.CurrentCount == 0,
+                    ["error"] = _error,
+                };
+
                 AddState(state);
                 var actions = JsonSerializer.SerializeToNode(Actions().ToList(), JsonOptions)!.AsArray();
 
@@ -343,18 +347,26 @@ internal abstract class SdpLab : IDisposable
                 }
 
                 state["actions"] = actions;
+                var json = state.ToJsonString(SdpTraceFormat.JsonOptions);
+
+                if (json != _lastState)
+                {
+                    _lastState = json;
+                    _stateVersion++;
+                }
+
+                state["version"] = _stateVersion;
+                return state;
             }
-
-            _lastState = state.DeepClone().AsObject();
+            catch (InvalidOperationException) when (_lastState != null)
+            {
+                // A session's streams changed while they were read, by an action or the far end: the page has the last
+                // state, and gets the next when the change is done.
+                var last = JsonNode.Parse(_lastState)!.AsObject();
+                last["version"] = _stateVersion;
+                return last;
+            }
         }
-        catch (InvalidOperationException) when (_lastState != null)
-        {
-            // A session's streams changed while they were read, by an action or the far end: the page has the last
-            // state, and gets the next when the change is done.
-            return _lastState.DeepClone().AsObject();
-        }
-
-        return state;
     }
 
     /// <summary>The mode's own state.</summary>

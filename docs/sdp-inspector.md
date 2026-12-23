@@ -930,7 +930,9 @@ sipsorcery sdp lab --sip --listen 5080 --profile sip-audio-sdes
   server-sent events: a line per event with its number as the ID, and an `event: lab` with the
   state when it changes. A browser reconnects by itself and sends `Last-Event-ID`, so the stream
   picks up where it was. `GET /lab` is the state, `POST /lab` an action as JSON, answered with the
-  state after it, and `/trace.jsonl` the trace so far. A POST must have the page's `Origin`
+  state after it, and `/trace.jsonl` the trace so far. An answer can arrive after a newer state that
+  was pushed, so a state has a `version`, which goes up when it changes, and the page doesn't show
+  one that's older than the newest it's had. A POST must have the page's `Origin`
   (`http://localhost:<port>`) and `Content-Type: application/json`, which a form on a page
   elsewhere can't send, and be 256 KB at most. `SdpViewServer` went from 205 to 390 lines.
 - **Loopback** runs our session against another made from `--peer-profile`, of the same kind, and
