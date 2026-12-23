@@ -20,7 +20,9 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
+using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Tls;
 using SIPSorcery.Net.SharpSRTP.DTLS;
 using SIPSorcery.Net.SharpSRTP.DTLSSRTP;
@@ -35,6 +37,8 @@ namespace SIPSorcery.Net
     {
         public const int MAXIMUM_MTU = 1472; // 1500 - 20 (IP) - 8 (UDP)
         public const int DTLS_RETRANSMISSION_CODE = -1;
+
+        private static readonly ILogger logger = LogFactory.CreateLogger<DtlsSrtpTransport>();
 
         private IDtlsSrtpPeer _connection;
 
@@ -190,24 +194,48 @@ namespace SIPSorcery.Net
         {
             // As per the BouncyCastle DatagramReceiver contract a wait of zero is an infinite timeout.
             int timeout = waitMillis == 0 ? Timeout.Infinite : Math.Max(waitMillis, 0);
+            int remaining = timeout;
+            var waited = Stopwatch.StartNew();
 
-            byte[] data;
-
-            try
+            while (true)
             {
-                if (!_data.TryTake(out data, timeout, _handshakeCancellation.Token))
+                byte[] data;
+
+                try
                 {
-                    return DTLS_RETRANSMISSION_CODE;
+                    if (!_data.TryTake(out data, remaining, _handshakeCancellation.Token))
+                    {
+                        return DTLS_RETRANSMISSION_CODE;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Closed before the handshake completed, no further flights will be delivered.
+                    throw new TlsFatalAlert(AlertDescription.user_canceled);
+                }
+
+                if (data.Length <= len)
+                {
+                    Buffer.BlockCopy(data, 0, buf, off, data.Length);
+                    return data.Length;
+                }
+
+                // Too big for the buffer, which is sized from GetReceiveLimit. BouncyCastle treats an exception
+                // from here as fatal to the DTLS connection, and nothing has authenticated this datagram, so it's
+                // dropped as RFC 6347 Section 4.1.2.7 has it for an invalid record. See GHSA-x8r5-6rjr-439p.
+                logger.LogDebug("DTLS transport dropped a {Length} byte datagram, the most it can receive is {ReceiveLimit}.", data.Length, len);
+
+                if (timeout != Timeout.Infinite)
+                {
+                    // Only what's left of the wait, so that a run of these can't put off a retransmission.
+                    long left = timeout - waited.ElapsedMilliseconds;
+                    if (left <= 0)
+                    {
+                        return DTLS_RETRANSMISSION_CODE;
+                    }
+                    remaining = (int)left;
                 }
             }
-            catch (OperationCanceledException)
-            {
-                // Closed before the handshake completed, no further flights will be delivered.
-                throw new TlsFatalAlert(AlertDescription.user_canceled);
-            }
-
-            Buffer.BlockCopy(data, 0, buf, off, data.Length);
-            return data.Length;
         }
 
         public void Send(byte[] buf, int off, int len)
