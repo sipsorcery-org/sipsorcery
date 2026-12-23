@@ -693,7 +693,8 @@ raised only for packets the session keeps.
   thousands of streams that nobody will inspect.
 - **On the wire.** What's counted is each packet as it's handed to the transport or arrives: RED and
   ULPFEC under their own payload types, padding, RTP events, and packets sent again for a NACK. RTCP isn't.
-  SRTP leaves the header in the clear, so a packet sent is read from the bytes that go out, in one place.
+  SRTP leaves the header in the clear, so a packet sent is read from the bytes that go out, in the two places
+  that hand them to the transport.
 - **What's dropped**, from reading the receive path. A stream drops a packet it can't decrypt, with or
   without keys to try, and one whose payload type it has no format for. The sketch's "wrong SSRC" isn't
   a drop: a stream takes packets from any SSRC the session routes to it, so `SsrcsIn` is where a second one shows.
@@ -709,7 +710,7 @@ raised only for packets the session keeps.
 
 `RtpPacketCounter` (204 lines) does the counting, with `Interlocked` and no lock (one only for a change of
 SSRC), and allocates nothing for a packet. `MediaStream.Counters.cs` (42) has the method, and
-`MediaStream.cs` six one-line calls. `RTPHeader.GetHeaderExtensions` and the counter read the elements with
+`MediaStream.cs` seven one-line calls. `RTPHeader.GetHeaderExtensions` and the counter read the elements with
 the same code, `TryReadExtensionElement`, which was the loop in the first.
 
 **What it costs.** `benchmarks/SIPSorcery/RtpBenchmarks`, a packet at a time on a Core i9-10900 with .NET 10,
