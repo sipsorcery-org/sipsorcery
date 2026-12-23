@@ -126,24 +126,15 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
-        /// Guards the NormalizeFoldedHeaderLines handling of the malformed "\r " (bare CR + space) line
-        /// terminator that some user agents emit instead of CRLF.
+        /// Only CRLF ends a header line. A bare CR followed by a space used to as well, which let a sender put in
+        /// a header that a proxy sees as part of another header's value. See GHSA-8925-rw59-xv73.
         /// </summary>
         [Fact]
-        public void SplitHeadersNormalisesBareCarriageReturnTest()
+        public void SplitHeadersDoesNotSplitOnBareCarriageReturnTest()
         {
-            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
-            logger.BeginScope(TestHelper.GetCurrentMethodName());
+            string[] split = SIPHeader.SplitHeaders("Max-Forwards: 70\r Subject: hidden\r\nContent-Length: 0");
 
-            // Two header lines separated by the malformed "\r " sequence rather than CRLF.
-            string headers = "Max-Forwards: 70\r Content-Length: 0\r ";
-
-            string[] split = SIPHeader.SplitHeaders(headers);
-
-            Assert.Contains(split, h => h.StartsWith("Max-Forwards:"));
-            Assert.Contains(split, h => h.StartsWith("Content-Length:"));
-            // The two headers must not have been collapsed onto a single line.
-            Assert.DoesNotContain(split, h => h.Contains("Max-Forwards") && h.Contains("Content-Length"));
+            Assert.Equal(new[] { "Max-Forwards: 70\r Subject: hidden", "Content-Length: 0" }, split);
         }
 
         /// <summary>

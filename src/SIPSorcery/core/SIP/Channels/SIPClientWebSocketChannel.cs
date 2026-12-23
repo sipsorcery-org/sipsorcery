@@ -519,10 +519,19 @@ namespace SIPSorcery.SIP
             clientConn.RecvEndPosn += bytesRead;
 
             int bytesSkipped = 0;
-            byte[] sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(clientConn.PendingReceiveBuffer, clientConn.RecvStartPosn, clientConn.RecvEndPosn, SIPEncoding, out bytesSkipped);
+            byte[] sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(clientConn.PendingReceiveBuffer, clientConn.RecvStartPosn, clientConn.RecvEndPosn, SIPEncoding, out bytesSkipped, out string contentLengthError);
 
             while (sipMsgBuffer != null)
             {
+                if (contentLengthError != null)
+                {
+                    // A web socket message holds a single SIP message (RFC 7118 section 5), so unlike TCP the next one can
+                    // still be found. What's been received so far can't be told apart and is thrown away.
+                    logger.LogWarning("Discarding data from {ServerUri} as the end of a SIP message can't be found. {ErrorMessage}", clientConn.ServerUri, contentLengthError);
+                    clientConn.RecvStartPosn = clientConn.RecvEndPosn = 0;
+                    break;
+                }
+
                 // A SIP message is available.
                 if (SIPMessageReceived != null)
                 {
@@ -541,7 +550,7 @@ namespace SIPSorcery.SIP
                 else
                 {
                     // Try and extract another SIP message from the receive buffer.
-                    sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(clientConn.PendingReceiveBuffer, clientConn.RecvStartPosn, clientConn.RecvEndPosn, SIPEncoding, out bytesSkipped);
+                    sipMsgBuffer = SIPMessageBuffer.ParseSIPMessageFromStream(clientConn.PendingReceiveBuffer, clientConn.RecvStartPosn, clientConn.RecvEndPosn, SIPEncoding, out bytesSkipped, out contentLengthError);
                 }
             }
         }

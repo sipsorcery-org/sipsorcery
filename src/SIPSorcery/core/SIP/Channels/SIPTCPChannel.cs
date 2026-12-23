@@ -397,6 +397,12 @@ namespace SIPSorcery.SIP
                 OnSIPStreamDisconnected(streamConn, sockExcp.SocketErrorCode);
                 e.Dispose();
             }
+            catch (SIPValidationException sipExcp)
+            {
+                logger.LogWarning("SIP {ProtDescr} stream from {RemoteSIPEndPoint} is being closed as the end of a message can't be found. {ErrorMessage}", ProtDescr, streamConn.RemoteSIPEndPoint, sipExcp.Message);
+                OnSIPStreamDisconnected(streamConn, SocketError.Fault);
+                e.Dispose();
+            }
             catch (Exception excp)
             {
                 // There was an error processing the last message received. Remove the disconnected socket.

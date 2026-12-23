@@ -101,6 +101,65 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
+        /// Tests that a message whose end can't be found closes the connection, and that what's in its body isn't
+        /// processed as another message. See GHSA-8925-rw59-xv73.
+        /// </summary>
+        [Fact]
+        public async Task ConflictingContentLengthClosesConnectionUnitTest()
+        {
+            using (var certificate = CreateCertificate("first.example.com"))
+            {
+                var channel = new SIPTLSChannel(certificate, new IPEndPoint(IPAddress.Loopback, 0));
+
+                try
+                {
+                    int received = 0;
+                    channel.SIPMessageReceived += (chan, local, remote, buffer) =>
+                    {
+                        System.Threading.Interlocked.Increment(ref received);
+                        return Task.CompletedTask;
+                    };
+
+                    using (var client = new TcpClient())
+                    {
+                        await client.ConnectAsync(IPAddress.Loopback, channel.Port);
+
+                        using (var sslStream = new SslStream(client.GetStream(), false, (sender, cert, chain, errors) => true))
+                        {
+                            await sslStream.AuthenticateAsClientAsync("first.example.com");
+
+                            string inner = "OPTIONS sip:inner@example.com SIP/2.0\r\nContent-Length: 0\r\n\r\n";
+                            byte[] data = System.Text.Encoding.UTF8.GetBytes(
+                                $"OPTIONS sip:outer@example.com SIP/2.0\r\nContent-Length: 0\r\nContent-Length: {inner.Length}\r\n\r\n{inner}");
+                            await sslStream.WriteAsync(data, 0, data.Length);
+
+                            Task closed = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    Assert.Equal(0, await sslStream.ReadAsync(new byte[100], 0, 100));
+                                }
+                                catch (System.IO.IOException)
+                                {
+                                    // The connection was reset.
+                                }
+                            });
+
+                            Assert.True(await Task.WhenAny(closed, Task.Delay(5000)) == closed, "The connection was not closed.");
+                            await closed;
+                        }
+                    }
+
+                    Assert.Equal(0, received);
+                }
+                finally
+                {
+                    channel.Close();
+                }
+            }
+        }
+
+        /// <summary>
         /// Tests that the certificate a TLS channel presents can be replaced while the
         /// channel is listening, which is what lets a renewed certificate be picked up
         /// without a restart that would drop every connection the server is holding.

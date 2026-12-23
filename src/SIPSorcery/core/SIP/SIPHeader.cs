@@ -1615,6 +1615,8 @@ namespace SIPSorcery.SIP
 
         public static string[] SplitHeaders(string message)
         {
+            static bool IsSpaceOrTab(char c) => c == ' ' || c == '\t';
+
             static string NormalizeFoldedHeaderLines(string headerBlock)
             {
                 var normalised = default(StringBuilder);
@@ -1626,31 +1628,18 @@ namespace SIPSorcery.SIP
                     if (position + 2 < headerBlock.Length &&
                         headerBlock[position] == '\r' &&
                         headerBlock[position + 1] == '\n' &&
-                        char.IsWhiteSpace(headerBlock[position + 2]))
+                        IsSpaceOrTab(headerBlock[position + 2]))
                     {
                         normalised ??= new StringBuilder(headerBlock.Length);
                         normalised.Append(headerBlock, segmentStart, position - segmentStart);
                         normalised.Append(' ');
 
                         position += 2;
-                        while (position < headerBlock.Length && char.IsWhiteSpace(headerBlock[position]))
+                        while (position < headerBlock.Length && IsSpaceOrTab(headerBlock[position]))
                         {
                             position++;
                         }
 
-                        segmentStart = position;
-                        continue;
-                    }
-
-                    if (position + 1 < headerBlock.Length &&
-                        headerBlock[position] == '\r' &&
-                        headerBlock[position + 1] == ' ')
-                    {
-                        normalised ??= new StringBuilder(headerBlock.Length);
-                        normalised.Append(headerBlock, segmentStart, position - segmentStart);
-                        normalised.Append(m_CRLF);
-
-                        position += 2;
                         segmentStart = position;
                         continue;
                     }
@@ -1667,8 +1656,8 @@ namespace SIPSorcery.SIP
                 return normalised.ToString();
             }
 
-            // SIP headers can be extended across lines if the first character of the next line is at least on whitespace character.
-            // Some user agents couldn't get the \r\n bit right; normalise those at the same time.
+            // SIP headers can be extended across lines if the first character of the next line is a space or tab. Only CRLF
+            // ends a line. If a CR by itself did, a sender could hide a header from a proxy that keeps to that.
             message = NormalizeFoldedHeaderLines(message);
 
             var headers = new List<string>();
@@ -1689,6 +1678,11 @@ namespace SIPSorcery.SIP
                 SIPHeader sipHeader = new SIPHeader();
                 sipHeader.MaxForwards = -1;     // This allows detection of whether this header is present or not.
                 string lastHeader = null;
+
+                if (!SIPContentLength.TryGet(headersCollection, out sipHeader.ContentLength, out string contentLengthError))
+                {
+                    throw new SIPValidationException(SIPValidationFieldsEnum.Headers, contentLengthError);
+                }
 
                 for (int lineIndex = 0; lineIndex < headersCollection.Length; lineIndex++)
                 {
@@ -1900,10 +1894,7 @@ namespace SIPSorcery.SIP
                         else if (IsHeaderName(SIPHeaders.SIP_COMPACTHEADER_CONTENTLENGTH) ||
                             IsHeaderName(SIPHeaders.SIP_HEADER_CONTENTLENGTH))
                         {
-                            if (!Int32.TryParse(headerValue, out sipHeader.ContentLength))
-                            {
-                                logger.LogWarning("The " + SIPHeaders.SIP_HEADER_CONTENTLENGTH + " could not be parsed as a valid integer.");
-                            }
+                            // Already set, see SIPContentLength.
                         }
                         #endregion
                         #region ContentType
