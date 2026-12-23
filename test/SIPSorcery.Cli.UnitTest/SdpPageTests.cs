@@ -3,8 +3,8 @@
 //
 // Description: Runs the SDP inspector page's JavaScript tests (SdpPage/*.test.mjs)
 // with Node, where it's installed: the SDP diff shared with the softphone, the
-// page's four lanes and Explain, and its model of a trace. They test the files the CLI embeds and serves,
-// with traces "sdp explain" writes here first. Where Node isn't on the path the
+// page's four lanes and Explain, its model of a trace, and the order a lab's states come in. They test the files the
+// CLI embeds and serves, with traces "sdp explain" writes here first. Where Node isn't on the path the
 // test passes with nothing run, and says so in its output.
 //
 // Author(s):
@@ -76,7 +76,7 @@ public class SdpPageTests
         var folder = Directory.CreateTempSubdirectory("sdp-page-");
         try
         {
-            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js", "sdptext.js", "explain.js", "packets.js", "lanes.js" })
+            foreach (var file in new[] { "model.js", "sdpdiff.js", "peerreport.js", "sdptext.js", "explain.js", "packets.js", "lanes.js", "lab.js" })
             {
                 File.WriteAllBytes(Path.Combine(folder.FullName, file), SdpViewServer.ReadPageFile(file)!);
             }
