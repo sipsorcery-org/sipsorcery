@@ -244,6 +244,35 @@ namespace SIPSorcery.BrowserTests
         }
 
         /// <summary>
+        /// The browser's first stream removed: it makes another connection for the rest, which its SDP doesn't say, and
+        /// our session ends. The page says that's why, and does for the offer that's refused after it too.
+        /// </summary>
+        [Fact]
+        public async Task ThePageSaysWhyRemovingTheFirstStreamEndsTheCall()
+        {
+            Driver.FindElement(By.TagName("h1")).Click();
+            await UntilAsync(() => TheirSide?["page"]!.GetValue<string>() == "here", "the peer page to join");
+
+            Driver.SwitchTo().Window(_inspector);
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
+            _lanes = Open(_server.Url);
+
+            await ClickAsync(THEIRS, "Remove it");
+            await UntilAsync(() => Report?["transceivers"]!.AsArray().Count == 1 && Transceiver("0") == null, "the browser to stop its transceiver");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Texts("#box .box-title").SequenceEqual(new[] { "The call ended" }), "the page to say the call ended");
+            Assert.StartsWith("The browser’s first stream was removed.", Texts("#box p")[1]);
+            Assert.Equal("closed", Transports().Last());
+
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Texts("#box .box-title").SequenceEqual(new[] { "The call had already ended" }), "the page to say it had ended before");
+            Assert.StartsWith("The browser’s first stream was removed.", Texts("#box p")[1]);
+            Assert.Contains("WrongSignalingState", Texts("#box p")[2]);
+            Driver.SwitchTo().Window(_inspector);
+        }
+
+        /// <summary>
         /// The page the lab opens with: the two exchanges in its four lanes, the first of them by its timeline, and
         /// then an edit of their answer, which SIPSorcery is asked about and the live sessions never see.
         /// </summary>

@@ -226,6 +226,29 @@ test("a departure from the standards isn't a failure, unless it stops the media"
   assert.equal(problemsOf(offer, at(offer, 1)).title, "Their offer has 1 departure from the standards");
 });
 
+test("a call that ended because the browser's first stream was removed says so", () => {
+  const sdp = (group, audio) => `v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE ${group}\r\nm=audio ${audio} RTP/AVP 0\r\nc=IN IP4 127.0.0.1\r\na=mid:0\r\nm=video 9 RTP/AVP 96\r\nc=IN IP4 127.0.0.1\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n`;
+  const exchange = (text) => [description(false, "offer", { sdp: text }), description(true, "answer", { sdp: text })];
+  const transport = (connectionState) => ({ event: "transport", connectionState });
+  const refused = description(false, "offer", { sdp: sdp("0 1", 9), result: "WrongSignalingState", failureReason: "The peer connection is closed." });
+  const box = (model, h) => { const x = problemsOf(model, at(model, h)); return [x.state, x.title, x.items.length]; };
+
+  const moved = made(...exchange(sdp("0 1", 9)), transport("connected"), ...exchange(sdp("1", 0)), transport("closed"), refused);
+  assert.notEqual(box(moved, 2)[0], "bad");
+  assert.deepEqual(box(moved, 4), ["bad", "The call ended", 1]);
+  assert.deepEqual(box(moved, 5), ["bad", "The call had already ended", 2]);
+  const items = problemsOf(moved, at(moved, 5)).items;
+  assert.match(items[0], /first stream was removed/);
+  assert.match(items[1], /^Their offer was refused \(WrongSignalingState\)/);
+
+  // Another stream removed, a group in another order, and a hang-up: none is that.
+  for (const [before, after] of [[sdp("1 0", 9), sdp("1", 0)], [sdp("0 1", 9), sdp("1 0", 9)], [sdp("0 1", 9), sdp("0 1", 9)]]) {
+    const model = made(...exchange(before), ...exchange(after), transport("closed"), refused);
+    assert.notEqual(box(model, 4)[1], "The call ended");
+    assert.deepEqual(box(model, 5), ["bad", "Negotiation failed", 1]);
+  }
+});
+
 // ---- The packets ----
 
 const check = (severity, text, note) => ({ severity, text, note });

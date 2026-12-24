@@ -19,7 +19,8 @@ const Our = { ours: "Our", theirs: "Their" }, our = { ours: "our", theirs: "thei
 // { webRtc, name (theirs), ours, theirs (each side's SDPs in order), steps (all of them in order) }. A step is
 // { side, type: offer|answer, early (a provisional answer), text, result, reason, marks, snapshot (our streams after it),
 // observed (what their packets did from then until the next one, or null if they weren't counted), withdrawn (an offer
-// rolled back), at: { ours, theirs } (how many each side has had by then) }.
+// rolled back), ended (our connection closed after it, as the far end replaced its own), at: { ours, theirs } (how many
+// each side has had by then) }.
 export function readTrace({ header, events }) {
   const model = { webRtc: header.ours?.session === "RTCPeerConnection", name: header.theirs?.name ?? "the far end", ours: [], theirs: [], steps: [] };
   let last = null;
@@ -29,7 +30,7 @@ export function readTrace({ header, events }) {
       if (offer?.type === "offer") { offer.withdrawn = true; offer.marks.push(...(e.marks ?? [])); }
     } else if (e.event === "description" && e.sdp) {
       const side = e.isLocal ? "ours" : "theirs";
-      last = { side, type: e.type === "offer" ? "offer" : "answer", early: e.type === "pranswer", text: tidy(e.sdp), result: e.result ?? "OK", reason: e.failureReason ?? null, marks: [...(e.marks ?? [])], snapshot: null, observed: null, withdrawn: false };
+      last = { side, type: e.type === "offer" ? "offer" : "answer", early: e.type === "pranswer", text: tidy(e.sdp), result: e.result ?? "OK", reason: e.failureReason ?? null, marks: [...(e.marks ?? [])], snapshot: null, observed: null, withdrawn: false, ended: false };
       model[side].push(last);
       last.at = each((x) => model[x].length);
       model.steps.push(last);
@@ -37,6 +38,8 @@ export function readTrace({ header, events }) {
       last.snapshot = e.snapshot;
     } else if (e.event === "observed" && last && isDone(last)) {
       last.observed = e.streams;
+    } else if (e.event === "transport" && last && e.connectionState === "closed") {
+      last.ended = hasMoved(model.theirs);
     } else if (e.event === "note" && last && e.marks?.length) {
       last.marks.push(...e.marks);
     } else if (e.event === "peer" && e.browser?.browser) {
@@ -44,6 +47,14 @@ export function readTrace({ header, events }) {
     }
   }
   return model;
+}
+
+// Whether the far end's last SDP closed the stream that was first in its BUNDLE group, and has another first. The group's
+// connection is its first stream's, and a browser makes another when that's removed (RTCRtpTransceiver.stop). Nothing in
+// the SDP says so, and SIPSorcery takes the old one closing for the browser hanging up.
+function hasMoved(theirs) {
+  const [was, now] = theirs.slice(-2).map((x) => /^a=group:BUNDLE (\S+)/m.exec(x.text)?.[1]);
+  return !!was && !!now && was !== now && streamsOf(theirs.at(-1).text).some((x) => x.mid === was && !x.open);
 }
 
 // Whether something came of a step: an answer, or an offer that was refused.
@@ -350,10 +361,11 @@ export function problemsOf(model, s) {
   const streams = streamsOf(s.applied.ours.text || s.applied.theirs.text), breaks = s.outcome.marks.filter((x) => BREAKS.test(x));
   const items = [...sayMarks([...breaks, ...s.outcome.marks.filter((x) => !breaks.includes(x))], streams), ...invalid.map(saySide)];
   if (unasked) return bad("SIPSorcery wasn’t asked", [reason]);
-  if (failed) {
-    const what = side ? `${Our[side]} ${type} was refused${result ? ` (${result})` : ""}` : "", why = sayLine(reason ?? (what ? "" : result), streams);
-    return bad("Negotiation failed", [`${what}${what && why ? ": " : ""}${why}`.replace(/([^.!?])$/, "$1."), ...items]);
-  }
+  const what = side ? `${Our[side]} ${type} was refused${result ? ` (${result})` : ""}` : "", why = failed ? sayLine(reason ?? (what ? "" : result), streams) : "";
+  const refusal = failed ? [`${what}${what && why ? ": " : ""}${why}`.replace(/([^.!?])$/, "$1.")] : [];
+  const ended = model.steps.findIndex((x) => x.ended) + 1;
+  if (ended && s.outcome.step >= ended) return bad(s.outcome.step > ended ? "The call had already ended" : "The call ended", [ENDED, ...refusal, ...items]);
+  if (failed) return bad("Negotiation failed", [...refusal, ...items]);
   const packets = sayPackets(observedOf(model, s) ?? [], streams), more = [...packets.bad, ...packets.odd, ...items, ...packets.info];
   if (breaks.length) return bad("Agreed, but it can’t work", [...items, ...packets.bad, ...packets.odd, ...packets.info]);
   if (packets.bad.length) return bad(`${packets.bad.length} problem${packets.bad.length > 1 ? "s" : ""} with the packets`, more);
@@ -362,6 +374,9 @@ export function problemsOf(model, s) {
   if (packets.waiting) return { state: "quiet", title: "Agreed, waiting for packets", items: more };
   return { state: "fine", title: packets.flowing ? "No problems, and the packets match" : "No problems", items: more };
 }
+
+const ENDED = "The browser’s first stream was removed. The browser then replaced the connection all its streams share, which the SDP doesn’t say, "
+  + "and SIPSorcery took the old one closing for a hang-up. Load the browser’s page again to start afresh.";
 
 // The marks for what stops the media although both sides took it (SdpChecks.cs).
 const BREAKS = /DTLS can't start|no format in common|answered a=setup:actpass/;
