@@ -232,7 +232,7 @@ public class UdpReceiver
                 if (m_isClosed)
                 {
                     // Closed meanwhile, maybe before there was anything to remove.
-                    m_receiveLoop.Remove(this, null);
+                    m_receiveLoop.Remove(this, m_socket);
                 }
                 return;
             }
@@ -409,7 +409,7 @@ public class UdpReceiver
         catch (ObjectDisposedException)
         {
             // The socket was closed without closing the receiver.
-            m_receiveLoop.Remove(this, null);
+            m_receiveLoop.Remove(this, m_socket);
             m_isRunningReceive = false;
         }
         catch (Exception excp)
@@ -637,13 +637,13 @@ public class UdpReceiver
         if (!m_isClosed)
         {
             m_isClosed = true;
+#if NET8_0_OR_GREATER
+            m_receiveLoop?.Remove(this, m_socket);
+#endif
             m_socket?.Close();
 #if NET6_0_OR_GREATER
             // With a receive in progress this takes effect once that completes, which closing the socket makes it do.
             m_receiveOperation?.Dispose();
-#endif
-#if NET8_0_OR_GREATER
-            m_receiveLoop?.Remove(this, null);
 #endif
 
             OnClosed?.Invoke(reason);
