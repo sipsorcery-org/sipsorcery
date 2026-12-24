@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 ARG DOTNET_RUNTIME_VERSION=8.0
-ARG DOTNET_SDK_VERSION=10.0
+ARG DOTNET_SDK_VERSION=11.0
 
 # FFmpeg.AutoGen 8.1 binds to libavcodec.so.62 (FFmpeg 8). Debian Bookworm's
 # ffmpeg package is 5.x, so use a matching, checksum-verified shared build.

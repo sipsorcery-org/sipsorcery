@@ -11,7 +11,7 @@ server-side; the browser only ever receives a short-lived, subscribe-only JWT.
 
 ## Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download) to build, and the .NET 10 runtime to run
 - A LiveKit server. Either:
   - [LiveKit Cloud](https://cloud.livekit.io/) - create a project and grab its websocket URL,
     API key and API secret, or
