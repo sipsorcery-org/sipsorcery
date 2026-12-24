@@ -731,8 +731,12 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
   page (`http://localhost:8090/peer.html`): open it in the browser to test, Chrome, Edge, Firefox or
   Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
   canvas, asks for no camera or microphone, and plays nothing. Either side can offer. The
-  browser's controls (add a transceiver, direction, codec first, `replaceTrack`, an encoding on or off,
-  stop, restart ICE, add a data channel, roll back) are on both pages. State puts what the
+  browser's controls (add a transceiver, stop and start a stream, direction, codec first,
+  `replaceTrack`, an encoding on or off, remove, restart ICE, add a data channel, roll back) are on
+  both pages. **Stop it** sets a stream's direction to `inactive` and **Start it again** sets it back,
+  each with the next offer or answer. **Remove it** is `RTCRtpTransceiver.stop()`, which is for good.
+  If that's the first stream the browser makes a new connection for the rest, and our session takes
+  the old one closing for the browser hanging up. State puts what the
   browser says of each stream, from its transceivers, `getParameters()` and `getStats()`, beside ours,
   and Extensions has the header extension IDs it sends and reads. **Hold before sending** is as in
   loopback; when offers cross, the browser is the polite side and takes ours.
