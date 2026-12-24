@@ -64,7 +64,11 @@ namespace SIPSorcery.Sys
             }
         }
 
-        private const int RTP_RECEIVE_BUFFER_SIZE = 1000000;
+        /// <summary>
+        /// The receive buffer asked for on RTP and SIP UDP sockets. A burst of datagrams waits there while the receiver
+        /// is busy; with the system's default, 64 KB on Windows and about 200 KB on Linux, more of it is dropped.
+        /// </summary>
+        internal const int UDP_RECEIVE_BUFFER_SIZE = 1000000;
         private const int RTP_SEND_BUFFER_SIZE = 1000000;
 
         /// <summary>
@@ -616,7 +620,7 @@ namespace SIPSorcery.Sys
                             }
                         }
                         rtpSocket = CreateBoundSocket(bindPort, bindAddress, protocolType, requireEvenPort, useDualMode, portInUseLevel);
-                        rtpSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
+                        rtpSocket.ReceiveBufferSize = UDP_RECEIVE_BUFFER_SIZE;
                         rtpSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
 
                         if (createControlSocket)
@@ -632,7 +636,7 @@ namespace SIPSorcery.Sys
                                 // This bind is being attempted on a specific port and can therefore legitimately fail if the port is already in use.
                                 // Certain expected failure are caught and the attempt to bind two consecutive port will be re-attempted.
                                 controlSocket = CreateBoundSocket(controlPort, bindAddress, protocolType, false, true, portInUseLevel);
-                                controlSocket.ReceiveBufferSize = RTP_RECEIVE_BUFFER_SIZE;
+                                controlSocket.ReceiveBufferSize = UDP_RECEIVE_BUFFER_SIZE;
                                 controlSocket.SendBufferSize = RTP_SEND_BUFFER_SIZE;
                             }
                         }
