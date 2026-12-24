@@ -11,6 +11,7 @@
 // History:
 // 12 Dec 2026	Aaron Clauson	Created, Dublin, Ireland.
 // 20 Dec 2026	Claude Code - Opus 5.5	Video added by the browser alone, received without a track.
+// 24 Dec 2026	Claude Code - Opus 5.6	The first m-line stopped, which the browser's transport belongs to.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -414,6 +415,104 @@ namespace SIPSorcery.BrowserTests
 
             await ExpectMediaAsync(sip, "video", toBrowser: false, fromBrowser: true);
             await ExpectMediaAsync(sip, "audio");
+        }
+
+        // Audio is the first m-line in the tests below, so the browser's ICE and DTLS transport, which the others are
+        // bundled on, is its: with audio stopped the browser closes that one and makes another, and SIPSorcery has to
+        // connect to it. It used to take the old one's DTLS close_notify for the browser closing, and closed.
+
+        /// <summary>
+        /// The browser stops its audio, offers, then adds audio again and offers. Without a wait between, the
+        /// second change of transport comes while the first is still connecting.
+        /// </summary>
+        [Theory]
+        [InlineData(Side.Browser, true)]
+        [InlineData(Side.Browser, false)]
+        [InlineData(Side.Sipsorcery, true)]
+        [InlineData(Side.Sipsorcery, false)]
+        public async Task AudioAfterStoppedFirstTransceiver(Side initial, bool waitBetween)
+        {
+            var (sip, signalling, _) = await AudioCallAsync(initial, video: true);
+
+            Browser.StopTransceiver(BrowserMid("audio"));
+            var second = await signalling.NegotiateAsync(Side.Browser);
+            Assert.True(second.OfferView.Sections[0].Rejected, $"The browser's offer hasn't stopped the audio:\n{second.OfferView}");
+            Assert.DoesNotContain(second.OfferView.Sections[0].Mid, second.AnswerView.BundleMids);
+
+            if (waitBetween)
+            {
+                await ExpectMediaAsync(sip, "video");
+            }
+
+            Browser.AddAudio();
+            var third = await signalling.NegotiateAsync(Side.Browser);
+            var offeredAudio = Assert.Single(third.OfferView.Sections, s => s.Kind == "audio" && !s.Rejected);
+            Assert.False(third.AnswerView.Sections[offeredAudio.Index].Rejected, $"SIPSorcery rejected the new audio m-line:\n{third.AnswerView}");
+
+            await ExpectMediaAsync(sip, "audio", toBrowser: false, fromBrowser: true);
+            await ExpectMediaAsync(sip, "video");
+            Assert.Equal(RTCPeerConnectionState.connected, sip.Pc.connectionState);
+            Assert.Equal("connected", Browser.State().ConnectionState);
+        }
+
+        /// <summary>
+        /// The browser stops its audio and adds another before it offers, twice over.
+        /// </summary>
+        [Theory]
+        [InlineData(Side.Browser)]
+        [InlineData(Side.Sipsorcery)]
+        public async Task FirstTransceiverStoppedAndAnotherAddedInOneOffer(Side initial)
+        {
+            var (sip, signalling, _) = await AudioCallAsync(initial, video: true);
+
+            for (int i = 0; i < 2; i++)
+            {
+                Browser.StopTransceiver(BrowserMid("audio"));
+                Browser.AddAudio();
+                await signalling.NegotiateAsync(Side.Browser);
+
+                await ExpectMediaAsync(sip, "audio", toBrowser: false, fromBrowser: true);
+                await ExpectMediaAsync(sip, "video");
+                Assert.Equal(RTCPeerConnectionState.connected, sip.Pc.connectionState);
+            }
+        }
+
+        /// <summary>
+        /// Chrome's data channels stay open when its transport changes. It aborts the SCTP association and starts another
+        /// over the new transport, and SIPSorcery's stay open too. Firefox closes its own.
+        /// </summary>
+        [Theory]
+        [InlineData(Side.Browser)]
+        [InlineData(Side.Sipsorcery)]
+        public async Task DataChannelWithFirstTransceiverStopped(Side initial)
+        {
+            var (sip, signalling) = Connect();
+            Browser.AddAudio();
+            sip.AddAudio();
+            Browser.CreateDataChannel("dc");
+            if (initial == Side.Sipsorcery)
+            {
+                await sip.CreateDataChannelAsync("ours");
+            }
+            await signalling.NegotiateAsync(initial);
+            await signalling.WaitConnectedAsync();
+            Browser.WaitForChannel("dc");
+            await signalling.UntilAsync(() => sip.Channel("dc")?.readyState == RTCDataChannelState.open, () => "SIPSorcery's data channel didn't open.");
+
+            Browser.StopTransceiver(BrowserMid("audio"));
+            await signalling.NegotiateAsync(Side.Browser);
+            await signalling.UntilAsync(() => sip.Pc.connectionState == RTCPeerConnectionState.connected && Browser.State().ConnectionState == "connected",
+                () => $"The browser is {Browser.State().ConnectionState}, SIPSorcery {sip.Pc.connectionState}.");
+
+            if (Kind == BrowserKind.Firefox)
+            {
+                return;
+            }
+
+            Browser.Send("dc", "from the browser");
+            sip.Channel("dc")!.send("from SIPSorcery");
+            await signalling.UntilAsync(() => sip.Messages("dc").Contains("from the browser") && Browser.Messages("dc").Contains("from SIPSorcery"),
+                () => $"SIPSorcery received [{string.Join(", ", sip.Messages("dc"))}], the browser [{string.Join(", ", Browser.Messages("dc"))}].");
         }
     }
 }

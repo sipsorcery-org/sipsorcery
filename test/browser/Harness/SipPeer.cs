@@ -127,7 +127,8 @@ namespace SIPSorcery.BrowserTests
                 Log($"datachannel {channel.label}");
                 Wire(channel);
             };
-            Pc.OnRtpPacketReceived += (endPoint, kind, packet) => _rtpReceived.AddOrUpdate(kind, 1, (_, n) => n + 1);
+            // By index, as the other event is only for the first stream of each kind.
+            Pc.OnRtpPacketReceivedByIndex += (index, endPoint, kind, packet) => _rtpReceived.AddOrUpdate(kind, 1, (_, n) => n + 1);
             Pc.ontrack += e =>
             {
                 Log($"track {e.transceiver.kind} mid {e.transceiver.mid}");

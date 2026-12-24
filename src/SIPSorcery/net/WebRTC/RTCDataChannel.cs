@@ -112,6 +112,13 @@ namespace SIPSorcery.Net
         /// </summary>
         private volatile bool _hasReceivedFromPeer;
 
+        /// <summary>
+        /// Whether there's an SCTP association to send on. While one is taking the place of another, the remote peer
+        /// having replaced its transport, an open channel stays open and what it sends is queued.
+        /// </summary>
+        private bool IsReadyToSend =>
+            _transport.state == RTCSctpTransportState.Connected || (IsOpened && _transport.IsReestablishing);
+
         private readonly object _closeLock = new object();
 
         public event Action onopen;
@@ -219,7 +226,7 @@ namespace SIPSorcery.Net
             {
                 throw new ApplicationException($"Data channel {label} was requested to send data of length {Encoding.UTF8.GetByteCount(message)} that exceeded the maximum allowed message size of {_transport.maxMessageSize}.");
             }
-            else if (_transport.state != RTCSctpTransportState.Connected)
+            else if (!IsReadyToSend)
             {
                 logger.LogWarning("WebRTC data channel send failed due to SCTP transport in state {TransportState}.", _transport.state);
             }
@@ -254,7 +261,7 @@ namespace SIPSorcery.Net
             {
                 throw new ApplicationException($"Data channel {label} was requested to send data of length {effectiveCount} that exceeded the maximum allowed message size of {_transport.maxMessageSize}.");
             }
-            else if (_transport.state != RTCSctpTransportState.Connected)
+            else if (!IsReadyToSend)
             {
                 logger.LogWarning("WebRTC data channel send failed due to SCTP transport in state {TransportState}.", _transport.state);
             }

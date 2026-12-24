@@ -386,7 +386,7 @@ The live modes have buttons for what makes renegotiation interesting. On SIPSorc
 - **edit before sending**: change our SDP by hand before it goes, for interop experiments. It's
   marked in the trace as edited, and the standards checks run on what was sent.
 
-On a browser's side, through the peer page: `addTransceiver`, `setDirection`, `stop`,
+On a browser's side, through the peer page: `addTransceiver`, `setDirection`, `stop` (and again),
 `setCodecPreferences`, `replaceTrack(null)`, `createDataChannel`, `restartIce`,
 `setParameters`. A SIP endpoint does whatever it does; the inspector records it.
 
@@ -1001,12 +1001,14 @@ flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSoc
   page POSTs its offers, answers, reports and what was done there to `/peer`, and `/peer/events` has
   what the lab sends it: descriptions, and a control clicked in the inspector page. Same origin and
   JSON only, as `/lab` is.
-- **The peer page** (`peer.html` 50, `peer.js` 416) sends a tone and a counter on a canvas, so it
+- **The peer page** (`peer.html` 50, `peer.js` 451) sends a tone and a counter on a canvas, so it
   asks for no camera or microphone, and plays nothing. Its controls (offer, roll back, add a
-  transceiver, direction, codec first, `replaceTrack`, an encoding on or off, stop, restart ICE, add
-  a data channel) are defined once, there. They go to the lab with each report, so the inspector
+  transceiver, direction, codec first, `replaceTrack`, an encoding on or off, stop, start a stopped
+  one again, restart ICE, add a data channel) are defined once, there. They go to the lab with each report, so the inspector
   page draws the same ones and a click on either page does the same. Everything that touches the
-  peer connection is in one queue.
+  peer connection is in one queue. A stopped stream stays in the controls while its m-line is in the
+  SDP. The browser drops the transceiver and can't start it, so starting it again adds another, which
+  takes the m-line over.
 - **No trickle ICE.** Each description goes with all its candidates, both ways, so an exchange is
   two descriptions and nothing else. The page says when the browser gathered none, as Firefox can on
   a page that isn't capturing (test/browser's README).

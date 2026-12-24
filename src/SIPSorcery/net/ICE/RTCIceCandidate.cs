@@ -363,6 +363,17 @@ namespace SIPSorcery.Net
             return (uint)((typePreference << 24) | (localPreference << 8) | (256u - component.GetHashCode()));
         }
 
+        /// <summary>
+        /// The candidate for another m-line, one that shares the transport it belongs to.
+        /// </summary>
+        internal RTCIceCandidate ForMLine(string mid, ushort mLineIndex)
+        {
+            var candidate = (RTCIceCandidate)MemberwiseClone();
+            candidate.sdpMid = mid;
+            candidate.sdpMLineIndex = mLineIndex;
+            return candidate;
+        }
+
         public string toJSON()
         {
             var rtcCandInit = new RTCIceCandidateInit

@@ -117,7 +117,7 @@ namespace SIPSorcery.Net
     ///   action needs to be taken to update the status of the ICE server or checklist entry
     ///   check.
     /// </remarks>
-    public class RtpIceChannel : RTPChannel
+    public partial class RtpIceChannel : RTPChannel
     {
         /// <summary>
         /// The letters of a local username fragment and password. Each letter carries log2(26), about 4.7, bits, so
@@ -1471,6 +1471,14 @@ namespace SIPSorcery.Net
         private void RestartChecks()
         {
             ResetChecklist();
+            StartChecksAgain();
+        }
+
+        /// <summary>
+        /// Runs the connectivity checks for a checklist that has been reset.
+        /// </summary>
+        private void StartChecksAgain()
+        {
             _checklistStartedAt = UtcNow;
 
             if (IceGatheringState != RTCIceGatheringState.@new && !_closed)
@@ -3275,6 +3283,11 @@ namespace SIPSorcery.Net
                     // restart nominates another, but nothing from it joins the restart's checklist or
                     // nominates a pair (RFC 8445 Section 9).
                     logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from before an ICE restart, answering it without pairing it.", remoteEndPoint);
+                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
+                }
+                else if (IsFromReplacedRemoteTransport(remoteEndPoint))
+                {
+                    logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from the transport the remote peer has replaced, answering it without pairing it.", remoteEndPoint);
                     SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
                 }
                 else if (wasRelayed && relayChecklistCandidate == null)

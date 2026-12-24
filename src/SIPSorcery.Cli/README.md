@@ -732,10 +732,10 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
   Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
   canvas, asks for no camera or microphone, and plays nothing. Either side can offer. The
   browser's controls (add a transceiver, direction, codec first, `replaceTrack`, an encoding on or off,
-  stop, restart ICE, add a data channel, roll back) are on both pages. State puts what the
-  browser says of each stream, from its transceivers, `getParameters()` and `getStats()`, beside ours,
-  and Extensions has the header extension IDs it sends and reads. **Hold before sending** is as in
-  loopback; when offers cross, the browser is the polite side and takes ours.
+  stop, start a stopped one again, restart ICE, add a data channel, roll back) are on both pages.
+  State puts what the browser says of each stream, from its transceivers, `getParameters()` and
+  `getStats()`, beside ours, and Extensions has the header extension IDs it sends and reads. **Hold
+  before sending** is as in loopback; when offers cross, the browser is the polite side and takes ours.
 - **WHIP** answers a WHIP client's offer (RFC 9725) at `http://localhost:8090/whip`:
 
   ```bash

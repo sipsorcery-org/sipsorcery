@@ -18,6 +18,7 @@ const browser = browserName(navigator.userAgent);
 const flow = createFlow();
 const media = new Map();        // sender -> { track, stop, element }: what a sender of ours was given to send
 const preferred = new Map();    // transceiver -> the codec put first, by name
+const known = new Map();        // transceiver -> { kind, mid, direction }: what it was while it was live
 const channels = [];
 const log = [];
 let pc = null;
@@ -234,9 +235,23 @@ function takeBack(sender) {
 
 // ---- The controls ----
 
-const live = () => pc.getTransceivers().map((t, index) => ({ t, index })).filter(({ t }) => t.direction !== "stopped" && t.currentDirection !== "stopped");
+const isLive = (t) => t.direction !== "stopped" && t.currentDirection !== "stopped";
+const live = () => pc.getTransceivers().map((t, index) => ({ t, index })).filter(({ t }) => isLive(t));
 const kindOf = (t) => t.receiver.track.kind;
 const nameOf = ({ t, index }) => `${kindOf(t)} ${t.mid != null ? `mid ${t.mid}` : `(transceiver ${index}, no mid yet)`}`;
+
+// The stopped transceivers whose m-line is still in the SDP: until another takes it over, or they're started again. The
+// browser drops a transceiver once its stop is negotiated, so what it was is kept here.
+function stopped() {
+  for (const { t } of live()) known.set(t, { t, kind: kindOf(t), mid: t.mid, direction: t.direction });
+  return [...known.values()].filter(({ t, mid }) => !isLive(t) && placeOf(mid) < Infinity);
+}
+
+// Where an m-line is in the SDP, to have the streams in its order, those it doesn't have yet last.
+function placeOf(mid) {
+  const at = mid == null ? -1 : (pc.localDescription?.sdp ?? "").indexOf(`\r\na=mid:${mid}\r\n`);
+  return at < 0 ? Infinity : at;
+}
 
 // The codecs a transceiver can put first: what the browser can receive, by name, less the ones that go with another.
 function codecNames(kind) {
@@ -252,11 +267,18 @@ function controls() {
     list.push({ action: "rollback", label: "Roll back", title: "setLocalDescription({ type: \"rollback\" })." });
   }
   list.push(
-    { action: "add-transceiver", kind: "audio", label: "Add audio", title: "addTransceiver with a tone: an m-line of its own in the next offer." },
-    { action: "add-transceiver", kind: "video", label: "Add video", title: "addTransceiver with a canvas: an m-line of its own in the next offer." },
+    { action: "add-transceiver", kind: "audio", label: "Add audio", title: "addTransceiver with a tone: an m-line of its own in the next offer, or that of one that's been stopped." },
+    { action: "add-transceiver", kind: "video", label: "Add video", title: "addTransceiver with a canvas: an m-line of its own in the next offer, or that of one that's been stopped." },
     { action: "restart-ice", label: "Restart ICE", title: "restartIce: the next offer has new credentials." },
     { action: "data-channel", label: "Add a data channel", title: "createDataChannel." });
-  for (const item of live()) {
+  const inPlace = (x, y) => (x.place === y.place ? 0 : x.place - y.place);
+  for (const item of [...live().map((x) => ({ ...x, place: placeOf(x.t.mid) })), ...stopped().map((was) => ({ was, place: placeOf(was.mid) }))].sort(inPlace)) {
+    if (item.was) {
+      const { kind, mid } = item.was;
+      list.push({ action: "start", target: mid, group: `${kind} mid ${mid}, stopped`, label: "Start it again",
+        title: "addTransceiver, as a stopped one can't be started. In the next offer the new one takes over the stopped one's m-line, or has one of its own if the stop hasn't been offered yet." });
+      continue;
+    }
     const { t, index } = item, kind = kindOf(t), group = nameOf(item), target = String(index);
     const active = t.sender.getParameters?.().encodings?.some((e) => e.active !== false);
     list.push(
@@ -280,8 +302,23 @@ function controls() {
   return list;
 }
 
+function add(kind, direction) {
+  const [track, stream] = give(kind);
+  pc.addTransceiver(track, { direction, streams: [stream] });
+  settle();
+}
+
+function start(target) {
+  const was = stopped().find((x) => x.mid === target);
+  if (!was) throw new Error(`there's no stopped transceiver with mid ${target}`);
+  add(was.kind, was.direction);
+  known.delete(was.t);
+  return did(`started ${was.kind} mid ${was.mid} again, with a new transceiver: its next offer has it.`);
+}
+
 // One of the controls, clicked here or in the inspector page. None of them negotiates but the offer.
 async function act({ action, kind, target, value }) {
+  if (action === "start") return start(target);
   const item = target != null ? live().find((x) => String(x.index) === target) : null;
   if (target != null && !item) throw new Error(`there's no transceiver ${target}`);
   const t = item?.t, name = item ? nameOf(item) : "";
@@ -291,12 +328,9 @@ async function act({ action, kind, target, value }) {
     case "rollback":
       await pc.setLocalDescription({ type: "rollback" });
       return did("rolled its offer back.");
-    case "add-transceiver": {
-      const [track, stream] = give(kind);
-      pc.addTransceiver(track, { direction: "sendrecv", streams: [stream] });
-      settle();
+    case "add-transceiver":
+      add(kind, "sendrecv");
       return did(`added a transceiver for ${kind}: its next offer has it.`);
-    }
     case "restart-ice":
       pc.restartIce();
       return did("restarted ICE: its next offer has new credentials.");
@@ -321,9 +355,10 @@ async function act({ action, kind, target, value }) {
       return did(`turned ${name}'s encoding ${value} (setParameters): no negotiation.`);
     }
     case "stop":
+      stopped();
       t.stop();
       takeBack(t.sender);
-      return did(`stopped ${name}: its next offer has it with port 0.`);
+      return did(`stopped ${name}: ${t.mid == null ? "it hadn't been offered, and won't be" : "its next offer has it with port 0"}.`);
     case "direction":
       t.direction = value;
       return did(`set ${name}'s direction to ${value}: its next offer or answer has it.`);

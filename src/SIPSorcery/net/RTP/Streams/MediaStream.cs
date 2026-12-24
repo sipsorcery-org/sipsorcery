@@ -761,10 +761,24 @@ namespace SIPSorcery.Net
             }
 
             SecureContext = new SecureContext(protectRtp, unprotectRtp, protectRtcp, unprotectRtcp);
+            _isAwaitingNewKeys = false;
             _resendBuffer?.Clear();
 
             DispatchPendingPackages();
         }
+
+        /// <summary>
+        /// Whether the keys in <see cref="SecureContext"/> are from a DTLS association that has ended, with the
+        /// next one's still to come. They're left there, as a send that has started may be about to use them, and
+        /// without them it would go out in the clear.
+        /// </summary>
+        private volatile bool _isAwaitingNewKeys;
+
+        /// <summary>
+        /// Stops the stream using its keys until <see cref="SetSecurityContext"/> sets others: nothing is sent, and
+        /// what's received waits, as before the first ones.
+        /// </summary>
+        internal void SuspendSecurityContext() => _isAwaitingNewKeys = SecureContext != null;
 
         public SecureContext GetSecurityContext()
         {
@@ -773,7 +787,7 @@ namespace SIPSorcery.Net
 
         public bool IsSecurityContextReady()
         {
-            return SecureContext != null;
+            return SecureContext != null && !_isAwaitingNewKeys;
         }
 
         /// <summary>
@@ -1007,6 +1021,12 @@ namespace SIPSorcery.Net
             if (RequiresSecureContext && SecureContext?.ProtectRtpPacket == null)
             {
                 logger.LogWarning("SendRtpPacket cannot be called on a secure session before calling SetSecurityContext.");
+                return false;
+            }
+
+            if (_isAwaitingNewKeys)
+            {
+                // The remote peer is replacing its transport. The application has no part in that, so it isn't told.
                 return false;
             }
 
@@ -1686,7 +1706,11 @@ namespace SIPSorcery.Net
         /// <returns>True if report was sent</returns>
         private bool SendRtcpReport(byte[] reportBuffer)
         {
-            if (RequiresSecureContext && !IsSecurityContextReady())
+            if (_isAwaitingNewKeys)
+            {
+                return false;
+            }
+            else if (RequiresSecureContext && !IsSecurityContextReady())
             {
                 logger.LogWarning("SendRtcpReport cannot be called on a secure session before calling SetSecurityContext.");
                 return false;
@@ -2157,7 +2181,7 @@ namespace SIPSorcery.Net
         {
             PendingPackages[] pendingPackagesArray = null;
 
-            var isContextValid = SecureContext != null && !IsClosed;
+            var isContextValid = IsSecurityContextReady() && !IsClosed;
 
             lock (_pendingPackagesLock)
             {
@@ -2194,7 +2218,7 @@ namespace SIPSorcery.Net
         {
             const int MAX_PENDING_PACKAGES_BUFFER_SIZE = 32;
 
-            if (SecureContext == null && !IsClosed)
+            if (!IsSecurityContextReady() && !IsClosed)
             {
                 lock (_pendingPackagesLock)
                 {

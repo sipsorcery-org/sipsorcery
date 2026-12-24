@@ -285,6 +285,28 @@ namespace SIPSorcery.Net
         /// </summary>
         internal ushort DestinationPort => _sctpDestinationPort;
 
+        internal ushort SourcePort => _sctpSourcePort;
+
+        /// <summary>
+        /// Whether data can be sent before the association is established, to go out once it is: for one that takes the
+        /// place of another whose data channels are open.
+        /// </summary>
+        internal bool QueuesUntilEstablished { get; set; }
+
+        /// <summary>
+        /// Stops the association without a word to the remote party or the application: what it ran over has gone, and
+        /// another association takes its place.
+        /// </summary>
+        internal void Abandon()
+        {
+            lock (_setupLock)
+            {
+                _wasAborted = true;
+                CancelTimers();
+                _dataSender?.Close();
+            }
+        }
+
         /// <summary>
         /// Attempts to update the association's SCTP destination port.
         /// </summary>
@@ -730,7 +752,8 @@ namespace SIPSorcery.Net
             }
             else if (!(State == SctpAssociationState.Established ||
                       State == SctpAssociationState.ShutdownPending ||
-                      State == SctpAssociationState.ShutdownReceived))
+                      State == SctpAssociationState.ShutdownReceived ||
+                      (QueuesUntilEstablished && !_wasShutdown && !_initialisationFailed)))
             {
                 logger.LogWarning("SCTP send data is not allowed for an association in state {State}.", State);
             }

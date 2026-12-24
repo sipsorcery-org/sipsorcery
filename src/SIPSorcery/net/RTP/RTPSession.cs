@@ -2749,6 +2749,18 @@ namespace SIPSorcery.Net
             DrainPendingSecurePackets();
         }
 
+        /// <summary>
+        /// Stops the streams using their SRTP keys, whose DTLS association has ended, until
+        /// <see cref="SetGlobalSecurityContext"/> sets the next one's.
+        /// </summary>
+        private protected void SuspendGlobalSecurityContext()
+        {
+            foreach (var stream in AudioStreamList.Concat<MediaStream>(VideoStreamList).Concat(TextStreamList))
+            {
+                stream.SuspendSecurityContext();
+            }
+        }
+
         private void InitIPEndPointAndSecurityContext(MediaStream mediaStream)
         {
             // Get primary AudioStream

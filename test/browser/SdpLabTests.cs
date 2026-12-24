@@ -109,6 +109,9 @@ namespace SIPSorcery.BrowserTests
             return row < 0 ? Array.Empty<string>() : Texts($"#grid tbody tr:nth-of-type({row + 1}) td");
         }
 
+        /// <summary>The browser's streams in its controls, in order.</summary>
+        private string Groups() => string.Join(" | ", Texts(THEIRS + " .lab-group h4"));
+
         /// <summary>The arrows between the streams in the four lanes, as they're said to a screen reader.</summary>
         private string Arrows() => (string)Script("return [...document.querySelectorAll('.arrow svg')].map(x => x.getAttribute('aria-label')).join(' | ');")!;
 
@@ -234,6 +237,35 @@ namespace SIPSorcery.BrowserTests
             Assert.Equal(described, _host.Lab.Log.Text.Split("\"event\":\"description\"").Length);
 
             Driver.SwitchTo().Window(_inspector);
+        }
+
+        /// <summary>
+        /// The browser's audio stopped: it stays in its controls, stopped, until its m-line is another's. Started again,
+        /// it's a new transceiver on that m-line, and its packets go both ways. The audio is the BUNDLE group's first
+        /// m-line, so the browser replaces its transport with each offer.
+        /// </summary>
+        [Fact]
+        public async Task AStoppedStreamCanBeStartedAgain()
+        {
+            Driver.FindElement(By.TagName("h1")).Click();
+            await UntilAsync(() => TheirSide?["page"]!.GetValue<string>() == "here", "the peer page to join");
+            Driver.SwitchTo().Window(_inspector);
+            await ClickAsync(OURS, "Offer");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
+            await UntilAsync(() => Groups() == "audio mid 0 | video mid 1", "the browser's streams in its controls");
+
+            await ClickAsync(THEIRS, "Stop it");
+            await UntilAsync(() => Groups() == "audio mid 0, stopped | video mid 1", "the stopped audio in the controls");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Cells("audio 0").Length == 2 && Transceiver("0") == null && Transceiver("1") != null, "the stop to be negotiated");
+            await UntilAsync(() => Packets == "audio - -, video Flowing Flowing", "the video's packets on the browser's new transport");
+            Assert.Equal("audio mid 0, stopped | video mid 1", Groups());
+
+            await ClickAsync(THEIRS, "Start it again");
+            await UntilAsync(() => Groups().StartsWith("video mid 1 | audio (transceiver", StringComparison.Ordinal), "the new transceiver in the controls");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways again");
+            await UntilAsync(() => Groups() == "audio mid 2 | video mid 1", "the new transceiver to have the m-line");
         }
 
         public void Dispose()

@@ -212,7 +212,7 @@ namespace SIPSorcery.Net
     /// The Session Description offer/answer mechanisms are detailed in
     /// https://tools.ietf.org/html/rfc8829 "JavaScript Session Establishment Protocol (JSEP)".
     /// </remarks>
-    public class RTCPeerConnection : RTPSession, IRTCPeerConnection
+    public partial class RTCPeerConnection : RTPSession, IRTCPeerConnection
     {
         // SDP constants.
         //private new const string RTP_MEDIA_PROFILE = "RTP/SAVP";
@@ -685,7 +685,7 @@ namespace SIPSorcery.Net
                 _rtpIceChannel.RemoteEndpointTranslator = _remoteEndpointTranslator;
             }
 
-            _rtpIceChannel.OnIceCandidate += (candidate) => _onIceCandidate?.Invoke(candidate);
+            _rtpIceChannel.OnIceCandidate += RaiseIceCandidate;
             _rtpIceChannel.OnIceConnectionStateChange += IceConnectionStateChange;
             _rtpIceChannel.OnIceGatheringStateChange += (state) => onicegatheringstatechange?.Invoke(state);
             _rtpIceChannel.OnIceGatheringStateChange += (state) =>
@@ -700,7 +700,10 @@ namespace SIPSorcery.Net
             //Cancel Negotiation Task Event to Prevent Duplicated Calls
             onnegotiationneeded += CancelOnNegotiationNeededTask;
 
-            sctp = new RTCSctpTransport(SCTP_DEFAULT_PORT, SCTP_DEFAULT_PORT, _rtpIceChannel.RTPPort);
+            sctp = new RTCSctpTransport(SCTP_DEFAULT_PORT, SCTP_DEFAULT_PORT, _rtpIceChannel.RTPPort)
+            {
+                IsAbortForReplacement = IsSctpAbortForReplacement
+            };
 
             onnegotiationneeded?.Invoke();
 
@@ -736,8 +739,8 @@ namespace SIPSorcery.Net
         /// costs a DTLS retransmission timeout on every connection.
         ///
         /// Creation is idempotent. A renegotiation must not swap out a transport that is carrying
-        /// a live DTLS association, and the DTLS role cannot change for the lifetime of the
-        /// connection.
+        /// a live DTLS association. Only the remote peer ending that association for a new one does
+        /// (see <see cref="TryFollowReplacedTransport"/>), and the DTLS role stays the same then.
         /// </remarks>
         private void CreateDtlsTransportIfRequired()
         {
@@ -753,24 +756,33 @@ namespace SIPSorcery.Net
                     return;
                 }
 
-                bool disableDtlsExtendedMasterSecret = _configuration != null && _configuration.X_DisableExtendedMasterSecretKey;
-                bool useRsaForDtlsCertificate = _configuration != null && _configuration.X_UseRsaForDtlsCertificate;
-
-                var dtlsHandle = new DtlsSrtpTransport(
-                            IceRole == IceRolesEnum.active ?
-                            new DtlsSrtpClient(_crypto, _dtlsCertificate, _dtlsPrivateKey, useRsaForDtlsCertificate ? SignatureAlgorithm.rsa : SignatureAlgorithm.ecdsa)
-                            { ForceUseExtendedMasterSecret = !disableDtlsExtendedMasterSecret } :
-                            new DtlsSrtpServer(_crypto, _dtlsCertificate, _dtlsPrivateKey, useRsaForDtlsCertificate ? SignatureAlgorithm.rsa : SignatureAlgorithm.ecdsa)
-                            { ForceUseExtendedMasterSecret = !disableDtlsExtendedMasterSecret, ForceDisableMKI = true }
-                            );
-
-                dtlsHandle.OnAlert += OnDtlsAlert;
-
                 // Published last so the RTP receive thread never sees a partly wired up transport.
-                _dtlsHandle = dtlsHandle;
+                _dtlsHandle = NewDtlsTransport(IceRole == IceRolesEnum.active);
 
                 logger.LogDebug("RTCPeerConnection DTLS transport created with role {IceRole}, DTLS arriving before the handshake starts will be buffered.", IceRole);
             }
+        }
+
+        /// <summary>
+        /// Makes a DTLS transport, ready for its handshake.
+        /// </summary>
+        /// <param name="isClient">Whether this end is the DTLS client.</param>
+        private DtlsSrtpTransport NewDtlsTransport(bool isClient)
+        {
+            bool disableDtlsExtendedMasterSecret = _configuration != null && _configuration.X_DisableExtendedMasterSecretKey;
+            bool useRsaForDtlsCertificate = _configuration != null && _configuration.X_UseRsaForDtlsCertificate;
+
+            var dtlsHandle = new DtlsSrtpTransport(
+                        isClient ?
+                        new DtlsSrtpClient(_crypto, _dtlsCertificate, _dtlsPrivateKey, useRsaForDtlsCertificate ? SignatureAlgorithm.rsa : SignatureAlgorithm.ecdsa)
+                        { ForceUseExtendedMasterSecret = !disableDtlsExtendedMasterSecret } :
+                        new DtlsSrtpServer(_crypto, _dtlsCertificate, _dtlsPrivateKey, useRsaForDtlsCertificate ? SignatureAlgorithm.rsa : SignatureAlgorithm.ecdsa)
+                        { ForceUseExtendedMasterSecret = !disableDtlsExtendedMasterSecret, ForceDisableMKI = true }
+                        );
+
+            dtlsHandle.OnAlert += (level, type, description) => OnDtlsAlert(dtlsHandle, level, type, description);
+
+            return dtlsHandle;
         }
 
         /// <summary>
@@ -809,8 +821,11 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    connectionState = RTCPeerConnectionState.connecting;
-                    onconnectionstatechange?.Invoke(connectionState);
+                    if (connectionState != RTCPeerConnectionState.connecting)
+                    {
+                        connectionState = RTCPeerConnectionState.connecting;
+                        onconnectionstatechange?.Invoke(connectionState);
+                    }
 
                     var connectedEP = _rtpIceChannel.NominatedEntry.RemoteCandidate.DestinationEndPoint;
 
@@ -842,6 +857,18 @@ namespace SIPSorcery.Net
                         // than holding a thread pool worker for that long.
                         bool handshakeResult = await Task.Factory.StartNew(() => DoDtlsHandshake(dtlsHandle),
                             CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+
+                        if (!ReferenceEquals(dtlsHandle, _dtlsHandle))
+                        {
+                            // The remote peer replaced its transport meanwhile, and the new one is being connected.
+                            return;
+                        }
+
+                        if (handshakeResult && sctp.IsStarted)
+                        {
+                            // Before the application is told, as it may send on a data channel then.
+                            sctp.ReplaceTransport(dtlsHandle.Transport);
+                        }
 
                         connectionState = handshakeResult ? RTCPeerConnectionState.connected : connectionState = RTCPeerConnectionState.failed;
                         onconnectionstatechange?.Invoke(connectionState);
@@ -1006,6 +1033,15 @@ namespace SIPSorcery.Net
 
             ApplyCreatedDescription(isOffer ? _lastCreatedOffer : _lastCreatedAnswer);
 
+            if (type == RTCSdpType.answer)
+            {
+                CompleteTransportMove(description.sdp);
+            }
+            else
+            {
+                NoteTransportOf(description.sdp);
+            }
+
             switch (type)
             {
                 case RTCSdpType.offer:
@@ -1100,6 +1136,7 @@ namespace SIPSorcery.Net
             if (signalingState == RTCSignalingState.have_local_offer)
             {
                 _pendingLocalDescription = null;
+                CancelTransportMove();
 
                 if (_currentLocalDescription == null && _currentRemoteDescription == null)
                 {
@@ -1437,6 +1474,8 @@ namespace SIPSorcery.Net
 
                 SdpSessionID = remoteSdp.SessionId;
 
+                NoteTransportOf(remoteSdp);
+
                 SetInitialIceRole(remoteSdp.IceImplementation == IceImplementationEnum.lite || type != RTCSdpType.offer);
 
                 NegotiateDtlsRole(type == RTCSdpType.offer ? RTCSdpType.offer : RTCSdpType.answer, remoteIceRole);
@@ -1501,11 +1540,14 @@ namespace SIPSorcery.Net
                     AddRemoteSDPSsrcAttributes(media.Media, media.SsrcAttributes);
                 }
 
-                if (remoteSdp.Media.FirstOrDefault()?.IceEndOfCandidates == true)
+                NoteCandidatesOfMove();
+
+                if (!_isTransportMoving && remoteSdp.Media.ElementAtOrDefault(GetTransportMLineIndex(remoteSdp))?.IceEndOfCandidates == true)
                 {
                     // RFC 9429 Section 5.10: the remote peer has no candidates beyond those in the
-                    // description. The first m= section is the transport that is used, as for
-                    // trickled end-of-candidates indications.
+                    // description. The m= section the BUNDLE group has its transport from is the one that
+                    // counts, as for trickled end-of-candidates indications. If the transport is about to be
+                    // replaced the indication is the old one's, and the new one's candidates are to come.
                     logger.LogDebug("Remote description has an end-of-candidates indication.");
                     _rtpIceChannel.SetRemoteEndOfCandidates(null);
                 }
@@ -1519,6 +1561,11 @@ namespace SIPSorcery.Net
                     // Our offer's rollback, to stable (W3C WebRTC section 4.4.2).
                     _isOfferRolledBackForRemoteOffer = false;
                     onsignalingstatechange?.Invoke();
+                }
+
+                if (type == RTCSdpType.answer)
+                {
+                    CompleteTransportMove(remoteSdp);
                 }
 
                 var stateBefore = signalingState;
@@ -1536,7 +1583,7 @@ namespace SIPSorcery.Net
                 // until it is ready to receive them which is indicated by the remote offer being received.
                 foreach (var nonHostCand in _rtpIceChannel.Candidates.Where(x => x.type != RTCIceCandidateType.host))
                 {
-                    _onIceCandidate?.Invoke(nonHostCand);
+                    RaiseIceCandidate(nonHostCand);
                 }
 
                 try
@@ -1656,10 +1703,10 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <remarks>
         /// Once the DTLS transport is in place its roles are kept. Changing them takes a new DTLS
-        /// association (RFC 8842 Section 3.1), and this end keeps one association for the life of the
-        /// peer connection, as browsers do. A remote offer used to make this end the DTLS client every
-        /// time, so a re-offer from a peer that had answered this end's first offer as the client got
-        /// an answer reversing the roles.
+        /// association (RFC 8842 Section 3.1), and this end keeps one for as long as the remote peer
+        /// does (see <see cref="TryFollowReplacedTransport"/>), and the roles after that. A remote offer
+        /// used to make this end the DTLS client every time, so a re-offer from a peer that had answered
+        /// this end's first offer as the client got an answer reversing the roles.
         /// </remarks>
         /// <param name="type">Whether the remote description is an offer or an answer.</param>
         /// <param name="remoteRole">The setup role in the remote description, null if it has none.</param>
@@ -2335,6 +2382,11 @@ namespace SIPSorcery.Net
                     return;
                 }
 
+                if (_rtpIceChannel.IsFromReplacedRemoteTransport(remoteEP))
+                {
+                    return;
+                }
+
                 try
                 {
                     if (buffer?.Length > RTPHeader.MIN_HEADER_LEN && buffer[0] >= 128 && buffer[0] <= 191)
@@ -2344,15 +2396,7 @@ namespace SIPSorcery.Net
                     }
                     else
                     {
-                        if (_dtlsHandle != null)
-                        {
-                            //logger.LogDebug($"DTLS transport received {buffer.Length} bytes from {AudioDestinationEndPoint}.");
-                            _dtlsHandle.WriteToRecvStream(buffer);
-                        }
-                        else
-                        {
-                            logger.LogWarning("DTLS packet received {BufferLength} bytes from {RemoteEndPoint} but no DTLS transport available.", buffer.Length, remoteEP);
-                        }
+                        OnDtlsPacketReceived(remoteEP, buffer);
                     }
                 }
                 catch (Exception excp)
@@ -2413,9 +2457,9 @@ namespace SIPSorcery.Net
 
             if (string.IsNullOrWhiteSpace(candidateInit?.candidate))
             {
-                if (candidateInit != null && candidateInit.sdpMLineIndex != 0)
+                if (candidateInit != null && !IsForTransport(candidateInit))
                 {
-                    // Only the first m= section's transport is used, all media being bundled on it, so
+                    // Only one m= section's transport is used, all media being bundled on it, so
                     // as with its candidates (RtpIceChannel.AddRemoteCandidate) another one's
                     // end-of-candidates is not this transport's.
                     logger.LogDebug("Remote ICE end-of-candidates indication for m= section {MLineIndex} ignored.", candidateInit.sdpMLineIndex);
@@ -2438,6 +2482,12 @@ namespace SIPSorcery.Net
             }
 
             RTCIceCandidate candidate = new RTCIceCandidate(candidateInit);
+
+            if (IsForTransport(candidateInit))
+            {
+                // To the ICE channel, which has the one transport, the first m= section stands for it.
+                candidate.sdpMLineIndex = 0;
+            }
 
             if (_rtpIceChannel.Component == candidate.component)
             {
@@ -2638,6 +2688,12 @@ namespace SIPSorcery.Net
         /// </summary>
         private async Task InitialiseSctpTransport()
         {
+            if (sctp.IsStarted && sctp.IsClosed)
+            {
+                // Closed before the remote peer replaced its transport, and not to be started again.
+                return;
+            }
+
             lock (_sctpStartLock)
             {
                 if (_isRemoteSctpPortZero || _isRemoteDataChannelRejected)
@@ -2650,10 +2706,15 @@ namespace SIPSorcery.Net
                 }
             }
 
+            var association = sctp.RTCSctpAssociation;
+
             try
             {
-                sctp.OnStateChanged += OnSctpTransportStateChanged;
-                sctp.Start(_dtlsHandle.Transport, _dtlsHandle.IsClient);
+                if (!sctp.IsStarted)
+                {
+                    sctp.OnStateChanged += OnSctpTransportStateChanged;
+                    sctp.Start(_dtlsHandle.Transport, _dtlsHandle.IsClient);
+                }
 
                 // With no remote description at all (ICE set up without SDP) there's nothing to go by, and
                 // the association is attempted as it always was.
@@ -2663,10 +2724,14 @@ namespace SIPSorcery.Net
                     await InitialiseSctpAssociation().ConfigureAwait(false);
                 }
             }
-            catch (Exception excp)
+            catch (Exception excp) when (ReferenceEquals(association, sctp.RTCSctpAssociation))
             {
                 logger.LogError(excp, "SCTP exception establishing association, data channels will not be available. {ErrorMessage}", excp.Message);
                 sctp?.Close();
+            }
+            catch (Exception excp)
+            {
+                logger.LogDebug("SCTP association wasn't established before the remote peer replaced its transport, and another took its place. {ErrorMessage}", excp.Message);
             }
         }
 
@@ -2683,6 +2748,15 @@ namespace SIPSorcery.Net
                 sctp.RTCSctpAssociation.OnDataChannelData += OnSctpAssociationDataChunk;
                 sctp.RTCSctpAssociation.OnDataChannelOpened += OnSctpAssociationDataChannelOpened;
                 sctp.RTCSctpAssociation.OnNewDataChannel += OnSctpAssociationNewDataChannel;
+
+                if (sctp.IsReestablishing)
+                {
+                    // Any the remote peer hadn't acknowledged on the association this one replaces.
+                    foreach (var dataChannel in _dataChannels.ActiveChannels.Where(x => x.readyState == RTCDataChannelState.connecting))
+                    {
+                        OpenDataChannel(dataChannel);
+                    }
+                }
 
                 // Create new SCTP streams for any outstanding data channel requests.
                 foreach (var dataChannel in _dataChannels.ActivatePendingChannels())
@@ -2807,6 +2881,12 @@ namespace SIPSorcery.Net
                         onSctpConnectedTcs.TrySetResult(false);
                     }
                 };
+
+                if (sctp.state == RTCSctpTransportState.Connected)
+                {
+                    // Before the handler was there to hear of it.
+                    onSctpConnectedTcs.TrySetResult(true);
+                }
 
                 DateTime startTime = DateTime.Now;
 
@@ -3039,7 +3119,12 @@ namespace SIPSorcery.Net
 
             var handshakeResult = dtlsHandle.DoHandshake(out var handshakeError);
 
-            if (!handshakeResult)
+            if (!ReferenceEquals(dtlsHandle, _dtlsHandle))
+            {
+                logger.LogDebug("RTCPeerConnection DTLS handshake given up, the remote peer has replaced its transport again.");
+                return false;
+            }
+            else if (!handshakeResult)
             {
                 handshakeError = handshakeError ?? "unknown";
                 logger.LogWarning("RTCPeerConnection DTLS handshake failed with error {HandshakeError}.", handshakeError);
@@ -3083,21 +3168,28 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Event handler for TLS alerts from the DTLS transport.
         /// </summary>
+        /// <param name="dtlsHandle">The DTLS transport the alert was received on.</param>
         /// <param name="alertLevel">The level of the alert: warning or critical.</param>
         /// <param name="alertType">The type of the alert.</param>
         /// <param name="alertDescription">An optional description for the alert.</param>
-        private void OnDtlsAlert(TlsAlertLevelsEnum alertLevel, TlsAlertTypesEnum alertType, string alertDescription)
+        private void OnDtlsAlert(DtlsSrtpTransport dtlsHandle, TlsAlertLevelsEnum alertLevel, TlsAlertTypesEnum alertType, string alertDescription)
         {
             if (alertType == TlsAlertTypesEnum.CloseNotify)
             {
+                if (!ReferenceEquals(dtlsHandle, _dtlsHandle) || TryFollowReplacedTransport(dtlsHandle))
+                {
+                    // The remote peer has replaced its transport, which ends the old one's DTLS association.
+                    return;
+                }
+
                 logger.LogDebug("Closing peer connection as a result of DTLS close notification.");
 
                 // A DTLS close_notify from the remote peer means the secure
-                // channel is gone -- the entire peer connection is no longer
-                // usable. Per the WebRTC spec the RTCDtlsTransport state moves
-                // to "closed" which propagates to the RTCPeerConnection.
-                // libwebrtc, Firefox and pion all close the whole peer
-                // connection at this point.
+                // channel is gone, and with it the only transport there is.
+                // The WebRTC spec only closes the RTCDtlsTransport for one
+                // (W3C WebRTC section 5.5), and leaves the RTCPeerConnection
+                // to the application. Here the peer connection closes, as the
+                // remote peer is taken to have closed its own.
                 //
                 // Without this Close() call the SCTP association alone is
                 // closed but the underlying RTP/UDP socket keeps running and
@@ -3107,7 +3199,7 @@ namespace SIPSorcery.Net
                 // which surfaces as a tight loop of
                 //   SocketException UdpReceiver.EndReceiveFrom (ConnectionReset)
                 // warnings until the application shuts itself down.
-                Close("Remote DTLS close notification received");
+                Close(DTLS_CLOSE_NOTIFY_REASON);
             }
             else
             {

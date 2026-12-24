@@ -53,6 +53,11 @@ namespace SIPSorcery.Net
         private const int RECEIVE_TIMEOUT_MILLISECONDS = 1000;
 
         /// <summary>
+        /// How often to look for the DTLS transport that takes the place of one that has closed.
+        /// </summary>
+        private const int REPLACED_TRANSPORT_WAIT_MILLISECONDS = 20;
+
+        /// <summary>
         /// The default maximum size of payload that can be sent on a data channel.
         /// </summary>
         /// <remarks>
@@ -117,8 +122,33 @@ namespace SIPSorcery.Net
         /// </summary>
         public event Action<RTCSctpTransportState> OnStateChanged;
 
+        private readonly int _dtlsPort;
+
         private bool _isStarted;
         private volatile bool _isClosed;
+
+        /// <summary>
+        /// Set by <see cref="Close"/>, which ends the receive thread. The association ending doesn't: what reads SCTP
+        /// from the DTLS transport is what reads its alerts, and the remote peer's close_notify is still to come.
+        /// </summary>
+        private volatile bool _isStopped;
+
+        /// <summary>
+        /// Set while there's a new association with no transport for it yet, the remote peer having replaced its own.
+        /// </summary>
+        private volatile bool _isAwaitingTransport;
+
+        /// <summary>
+        /// True from the association being replaced until the new one is established. The data channels stay open, and
+        /// what's sent on them is queued.
+        /// </summary>
+        internal bool IsReestablishing { get; private set; }
+
+        /// <summary>
+        /// Asked on an ABORT from the remote party, whether it's from a remote peer that is replacing its transport. If
+        /// so there's a new association, as from <see cref="ReplaceAssociation"/>, and the transport doesn't close.
+        /// </summary>
+        internal Func<bool> IsAbortForReplacement { get; set; }
 
         /// <summary>
         /// True once the receive thread has been started.
@@ -153,11 +183,32 @@ namespace SIPSorcery.Net
         /// will be set on the SCTP association to aid in diagnostics.</param>
         public RTCSctpTransport(ushort sourcePort, ushort destinationPort, int dtlsPort)
         {
+            _dtlsPort = dtlsPort;
+
             SetState(RTCSctpTransportState.Closed);
 
-            RTCSctpAssociation = new RTCPeerSctpAssociation(this, sourcePort, destinationPort, dtlsPort);
-            RTCSctpAssociation.OnAssociationStateChanged += OnAssociationStateChanged;
-            RTCSctpAssociation.OnAbortReceived += OnAssociationAbortReceived;
+            RTCSctpAssociation = NewAssociation(sourcePort, destinationPort);
+        }
+
+        private RTCPeerSctpAssociation NewAssociation(ushort sourcePort, ushort destinationPort)
+        {
+            var association = new RTCPeerSctpAssociation(this, sourcePort, destinationPort, _dtlsPort);
+            association.OnAssociationStateChanged += state =>
+            {
+                // One that has been replaced says nothing about the transport.
+                if (ReferenceEquals(association, RTCSctpAssociation))
+                {
+                    OnAssociationStateChanged(state);
+                }
+            };
+            association.OnAbortReceived += reason =>
+            {
+                if (ReferenceEquals(association, RTCSctpAssociation))
+                {
+                    OnAssociationAbortReceived(reason);
+                }
+            };
+            return association;
         }
 
         /// <summary>
@@ -234,6 +285,59 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Puts a new association in place of the one that ended with the remote peer's DTLS association, for the data
+        /// channels to carry on over. It waits for <see cref="ReplaceTransport"/>. What the old one hadn't delivered is
+        /// lost, as it is by the browser.
+        /// </summary>
+        /// <remarks>
+        /// RFC 8841 section 10.5 has the association unaffected by a new DTLS one, but Chrome aborts its own and starts
+        /// another. To a remote peer that kept its association, the INIT of ours is a restart (RFC 9260 section 5.2.2).
+        /// </remarks>
+        internal void ReplaceAssociation()
+        {
+            SctpAssociation replaced;
+
+            lock (_lock)
+            {
+                if (!_isStarted || _isStopped || _isAwaitingTransport)
+                {
+                    return;
+                }
+
+                replaced = RTCSctpAssociation;
+                var association = NewAssociation(replaced.SourcePort, replaced.DestinationPort);
+                association.QueuesUntilEstablished = true;
+                _isAwaitingTransport = true;
+                IsReestablishing = true;
+                RTCSctpAssociation = association;
+                _isClosed = false;
+            }
+
+            replaced.Abandon();
+
+            if (state != RTCSctpTransportState.Closed)
+            {
+                SetState(RTCSctpTransportState.Connecting);
+            }
+        }
+
+        /// <summary>
+        /// Moves the association from <see cref="ReplaceAssociation"/> to the DTLS transport that replaces the one it
+        /// was waiting to. The receive thread changes over when its read of the old one ends; what the new one has
+        /// received by then is waiting for it.
+        /// </summary>
+        internal void ReplaceTransport(DatagramTransport dtlsTransport)
+        {
+            lock (_lock)
+            {
+                transport = dtlsTransport;
+                IsAbortedByRemote = false;
+                RemoteAbortReason = null;
+                _isAwaitingTransport = false;
+            }
+        }
+
+        /// <summary>
         /// Attempts to create and initialise a new SCTP association with the remote party.
         /// </summary>
         /// <remarks>
@@ -243,6 +347,12 @@ namespace SIPSorcery.Net
         /// </remarks>
         public void Associate()
         {
+            if (_isAwaitingTransport)
+            {
+                logger.LogDebug("SCTP association will be initialised when the remote peer's new transport has connected.");
+                return;
+            }
+
             RTCSctpAssociation.Init();
         }
 
@@ -253,6 +363,8 @@ namespace SIPSorcery.Net
         {
             lock (_lock)
             {
+                _isStopped = true;
+
                 if (!_isClosed)
                 {
                     if (state == RTCSctpTransportState.Connected)
@@ -278,7 +390,7 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// The association only returns to the closed state when it ends: by an ABORT, received or sent, at the end
         /// of a shutdown, or when it can't be set up. It can't be set up again, so the transport closes with it
-        /// and stops receiving (W3C WebRTC section 6.1.2).
+        /// (W3C WebRTC section 6.1.2), unless the remote peer is replacing its transport.
         /// </remarks>
         private void OnAssociationStateChanged(SctpAssociationState associationState)
         {
@@ -289,9 +401,16 @@ namespace SIPSorcery.Net
             else if (associationState == SctpAssociationState.Established)
             {
                 SetState(RTCSctpTransportState.Connected);
+                IsReestablishing = false;
+            }
+            else if (associationState == SctpAssociationState.Closed && IsAbortedByRemote && !_isStopped && IsAbortForReplacement?.Invoke() == true)
+            {
+                logger.LogDebug("SCTP association ended with the transport the remote peer is replacing, another will take its place.");
+                ReplaceAssociation();
             }
             else if (associationState == SctpAssociationState.Closed)
             {
+                IsReestablishing = false;
                 _isClosed = true;
                 SetState(RTCSctpTransportState.Closed);
             }
@@ -359,7 +478,7 @@ namespace SIPSorcery.Net
         {
             byte[] recvBuffer = new byte[SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW];
 
-            while (!_isClosed)
+            while (!_isStopped)
             {
                 try
                 {
@@ -421,12 +540,18 @@ namespace SIPSorcery.Net
                             }
                         }
                     }
-                    else if (_isClosed)
+                    else if (_isStopped)
                     {
                         // The DTLS transport has been closed or is no longer available.
                         logger.LogWarning("SCTP the RTCSctpTransport DTLS transport returned an error.");
                         break;
                     }
+                }
+                catch (Exception excp) when (_isAwaitingTransport)
+                {
+                    // The replaced DTLS transport has closed, and the one to read next isn't connected yet.
+                    logger.LogDebug("SCTP receive ended on the DTLS transport the remote peer replaced. {Message}", excp.Message);
+                    Thread.Sleep(REPLACED_TRANSPORT_WAIT_MILLISECONDS);
                 }
                 catch (ApplicationException appExcp)
                 {
@@ -457,7 +582,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            if (!_isClosed)
+            if (!_isStopped)
             {
                 logger.LogWarning("SCTP association {ID} receive thread stopped.", RTCSctpAssociation.ID);
             }
