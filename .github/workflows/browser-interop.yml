@@ -5,7 +5,9 @@ name: browser-interop
 #
 # One job per browser: Chrome and Firefox headless on Linux, Edge headless on Windows, and
 # Safari on macOS, where it runs in the runner's desktop session (Safari has no headless mode)
-# once "safaridriver --enable" has turned on remote automation.
+# once "safaridriver --enable" has turned on remote automation. Safari's job takes 14 minutes and
+# GitHub often has no arm64 macOS runner for it, so it runs on master and from "Run workflow", not
+# for pull requests.
 #
 # Tests that fail on SIPSorcery bugs still open are skipped (test/browser/README.md, Known
 # failures), so a failing job is something new. Non-blocking for now (continue-on-error) while
@@ -42,22 +44,21 @@ permissions:
 
 concurrency:
   group: browser-interop-${{ github.ref }}
-  cancel-in-progress: true
+  # On master a run finishes, or with frequent merges Safari's never would.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    name: ${{ matrix.browser }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.browser }}
+    runs-on: ${{ matrix.browser == 'safari' && 'macos-latest' || matrix.browser == 'edge' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, browser: chrome }
-          - { os: ubuntu-latest, browser: firefox }
-          - { os: windows-latest, browser: edge }
-          - { os: macos-latest, browser: safari }
+        browser: [ chrome, firefox, edge, safari ]
+        exclude:
+          - browser: ${{ github.event_name == 'pull_request' && 'safari' || 'none' }}
     env:
       SIPSORCERY_BROWSER: ${{ matrix.browser }}
       DOTNET_NOLOGO: true

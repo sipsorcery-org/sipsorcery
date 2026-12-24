@@ -1,16 +1,15 @@
-name: osx-x64
+name: osx-arm64
 
+# On master only. GitHub is short of arm64 macOS runners: most jobs failed after waiting 15 minutes
+# for one. For pull requests the linux workflow covers arm64.
 on:
   push:
     branches:
       - master
-  pull_request:
-    branches:
-      - master
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit-tests:

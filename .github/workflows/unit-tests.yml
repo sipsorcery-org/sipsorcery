@@ -1,6 +1,6 @@
 name: unit-tests
 
-# The unit tests on one operating system, for the linux-x64, osx-x64 and win-x64 workflows to call.
+# The unit tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call.
 #
 # The tests share static state, so in one process they run one after the other, and they spend most
 # of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
