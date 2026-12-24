@@ -68,7 +68,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # Ubuntu 24.04 keeps unprivileged user namespaces from applications through AppArmor, and
       # browsers' sandboxes need them: without this Firefox logs "CanCreateUserNamespace()
