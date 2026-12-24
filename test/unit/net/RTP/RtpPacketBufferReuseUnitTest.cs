@@ -165,7 +165,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// With threads to receive on, which only Linux has: a channel that is closed gets nothing more and leaves the
-        /// others alone, also the next one on its port.
+        /// others alone, also the next one on its port, which is free as soon as the channel is closed.
         /// </summary>
         [Fact]
         public async Task ReceiveThread_ChannelsComeAndGo_EachGetsItsOwnPackets()
@@ -174,7 +174,7 @@ namespace SIPSorcery.Net.UnitTests
             sendChannel.Start();
             int port = 0;
 
-            for (byte i = 0; i < 20; i++)
+            for (int i = 0; i < 1000; i++)
             {
                 using var receiveChannel = CreateChannel(receiveThreads: 1, port);
                 port = receiveChannel.RTPPort;
@@ -187,7 +187,7 @@ namespace SIPSorcery.Net.UnitTests
                 };
                 receiveChannel.Start();
 
-                byte[] sent = Packet(new byte[] { i }, padding: 0);
+                byte[] sent = Packet(BitConverter.GetBytes(i), padding: 0);
                 Assert.Equal(SocketError.Success, sendChannel.Send(RTPChannelSocketsEnum.RTP, receiveChannel.RTPLocalEndPoint, sent));
                 Assert.Same(received.Task, await Task.WhenAny(received.Task, Task.Delay(TimeSpan.FromSeconds(10))));
 

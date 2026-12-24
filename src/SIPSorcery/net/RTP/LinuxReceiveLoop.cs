@@ -117,14 +117,22 @@ internal sealed class LinuxReceiveLoop
     }
 
     /// <summary>
-    /// Stops the calls for a receiver, except for one that has already started.
+    /// Stops the calls for a receiver, except for one that has already started. Has to be called before the socket is
+    /// closed. The kernel forgets a closed socket by itself, but if the thread is in epoll_wait and looking at that
+    /// socket just then, its port stays in use until the thread next wakes up, for a datagram on another socket.
     /// </summary>
-    /// <param name="socket">The socket, or null if it's being closed, which is enough for the kernel to forget it.</param>
     public void Remove(UdpReceiver receiver, Socket socket)
     {
-        if (_receivers.TryRemove(receiver.ReceiveLoopID, out _) && socket != null)
+        if (_receivers.TryRemove(receiver.ReceiveLoopID, out _))
         {
-            epoll_ctl(_epoll, EPOLL_CTL_DEL, socket.SafeHandle, new byte[s_eventSize]);
+            try
+            {
+                epoll_ctl(_epoll, EPOLL_CTL_DEL, socket.SafeHandle, new byte[s_eventSize]);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Closed without closing the receiver.
+            }
         }
     }
 
