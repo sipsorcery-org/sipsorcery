@@ -3472,6 +3472,9 @@ public sealed class Phone : IDisposable
         ua.OnCallHungup += _ =>
         {
             if (c.HangingUp || c.Ua != ua || c.State != CallState.Connected) return;
+            // They'd hung up during their transfer, and its target couldn't be reached: TransferOutcome
+            // is ending the call, and says why.
+            if (c.Transfer is { Role: "in", Status: "failed", TransferorGone: true }) return;
             // Hanging up on us while our transfer's going (and hasn't failed) is it done: the
             // transferee does when the target answers, and so does the target of an attended one.
             if (c.Transfer is { Role: "out", Status: "calling" or "done" } t) EndTransferred(c, t.Target);

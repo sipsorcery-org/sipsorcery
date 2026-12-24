@@ -167,12 +167,41 @@ namespace SIPSorcery.SIP.App
             m_uac is { } uac ? uac.ServerTransaction?.TransactionFinalResponse?.Header.Allow : m_uas?.ClientTransaction.TransactionRequest.Header.Allow;
 
         /// <summary>
-        /// While this user agent calls a transfer's target (it's the transferee), the client user agent
-        /// and call descriptor of the call being transferred, if it was one we placed. The call to the
-        /// target takes their place, and if it fails they're put back, as the original call goes on.
+        /// A transfer this user agent has accepted as the transferee, and the call being transferred.
         /// </summary>
-        private SIPClientUserAgent _preTransferUac;
-        private SIPCallDescriptor _preTransferCallDescriptor;
+        private sealed class PendingTransfer
+        {
+            public PendingTransfer(SIPDialogue dialogue, IMediaSession mediaSession, SIPClientUserAgent uac, SIPCallDescriptor callDescriptor)
+            {
+                Dialogue = dialogue;
+                MediaSession = mediaSession;
+                Uac = uac;
+                CallDescriptor = callDescriptor;
+            }
+
+            public SIPDialogue Dialogue { get; }
+
+            public IMediaSession MediaSession { get; }
+
+            /// <summary>
+            /// The client user agent and call descriptor of the call being transferred, if it was one we placed.
+            /// The call to the target takes their place, and if it fails they're put back.
+            /// </summary>
+            public SIPClientUserAgent Uac { get; }
+            public SIPCallDescriptor CallDescriptor { get; }
+
+            /// <summary>
+            /// True once the transferor has hungup. It can as soon as it has our 202, so the transfer goes on. The
+            /// call only ends then if the one to the target fails.
+            /// </summary>
+            public volatile bool IsTransferorGone;
+        }
+
+        /// <summary>
+        /// The transfer in progress, from accepting it until the call to the target is answered or fails. Null
+        /// when there isn't one. Only changed with the semaphore.
+        /// </summary>
+        private volatile PendingTransfer _pendingTransfer;
 
         /// <summary>
         /// The client user agent of the last call we placed that has ended, a cancelled one say. Its
@@ -1518,12 +1547,18 @@ namespace SIPSorcery.SIP.App
             if (sipRequest.Method == SIPMethodsEnum.BYE)
             {
                 logger.LogInformation("Remote call party hungup {StatusLine}.", sipRequest.StatusLine);
-                m_sipDialogue.DialogueState = SIPDialogueStateEnum.Terminated;
+
+                // Read once: a transfer's target answering replaces it on another thread.
+                var dialogue = m_sipDialogue;
+                if (dialogue != null && dialogue.CallId == sipRequest.Header.CallId)
+                {
+                    dialogue.DialogueState = SIPDialogueStateEnum.Terminated;
+                }
 
                 SIPNonInviteTransaction byeTx = new SIPNonInviteTransaction(m_transport, sipRequest, null);
                 byeTx.SendResponse(SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.Ok, null));
 
-                CallEnded(sipRequest.Header.CallId);
+                CallEnded(sipRequest.Header.CallId, isRemoteHangup: true);
             }
             else if (sipRequest.Method == SIPMethodsEnum.INVITE)
             {
@@ -1698,21 +1733,35 @@ namespace SIPSorcery.SIP.App
                 }
                 else
                 {
+                    var dialogue = m_sipDialogue;
+                    var confirm = OnTransferConfirmAsync;
+                    PendingTransfer transfer = null;
+
+                    if (confirm == null)
+                    {
+                        // Before the 202, as the transferor can hang up as soon as it has it.
+                        transfer = BeginTransfer(dialogue);
+
+                        if (transfer == null)
+                        {
+                            logger.LogWarning("The transfer to {ReferToUserField} could not be started, the call has ended or is already being transferred.", referToUserField);
+                            var status = _pendingTransfer != null ? SIPResponseStatusCodesEnum.RequestPending : SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist;
+                            referResponseTx.SendResponse(SIPResponse.GetResponse(referRequest, status, null));
+                            return;
+                        }
+                    }
+
                     // All checks have passed so go ahead and accept the transfer.
                     SIPResponse acceptXferResponse = SIPResponse.GetResponse(referRequest, SIPResponseStatusCodesEnum.Accepted, null);
                     referResponseTx.SendResponse(acceptXferResponse);
 
-                    var confirm = OnTransferConfirmAsync;
-
                     if (confirm == null)
                     {
-                        StartTransferCall(referRequest, referToUserField, replaces);
+                        StartTransferCall(referRequest, referToUserField, replaces, transfer);
                     }
                     else
                     {
                         // The application confirms the transfer, in its own time, before anything is done.
-                        var dialogue = m_sipDialogue;
-
                         _ = Task.Run(async () =>
                         {
                             bool goAhead = false;
@@ -1730,13 +1779,13 @@ namespace SIPSorcery.SIP.App
                             {
                                 logger.LogDebug("Transfer to {ReferToUserField} was not confirmed by the application, dropped.", referToUserField);
                             }
-                            else if (m_sipDialogue != dialogue || m_sipDialogue == null || m_sipDialogue.DialogueState != SIPDialogueStateEnum.Confirmed)
+                            else if (BeginTransfer(dialogue) is { } confirmed)
                             {
-                                logger.LogWarning("The call ended before the transfer to {ReferToUserField} was confirmed, dropped.", referToUserField);
+                                StartTransferCall(referRequest, referToUserField, replaces, confirmed);
                             }
                             else
                             {
-                                StartTransferCall(referRequest, referToUserField, replaces);
+                                logger.LogWarning("The call ended, or another transfer of it started, before the transfer to {ReferToUserField} was confirmed, dropped.", referToUserField);
                             }
                         });
                     }
@@ -1745,40 +1794,48 @@ namespace SIPSorcery.SIP.App
         }
 
         /// <summary>
+        /// Starts a transfer of the current call. From here until the transfer is done a BYE from the transferor
+        /// doesn't end the call, whose media the call to the target takes over.
+        /// </summary>
+        /// <param name="dialogue">The dialog the transfer request was received on.</param>
+        /// <returns>The transfer, or null if the call has ended or is already being transferred.</returns>
+        private PendingTransfer BeginTransfer(SIPDialogue dialogue)
+        {
+            try
+            {
+                m_semaphoreSlim.Wait();
+
+                if (dialogue == null || m_sipDialogue != dialogue || dialogue.DialogueState != SIPDialogueStateEnum.Confirmed ||
+                    MediaSession == null || _pendingTransfer != null)
+                {
+                    return null;
+                }
+
+                // While we process the transfer request we flag the original call so that any subsequent re-INVITE
+                // requests or response (most likely relating to on/off hold) don't get applied to the media session.
+                _oldCallID = dialogue.CallId;
+
+                return _pendingTransfer = new PendingTransfer(dialogue, MediaSession, m_uac, m_callDescriptor);
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+            finally
+            {
+                TryReleaseSemaphore();
+            }
+        }
+
+        /// <summary>
         /// Carries out an accepted transfer request: the remote party is put on hold and the transfer
         /// destination called. If that call is answered the original call is hung up, if not the remote
         /// party is taken off hold.
         /// </summary>
-        private void StartTransferCall(SIPRequest referRequest, SIPUserField referToUserField, SIPReplacesParameter replaces)
+        private void StartTransferCall(SIPRequest referRequest, SIPUserField referToUserField, SIPReplacesParameter replaces, PendingTransfer transfer)
         {
-            // While we process the transfer request we flag the original call so that any subsequent re-INVITE 
-            // requests or response (most likely relating to on/off hold) don't get applied to the media session.
-            _oldCallID = referRequest.Header.CallId;
-
             // To keep the remote party that requested the transfer up to date with the status and outcome of the REFER request
             // we need to create a subscription and send NOTIFY requests.
-
-            if (!IsOnRemoteHold)
-            {
-                // Put the remote party (who has just requested we call a new destination) on hold while we
-                // attempt a call to the referred destination.
-                PutOnHold();
-            }
-
-            if (MediaSession.HasAudio)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
-            }
-
-            if (MediaSession.HasVideo)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.SendRecv);
-            }
-
-            if (MediaSession.HasText)
-            {
-                MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, MediaStreamStatusEnum.SendRecv);
-            }
 
             // The norefersub supported header means am event subscription is not expected.
             // TODO: Add support for the event subscription for cases where norefersub is not applicable.
@@ -1786,14 +1843,39 @@ namespace SIPSorcery.SIP.App
             // status and outcome of the REFER request
             _ = Task.Run(async () =>
             {
+                bool answered = false;
+                SIPRequest byeRequest = null;
+
                 try
                 {
+                    if (!IsOnRemoteHold && !transfer.IsTransferorGone)
+                    {
+                        // Put the remote party (who has just requested we call a new destination) on hold while we
+                        // attempt a call to the referred destination.
+                        PutOnHold();
+                    }
+
+                    if (transfer.MediaSession.HasAudio)
+                    {
+                        transfer.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
+                    }
+
+                    if (transfer.MediaSession.HasVideo)
+                    {
+                        transfer.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.video, MediaStreamStatusEnum.SendRecv);
+                    }
+
+                    if (transfer.MediaSession.HasText)
+                    {
+                        transfer.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.text, MediaStreamStatusEnum.SendRecv);
+                    }
+
                     SIPURI referToUri = referToUserField.URI;
 
                     logger.LogDebug("Calling transfer destination URI {ReferToUri}.", referToUri.ToParameterlessString());
 
                     // Get the BYE request for the original dialog so it can be sent if answering the transfer call succeeds.
-                    SIPRequest byeRequest = m_sipDialogue.GetInDialogRequest(SIPMethodsEnum.BYE);
+                    byeRequest = transfer.Dialogue.GetInDialogRequest(SIPMethodsEnum.BYE);
 
                     List<string> customHeaders = null;
 
@@ -1826,36 +1908,136 @@ namespace SIPSorcery.SIP.App
                     // The call to the transfer destination is allowed to replace the established call. If it
                     // succeeds the call being replaced is hungup with the BYE request captured above. If it
                     // fails the established call goes on (see CallEndedSynchronised).
-                    _preTransferUac = m_uac;
-                    _preTransferCallDescriptor = m_callDescriptor;
-                    var transferResult = await Call(callDescriptor, MediaSession, 0, true).ConfigureAwait(false);
-
-                    logger.LogDebug("Result of calling transfer destination {TransferResult}.", transferResult);
-
-                    if (!transferResult)
+                    if (_pendingTransfer == transfer)
                     {
-                        _oldCallID = null;
-                        OnTransferToTargetFailed?.Invoke(referToUserField);
-                        TakeOffHold();
+                        answered = await Call(callDescriptor, transfer.MediaSession, 0, true).ConfigureAwait(false);
                     }
                     else
                     {
-                        _preTransferUac = null;
-                        _preTransferCallDescriptor = null;
-                        OnTransferToTargetSuccessful?.Invoke(referToUserField);
-                        // Hanging up original call.
-
-                        logger.LogDebug("Transfer succeeded, hanging up original call.");
-
-                        SIPNonInviteTransaction byeTransaction = new SIPNonInviteTransaction(m_transport, byeRequest, m_outboundProxy);
-                        byeTransaction.SendRequest();
+                        logger.LogDebug("The call was hungup before the transfer destination was called.");
                     }
+
+                    logger.LogDebug("Result of calling transfer destination {TransferResult}.", answered);
                 }
                 catch (Exception excp)
                 {
                     logger.LogError(excp, "Exception processing transfer request. {ErrorMessage}", excp.Message);
                 }
-            }).ConfigureAwait(false);
+
+                try
+                {
+                    if (answered)
+                    {
+                        TransferAnswered(transfer, referToUserField, byeRequest);
+                    }
+                    else
+                    {
+                        TransferFailed(transfer, referToUserField);
+                    }
+                }
+                catch (Exception excp)
+                {
+                    logger.LogError(excp, "Exception completing a transfer. {ErrorMessage}", excp.Message);
+                }
+            });
+        }
+
+        /// <summary>
+        /// The transfer's target answered: its call has replaced the original one, which is hungup unless the
+        /// transferor already has.
+        /// </summary>
+        private void TransferAnswered(PendingTransfer transfer, SIPUserField referToUserField, SIPRequest byeRequest)
+        {
+            EndTransfer(transfer);
+
+            OnTransferToTargetSuccessful?.Invoke(referToUserField);
+
+            if (!transfer.IsTransferorGone)
+            {
+                logger.LogDebug("Transfer succeeded, hanging up original call.");
+
+                SIPNonInviteTransaction byeTransaction = new SIPNonInviteTransaction(m_transport, byeRequest, m_outboundProxy);
+                byeTransaction.SendRequest();
+            }
+        }
+
+        /// <summary>
+        /// The transfer's target wasn't reached or didn't take the call. The original call goes on, unless the
+        /// transferor has hungup in the meantime, in which case it ends now.
+        /// </summary>
+        private void TransferFailed(PendingTransfer transfer, SIPUserField referToUserField)
+        {
+            // False if we hungup the original call before the target was called.
+            bool wasPending = EndTransfer(transfer);
+            bool isOriginalCurrent = m_sipDialogue == transfer.Dialogue;
+
+            try
+            {
+                OnTransferToTargetFailed?.Invoke(referToUserField);
+            }
+            finally
+            {
+                if (wasPending && transfer.IsTransferorGone)
+                {
+                    CallEnded(transfer.Dialogue.CallId);
+                }
+                else if (wasPending && isOriginalCurrent)
+                {
+                    // Unless the application has just hung it up.
+                    if (m_sipDialogue == transfer.Dialogue)
+                    {
+                        TakeOffHold();
+                    }
+                }
+                else if (wasPending)
+                {
+                    // The target answered, but then its call could not be set up and was ended, and the media
+                    // with it: there's nothing for the original call to go on with.
+                    transfer.Dialogue.Hangup(m_transport, m_outboundProxy);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Clears the transfer in progress. If the original call is still the current one it's given back its
+        /// client user agent and call descriptor, in case the call to the target ended without doing so.
+        /// </summary>
+        /// <returns>True if the transfer was still in progress, false if hanging up the call had ended it.</returns>
+        private bool EndTransfer(PendingTransfer transfer)
+        {
+            try
+            {
+                m_semaphoreSlim.Wait();
+
+                if (_pendingTransfer != transfer)
+                {
+                    return false;
+                }
+
+                _pendingTransfer = null;
+
+                if (m_sipDialogue == transfer.Dialogue)
+                {
+                    _oldCallID = null;
+
+                    if (m_callDescriptor != transfer.CallDescriptor)
+                    {
+                        _endedUac = m_uac;
+                        m_uac = transfer.Uac;
+                        m_callDescriptor = transfer.CallDescriptor;
+                    }
+                }
+
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+            finally
+            {
+                TryReleaseSemaphore();
+            }
         }
 
         /// <summary>
@@ -2615,12 +2797,13 @@ namespace SIPSorcery.SIP.App
         /// <param name="callId">The Call-ID of the call that has ended.</param>
         /// <param name="raiseHungup">False for a call attempt of ours that ended unanswered (cancelled,
         /// timed out, ...): it wasn't hungup, so <see cref="OnCallHungup"/> isn't raised for it.</param>
-        private void CallEnded(string callId, bool raiseHungup = true)
+        /// <param name="isRemoteHangup">True if the far end ended the call with a BYE.</param>
+        private void CallEnded(string callId, bool raiseHungup = true, bool isRemoteHangup = false)
         {
             try
             {
                 m_semaphoreSlim.Wait();
-                CallEndedSynchronised(callId, raiseHungup);
+                CallEndedSynchronised(callId, raiseHungup, isRemoteHangup);
             }
             catch (ObjectDisposedException)
             {
@@ -2632,8 +2815,27 @@ namespace SIPSorcery.SIP.App
             }
         }
 
-        private void CallEndedSynchronised(string callId, bool raiseHungup)
+        private void CallEndedSynchronised(string callId, bool raiseHungup, bool isRemoteHangup)
         {
+            var transfer = _pendingTransfer;
+
+            if (transfer != null && transfer.Dialogue.CallId.Equals(callId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (isRemoteHangup)
+                {
+                    // The transferor doesn't have to wait for the transfer's outcome. The call to the target needs
+                    // this call's media, so the call ends when that one is answered or fails.
+                    logger.LogDebug("The transferor hungup call {CallID}, its transfer goes on.", callId);
+                    transfer.IsTransferorGone = true;
+                    return;
+                }
+                else if (m_callDescriptor == transfer.CallDescriptor)
+                {
+                    // We hungup before the target was called, so it isn't.
+                    _pendingTransfer = null;
+                }
+            }
+
             // A call attempt that never became this user agent's call: as transferee, our call to the
             // transfer's target turned down (a 488, say). The established call, with another Call-ID,
             // goes on: its media stays open, it's taken off hold, and the call it was takes its place
@@ -2644,16 +2846,14 @@ namespace SIPSorcery.SIP.App
             {
                 logger.LogDebug("Call attempt {CallID} ended; the established call {DialogCallID} goes on.", callId, m_sipDialogue.CallId);
                 _endedUac = m_uac;
-                m_uac = _preTransferUac;
-                m_callDescriptor = _preTransferCallDescriptor;
-                _preTransferUac = null;
-                _preTransferCallDescriptor = null;
+                m_uac = transfer?.Uac;
+                m_callDescriptor = transfer?.CallDescriptor;
                 return;
             }
 
             if (m_callDescriptor != null)
             {
-                if (!string.IsNullOrWhiteSpace(callId) && m_callDescriptor.CallId.Equals(callId, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(callId) && callId.Equals(m_callDescriptor.CallId, StringComparison.OrdinalIgnoreCase))
                 {
                     _endedUac = m_uac;
                     m_uac = null;
