@@ -118,6 +118,30 @@ namespace SIPSorcery.Media
             _supportedFormats = supportedFormats.ToList();
         }
 
+        /// <summary>
+        /// Creates the OPUS encoder, given its sample rate and its number of channels (one, as the PCM here is mono). Null,
+        /// the default, for Concentus's own: <c>OpusCodecFactory.CreateEncoder</c> for VoIP. Set it to choose the encoder's
+        /// settings, or for another implementation of <see cref="IOpusEncoder"/>:
+        /// <code>
+        /// audioEncoder.OpusEncoderFactory = (sampleRate, channels) =&gt;
+        /// {
+        ///     var encoder = OpusCodecFactory.CreateEncoder(sampleRate, channels, OpusApplication.OPUS_APPLICATION_VOIP);
+        ///     encoder.Bitrate = 24000;
+        ///     encoder.UseDTX = true;
+        ///     return encoder;
+        /// };
+        /// </code>
+        /// It's called once, for the first OPUS frame, and the encoder is disposed of with this object. MaxBandwidth and
+        /// ForceMode are set after it, from the far end's maxplaybackrate.
+        /// </summary>
+        public Func<int, int, IOpusEncoder> OpusEncoderFactory { get; set; }
+
+        /// <summary>
+        /// Creates the OPUS decoder, as <see cref="OpusEncoderFactory"/> does the encoder. It's called once, for the first
+        /// OPUS packet received or lost.
+        /// </summary>
+        public Func<int, int, IOpusDecoder> OpusDecoderFactory { get; set; }
+
         public byte[] EncodeAudio(short[] pcm, AudioFormat format)
         {
             if (format.Codec == AudioCodecsEnum.G722)
@@ -181,7 +205,8 @@ namespace SIPSorcery.Media
                     // Creating the encoder from the format's channel count and feeding it mono PCM
                     // makes it consume every two mono samples as one stereo frame, halving the
                     // duration and doubling the pitch of the audio.
-                    _opusEncoder = OpusCodecFactory.CreateEncoder(format.ClockRate, OPUS_STREAM_CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP);
+                    _opusEncoder = OpusEncoderFactory?.Invoke(format.ClockRate, OPUS_STREAM_CHANNELS) ??
+                        OpusCodecFactory.CreateEncoder(format.ClockRate, OPUS_STREAM_CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP);
                     SetOpusMaxBandwidth(_opusEncoder, format.Parameters);
                     _opusEncoderParameters = format.Parameters;
                 }
@@ -333,15 +358,7 @@ namespace SIPSorcery.Media
             }
             else if (format.Codec == AudioCodecsEnum.OPUS)
             {
-                if (_opusDecoder == null)
-                {
-                    // See the comment in EncodeAudio: the library PCM convention is mono and the
-                    // SDP channel count for OPUS does not describe the stream. A mono decoder
-                    // downmixes any stereo stream, whereas a stereo decoder would upmix mono
-                    // streams to interleaved stereo and feed double-length samples into a
-                    // pipeline (resampler, sinks) that assumes mono.
-                    _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
-                }
+                _opusDecoder ??= CreateOpusDecoder(format);
 
                 if (encodedSample.IsEmpty)
                 {
@@ -423,10 +440,7 @@ namespace SIPSorcery.Media
                     throw new ArgumentException($"OPUS conceals whole 10 ms frames ({tenMilliseconds} samples).", nameof(output));
                 }
 
-                if (_opusDecoder == null)
-                {
-                    _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
-                }
+                _opusDecoder ??= CreateOpusDecoder(format);
 
                 // An empty packet asks the decoder for exactly frame_size samples of concealment,
                 // which is at most 120 ms at a time.
@@ -468,10 +482,7 @@ namespace SIPSorcery.Media
                 throw new ArgumentException($"OPUS recovers whole 10 ms frames ({tenMilliseconds} samples), up to 120 ms.", nameof(output));
             }
 
-            if (_opusDecoder == null)
-            {
-                _opusDecoder = OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
-            }
+            _opusDecoder ??= CreateOpusDecoder(format);
 
             try
             {
@@ -525,6 +536,16 @@ namespace SIPSorcery.Media
             }
             return lbrr ? OpusPacketInfo.GetNumSamplesPerFrame(packet, format.ClockRate) : 0;
         }
+
+        /// <summary>
+        /// See the comment in <see cref="EncodeAudio"/>: the library PCM convention is mono and the SDP channel count for
+        /// OPUS does not describe the stream. A mono decoder downmixes any stereo stream, whereas a stereo decoder would
+        /// upmix mono streams to interleaved stereo and feed double-length samples into a pipeline (resampler, sinks)
+        /// that assumes mono.
+        /// </summary>
+        private IOpusDecoder CreateOpusDecoder(AudioFormat format) =>
+            OpusDecoderFactory?.Invoke(format.ClockRate, OPUS_STREAM_CHANNELS) ??
+                OpusCodecFactory.CreateDecoder(format.ClockRate, OPUS_STREAM_CHANNELS);
 
         [Obsolete("No longer used. Use SIPSorcery.Media.PcmResampler.Resample instead.")]
         public short[] Resample(short[] pcm, int inRate, int outRate)
