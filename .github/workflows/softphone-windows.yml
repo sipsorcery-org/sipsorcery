@@ -84,7 +84,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         if: env.BUILD == 'true'
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Build the package
         if: env.BUILD == 'true'

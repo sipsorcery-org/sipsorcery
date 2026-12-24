@@ -45,7 +45,9 @@ jobs:
         if: steps.license_check.outputs.has_license == 'true'
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Build SIPSorcery and stage Unity plugin DLLs
         if: steps.license_check.outputs.has_license == 'true'

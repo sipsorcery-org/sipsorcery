@@ -257,7 +257,8 @@ namespace SIPSorcery.Net
         /// <returns>An IP end point or null.</returns>
         private static IPEndPoint GetFromLookupResult(IEnumerable<DnsResourceRecord> answers, int port)
         {
-            var addrRecord = answers.OfType<AddressRecord>().FirstOrDefault();
+            // Qualified as .NET 11 has a System.Net.AddressRecord too.
+            var addrRecord = answers.OfType<DnsClient.Protocol.AddressRecord>().FirstOrDefault();
             return addrRecord != null
                 ? new IPEndPoint(addrRecord.Address, port)
                 : null;
