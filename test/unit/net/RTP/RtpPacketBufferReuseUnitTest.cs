@@ -163,13 +163,20 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(payload, packet.Payload);
         }
 
+#if NET
         /// <summary>
-        /// With threads to receive on, which only Linux has: a channel that is closed gets nothing more and leaves the
-        /// others alone, also the next one on its port, which is free as soon as the channel is closed.
+        /// With threads to receive on, a channel that is closed gets nothing more and leaves the others alone, also the
+        /// next one on its port, which is free as soon as the channel is closed. Only on Linux, as Windows can keep the
+        /// port a moment longer.
         /// </summary>
         [Fact]
         public async Task ReceiveThread_ChannelsComeAndGo_EachGetsItsOwnPackets()
         {
+            if (!OperatingSystem.IsLinux())
+            {
+                return;
+            }
+
             using var sendChannel = CreateChannel(receiveThreads: 1);
             sendChannel.Start();
             int port = 0;
@@ -197,7 +204,6 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
-#if NET
         /// <summary>
         /// With threads to receive on, a send that finds the socket's send buffer full is queued rather than lost, as
         /// are the sends after it until the queue has gone. The buffer fills while the kernel resolves the link layer

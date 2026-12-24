@@ -307,7 +307,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// An offer and answer between two peer connections with audio, video and a data channel, the answerer
-        /// preferring H.264.
+        /// preferring H.264. They leave out the ICE candidates, so that the two don't start to connect during a test.
         /// </summary>
         private static async Task<(RTCPeerConnection Offerer, RTCPeerConnection Answerer)> Exchange()
         {
@@ -318,11 +318,11 @@ namespace SIPSorcery.Net.UnitTests
             answerer.getTransceivers().Single(x => x.kind == SDPMediaTypesEnum.video)
                 .setCodecPreferences(new[] { new RTCRtpCodec(H264), new RTCRtpCodec(VP8) });
 
-            var offer = offerer.createOffer();
+            var offer = offerer.createOffer(new RTCOfferOptions { X_ExcludeIceCandidates = true });
             await offerer.setLocalDescription(offer);
             Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offer));
 
-            var answer = answerer.createAnswer();
+            var answer = answerer.createAnswer(new RTCAnswerOptions { X_ExcludeIceCandidates = true });
             await answerer.setLocalDescription(answer);
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
 

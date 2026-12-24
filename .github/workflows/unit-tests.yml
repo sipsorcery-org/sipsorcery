@@ -1,0 +1,51 @@
+name: unit-tests
+
+# The unit tests on one operating system, for the linux-x64, osx-x64 and win-x64 workflows to call.
+#
+# The tests share static state, so in one process they run one after the other, and they spend most
+# of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
+# time. The last filter takes every test the others leave out, so a new test always runs.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      frameworks:
+        description: 'JSON array of the target frameworks, a job for each'
+        type: string
+        default: '["net10.0", "net11.0"]'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.framework }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    strategy:
+      # A test that fails for one framework says nothing about the others.
+      fail-fast: false
+      matrix:
+        framework: ${{ fromJSON(inputs.frameworks) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.0.x
+          11.0.x
+    - name: Build
+      run: dotnet build test/unit/SIPSorcery.UnitTests.csproj -c Release -f ${{ matrix.framework }}
+    - name: Unit tests
+      run: >
+        printf '%s\n'
+        'FullyQualifiedName~.SIPUserAgent'
+        'FullyQualifiedName~.RtpIceChannel'
+        'FullyQualifiedName!~.SIPUserAgent&FullyQualifiedName!~.RtpIceChannel'
+        | xargs -P 3 -I {} dotnet test test/unit/bin/Release/${{ matrix.framework }}/SIPSorcery.UnitTests.dll --filter {}
