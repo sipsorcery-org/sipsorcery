@@ -672,6 +672,120 @@ namespace SIPSorcery.SIP.App.UnitTests
             }
         }
 
+        /// <summary>
+        /// Injects a BYE from the remote party of the agent's established dialog and waits for the agent's response.
+        /// </summary>
+        private static void InjectBye(RecordingMockSIPChannel channel, IPEndPoint channelEndPoint, SIPDialogue dialogue)
+        {
+            var bye = CreateReferRequest(dialogue, channelEndPoint, null);
+            bye.Method = SIPMethodsEnum.BYE;
+            bye.Header.CSeqMethod = SIPMethodsEnum.BYE;
+            bye.Header.CSeq += 1;
+
+            channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), DummySIPEndPoint, Encoding.UTF8.GetBytes(bye.ToString()));
+
+            Assert.True(SpinWait.SpinUntil(() => channel.AllSentMessages.Any(x => x.StartsWith("SIP/2.0 200") && x.Contains(" BYE")), 5000),
+                "The BYE was not answered.");
+            // The response is sent just before the call is ended.
+            Thread.Sleep(200);
+        }
+
+        /// <summary>
+        /// Verifies that a transfer goes on when the transferor hangs up once its REFER is accepted, before the
+        /// destination has been called: the call to the destination takes over the call's media. (The BYE used to end
+        /// the call, the destination was never called and the application wasn't told.) If the destination then
+        /// refuses the call there's no one to go back to, so the call is ended and reported hung up.
+        /// </summary>
+        [Fact]
+        public async Task TransferorHangsUpBeforeTargetCalledTransferGoesOn()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6098);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null);
+            int hungup = 0;
+            int failed = 0;
+
+            try
+            {
+                var mediaSession = await EstablishDialogAsync(agent, channel, channelEndPoint);
+                var dialogue = agent.Dialogue;
+
+                agent.OnCallHungup += _ => Interlocked.Increment(ref hungup);
+                agent.OnTransferRequested += (referTo, referredBy) => true;
+                agent.OnTransferToTargetFailed += _ => Interlocked.Increment(ref failed);
+                agent.OnTransferCallDescriptorCreated += (descriptor, refer) => InjectBye(channel, channelEndPoint, dialogue);
+
+                await InjectRequestAsync(channel, channelEndPoint, CreateReferRequest(dialogue, channelEndPoint, "<sip:transfer-target@127.0.0.1:6099>"));
+
+                Assert.True(SpinWait.SpinUntil(() => SentInviteToTarget(channel), 5000), "The transfer destination was not called.");
+                Assert.False(mediaSession.IsClosed, "The media was closed before the transfer was done.");
+                Assert.Equal(0, hungup);
+                Assert.Equal(0, failed);
+
+                string inviteStr = channel.AllSentMessages.First(x => x.StartsWith("INVITE sip:transfer-target@127.0.0.1:6099"));
+                var invite = SIPRequest.ParseSIPRequest(SIPMessageBuffer.ParseSIPMessage(inviteStr, DummySIPEndPoint, DummySIPEndPoint));
+                var refused = SIPResponse.GetResponse(invite, SIPResponseStatusCodesEnum.BusyHere, null);
+                refused.Header.To.ToTag = CallProperties.CreateNewTag();
+                channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), DummySIPEndPoint, Encoding.UTF8.GetBytes(refused.ToString()));
+
+                Assert.True(SpinWait.SpinUntil(() => agent.Dialogue == null, 5000), "The call was not ended.");
+                Assert.Equal(1, failed);
+                Assert.Equal(1, hungup);
+                Assert.True(mediaSession.IsClosed, "The media was not closed.");
+                Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE "));
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that hanging up the call ourselves before the transfer destination is called stops the transfer,
+        /// and that the application is told it failed.
+        /// </summary>
+        [Fact]
+        public async Task HangupBeforeTargetCalledStopsTransfer()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6099);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null);
+            var failed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            try
+            {
+                var mediaSession = await EstablishDialogAsync(agent, channel, channelEndPoint);
+
+                agent.OnTransferRequested += (referTo, referredBy) => true;
+                agent.OnTransferToTargetFailed += _ => failed.TrySetResult(true);
+                agent.OnTransferCallDescriptorCreated += (descriptor, refer) => agent.Hangup();
+
+                await InjectRequestAsync(channel, channelEndPoint, CreateReferRequest(agent.Dialogue, channelEndPoint, "<sip:transfer-target@127.0.0.1:6099>"));
+
+                await Task.WhenAny(failed.Task, Task.Delay(5000));
+                Assert.True(failed.Task.IsCompleted, "OnTransferToTargetFailed did not fire.");
+                Assert.False(SentInviteToTarget(channel), "The transfer destination was called after the call was hung up.");
+                Assert.Null(agent.Dialogue);
+                Assert.True(mediaSession.IsClosed, "The media was not closed.");
+            }
+            finally
+            {
+                agent.Close();
+                transport.Shutdown();
+            }
+        }
+
         #endregion
 
         #region Transfer Target role.
