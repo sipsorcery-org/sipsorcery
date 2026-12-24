@@ -10,7 +10,7 @@ the publisher session ID never has to be copied and pasted.
 
 ## Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download) to build, and the .NET 10 runtime to run
 - A Cloudflare Realtime SFU application. Follow the
   [get started guide](https://developers.cloudflare.com/realtime/sfu/get-started/) to create one
   and obtain its **App ID** and **API token**.
