@@ -427,9 +427,9 @@ namespace SIPSorcery.Net.IntegrationTests
 
         private static void SetCredentials(RTCPeerConnection pc, RtpIceChannel like)
         {
-            foreach (var name in new[] { nameof(RtpIceChannel.LocalIceUser), nameof(RtpIceChannel.LocalIcePassword) })
+            foreach (var property in new[] { nameof(RtpIceChannel.LocalIceUser), nameof(RtpIceChannel.LocalIcePassword) }
+                .Select(name => typeof(RtpIceChannel).GetProperty(name)))
             {
-                var property = typeof(RtpIceChannel).GetProperty(name);
                 property.SetValue(IceChannel(pc), property.GetValue(like));
             }
         }

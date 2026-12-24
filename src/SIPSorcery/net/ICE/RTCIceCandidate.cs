@@ -368,10 +368,10 @@ namespace SIPSorcery.Net
         /// </summary>
         internal RTCIceCandidate ForMLine(string mid, ushort mLineIndex)
         {
-            var candidate = (RTCIceCandidate)MemberwiseClone();
-            candidate.sdpMid = mid;
-            candidate.sdpMLineIndex = mLineIndex;
-            return candidate;
+            var copy = (RTCIceCandidate)MemberwiseClone();
+            copy.sdpMid = mid;
+            copy.sdpMLineIndex = mLineIndex;
+            return copy;
         }
 
         public string toJSON()

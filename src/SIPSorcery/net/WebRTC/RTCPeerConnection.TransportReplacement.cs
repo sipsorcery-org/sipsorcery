@@ -216,6 +216,8 @@ namespace SIPSorcery.Net
             }
             catch (Exception excp)
             {
+                // From an application's handler, most likely. This is a timer's thread, with no call of the
+                // application's to throw it from, and nothing awaits the task.
                 logger.LogError(excp, "Exception closing the data channels of an SCTP association the remote peer ended. {ErrorMessage}", excp.Message);
             }
         }
@@ -301,6 +303,8 @@ namespace SIPSorcery.Net
             }
             catch (Exception excp)
             {
+                // From an application's handler, most likely. This is a timer's thread, with no call of the
+                // application's to throw it from, and nothing awaits the task.
                 logger.LogError(excp, "Exception closing a peer connection whose remote peer has gone. {ErrorMessage}", excp.Message);
             }
         }

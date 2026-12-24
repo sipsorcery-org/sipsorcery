@@ -2727,10 +2727,12 @@ namespace SIPSorcery.Net
             catch (Exception excp) when (ReferenceEquals(association, sctp.RTCSctpAssociation))
             {
                 logger.LogError(excp, "SCTP exception establishing association, data channels will not be available. {ErrorMessage}", excp.Message);
-                sctp?.Close();
+                sctp.Close();
             }
             catch (Exception excp)
             {
+                // Whatever it is, it's about the association that was replaced. Closing the SCTP transport for it, as
+                // above, would take the data channels from the one that's in its place.
                 logger.LogDebug("SCTP association wasn't established before the remote peer replaced its transport, and another took its place. {ErrorMessage}", excp.Message);
             }
         }
@@ -2884,7 +2886,8 @@ namespace SIPSorcery.Net
 
                 if (sctp.state == RTCSctpTransportState.Connected)
                 {
-                    // Before the handler was there to hear of it.
+                    // The SCTP receive thread sets the state, and may have done since the check above, before the
+                    // handler was there to hear of it.
                     onSctpConnectedTcs.TrySetResult(true);
                 }
 
