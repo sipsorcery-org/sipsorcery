@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -113,7 +114,8 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
-        /// Sends data to a TCP channel and returns the requests the transport raised.
+        /// Sends data to a TCP channel and returns the requests the transport raised. The transport raises them on its
+        /// own thread, which can be after the connection has closed, so this waits for all those the channel received.
         /// </summary>
         private static async Task<List<SIPRequest>> SendOverTcp(string data, bool expectClose)
         {
@@ -122,6 +124,13 @@ namespace SIPSorcery.SIP.UnitTests
             {
                 var channel = new SIPTCPChannel(IPAddress.Loopback, 0);
                 transport.AddSIPChannel(channel);
+
+                int received = 0;
+                channel.SIPMessageReceived += (chan, local, remote, buffer) =>
+                {
+                    Interlocked.Increment(ref received);
+                    return Task.CompletedTask;
+                };
 
                 var requests = new List<SIPRequest>();
                 var gotLast = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,6 +164,16 @@ namespace SIPSorcery.SIP.UnitTests
                         Assert.True(await Task.WhenAny(gotLast.Task, Task.Delay(5000)) == gotLast.Task, "The last request did not arrive.");
                     }
                 }
+
+                int expected = Volatile.Read(ref received);
+                bool IsComplete()
+                {
+                    lock (requests)
+                    {
+                        return requests.Count >= expected;
+                    }
+                }
+                Assert.True(SpinWait.SpinUntil(IsComplete, 5000), $"The channel received {expected} messages but not all were raised as requests.");
 
                 lock (requests)
                 {
