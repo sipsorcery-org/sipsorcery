@@ -16,6 +16,8 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
@@ -63,6 +65,102 @@ public class AudioExtrasSourceUnitTest
             Assert.Equal((uint)SAMPLES_PER_FRAME, frames[f].Duration);
             var expected = encoder.EncodeAudio(Enumerable.Repeat(FrameValue(f), SAMPLES_PER_FRAME).ToArray(), format);
             Assert.Equal(expected, frames[f].Sample);
+        }
+    }
+
+    /// <summary>
+    /// Closing the source, or changing it, waits for a read of the music stream to finish before closing the stream.
+    /// The default music is read from memory the assembly is mapped to, and closing it part way through a read was an
+    /// access violation that ended the process.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MusicStreamNotClosedDuringRead(bool closeSource)
+    {
+        var source = CreateMusicSource();
+        var music = new BlockingReadStream();
+        await source.StartAudio();
+        SetMusicStream(source, music);
+
+        Assert.True(music.Reading.Wait(10_000), "The music stream was not read.");
+
+        var close = Task.Run(() =>
+        {
+            if (closeSource)
+            {
+                source.CloseAudio();
+            }
+            else
+            {
+                source.SetSource(AudioSourcesEnum.None);
+            }
+        });
+
+        Assert.NotSame(close, await Task.WhenAny(close, Task.Delay(300)));
+        Assert.False(music.IsClosed, "The music stream was closed during a read.");
+
+        music.Release.Set();
+
+        Assert.Same(close, await Task.WhenAny(close, Task.Delay(10_000)));
+        Assert.True(music.IsClosed, "The music stream was not closed.");
+        await source.CloseAudio();
+    }
+
+    /// <summary>
+    /// A handler for a music sample can wait on another thread that's closing the source.
+    /// </summary>
+    [Fact]
+    public async Task MusicSourceClosedByAnotherThreadDuringSampleEvent()
+    {
+        var source = CreateMusicSource();
+        var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.OnAudioSourceEncodedSample += (_, _) => closed.TrySetResult(Task.Run(() => source.CloseAudio()).Wait(5_000));
+
+        await source.StartAudio();
+
+        Assert.Same(closed.Task, await Task.WhenAny(closed.Task, Task.Delay(10_000)));
+        Assert.True(await closed.Task, "Closing the source was blocked by the sample event.");
+    }
+
+    private static AudioExtrasSource CreateMusicSource()
+    {
+        var source = new AudioExtrasSource(new AudioEncoder(), new AudioSourceOptions { AudioSource = AudioSourcesEnum.Music });
+        source.SetAudioSourceFormat(new AudioFormat(SDPWellKnownMediaFormatsEnum.PCMU));
+        return source;
+    }
+
+    private static void SetMusicStream(AudioExtrasSource source, Stream stream) =>
+        typeof(AudioExtrasSource).GetField("_musicStreamReader", BindingFlags.NonPublic | BindingFlags.Instance)
+            .SetValue(source, new BinaryReader(stream));
+
+    /// <summary>
+    /// A stream of silence whose reads wait to be released.
+    /// </summary>
+    private sealed class BlockingReadStream : MemoryStream
+    {
+        public readonly ManualResetEventSlim Reading = new ManualResetEventSlim();
+        public readonly ManualResetEventSlim Release = new ManualResetEventSlim();
+
+        public BlockingReadStream() : base(new byte[64_000]) { }
+
+        public volatile bool IsClosed;
+
+        public override long Position
+        {
+            get
+            {
+                Reading.Set();
+                Release.Wait(10_000);
+                return base.Position;
+            }
+            set => base.Position = value;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsClosed = true;
+            base.Dispose(disposing);
         }
     }
 

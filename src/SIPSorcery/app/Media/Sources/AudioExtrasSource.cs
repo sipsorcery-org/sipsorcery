@@ -210,7 +210,7 @@ namespace SIPSorcery.Media
             {
                 _isClosed = true;
                 _sendSamplePacer?.Dispose();
-                _musicStreamReader?.Close();
+                CloseMusicStream();
                 StopSendFromAudioStream();
             }
 
@@ -331,7 +331,7 @@ namespace SIPSorcery.Media
                 if (sourceOptions != null)
                 {
                     _sendSamplePacer?.Dispose();
-                    _musicStreamReader?.Close();
+                    CloseMusicStream();
                     StopSendFromAudioStream();
 
                     _audioOpts = sourceOptions;
@@ -438,21 +438,30 @@ namespace SIPSorcery.Media
         {
             try
             {
-                if (!_isClosed && !_isPaused && !_streamSendInProgress && _musicStreamReader != null)
+                // Read once, SetSource can replace it on another thread.
+                var reader = _musicStreamReader;
+
+                if (!_isClosed && !_isPaused && !_streamSendInProgress && reader != null)
                 {
-                    lock (_musicStreamReader)
+                    short[] pcm;
+                    int samplesRead;
+                    int sampleRate = (int)_audioOpts.MusicInputSamplingRate;
+
+                    // Only the read is done with the lock. The audio is sent without it as a handler for the sample
+                    // could wait on a thread that's closing this source, which waits for the lock.
+                    lock (reader)
                     {
-                        var pcm = GetPcmSampleFromReader(_musicStreamReader, _audioOpts.MusicInputSamplingRate, out int samplesRead);
+                        pcm = GetPcmSampleFromReader(reader, (AudioSamplingRatesEnum)sampleRate, out samplesRead);
 
-                        if (samplesRead > 0)
+                        if (samplesRead == 0 && reader.BaseStream?.CanRead == true)
                         {
-                            EncodeAndSend(pcm, (int)_audioOpts.MusicInputSamplingRate);
+                            reader.BaseStream.Position = 0;
                         }
+                    }
 
-                        if (samplesRead == 0)
-                        {
-                            _musicStreamReader.BaseStream.Position = 0;
-                        }
+                    if (samplesRead > 0)
+                    {
+                        EncodeAndSend(pcm, sampleRate);
                     }
                 }
             }
@@ -716,11 +725,23 @@ namespace SIPSorcery.Media
                 }
             }
 
-            if (_musicStreamReader != null)
+            CloseMusicStream();
+        }
+
+        /// <summary>
+        /// Closes the music stream, once any read of it by the pacer's thread is done. The default music is a
+        /// resource in the assembly, read straight from the memory it's mapped to: closing it part way through a
+        /// read is an access violation, which ends the process.
+        /// </summary>
+        private void CloseMusicStream()
+        {
+            var reader = _musicStreamReader;
+
+            if (reader != null)
             {
-                lock (_musicStreamReader)
+                lock (reader)
                 {
-                    _musicStreamReader.Close();
+                    reader.Close();
                 }
             }
         }
