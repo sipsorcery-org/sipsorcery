@@ -150,6 +150,8 @@ namespace SIPSorcery.SIP.UnitTests
                 using (var client = new TcpClient())
                 {
                     await client.ConnectAsync(IPAddress.Loopback, channel.ListeningSIPEndPoint.Port);
+                    // Set before sending: macOS refuses to set an option on a socket the far end has reset.
+                    client.ReceiveTimeout = 4000;
                     var stream = client.GetStream();
                     var bytes = Encoding.UTF8.GetBytes(data);
                     await stream.WriteAsync(bytes, 0, bytes.Length);
@@ -190,12 +192,11 @@ namespace SIPSorcery.SIP.UnitTests
         {
             try
             {
-                socket.ReceiveTimeout = 4000;
                 return socket.Receive(new byte[1024]) == 0;
             }
-            catch (SocketException excp)
+            catch (SocketException excp) when (excp.SocketErrorCode == SocketError.ConnectionReset || excp.SocketErrorCode == SocketError.ConnectionAborted)
             {
-                return excp.SocketErrorCode == SocketError.ConnectionReset || excp.SocketErrorCode == SocketError.ConnectionAborted;
+                return true;
             }
         }
     }
