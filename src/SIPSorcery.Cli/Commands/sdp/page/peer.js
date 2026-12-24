@@ -18,6 +18,7 @@ const browser = browserName(navigator.userAgent);
 const flow = createFlow();
 const media = new Map();        // sender -> { track, stop, element }: what a sender of ours was given to send
 const preferred = new Map();    // transceiver -> the codec put first, by name
+const paused = new Map();       // transceiver -> the direction it had before it was set to inactive
 const channels = [];
 const log = [];
 let pc = null;
@@ -268,7 +269,10 @@ function controls() {
         title: "setParameters with active set on each encoding: no negotiation." });
     }
     list.push(
-      { action: "stop", target, group, label: "Stop it", title: "RTCRtpTransceiver.stop: the next offer has its m-line with port 0." },
+      t.direction !== "inactive"
+        ? { action: "direction", target, group, value: "inactive", label: "Stop it", title: "Its direction set to inactive: it keeps its m-line, and stops once that's negotiated." }
+        : { action: "direction", target, group, value: paused.get(t) ?? "sendrecv", label: "Start it again", title: "Its direction set back to what it was: it starts once that's negotiated." },
+      { action: "remove", target, group, label: "Remove it", title: "RTCRtpTransceiver.stop, which is for good: the next offer has its m-line with port 0." },
       { action: "direction", target, group, label: "direction", choices: ["sendrecv", "sendonly", "recvonly", "inactive"], value: t.direction,
         title: "The transceiver's direction: its next offer or answer has it." });
     const names = codecNames(kind);
@@ -320,11 +324,12 @@ async function act({ action, kind, target, value }) {
       await t.sender.setParameters(parameters);
       return did(`turned ${name}'s encoding ${value} (setParameters): no negotiation.`);
     }
-    case "stop":
+    case "remove":
       t.stop();
       takeBack(t.sender);
-      return did(`stopped ${name}: its next offer has it with port 0.`);
+      return did(`removed ${name} (stop): its next offer has it with port 0.`);
     case "direction":
+      if (value === "inactive" && t.direction !== "inactive") paused.set(t, t.direction);
       t.direction = value;
       return did(`set ${name}'s direction to ${value}: its next offer or answer has it.`);
     case "prefer": {

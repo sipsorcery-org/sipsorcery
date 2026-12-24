@@ -140,6 +140,10 @@ namespace SIPSorcery.BrowserTests
         private JsonNode? Report => SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events
             .LastOrDefault(x => x["event"]!.GetValue<string>() == "peer")?["browser"];
 
+        /// <summary>Our connection's state, each time something about it changed.</summary>
+        private string[] Transports() => SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events
+            .Where(x => x["event"]!.GetValue<string>() == "transport").Select(x => x["connectionState"]!.GetValue<string>()).ToArray();
+
         private JsonNode? Transceiver(string mid)
             => Report?["transceivers"]!.AsArray().FirstOrDefault(x => x!["mid"]?.GetValue<string>() == mid);
 
@@ -204,6 +208,39 @@ namespace SIPSorcery.BrowserTests
             // has null for a script's result.
             await UntilAsync(() => Script("return !window.beforeReload && document.querySelectorAll('#grid tbody tr').length === 2" +
                 " && !document.querySelector('#grid tbody td');") is true, "the inspector page to start again");
+        }
+
+        /// <summary>
+        /// The browser's audio stopped and started again from the inspector page, each with an offer of the browser's:
+        /// it's in the controls all along, with the same m-line and transport.
+        /// </summary>
+        [Fact]
+        public async Task AStoppedStreamCanBeStartedAgain()
+        {
+            Driver.FindElement(By.TagName("h1")).Click();
+            await UntilAsync(() => TheirSide?["page"]!.GetValue<string>() == "here", "the peer page to join");
+
+            Driver.SwitchTo().Window(_inspector);
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
+            var events = Transports().Length;
+
+            await ClickAsync(THEIRS, "Stop it");
+            await UntilAsync(() => Transceiver("0")?["direction"]!.GetValue<string>() == "inactive", "the browser to set its direction");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Transceiver("0")?["currentDirection"]!.GetValue<string>() == "inactive", "the stop to be agreed");
+            await UntilAsync(() => Packets == "audio - -, video Flowing Flowing", "the audio to stop and the video not to");
+            Assert.Contains(Texts(THEIRS + " .lab-group"), x => x.StartsWith("audio mid 0", StringComparison.Ordinal) && x.Contains("Start it again"));
+
+            await ClickAsync(THEIRS, "Start it again");
+            await UntilAsync(() => Transceiver("0")?["direction"]!.GetValue<string>() == "sendrecv", "the browser to set its direction back");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Transceiver("0")?["currentDirection"]!.GetValue<string>() == "sendrecv", "the start to be agreed");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways again");
+
+            // One connection throughout.
+            Assert.All(Transports().Skip(events), x => Assert.Equal("connected", x));
+            Assert.Equal(new[] { "0", "1" }, Report!["transceivers"]!.AsArray().Select(x => x!["mid"]!.GetValue<string>()));
         }
 
         /// <summary>
