@@ -28,6 +28,7 @@ using Concentus.Enums;
 using Concentus.Structs;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Media;
+using SIPSorcery.Net;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -437,6 +438,148 @@ namespace SIPSorcery.Media.UnitTests
 
             Assert.Contains(before, packet => GetPacketBandwidthHz(packet) > 8000);
             Assert.All(after, packet => Assert.InRange(GetPacketBandwidthHz(packet), 1, 8000));
+        }
+
+        private const uint OUR_SSRC = 0x1234;
+        private const uint OTHER_SSRC = 0x5678;
+
+        /// <summary>A receiver report, or a sender report, of the loss (of 256) on the stream <paramref name="ssrc"/>.</summary>
+        private static RTCPCompoundPacket CreateLossReport(uint ssrc, byte fractionLost, bool fromSender = false)
+        {
+            var samples = new List<ReceptionReportSample> { new ReceptionReportSample(ssrc, fractionLost, 0, 0, 0, 0, 0) };
+            var sdes = new RTCPSDesReport(0x9999, "far end");
+            return fromSender
+                ? new RTCPCompoundPacket(new RTCPSenderReport(0x9999, 0, 0, 0, 0, samples), sdes)
+                : new RTCPCompoundPacket(new RTCPReceiverReport(0x9999, samples), sdes);
+        }
+
+        /// <summary>
+        /// Whether an OPUS packet of one 20 ms mono frame carries in-band FEC: the LBRR flag, the second bit of a SILK or
+        /// hybrid frame (RFC 6716 section 4.2.3). CELT has none.
+        /// </summary>
+        private static bool HasFec(byte[] packet) => packet[0] >> 3 < 16 && (packet[1] & 0x40) != 0;
+
+        /// <summary>The packets of <paramref name="frames"/> that carry in-band FEC.</summary>
+        private static int CountFec(AudioEncoder encoder, List<short[]> frames, string fmtp)
+        {
+            var format = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, fmtp);
+            return frames.Count(frame => HasFec(encoder.EncodeAudio(frame, format)));
+        }
+
+        /// <summary>
+        /// The packets carry in-band FEC once the far end reports loss on our stream, in either kind of report, if its fmtp
+        /// says it takes it.
+        /// </summary>
+        [Theory]
+        [InlineData("useinbandfec=1", OUR_SSRC, 64, false, true)]
+        [InlineData("maxplaybackrate=16000;useinbandfec=1", OUR_SSRC, 64, false, true)]
+        [InlineData("maxplaybackrate=16000;useinbandfec=1", OUR_SSRC, 64, true, true)]
+        [InlineData("maxplaybackrate=16000;useinbandfec=1", OUR_SSRC, 0, false, false)]
+        [InlineData("maxplaybackrate=16000;useinbandfec=1", OTHER_SSRC, 64, false, false)]
+        [InlineData("maxplaybackrate=16000;useinbandfec=0", OUR_SSRC, 64, false, false)]
+        [InlineData("maxplaybackrate=16000", OUR_SSRC, 64, false, false)]
+        public void OpusFecFollowsReportedLossUnitTest(string fmtp, uint ssrc, byte fractionLost, bool fromSender, bool expected)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var encoder = new AudioEncoder(includeOpus: true);
+            var frames = CreateWideSignalFrames(50);
+
+            Assert.Equal(0, CountFec(encoder, frames, fmtp));
+
+            encoder.OnReceiveReport(CreateLossReport(ssrc, fractionLost, fromSender), OUR_SSRC);
+            int fec = CountFec(encoder, frames, fmtp);
+
+            logger.LogDebug("{Fec} packets of {Count} carry FEC.", fec, frames.Count);
+            Assert.Equal(expected, fec > frames.Count / 2);
+            Assert.True(expected || fec == 0);
+        }
+
+        /// <summary>A packet that's lost is had back from the FEC in the next one, once the far end has reported loss.</summary>
+        [Fact]
+        public void OpusFecRecoversLostPacketUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var format = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, "maxplaybackrate=16000;useinbandfec=1");
+            var encoder = new AudioEncoder(includeOpus: true);
+            encoder.OnReceiveReport(CreateLossReport(OUR_SSRC, 64), OUR_SSRC);
+            var packets = CreateWideSignalFrames(50).Select(frame => encoder.EncodeAudio(frame, format)).ToList();
+            int lost = packets.FindLastIndex(HasFec) - 1;
+
+            var whole = OpusCodecFactory.CreateDecoder(OPUS_CLOCK_RATE, 1);
+            var recovering = OpusCodecFactory.CreateDecoder(OPUS_CLOCK_RATE, 1);
+            var concealing = OpusCodecFactory.CreateDecoder(OPUS_CLOCK_RATE, 1);
+            var expected = new short[SAMPLES_PER_FRAME];
+            var recovered = new short[SAMPLES_PER_FRAME];
+            var concealed = new short[SAMPLES_PER_FRAME];
+            for (int i = 0; i < lost; i++)
+            {
+                whole.Decode(packets[i], expected, SAMPLES_PER_FRAME);
+                recovering.Decode(packets[i], recovered, SAMPLES_PER_FRAME);
+                concealing.Decode(packets[i], concealed, SAMPLES_PER_FRAME);
+            }
+            whole.Decode(packets[lost], expected, SAMPLES_PER_FRAME);
+            recovering.Decode(packets[lost + 1], recovered, SAMPLES_PER_FRAME, true);
+            concealing.Decode(ReadOnlySpan<byte>.Empty, concealed, SAMPLES_PER_FRAME);
+
+            double Error(short[] pcm) => pcm.Zip(expected, (a, b) => Math.Pow(a - b, 2)).Sum();
+            logger.LogDebug("Squared error: {Fec} from the FEC, {Concealed} concealed.", Error(recovered), Error(concealed));
+            Assert.True(Error(recovered) < Error(concealed) / 2);
+        }
+
+        /// <summary>
+        /// Until loss is reported the packets are the same, byte for byte, as for a far end that doesn't take FEC.
+        /// </summary>
+        [Fact]
+        public void OpusFecCostsNothingWithoutLossUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var withFec = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, "useinbandfec=1");
+            var withoutFec = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, null);
+            var encoder = new AudioEncoder(includeOpus: true);
+            var other = new AudioEncoder(includeOpus: true);
+            encoder.OnReceiveReport(CreateLossReport(OUR_SSRC, 0), OUR_SSRC);
+
+            Assert.All(CreateWideSignalFrames(50), frame =>
+                Assert.Equal(other.EncodeAudio(frame, withoutFec), encoder.EncodeAudio(frame, withFec)));
+        }
+
+        /// <summary>
+        /// The bitrate stays within the far end's maxaveragebitrate (RFC 7587 section 6.1), and is what it was once a new
+        /// remote description has none. One that's above the encoder's own changes nothing.
+        /// </summary>
+        [Fact]
+        public void OpusEncodeKeepsWithinMaxAverageBitrateUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var frames = CreateWideSignalFrames(100);
+            int Bitrate(AudioEncoder encoder, string fmtp)
+            {
+                var format = new AudioFormat(111, "OPUS", OPUS_CLOCK_RATE, 2, fmtp);
+                int bytes = frames.Sum(frame => encoder.EncodeAudio(frame, format).Length);
+                return bytes * 8 * 1000 / (frames.Count * FRAME_DURATION_MILLISECONDS);
+            }
+
+            var encoder = new AudioEncoder(includeOpus: true);
+            int own = Bitrate(encoder, "useinbandfec=1");
+            int capped = Bitrate(encoder, "useinbandfec=1;maxaveragebitrate=20000");
+            int lower = Bitrate(encoder, "useinbandfec=1;maxaveragebitrate=12000");
+            int restored = Bitrate(encoder, "useinbandfec=1");
+            int above = Bitrate(new AudioEncoder(includeOpus: true), "useinbandfec=1;maxaveragebitrate=510000");
+
+            logger.LogDebug("{Own}, {Capped}, {Lower}, {Restored}, {Above} bit/s.", own, capped, lower, restored, above);
+            Assert.True(own > 40000);
+            Assert.InRange(capped, 15000, 23000);
+            Assert.InRange(lower, 8000, 15000);
+            Assert.InRange(restored, own * 9 / 10, own * 11 / 10);
+            Assert.Equal(own, above);
         }
 
         /// <summary>

@@ -16,12 +16,14 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Concentus;
 using Concentus.Enums;
 using Concentus.Structs;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Net;
 using SIPSorcery.Sys;
 using SIPSorceryMedia.Abstractions;
 
@@ -46,6 +48,11 @@ namespace SIPSorcery.Media
         /// </summary>
         private const int OPUS_MAXIMUM_ENCODED_FRAME_SIZE = 1275;
 
+        /// <summary>
+        /// The least maxaveragebitrate a far end can ask for (RFC 7587 section 6.1).
+        /// </summary>
+        private const int OPUS_MINIMUM_BITRATE = 6000;
+
         private static readonly ILogger logger = LogFactory.CreateLogger<AudioEncoder>();
 
         private bool _disposedValue = false;
@@ -66,7 +73,11 @@ namespace SIPSorcery.Media
 
         private IOpusDecoder _opusDecoder;
         private IOpusEncoder _opusEncoder;
-        private string _opusEncoderParameters;   // The fmtp the OPUS encoder's bandwidth was last set from.
+        private string _opusEncoderParameters;   // The fmtp the OPUS encoder was last set from.
+        private int _opusMaxBitrate;             // The far end's maxaveragebitrate, 0 without one.
+        private int _opusUncappedBitrate;        // What the OPUS encoder had before it was kept to that, 0 if it wasn't.
+        private int _opusLossPercent = -1;       // The loss the OPUS encoder was last told to expect.
+        private readonly OpusLossEstimator _opusLoss = new OpusLossEstimator();
 
         private List<AudioFormat> _linearFormats = new List<AudioFormat>
         {
@@ -131,8 +142,9 @@ namespace SIPSorcery.Media
         ///     return encoder;
         /// };
         /// </code>
-        /// It's called once, for the first OPUS frame, and the encoder is disposed of with this object. MaxBandwidth and
-        /// ForceMode are set after it, from the far end's maxplaybackrate.
+        /// It's called once, for the first OPUS frame, and the encoder is disposed of with this object. MaxBandwidth,
+        /// ForceMode and UseInbandFEC are set after it, from the far end's fmtp, and Bitrate is lowered to its
+        /// maxaveragebitrate. PacketLossPercent is set once the far end reports, see <see cref="OnReceiveReport"/>.
         /// </summary>
         public Func<int, int, IOpusEncoder> OpusEncoderFactory { get; set; }
 
@@ -141,6 +153,33 @@ namespace SIPSorcery.Media
         /// OPUS packet received or lost.
         /// </summary>
         public Func<int, int, IOpusDecoder> OpusDecoderFactory { get; set; }
+
+        /// <summary>
+        /// Takes an RTCP report of the far end's, so that OPUS's in-band FEC follows the loss on the stream encoded here:
+        /// with loss, each packet also carries the one before it at a lower bitrate, if the far end takes that
+        /// (<c>useinbandfec=1</c>); without, there's no FEC and it costs nothing. If it's never called there's no FEC.
+        /// <code>
+        /// rtpSession.OnReceiveReport += (_, media, report) =&gt;
+        /// {
+        ///     if (media == SDPMediaTypesEnum.audio)
+        ///     {
+        ///         audioEncoder.OnReceiveReport(report, rtpSession.AudioLocalTrack.Ssrc);
+        ///     }
+        /// };
+        /// </code>
+        /// It can be called while another thread encodes.
+        /// </summary>
+        /// <param name="report">What the far end sent.</param>
+        /// <param name="ssrc">The SSRC of the stream encoded here. What's reported on others is left out.</param>
+        public void OnReceiveReport(RTCPCompoundPacket report, uint ssrc)
+        {
+            var receptionReports = (report?.ReceiverReport?.ReceptionReports ?? [])
+                .Concat(report?.SenderReport?.ReceptionReports ?? []);
+            foreach (var receptionReport in receptionReports.Where(x => x.SSRC == ssrc))
+            {
+                _opusLoss.OnReport(receptionReport.FractionLost * 100.0 / 256, Stopwatch.GetTimestamp());
+            }
+        }
 
         public byte[] EncodeAudio(short[] pcm, AudioFormat format)
         {
@@ -207,14 +246,19 @@ namespace SIPSorcery.Media
                     // duration and doubling the pitch of the audio.
                     _opusEncoder = OpusEncoderFactory?.Invoke(format.ClockRate, OPUS_STREAM_CHANNELS) ??
                         OpusCodecFactory.CreateEncoder(format.ClockRate, OPUS_STREAM_CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP);
-                    SetOpusMaxBandwidth(_opusEncoder, format.Parameters);
-                    _opusEncoderParameters = format.Parameters;
+                    SetOpusEncoderFor(format.Parameters);
                 }
                 else if (!string.Equals(format.Parameters, _opusEncoderParameters, StringComparison.Ordinal))
                 {
                     // The far end's fmtp changed (a re-INVITE, a new remote description).
-                    SetOpusMaxBandwidth(_opusEncoder, format.Parameters);
-                    _opusEncoderParameters = format.Parameters;
+                    SetOpusEncoderFor(format.Parameters);
+                }
+
+                int lossPercent = _opusLoss.LossPercent;
+                if (lossPercent != _opusLossPercent)
+                {
+                    _opusEncoder.PacketLossPercent = lossPercent;
+                    _opusLossPercent = lossPercent;
                 }
 
                 if (pcm.Length > _opusEncoder.NumChannels * OPUS_MAXIMUM_INPUT_SAMPLES_PER_CHANNEL)
@@ -226,6 +270,12 @@ namespace SIPSorcery.Media
                 {
                     Span<byte> encodedSample = stackalloc byte[OPUS_MAXIMUM_ENCODED_FRAME_SIZE];
                     int encodedLength = _opusEncoder.Encode(pcm, pcm.Length / _opusEncoder.NumChannels, encodedSample, encodedSample.Length);
+                    if (_opusMaxBitrate > 0 && _opusEncoder.Bitrate > _opusMaxBitrate)
+                    {
+                        // Not before the first frame: the bitrate the encoder picks for itself depends on how long they are.
+                        _opusUncappedBitrate = _opusEncoder.Bitrate;
+                        _opusEncoder.Bitrate = _opusMaxBitrate;
+                    }
                     return encodedSample.Slice(0, encodedLength).ToArray();
                 }
             }
@@ -233,6 +283,26 @@ namespace SIPSorcery.Media
             {
                 throw new ApplicationException($"Audio format {format.Codec} cannot be encoded.");
             }
+        }
+
+        /// <summary>
+        /// Sets the OPUS encoder for what the far end's fmtp says it takes (RFC 7587 section 6.1): maxplaybackrate,
+        /// maxaveragebitrate and useinbandfec.
+        /// </summary>
+        private void SetOpusEncoderFor(string fmtp)
+        {
+            SetOpusMaxBandwidth(_opusEncoder, fmtp);
+            _opusEncoder.UseInbandFEC = GetFmtpValue(fmtp, "useinbandfec") == 1;
+
+            if (_opusUncappedBitrate > 0)
+            {
+                _opusEncoder.Bitrate = _opusUncappedBitrate;
+                _opusUncappedBitrate = 0;
+            }
+            int maxBitrate = GetFmtpValue(fmtp, "maxaveragebitrate");
+            _opusMaxBitrate = maxBitrate == 0 ? 0 : Math.Max(maxBitrate, OPUS_MINIMUM_BITRATE);
+
+            _opusEncoderParameters = fmtp;
         }
 
         /// <summary>
@@ -263,24 +333,33 @@ namespace SIPSorcery.Media
         /// "minptime=10;useinbandfec=1;maxplaybackrate=16000"; may be null.</param>
         internal static OpusBandwidth GetOpusMaxBandwidth(string fmtp)
         {
-            int maxPlaybackRate = 0;
-            foreach (var parameter in (fmtp ?? string.Empty).Split(';'))
-            {
-                int equals = parameter.IndexOf('=');
-                if (equals > 0 &&
-                    parameter.Substring(0, equals).Trim().Equals("maxplaybackrate", StringComparison.OrdinalIgnoreCase) &&
-                    int.TryParse(parameter.Substring(equals + 1).Trim(), out int rate) && rate > 0)
-                {
-                    maxPlaybackRate = rate;
-                }
-            }
-
+            int maxPlaybackRate = GetFmtpValue(fmtp, "maxplaybackrate");
             return maxPlaybackRate == 0 ? OpusBandwidth.OPUS_BANDWIDTH_FULLBAND
                 : maxPlaybackRate <= 8000 ? OpusBandwidth.OPUS_BANDWIDTH_NARROWBAND
                 : maxPlaybackRate <= 12000 ? OpusBandwidth.OPUS_BANDWIDTH_MEDIUMBAND
                 : maxPlaybackRate <= 16000 ? OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND
                 : maxPlaybackRate <= 24000 ? OpusBandwidth.OPUS_BANDWIDTH_SUPERWIDEBAND
                 : OpusBandwidth.OPUS_BANDWIDTH_FULLBAND;
+        }
+
+        /// <summary>
+        /// The value of a parameter of an fmtp, such as "minptime=10;useinbandfec=1", or 0 when it isn't there or isn't
+        /// a number above 0.
+        /// </summary>
+        private static int GetFmtpValue(string fmtp, string name)
+        {
+            int value = 0;
+            foreach (var parameter in (fmtp ?? string.Empty).Split(';'))
+            {
+                int equals = parameter.IndexOf('=');
+                if (equals > 0 &&
+                    parameter.Substring(0, equals).Trim().Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(parameter.Substring(equals + 1).Trim(), out int number) && number > 0)
+                {
+                    value = number;
+                }
+            }
+            return value;
         }
 
         /// <summary>
