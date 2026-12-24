@@ -65,7 +65,8 @@ namespace SIPSorcery.Media
     /// <para>For OPUS, the packet just before one that carries in-band FEC is recovered from it rather
     /// than made up, and comes out as <see cref="AudioFrameKind.Recovered"/>.</para>
     /// <para>A gap in the timestamps comes out as silence for no longer than the time that passed
-    /// between the arrivals: beyond that, the sender's timestamps jumped ahead.</para>
+    /// between the arrivals: beyond that, the sender's timestamps jumped ahead. An out of
+    /// order packet whose timestamp isn't between those of its neighbours is placed by its sequence number.</para>
     /// <para>Sequence numbers are unwrapped as RFC 3550 appendix A.1 does: a jump of more than 3000
     /// ahead or 100 behind is taken as the sender starting again only when the next packet
     /// follows on from it. A new SSRC starts the stream again at once; for a second after, packets of
@@ -107,6 +108,7 @@ namespace SIPSorcery.Media
         private int _probation = -1;        // The sequence number that would confirm a restart.
         private long _nextSeq;              // The packet to give out next.
         private long _playTs;               // The timestamp of the next sample to give out.
+        private long _lastTs;               // The timestamp of the last packet given out.
         private long _stallEndTs;           // Where the packet a stall is filling ends; it comes out without waiting again.
         private double _lastArrivalMs;      // When the newest packet came.
         private int _packetTicks;           // The last packet's duration, in timestamp units.
@@ -308,6 +310,13 @@ namespace SIPSorcery.Media
                         if (next.Used && next.Seq == after)
                         {
                             _reorders.Add(arrivalMs - next.ArrivalMs);
+                            // A timestamp not between those of its neighbours would be read as a pause, before this
+                            // packet or after it, however far off it is: the sequence number gives its place.
+                            long previousTs = TsBefore(seq);
+                            if (ts < previousTs || ts > next.Ts)
+                            {
+                                ts = Math.Max(previousTs, next.Ts - (after - seq) * _packetTicks);
+                            }
                             break;
                         }
                     }
@@ -374,6 +383,7 @@ namespace SIPSorcery.Media
                         {
                             head.Used = false;
                             _nextSeq++;
+                            _lastTs = head.Ts;
                             _comfortNoise = true;   // Silence until the next packet.
                             continue;
                         }
@@ -490,6 +500,7 @@ namespace SIPSorcery.Media
             }
             slot.Used = false;
             _nextSeq++;
+            _lastTs = slot.Ts;
             int decoded = _decoder.DecodeAudio(payload, Format, output);
             if (decoded == 0)
             {
@@ -581,6 +592,20 @@ namespace SIPSorcery.Media
                 }
             }
             return null;
+        }
+
+        // The timestamp of the packet before this one: the nearest held, or else the last given out.
+        private long TsBefore(long seq)
+        {
+            for (long before = seq - 1; before >= _nextSeq; before--)
+            {
+                ref var slot = ref _slots[before & (Capacity - 1)];
+                if (slot.Used && slot.Seq == before)
+                {
+                    return slot.Ts;
+                }
+            }
+            return _lastTs;
         }
 
         private long MaxTicks(Span<short> output) => output.Length / _samplesPerTick;

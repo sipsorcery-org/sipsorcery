@@ -379,6 +379,46 @@ public class AudioJitterBufferUnitTest
     }
 
     /// <summary>
+    /// An out of order packet whose timestamp is far from those of the packets around it, ahead or behind, is
+    /// put in its place by its sequence number: the gap in the timestamps is not given out as hours of silence.
+    /// </summary>
+    [Theory]
+    [InlineData(5320u, 5320u + int.MaxValue, 0)]                 // Far ahead of the packet after it.
+    [InlineData(5320u, unchecked(5320u - int.MaxValue), 0)]      // Far behind the packet before it.
+    [InlineData(5320u + 28800000, 5160u + 28800000, 320)]        // The sender's timestamps jumped an hour at this packet.
+    [InlineData(unchecked(5320u - 28800000), unchecked(5160u - 28800000), 0)] // And an hour back.
+    public void OutOfOrderTimestampFarOffIsPutInItsPlaceUnitTest(uint nextTimestamp, uint timestamp, int silence)
+    {
+        logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+        logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+        // Once with the packet before it given out already, and once with it still held.
+        foreach (bool readFirst in new[] { true, false })
+        {
+            var stream = new Stream(Pcma);
+            stream.Buffer.Add(Ssrc, 100, 5000, Pcma.FormatID, stream.Payload(0), Ticks(0));
+            if (readFirst)
+            {
+                Assert.Equal(new[] { (AudioFrameKind.Received, 160) }, stream.ReadAll(0));
+            }
+            stream.Buffer.Add(Ssrc, 102, nextTimestamp, Pcma.FormatID, stream.Payload(2), Ticks(40));
+            stream.Buffer.Add(Ssrc, 101, timestamp, Pcma.FormatID, stream.Payload(1), Ticks(41));
+
+            // No more reads than it can take, so that a failure doesn't read out days of silence.
+            var output = new short[160];
+            long silent = 0;
+            for (int i = 0; i < 20; i++)
+            {
+                int count = stream.Buffer.Read(Ticks(41), output, out var kind);
+                silent += kind == AudioFrameKind.Silence ? count : 0;
+            }
+            Assert.Equal(silence, silent);
+            Assert.Equal(3, stream.Buffer.ReceivedPackets);
+            Assert.Equal(0, stream.Buffer.LostPackets);
+        }
+    }
+
+    /// <summary>
     /// After comfort noise the sender is quiet: when no packet comes, the time is filled with silence,
     /// not with voice made up from before the comfort noise.
     /// </summary>
