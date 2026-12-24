@@ -288,6 +288,64 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
+        /// Tests that a burst of requests that arrives while the channel is busy with another waits in the socket's
+        /// receive buffer. Linux's default holds about 90 of these and drops the rest.
+        /// </summary>
+        [Fact]
+        public async Task BurstWhileBusyIsReceivedUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            const int burst = 140;
+
+            var channel = new SIPUDPChannel(new IPEndPoint(IPAddress.Loopback, 0));
+            using var release = new ManualResetEventSlim();
+            int busy = 0;
+            int received = 0;
+            channel.SIPMessageReceived = (chan, localEP, remoteEP, buffer) =>
+            {
+                if (buffer.Length == 1)
+                {
+                    Interlocked.Exchange(ref busy, 1);
+                    release.Wait(5000);
+                }
+                else
+                {
+                    Interlocked.Increment(ref received);
+                }
+                return Task.CompletedTask;
+            };
+
+            try
+            {
+                Assert.True(await SendUntilAsync(channel.Port, new byte[] { 0x00 }, () => busy == 1, 5000), "The first datagram was not received.");
+
+                using (var sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                {
+                    var dst = new IPEndPoint(IPAddress.Loopback, channel.Port);
+                    var request = new byte[1000];
+                    for (int i = 0; i < burst; i++)
+                    {
+                        sender.SendTo(request, dst);
+                    }
+                }
+
+                release.Set();
+
+                await WaitForAsync(() => received == burst, 5000);
+                Assert.Equal(burst, received);
+            }
+            finally
+            {
+                release.Set();
+                channel.Close();
+            }
+
+            logger.LogDebug("-----------------------------------------");
+        }
+
+        /// <summary>
         /// Tests that creating a new SIP UDP channel works correctly.
         /// </summary>
         [Fact]

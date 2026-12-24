@@ -103,6 +103,11 @@ namespace SIPSorcery.SIP
             m_cts = new CancellationTokenSource();
 
             m_udpSocket = NetServices.CreateBoundUdpSocket(endPoint.Port, endPoint.Address, false, useDualMode);
+            if (m_udpSocket.ReceiveBufferSize < NetServices.UDP_RECEIVE_BUFFER_SIZE)
+            {
+                // Never made smaller: the system's default may have been raised for a busy server.
+                m_udpSocket.ReceiveBufferSize = NetServices.UDP_RECEIVE_BUFFER_SIZE;
+            }
             if (endPoint.Port == 0)
             {
                 Port = (m_udpSocket.LocalEndPoint as IPEndPoint).Port;
