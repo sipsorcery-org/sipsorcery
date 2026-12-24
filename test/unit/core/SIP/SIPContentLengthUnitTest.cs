@@ -149,6 +149,8 @@ namespace SIPSorcery.SIP.UnitTests
 
                 using (var client = new TcpClient())
                 {
+                    // Set before connecting, as macOS refuses it once the channel has reset the connection.
+                    client.ReceiveTimeout = 4000;
                     await client.ConnectAsync(IPAddress.Loopback, channel.ListeningSIPEndPoint.Port);
                     var stream = client.GetStream();
                     var bytes = Encoding.UTF8.GetBytes(data);
@@ -156,8 +158,9 @@ namespace SIPSorcery.SIP.UnitTests
 
                     if (expectClose)
                     {
-                        var closed = Task.Run(() => IsClosed(client.Client));
-                        Assert.True(await Task.WhenAny(closed, Task.Delay(5000)) == closed && await closed, "The connection was not closed.");
+                        var closed = Task.Run(() => WaitForClose(client.Client));
+                        Assert.True(await Task.WhenAny(closed, Task.Delay(5000)) == closed, "The connection was not closed.");
+                        Assert.Contains(await closed, new[] { "closed", nameof(SocketError.ConnectionReset), nameof(SocketError.ConnectionAborted) });
                     }
                     else
                     {
@@ -186,16 +189,19 @@ namespace SIPSorcery.SIP.UnitTests
             }
         }
 
-        private static bool IsClosed(Socket socket)
+        /// <summary>
+        /// Waits for the far end to close the connection and returns how the wait ended: "closed", the socket error or
+        /// "data received".
+        /// </summary>
+        private static string WaitForClose(Socket socket)
         {
             try
             {
-                socket.ReceiveTimeout = 4000;
-                return socket.Receive(new byte[1024]) == 0;
+                return socket.Receive(new byte[1024]) == 0 ? "closed" : "data received";
             }
             catch (SocketException excp)
             {
-                return excp.SocketErrorCode == SocketError.ConnectionReset || excp.SocketErrorCode == SocketError.ConnectionAborted;
+                return excp.SocketErrorCode.ToString();
             }
         }
     }
