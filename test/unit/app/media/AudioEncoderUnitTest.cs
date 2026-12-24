@@ -123,13 +123,18 @@ namespace SIPSorcery.Media.UnitTests
             logger.BeginScope(TestHelper.GetCurrentMethodName());
 
             var encoder = new AudioEncoder(includeOpus: true);
-            var pcm = CreateSineWavePcm(SAMPLES_PER_FRAME, OPUS_CLOCK_RATE, 440);
-
-            byte[] encoded = encoder.EncodeAudio(pcm, AudioCommonlyUsedFormats.OpusWebRTC);
+            var pcm = CreateSineWavePcm(SAMPLES_PER_FRAME * 2, OPUS_CLOCK_RATE, 440);
 
             var independentDecoder = OpusCodecFactory.CreateDecoder(OPUS_CLOCK_RATE, 1);
             var decodedPcm = new float[SAMPLES_PER_FRAME * 2];
-            int samplesPerChannel = independentDecoder.Decode(encoded, decodedPcm, decodedPcm.Length, false);
+            int samplesPerChannel = 0;
+
+            // The second frame is judged: the first opens with the codec's delay, near silence whose sign means nothing.
+            for (int frame = 0; frame < 2; frame++)
+            {
+                byte[] encoded = encoder.EncodeAudio(pcm.AsSpan(frame * SAMPLES_PER_FRAME, SAMPLES_PER_FRAME).ToArray(), AudioCommonlyUsedFormats.OpusWebRTC);
+                samplesPerChannel = independentDecoder.Decode(encoded, decodedPcm, decodedPcm.Length, false);
+            }
 
             int ZeroCrossings(Func<int, float> sample, int count)
             {
@@ -144,7 +149,7 @@ namespace SIPSorcery.Media.UnitTests
                 return crossings;
             }
 
-            int inputCrossings = ZeroCrossings(i => pcm[i], pcm.Length);
+            int inputCrossings = ZeroCrossings(i => pcm[SAMPLES_PER_FRAME + i], SAMPLES_PER_FRAME);
             int outputCrossings = ZeroCrossings(i => decodedPcm[i], samplesPerChannel);
 
             logger.LogDebug("Zero crossings input {Input}, output {Output}.", inputCrossings, outputCrossings);
@@ -729,6 +734,83 @@ namespace SIPSorcery.Media.UnitTests
 
             // A malformed packet, one that doesn't parse, carries nothing to recover.
             Assert.Equal(0, AudioEncoder.RecoverableSampleCount(new byte[] { 0x03 }, format));
+        }
+
+        /// <summary>
+        /// The encoder comes from the factory once, for mono, and keeps the settings it came with, except the ones
+        /// that follow the far end's maxplaybackrate.
+        /// </summary>
+        [Fact]
+        public void OpusEncoderFromFactoryUnitTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var made = new List<IOpusEncoder>();
+            using var audioEncoder = new AudioEncoder(includeOpus: true)
+            {
+                OpusEncoderFactory = (sampleRate, channels) =>
+                {
+                    Assert.Equal(OPUS_CLOCK_RATE, sampleRate);
+                    Assert.Equal(1, channels);
+                    var encoder = CreateOpusEncoder(false);
+                    encoder.Bitrate = 12000;
+                    encoder.UseVBR = false;
+                    made.Add(encoder);
+                    return encoder;
+                }
+            };
+            var format = new AudioFormat(AudioCodecsEnum.OPUS, 111, OPUS_CLOCK_RATE, 2, "maxplaybackrate=16000");
+            var tone = CreateSineWavePcm(SAMPLES_PER_FRAME, OPUS_CLOCK_RATE, 300);
+
+            // 12 kbit/s at a constant bitrate is 30 bytes for 20 ms.
+            Assert.All(Enumerable.Range(0, 5).Select(_ => audioEncoder.EncodeAudio(tone, format)), packet => Assert.Equal(30, packet.Length));
+            Assert.Equal(OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND, Assert.Single(made).MaxBandwidth);
+        }
+
+        /// <summary>
+        /// The decoder comes from the factory once, whether a packet, a lost one or one with in-band FEC is first, and
+        /// the factory's decoder is the one that decodes them all.
+        /// </summary>
+        [Theory]
+        [InlineData("decode")]
+        [InlineData("conceal")]
+        [InlineData("recover")]
+        public void OpusDecoderFromFactoryUnitTest(string first)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var made = new List<IOpusDecoder>();
+            using var audioEncoder = new AudioEncoder(includeOpus: true)
+            {
+                OpusDecoderFactory = (sampleRate, channels) =>
+                {
+                    var decoder = OpusCodecFactory.CreateDecoder(sampleRate, channels);
+                    made.Add(decoder);
+                    return decoder;
+                }
+            };
+            var format = AudioCommonlyUsedFormats.OpusWebRTC;
+            var packets = EncodeWithInBandFec(12);
+            var output = new short[SAMPLES_PER_FRAME];
+
+            void Receive(string how)
+            {
+                switch (how)
+                {
+                    case "decode": Assert.Equal(SAMPLES_PER_FRAME, audioEncoder.DecodeAudio(packets[8], format, output)); break;
+                    case "conceal": Assert.True(audioEncoder.TryConcealAudio(format, output)); break;
+                    case "recover": Assert.True(audioEncoder.TryRecoverAudio(format, packets[9], output)); break;
+                }
+            }
+
+            Receive(first);
+            Receive("decode");
+            Receive("conceal");
+            Receive("recover");
+            Assert.Equal(1, Assert.Single(made).NumChannels);
+            Assert.Equal(SAMPLES_PER_FRAME, made[0].LastPacketDuration);
         }
     }
 }
