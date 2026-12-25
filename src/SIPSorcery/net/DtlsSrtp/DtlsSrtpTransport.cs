@@ -42,7 +42,20 @@ namespace SIPSorcery.Net
 
         private IDtlsSrtpPeer _connection;
 
-        private readonly BlockingCollection<byte[]> _data = new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>());
+        /// <summary>
+        /// The most datagrams held for <see cref="Receive(byte[], int, int, int)"/>. More than a remote peer can have
+        /// in flight in full size packets within the SCTP receive window, and with <see cref="MAXIMUM_MTU"/> it
+        /// limits the queue to about 3 MB.
+        /// </summary>
+        internal const int MAXIMUM_QUEUED_DATAGRAMS = 2048;
+
+        private readonly BlockingCollection<byte[]> _data = new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>(), MAXIMUM_QUEUED_DATAGRAMS);
+
+        /// <summary>1 once a datagram has been dropped as the queue was full, so that it's only logged once.</summary>
+        private int _isQueueFullLogged;
+
+        /// <summary>The number of datagrams waiting to be received.</summary>
+        internal int QueuedDatagrams => _data.Count;
 
         /// <summary>
         /// Cancelled if the transport is closed before the DTLS handshake has completed. A handshake
@@ -170,9 +183,24 @@ namespace SIPSorcery.Net
 
         public int GetSendLimit() => MAXIMUM_MTU;
 
+        /// <summary>
+        /// Queues a datagram from the remote peer for <see cref="Receive(byte[], int, int, int)"/>.
+        /// </summary>
+        /// <remarks>
+        /// As with a socket's receive buffer, a datagram that doesn't fit is dropped: nothing has authenticated it,
+        /// and DTLS handshakes and SCTP both resend what's lost. One larger than <see cref="MAXIMUM_MTU"/> could
+        /// not be received, and isn't queued.
+        /// </remarks>
         public void WriteToRecvStream(byte[] buffer)
         {
-            _data.Add(buffer);
+            if (buffer.Length > MAXIMUM_MTU)
+            {
+                logger.LogDebug("DTLS transport dropped a {Length} byte datagram, the most it can receive is {ReceiveLimit}.", buffer.Length, MAXIMUM_MTU);
+            }
+            else if (!_data.TryAdd(buffer) && Interlocked.Exchange(ref _isQueueFullLogged, 1) == 0)
+            {
+                logger.LogWarning("DTLS transport receive queue is full with {Count} datagrams, dropping those that don't fit.", MAXIMUM_QUEUED_DATAGRAMS);
+            }
         }
 
         public void Close()

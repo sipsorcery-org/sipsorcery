@@ -17,7 +17,6 @@
 
 using System;
 using System.Linq;
-using System.Net.Sockets;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Tls;
@@ -117,11 +116,23 @@ namespace SIPSorcery.Net
         /// </summary>
         public event Action<RTCSctpTransportState> OnStateChanged;
 
-        private bool _isStarted;
+        /// <summary>
+        /// Raised on the receive thread if the DTLS transport fails, for example with a fatal alert from the remote
+        /// party. Nothing more can be received or sent on it.
+        /// </summary>
+        internal event Action<Exception> OnReceiveFailed;
+
+        private volatile bool _isStarted;
         private volatile bool _isClosed;
 
         /// <summary>
-        /// True once the receive thread has been started.
+        /// Set to end the receive thread. It's separate from <see cref="_isClosed"/> as the DTLS transport still has to be
+        /// read once SCTP has finished with it.
+        /// </summary>
+        private volatile bool _isReceiveStopped;
+
+        /// <summary>
+        /// True once SCTP has been started. The receive thread can be running before that, see <see cref="StartReceiving"/>.
         /// </summary>
         internal bool IsStarted => _isStarted;
 
@@ -215,21 +226,40 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Starts the SCTP transport receive thread.
+        /// Starts SCTP on the DTLS transport, and the receive thread if it isn't running already.
         /// </summary>
         public void Start(DatagramTransport dtlsTransport, bool isDtlsClient)
         {
             if (!_isStarted)
             {
+                StartReceiving(dtlsTransport, isDtlsClient);
                 _isStarted = true;
+            }
+        }
 
-                transport = dtlsTransport;
-                IsDtlsClient = isDtlsClient;
+        /// <summary>
+        /// Starts the receive thread without starting SCTP. Packets are read and discarded until
+        /// <see cref="Start"/> is called.
+        /// </summary>
+        /// <remarks>
+        /// The receive thread is the only reader the DTLS transport has once the handshake is complete. It has to be
+        /// read whether or not there's an SCTP association on it: that's how an alert, such as the close_notify that
+        /// ends the session, is noticed, and unread datagrams would otherwise be left to build up.
+        /// </remarks>
+        internal void StartReceiving(DatagramTransport dtlsTransport, bool isDtlsClient)
+        {
+            lock (_lock)
+            {
+                if (_receiveThread == null && !_isReceiveStopped)
+                {
+                    transport = dtlsTransport ?? throw new ArgumentNullException(nameof(dtlsTransport));
+                    IsDtlsClient = isDtlsClient;
 
-                _receiveThread = new Thread(DoReceive);
-                _receiveThread.Name = $"{THREAD_NAME_PREFIX}{RTCSctpAssociation.ID}";
-                _receiveThread.IsBackground = true;
-                _receiveThread.Start();
+                    _receiveThread = new Thread(DoReceive);
+                    _receiveThread.Name = $"{THREAD_NAME_PREFIX}{RTCSctpAssociation.ID}";
+                    _receiveThread.IsBackground = true;
+                    _receiveThread.Start();
+                }
             }
         }
 
@@ -250,6 +280,16 @@ namespace SIPSorcery.Net
         /// Closes the SCTP association and stops the receive thread.
         /// </summary>
         public void Close()
+        {
+            _isReceiveStopped = true;
+            CloseAssociation();
+        }
+
+        /// <summary>
+        /// Closes the SCTP association and leaves the receive thread reading the DTLS transport, for a peer
+        /// connection that carries on without data channels.
+        /// </summary>
+        internal void CloseAssociation()
         {
             lock (_lock)
             {
@@ -278,7 +318,7 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// The association only returns to the closed state when it ends: by an ABORT, received or sent, at the end
         /// of a shutdown, or when it can't be set up. It can't be set up again, so the transport closes with it
-        /// and stops receiving (W3C WebRTC section 6.1.2).
+        /// (W3C WebRTC section 6.1.2). The DTLS transport stays up, and what arrives on it is discarded.
         /// </remarks>
         private void OnAssociationStateChanged(SctpAssociationState associationState)
         {
@@ -355,78 +395,48 @@ namespace SIPSorcery.Net
         /// This method runs on a dedicated thread to listen for incoming SCTP
         /// packets on the DTLS transport.
         /// </summary>
-        private void DoReceive(object state)
+        /// <remarks>
+        /// It runs for as long as the DTLS transport does. Without an association to give them to, before SCTP is
+        /// started and after it has closed, packets are discarded.
+        /// </remarks>
+        private void DoReceive()
         {
             byte[] recvBuffer = new byte[SctpAssociation.DEFAULT_ADVERTISED_RECEIVE_WINDOW];
+            bool isSctpFailed = false;
+            Exception receiveFailure = null;
 
-            while (!_isClosed)
+            while (!_isReceiveStopped)
             {
+                bool isDiscarding = _isClosed || isSctpFailed;
+                int bytesRead;
+
+                if (isDiscarding)
+                {
+                    // Closed by this end, rather than with the association.
+                    SetClosedIfRequired();
+                }
+
                 try
                 {
-                    int bytesRead = transport.Receive(recvBuffer, 0, recvBuffer.Length, RECEIVE_TIMEOUT_MILLISECONDS);
+                    // Times out by design, so that a close is noticed.
+                    bytesRead = transport.Receive(recvBuffer, 0, recvBuffer.Length, RECEIVE_TIMEOUT_MILLISECONDS);
+                }
+                catch (Exception excp)
+                {
+                    // BouncyCastle has failed the DTLS connection, on a fatal alert for one.
+                    logger.LogError(excp, "SCTP fatal error receiving from the DTLS transport. {ErrorMessage}", excp.Message);
+                    receiveFailure = excp;
+                    break;
+                }
 
-                    if (bytesRead == DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE)
-                    {
-                        // Timed out waiting for a packet, this is by design and the receive attempt should
-                        // be retired.
-                        continue;
-                    }
-                    else if (bytesRead > 0)
-                    {
-                        // Parse an exact-length copy of the packet rather than the reused receive buffer.
-                        // The chunk parsers check their reads against the length each chunk declares, but
-                        // should one ever miss a check, reading past the end of the packet then fails as a
-                        // dropped packet instead of quietly picking up bytes earlier packets left behind.
-                        var packetBuffer = recvBuffer.AsSpan(0, bytesRead).ToArray();
+                if (bytesRead <= 0 || isDiscarding || !_isStarted)
+                {
+                    continue;
+                }
 
-                        if (!SctpPacket.VerifyChecksum(packetBuffer, 0, packetBuffer.Length))
-                        {
-                            logger.LogWarning("SCTP packet received on DTLS transport dropped due to invalid checksum.");
-                        }
-                        else
-                        {
-                            var pkt = SctpPacket.Parse(packetBuffer, 0, packetBuffer.Length);
-
-                            if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
-                            {
-                                var initChunk = pkt.Chunks.First(x => x.KnownType == SctpChunkType.INIT) as SctpInitChunk;
-                                logger.LogDebug("SCTP INIT packet received, initial tag {InitiateTag}, initial TSN {InitialTSN}.", initChunk.InitiateTag, initChunk.InitialTSN);
-
-                                GotInit(pkt, null);
-                            }
-                            else if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.COOKIE_ECHO))
-                            {
-                                // The COOKIE ECHO chunk is the 3rd step in the SCTP handshake when the remote party has
-                                // requested a new association be created.
-                                var cookie = base.GetCookie(pkt);
-
-                                if (cookie.IsEmpty())
-                                {
-                                    logger.LogWarning("SCTP error acquiring handshake cookie from COOKIE ECHO chunk.");
-                                }
-                                else
-                                {
-                                    RTCSctpAssociation.GotCookie(cookie);
-
-                                    if (pkt.Chunks.Count() > 1)
-                                    {
-                                        // There could be DATA chunks after the COOKIE ECHO chunk.
-                                        RTCSctpAssociation.OnPacketReceived(pkt);
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                RTCSctpAssociation.OnPacketReceived(pkt);
-                            }
-                        }
-                    }
-                    else if (_isClosed)
-                    {
-                        // The DTLS transport has been closed or is no longer available.
-                        logger.LogWarning("SCTP the RTCSctpTransport DTLS transport returned an error.");
-                        break;
-                    }
+                try
+                {
+                    ProcessPacket(recvBuffer, bytesRead);
                 }
                 catch (ApplicationException appExcp)
                 {
@@ -437,35 +447,115 @@ namespace SIPSorcery.Net
                 {
                     // Defence in depth for the same class of failure. Malformed input reaching a parser that
                     // indexes the receive buffer without its own length check surfaces as one of these rather
-                    // than as an ApplicationException, and the generic handler below would break out of the
-                    // loop and end the receive thread for good. A single bad packet from the remote party must
-                    // not cost the association, so drop it and carry on. Anything that genuinely leaves the
-                    // transport unusable will fail again on the next iteration through the socket or DTLS
-                    // exception paths.
+                    // than as an ApplicationException, and the generic handler below would end SCTP for good.
+                    // A single bad packet from the remote party must not cost the association, so drop it and
+                    // carry on. Anything that genuinely leaves the transport unusable will fail again on the
+                    // next iteration through the DTLS receive.
                     logger.LogWarning(parseExcp, "SCTP error parsing packet received on RTCSctpTransport, packet dropped. {Message}", parseExcp.Message);
-                }
-                catch (TlsFatalAlert alert) when (alert.InnerException is SocketException)
-                {
-                    var sockExcp = alert.InnerException as SocketException;
-                    logger.LogWarning(sockExcp, "SCTP RTCSctpTransport receive socket failure {SocketErrorCode}.", sockExcp.SocketErrorCode);
-                    break;
                 }
                 catch (Exception excp)
                 {
+                    // The end of SCTP, but not of the DTLS transport, which still has to be read.
                     logger.LogError(excp, "SCTP fatal error processing RTCSctpTransport receive. {ErrorMessage}", excp.Message);
-                    break;
+                    isSctpFailed = true;
                 }
             }
 
-            if (!_isClosed)
+            if (!_isClosed && _isStarted)
             {
                 logger.LogWarning("SCTP association {ID} receive thread stopped.", RTCSctpAssociation.ID);
             }
 
-            if (this.state != RTCSctpTransportState.Closed)
+            SetClosedIfRequired();
+
+            if (receiveFailure != null && !_isReceiveStopped)
             {
-                // Not already closed with the association.
-                SetState(RTCSctpTransportState.Closed);
+                try
+                {
+                    OnReceiveFailed?.Invoke(receiveFailure);
+                }
+                catch (Exception excp)
+                {
+                    logger.LogError(excp, "Exception handling a DTLS transport failure. {ErrorMessage}", excp.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves the transport to the closed state if it didn't get there with the association.
+        /// </summary>
+        /// <remarks>
+        /// This raises the application's data channel close events. An exception from one must not end the receive
+        /// thread, or the process.
+        /// </remarks>
+        private void SetClosedIfRequired()
+        {
+            if (state != RTCSctpTransportState.Closed)
+            {
+                try
+                {
+                    SetState(RTCSctpTransportState.Closed);
+                }
+                catch (Exception excp)
+                {
+                    logger.LogError(excp, "Exception handling the SCTP transport closing. {ErrorMessage}", excp.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Processes an SCTP packet received on the DTLS transport.
+        /// </summary>
+        /// <param name="recvBuffer">The receive buffer, which is reused.</param>
+        /// <param name="bytesRead">The length of the packet at the start of it.</param>
+        private void ProcessPacket(byte[] recvBuffer, int bytesRead)
+        {
+            // Parse an exact-length copy of the packet rather than the reused receive buffer.
+            // The chunk parsers check their reads against the length each chunk declares, but
+            // should one ever miss a check, reading past the end of the packet then fails as a
+            // dropped packet instead of quietly picking up bytes earlier packets left behind.
+            var packetBuffer = recvBuffer.AsSpan(0, bytesRead).ToArray();
+
+            if (!SctpPacket.VerifyChecksum(packetBuffer, 0, packetBuffer.Length))
+            {
+                logger.LogWarning("SCTP packet received on DTLS transport dropped due to invalid checksum.");
+            }
+            else
+            {
+                var pkt = SctpPacket.Parse(packetBuffer, 0, packetBuffer.Length);
+
+                if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
+                {
+                    var initChunk = pkt.Chunks.First(x => x.KnownType == SctpChunkType.INIT) as SctpInitChunk;
+                    logger.LogDebug("SCTP INIT packet received, initial tag {InitiateTag}, initial TSN {InitialTSN}.", initChunk.InitiateTag, initChunk.InitialTSN);
+
+                    GotInit(pkt, null);
+                }
+                else if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.COOKIE_ECHO))
+                {
+                    // The COOKIE ECHO chunk is the 3rd step in the SCTP handshake when the remote party has
+                    // requested a new association be created.
+                    var cookie = base.GetCookie(pkt);
+
+                    if (cookie.IsEmpty())
+                    {
+                        logger.LogWarning("SCTP error acquiring handshake cookie from COOKIE ECHO chunk.");
+                    }
+                    else
+                    {
+                        RTCSctpAssociation.GotCookie(cookie);
+
+                        if (pkt.Chunks.Count() > 1)
+                        {
+                            // There could be DATA chunks after the COOKIE ECHO chunk.
+                            RTCSctpAssociation.OnPacketReceived(pkt);
+                        }
+                    }
+                }
+                else
+                {
+                    RTCSctpAssociation.OnPacketReceived(pkt);
+                }
             }
         }
 
