@@ -326,9 +326,10 @@ public class PeerConnectionMediaStreamTests
         Assert.Equal(new[] { '5' }, agentTones.ToArray());
 
         stream.Dispose();
-        int afterDispose = Volatile.Read(ref framesHeard);
+        // What was sent, not what the caller hears: frames sent before the dispose can still be on their way.
+        ushort lastSent = agentPc.AudioStream.RtcpSession.LastSeqNum;
         await Task.Delay(200);
-        Assert.InRange(Volatile.Read(ref framesHeard) - afterDispose, 0, 2);
+        Assert.Equal(lastSent, agentPc.AudioStream.RtcpSession.LastSeqNum);
 
         agentPc.close();
         caller.close();
