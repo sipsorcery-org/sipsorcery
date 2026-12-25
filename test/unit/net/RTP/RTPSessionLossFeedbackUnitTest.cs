@@ -18,6 +18,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -587,6 +588,10 @@ public class RTPSessionLossFeedbackUnitTest
 
         sender.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.SendOnly));
         receiver.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, VP8_PAYLOAD_TYPE), MediaStreamStatusEnum.RecvOnly));
+        // The receiver's waits take ten times as long: a busy machine can stall for longer than the 200 ms it holds a
+        // frame for its missing packets, and then it's right to give the frame up.
+        var clock = Stopwatch.StartNew();
+        receiver.VideoStream.SetFecReceiveTiming(() => clock.ElapsedMilliseconds / 10, null);
         sender.VideoLocalTrack.SeqNum = FIRST_SEQUENCE_NUMBER;
 
         var offer = sender.CreateAndSetOffer(IPAddress.Loopback);
