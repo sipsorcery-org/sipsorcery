@@ -1,8 +1,7 @@
 name: unit-tests
 
 # The tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call: SIPSorcery's
-# unit tests, a job for each framework, and in one more job every other test project: those in Tests.slnf at the
-# same time, then the two that run in real time, which a busy processor makes fail.
+# unit tests, a job for each framework, and in one more job every other test project.
 #
 # The unit tests share static state, so in one process they run one after the other, and they spend most
 # of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
@@ -78,10 +77,11 @@ jobs:
       run: dotnet build Tests.slnf -c Release
     - name: Tests
       run: dotnet test Tests.slnf -c Release --no-build
-    - name: Realtime agents tests
+    # These make calls, and time out when the codecs' tests keep the processor busy. So they come after them,
+    # one project at a time. The dns tests ask servers on the internet.
+    - name: Real-time tests
       if: ${{ !cancelled() }}
-      run: dotnet test test/SIPSorcery.RealtimeAgents.UnitTest -c Release
-    # The dns tests ask servers on the internet.
-    - name: Integration tests
-      if: ${{ !cancelled() }}
-      run: dotnet test test/integration -c Release -f net10.0 --filter Category!=dns
+      shell: bash
+      run: >
+        printf '%s\n' SIPSorcery.Cli.UnitTest SIPSorcery.RealtimeAgents.UnitTest integration
+        | xargs -I {} dotnet test test/{} -c Release -f net10.0 --filter Category!=dns

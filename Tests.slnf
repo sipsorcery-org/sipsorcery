@@ -3,7 +3,6 @@
     "path": "SIPSorcery.slnx",
     "projects": [
       "test\\SIPSorcery.AV1.UnitTest\\SIPSorcery.AV1.UnitTest.csproj",
-      "test\\SIPSorcery.Cli.UnitTest\\SIPSorcery.Cli.UnitTest.csproj",
       "test\\SIPSorcery.H264.TestVectors\\SIPSorcery.H264.TestVectors.csproj",
       "test\\SIPSorcery.H264.UnitTest\\SIPSorcery.H264.UnitTest.csproj",
       "test\\SIPSorcery.OpenAI.Realtime.UnitTest\\SIPSorcery.OpenAI.Realtime.UnitTests.csproj",
