@@ -1214,6 +1214,67 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// The user agent has let go of the call by the time OnCallHungup is raised, so a handler can place the
+        /// next one.
+        /// </summary>
+        [Theory]
+        [InlineData(true, true)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(false, false)]
+        public async Task CallCanBePlacedWhenHungup(bool isPlaced, bool isOurs)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var call = isPlaced ? await ScriptedCall.PlacedAsync() : await ScriptedCall.ReceivedAsync();
+            var dialogue = call.Agent.Dialogue;
+            var next = new SIPCallDescriptor("alice", "secret", "sip:carol@192.0.2.10", "sip:alice@example.com", "sip:carol@192.0.2.10", null, null, null, SIPCallDirection.Out, null, null, null);
+            var hungup = new TaskCompletionSource<(SIPDialogue Ended, SIPDialogue Current)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string failure = null;
+            call.Agent.ClientCallFailed += (uac, error, response) => failure = error;
+            call.Agent.OnCallHungup += ended =>
+            {
+                var current = call.Agent.Dialogue;
+                _ = call.Agent.InitiateCallAsync(next, CreateMediaSession(false));
+                hungup.TrySetResult((ended, current));
+            };
+
+            if (isOurs)
+            {
+                call.Agent.Hangup();
+            }
+            else
+            {
+                Assert.Equal(200, call.Send(SIPMethodsEnum.BYE, null).StatusCode);
+            }
+
+            Assert.True(await Task.WhenAny(hungup.Task, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == hungup.Task, "The hang up wasn't raised.");
+            var (endedDialogue, currentDialogue) = await hungup.Task;
+            Assert.Same(dialogue, endedDialogue);
+            Assert.Null(currentDialogue);
+            Assert.Null(failure);
+            call.WaitForRequest(SIPMethodsEnum.INVITE, x => x.Header.CallId == next.CallId);
+        }
+
+        /// <summary>
+        /// A handler of OnCallHungup can dispose of the user agent, which waits for a call that is being ended.
+        /// </summary>
+        [Fact]
+        public async Task UserAgentCanBeDisposedWhenHungup()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // Not disposed of here: the handler disposes of its user agent, which can only be done once.
+            var call = await ScriptedCall.PlacedAsync();
+            call.Agent.OnCallHungup += _ => call.Agent.Dispose();
+
+            var hangup = Task.Run(call.Agent.Hangup);
+
+            Assert.True(await Task.WhenAny(hangup, Task.Delay(WAIT_TIMEOUT_MILLISECONDS)) == hangup, "The hang up didn't return.");
+            await hangup;
+        }
+
+        /// <summary>
         /// Our Hangup() at the same time as the far end's BYE, which ends the call on another thread and clears the
         /// client or server user agent and the media session that Hangup() is using. Seen on CI as a
         /// NullReferenceException in Hangup() when both ends of a call hung up at once. The window is a few

@@ -447,6 +447,9 @@ namespace SIPSorcery.SIP.App
         /// ending it, when a transfer is accepted by the remote party say. Applies to calls initiated by us
         /// and calls received by us. It's raised for <see cref="Hangup"/> before that returns.
         ///
+        /// The user agent has let go of the call by then, so a handler can place the next one:
+        /// <see cref="Dialogue"/> is null, and the call's is the event's argument.
+        ///
         /// It's also raised, after <see cref="ClientCallFailed"/> and with a null dialogue, for a call we placed that
         /// the remote party turned down. It isn't for one we cancelled or that wasn't answered in time.
         /// </summary>
@@ -2800,10 +2803,13 @@ namespace SIPSorcery.SIP.App
         /// <param name="isRemoteHangup">True if the far end ended the call with a BYE.</param>
         private void CallEnded(string callId, bool raiseHungup = true, bool isRemoteHangup = false)
         {
+            bool isHungup = false;
+            SIPDialogue hungupDialogue = null;
+
             try
             {
                 m_semaphoreSlim.Wait();
-                CallEndedSynchronised(callId, raiseHungup, isRemoteHangup);
+                isHungup = CallEndedSynchronised(callId, raiseHungup, isRemoteHangup, out hungupDialogue);
             }
             catch (ObjectDisposedException)
             {
@@ -2813,10 +2819,19 @@ namespace SIPSorcery.SIP.App
             {
                 TryReleaseSemaphore();
             }
+
+            // Not while holding the semaphore: a handler can place a call, which waits for it if that fails at
+            // once, or dispose of this user agent, which always does.
+            if (isHungup)
+            {
+                OnCallHungup?.Invoke(hungupDialogue);
+            }
         }
 
-        private void CallEndedSynchronised(string callId, bool raiseHungup, bool isRemoteHangup)
+        /// <returns>True if <see cref="OnCallHungup"/> is to be raised, with <paramref name="hungupDialogue"/>.</returns>
+        private bool CallEndedSynchronised(string callId, bool raiseHungup, bool isRemoteHangup, out SIPDialogue hungupDialogue)
         {
+            hungupDialogue = null;
             var transfer = _pendingTransfer;
 
             if (transfer != null && transfer.Dialogue.CallId.Equals(callId, StringComparison.OrdinalIgnoreCase))
@@ -2827,7 +2842,7 @@ namespace SIPSorcery.SIP.App
                     // this call's media, so the call ends when that one is answered or fails.
                     logger.LogDebug("The transferor hungup call {CallID}, its transfer goes on.", callId);
                     transfer.IsTransferorGone = true;
-                    return;
+                    return false;
                 }
                 else if (m_callDescriptor == transfer.CallDescriptor)
                 {
@@ -2848,7 +2863,7 @@ namespace SIPSorcery.SIP.App
                 _endedUac = m_uac;
                 m_uac = transfer?.Uac;
                 m_callDescriptor = transfer?.CallDescriptor;
-                return;
+                return false;
             }
 
             if (m_callDescriptor != null)
@@ -2868,11 +2883,9 @@ namespace SIPSorcery.SIP.App
                         MediaSession = null;
                     }
 
-                    if (raiseHungup)
-                    {
-                        OnCallHungup?.Invoke(m_sipDialogue);
-                    }
+                    hungupDialogue = m_sipDialogue;
                     m_sipDialogue = null;
+                    return raiseHungup;
                 }
             }
             else
@@ -2892,11 +2905,14 @@ namespace SIPSorcery.SIP.App
                             MediaSession = null;
                         }
 
-                        OnCallHungup?.Invoke(m_sipDialogue);
+                        hungupDialogue = m_sipDialogue;
                         m_sipDialogue = null;
+                        return true;
                     }
                 }
             }
+
+            return false;
         }
 
         /// <summary>

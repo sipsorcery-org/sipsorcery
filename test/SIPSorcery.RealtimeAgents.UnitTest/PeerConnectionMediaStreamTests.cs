@@ -17,6 +17,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -132,13 +133,17 @@ public class AudioFrameClockTests
         int frames = 0;
         using var clock = new AudioFrameClock(8000, (_, _) => Interlocked.Increment(ref frames), NullLogger.Instance);
 
+        var running = Stopwatch.StartNew();
         clock.Start();
         await Task.Delay(400);
         clock.Stop();
+        running.Stop();
         int atStop = Volatile.Read(ref frames);
         await Task.Delay(100);
 
-        Assert.InRange(atStop, 14, 26); // 20 or 21 at exactly real time.
+        // 20 or 21 at exactly real time. At most a frame at the start and one every 20 ms for as long as it ran: on a
+        // busy machine the delay is longer.
+        Assert.InRange(atStop, 14, (int)(running.ElapsedMilliseconds / AudioFrameClock.FrameMilliseconds) + 1);
         Assert.Equal(atStop, Volatile.Read(ref frames));
         Assert.False(clock.IsRunning);
     }
