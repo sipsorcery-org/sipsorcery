@@ -188,11 +188,25 @@ namespace SIPSorcery.SIP.App.UnitTests
             using var call = await TwoAgents.CallAsync(isWebRtc);
             var rejected = new List<int>();
             var holds = new HashSet<(string From, int CSeq)>();
+            var turnedDown = new HashSet<string>();
+            using var bothSent = new ManualResetEventSlim();
+            using var bothTurnedDown = new ManualResetEventSlim();
 
             foreach (var transport in new[] { call.CallerTransport, call.CalleeTransport })
             {
+                // Makes the holds cross however the threads are scheduled: neither end looks at the other's until both
+                // have been sent, and neither 491 goes until both ends have one to send.
+                transport.SIPRequestInTraceEvent += (_, _, request) => { if (request.Method == SIPMethodsEnum.INVITE) { bothSent.Wait(WAIT_TIMEOUT_MILLISECONDS); } };
+                transport.SIPResponseOutTraceEvent += (_, _, response) =>
+                {
+                    if (response.StatusCode == 491)
+                    {
+                        lock (turnedDown) { if (turnedDown.Add(response.Header.From.FromTag) && turnedDown.Count == 2) { bothTurnedDown.Set(); } }
+                        bothTurnedDown.Wait(WAIT_TIMEOUT_MILLISECONDS);
+                    }
+                };
                 transport.SIPResponseInTraceEvent += (_, _, response) => { lock (rejected) { if (response.StatusCode >= 300) { rejected.Add(response.StatusCode); } } };
-                transport.SIPRequestOutTraceEvent += (_, _, request) => { lock (holds) { if (request.Method == SIPMethodsEnum.INVITE) { holds.Add((request.Header.From.FromTag, request.Header.CSeq)); } } };
+                transport.SIPRequestOutTraceEvent += (_, _, request) => { lock (holds) { if (request.Method == SIPMethodsEnum.INVITE) { holds.Add((request.Header.From.FromTag, request.Header.CSeq)); if (holds.Count == 2) { bothSent.Set(); } } } };
             }
 
             call.Caller.PutOnHold();
