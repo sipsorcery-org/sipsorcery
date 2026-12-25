@@ -245,10 +245,17 @@ function codecNames(kind) {
   return [...new Set(names)].filter((n) => !/^(rtx|red|ulpfec|flexfec-03|CN|telephone-event)$/i.test(n));
 }
 
-const BROWSERS_ORDER = "the browser's order";
+const NO_PREFERENCE = "no preference";
+const HOLD = { sendrecv: "sendonly", recvonly: "inactive" }, RESUME = { sendonly: "sendrecv", inactive: "recvonly" };
 
+// The same ones in the same order as our side's (SdpSignallingLab and SdpLabSide), and then what only a browser has:
+// replaceTrack, an encoding on or off, and stop.
 function controls() {
-  const list = [{ action: "offer", label: "Offer", title: "createOffer and setLocalDescription, and send it with its candidates: the lab answers." }];
+  const list = [
+    { action: "offer", label: "Offer", title: "createOffer and setLocalDescription, and send it with its candidates: the lab answers." },
+    { action: "hold", label: "Hold", title: "sendrecv to sendonly, recvonly to inactive (RFC 3264 section 8.4), and offer." },
+    { action: "resume", label: "Resume", title: "Back from hold, and offer." },
+  ];
   if (pc.signalingState === "have-local-offer") {
     list.push({ action: "rollback", label: "Roll back", title: "setLocalDescription({ type: \"rollback\" })." });
   }
@@ -261,23 +268,29 @@ function controls() {
     const { t, index } = item, kind = kindOf(t), group = nameOf(item), target = String(index);
     const active = t.sender.getParameters?.().encodings?.some((e) => e.active !== false);
     list.push(
-      t.sender.track
-        ? { action: "replace-track", target, group, value: "off", label: "Send no track", title: "replaceTrack(null): it stops sending with no negotiation." }
-        : { action: "replace-track", target, group, value: "on", label: "Send a track", title: "replaceTrack with a track: it sends if its direction lets it, with no negotiation." });
-    if (active != null && t.sender.track) {
-      list.push({ action: "encoding", target, group, value: active ? "off" : "on", label: active ? "Turn its encoding off" : "Turn its encoding on",
-        title: "setParameters with active set on each encoding: no negotiation." });
-    }
-    list.push(
       t.direction !== "inactive"
         ? { action: "direction", target, group, value: "inactive", label: "Stop it", title: "Its direction set to inactive: it keeps its m-line, and stops once that's negotiated." }
-        : { action: "direction", target, group, value: paused.get(t) ?? "sendrecv", label: "Start it again", title: "Its direction set back to what it was: it starts once that's negotiated." },
-      { action: "remove", target, group, label: "Remove it", title: "RTCRtpTransceiver.stop, which is for good: the next offer has its m-line with port 0." },
+        : { action: "direction", target, group, value: paused.get(t) ?? (t.sender.track ? "sendrecv" : "recvonly"), label: "Start it again", title: "Its direction set back to what it was: it starts once that's negotiated." });
+    if (t.sender.track) {
+      list.push(
+        { action: "remove-track", target, group, label: "Remove its track", title: "removeTrack: the next offer has its m-line without sending, so sendrecv is recvonly." },
+        { action: "replace-track", target, group, value: "off", label: "Send no track", title: "replaceTrack(null): it stops sending with no negotiation. Only a browser has this." });
+    } else if (/^send/.test(t.direction)) {
+      list.push({ action: "replace-track", target, group, value: "on", label: "Send a track", title: "replaceTrack with a track: it sends with no negotiation. Only a browser has this." });
+    } else {
+      list.push({ action: "add-track", target, group, label: "Add a track", title: "replaceTrack with a track, and its direction set to sendrecv: the next offer has this m-line sendrecv." });
+    }
+    if (active != null && t.sender.track) {
+      list.push({ action: "encoding", target, group, value: active ? "off" : "on", label: active ? "Turn its encoding off" : "Turn its encoding on",
+        title: "setParameters with active set on each encoding: no negotiation. Only a browser has this." });
+    }
+    list.push(
+      { action: "remove", target, group, label: "Remove it", title: "RTCRtpTransceiver.stop, which is for good: the next offer has its m-line with port 0. Only a browser has this." },
       { action: "direction", target, group, label: "direction", choices: ["sendrecv", "sendonly", "recvonly", "inactive"], value: t.direction,
-        title: "The transceiver's direction: its next offer or answer has it." });
+        title: "Its direction in the next offer or answer. It doesn't start an exchange." });
     const names = codecNames(kind);
     if (names.length > 1 && t.setCodecPreferences) {
-      list.push({ action: "prefer", target, group, kind, label: "codec first", choices: [BROWSERS_ORDER, ...names], value: preferred.get(t) ?? BROWSERS_ORDER,
+      list.push({ action: "prefer", target, group, kind, label: "codec first", choices: [NO_PREFERENCE, ...names], value: preferred.get(t) ?? NO_PREFERENCE,
         title: "setCodecPreferences: the codec first and the rest after it, in the next offer or answer." });
     }
   }
@@ -291,6 +304,11 @@ async function act({ action, kind, target, value }) {
   const t = item?.t, name = item ? nameOf(item) : "";
   switch (action) {
     case "offer":
+      return offer();
+    case "hold":
+    case "resume":
+      for (const { t } of live()) t.direction = (action === "hold" ? HOLD : RESUME)[t.direction] ?? t.direction;
+      await did(action === "hold" ? "held: sendrecv is sendonly and recvonly is inactive in its offer." : "resumed: sendonly is sendrecv and inactive is recvonly in its offer.");
       return offer();
     case "rollback":
       await pc.setLocalDescription({ type: "rollback" });
@@ -324,6 +342,15 @@ async function act({ action, kind, target, value }) {
       await t.sender.setParameters(parameters);
       return did(`turned ${name}'s encoding ${value} (setParameters): no negotiation.`);
     }
+    case "remove-track":
+      pc.removeTrack(t.sender);
+      takeBack(t.sender);
+      return did(`removed ${name}'s track (removeTrack): its next offer has the m-line without it.`);
+    case "add-track":
+      await t.sender.replaceTrack(give(kindOf(t))[0]);
+      settle();
+      t.direction = "sendrecv";
+      return did(`gave ${name} a track (replaceTrack) and set it to sendrecv: its next offer has it.`);
     case "remove":
       t.stop();
       takeBack(t.sender);
@@ -335,9 +362,9 @@ async function act({ action, kind, target, value }) {
     case "prefer": {
       const codecs = RTCRtpReceiver.getCapabilities(kindOf(t)).codecs;
       const first = codecs.filter((c) => c.mimeType.split("/")[1] === value);
-      t.setCodecPreferences(value === BROWSERS_ORDER ? [] : [...first, ...codecs.filter((c) => !first.includes(c))]);
-      if (value === BROWSERS_ORDER) preferred.delete(t); else preferred.set(t, value);
-      return did(`put ${value === BROWSERS_ORDER ? "its codecs back in the browser's order" : `${value} first`} for ${name}: its next offer or answer has it.`);
+      t.setCodecPreferences(value === NO_PREFERENCE ? [] : [...first, ...codecs.filter((c) => !first.includes(c))]);
+      if (value === NO_PREFERENCE) preferred.delete(t); else preferred.set(t, value);
+      return did(`has ${value === NO_PREFERENCE ? "no codec preference" : `${value} first`} for ${name}: its next offer or answer has it.`);
     }
     default:
       throw new Error(`"${action}" isn't something this page does`);

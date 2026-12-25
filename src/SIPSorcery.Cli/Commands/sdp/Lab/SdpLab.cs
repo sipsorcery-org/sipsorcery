@@ -61,6 +61,11 @@ internal sealed class SdpLabAction
     /// <summary>For a stream's action, the kind it's for.</summary>
     public string? Kind { get; init; }
 
+    /// <summary>For one stream's action, its place among its kind's, and its name, which the page puts over its controls.</summary>
+    public string? Target { get; init; }
+
+    public string? Group { get; init; }
+
     /// <summary>For a choice, what can be chosen, and what's chosen now.</summary>
     public IReadOnlyList<string>? Choices { get; init; }
 
@@ -467,6 +472,15 @@ internal abstract class SdpLab : IDisposable
         _ => null,
     };
 
+    internal static readonly string[] Directions = { "sendrecv", "sendonly", "recvonly", "inactive" };
+
+    /// <summary>The direction the application chose for a stream: what an answer narrowed it from, if one did.</summary>
+    internal static MediaStreamStatusEnum ChosenDirection(MediaSessionSnapshot snapshot, MediaStream stream, MediaStreamTrack track)
+    {
+        var shown = snapshot.Streams.FirstOrDefault(x => x.Kind == stream.MediaType && x.Index == stream.Index);
+        return shown?.LocalStatusBeforeAnswer ?? shown?.LocalStatus ?? track.StreamStatus;
+    }
+
     /// <summary>
     /// A session's choices of direction, a kind each, for the kinds it has a track of.
     /// </summary>
@@ -478,15 +492,11 @@ internal abstract class SdpLab : IDisposable
         {
             if (PrimaryStream(session, kind) is MediaStream stream && stream.LocalTrack is MediaStreamTrack track)
             {
-                // What the application chose is what an answer narrowed it from, if one did.
-                var shown = snapshot.Streams.FirstOrDefault(x => x.Kind == kind && x.Index == stream.Index);
-                var chosen = shown?.LocalStatusBeforeAnswer ?? shown?.LocalStatus ?? track.StreamStatus;
-
                 yield return new SdpLabAction("direction", $"{kind} direction", side)
                 {
                     Kind = kind.ToString(),
-                    Choices = new[] { "sendrecv", "sendonly", "recvonly", "inactive" },
-                    Value = DirectionName(chosen),
+                    Choices = Directions,
+                    Value = DirectionName(ChosenDirection(snapshot, stream, track)),
                     Title = $"The direction our next offer or answer gives the first {kind} track. It doesn't start an exchange.",
                 };
             }

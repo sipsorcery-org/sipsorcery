@@ -1004,10 +1004,11 @@ flattened `getStats()` once a second (~400 JS). Signalling over the lab's WebSoc
   what the lab sends it: descriptions, and a control clicked in the inspector page. Same origin and
   JSON only, as `/lab` is.
 - **The peer page** (`peer.html` 50, `peer.js` 421) sends a tone and a counter on a canvas, so it
-  asks for no camera or microphone, and plays nothing. Its controls (offer, roll back, add a
-  transceiver, direction, codec first, `replaceTrack`, an encoding on or off, stop, restart ICE, add
-  a data channel) are defined once, there. Stopping a stream and starting it again is its direction,
-  `inactive` and back, which keeps the m-line and the transport; `RTCRtpTransceiver.stop()`, which
+  asks for no camera or microphone, and plays nothing. Its controls are defined once, there: the same
+  ones in the same order as our side's (`SdpLabSide.Actions`), each stream's under its name, and then
+  three SIPSorcery has no call for, `replaceTrack`, an encoding on or off (`setParameters`) and
+  `RTCRtpTransceiver.stop()`. Stopping a stream and starting it again is its direction,
+  `inactive` and back, which keeps the m-line and the transport; `stop()`, which
   can't be undone, is the button to remove it. They go to the lab with each report, so the inspector
   page draws the same ones and a click on either page does the same. Everything that touches the
   peer connection is in one queue.

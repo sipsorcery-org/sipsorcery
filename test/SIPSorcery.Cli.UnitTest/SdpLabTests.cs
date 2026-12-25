@@ -213,7 +213,7 @@ public class SdpLabTests
         using var lab = Loopback(log, "webrtc-audio", "webrtc-audio");
 
         var choice = lab.State()["actions"]!.AsArray().Single(x => x!["action"]!.GetValue<string>() == "prefer" && x["side"]!.GetValue<string>() == "ours");
-        Assert.Equal("PCMU", choice!["value"]!.GetValue<string>());
+        Assert.Equal("no preference", choice!["value"]!.GetValue<string>());
         Assert.Contains("PCMA", choice["choices"]!.AsArray().Select(x => x!.GetValue<string>()));
 
         await Act(lab, "prefer", "ours", "audio", "PCMA");
@@ -229,6 +229,109 @@ public class SdpLabTests
 
         var state = await Act(lab, "prefer", "ours", "audio", "OPUS");
         Assert.Contains("has no OPUS", state["error"]!.GetValue<string>());
+
+        // Without a preference the next offer keeps the order that was agreed.
+        await Act(lab, "prefer", "ours", "audio", "no preference");
+        Assert.Null(lab.Ours.GetMediaSnapshot().Streams.First(x => x.Kind == SDPMediaTypesEnum.audio).CodecPreferences?.FirstOrDefault());
+        await Act(lab, "offer", "ours");
+        Assert.Matches(@"m=audio \d+ \S+ 8 ", Events(log, "description")[2]["sdp"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A stream has its controls under its name, as a browser's transceivers do: stopped, it can be started again, and
+    /// without its track it can have another on the same m-line, but for SIP. Each control is sent as the state has it, as
+    /// the page does.
+    /// </summary>
+    [Theory]
+    [InlineData("webrtc-av", "ours")]
+    [InlineData("webrtc-av", "theirs")]
+    [InlineData("sip-av", "ours")]
+    public async Task AStreamsControlsStayWithIt(string profile, string side)
+    {
+        using var log = new SdpLabLog();
+        using var lab = Loopback(log, profile, profile);
+        var session = side == "ours" ? lab.Ours : lab.Theirs;
+        var isWebRtc = session is RTCPeerConnection;
+        await Act(lab, "offer", side);
+
+        var names = Groups();
+        Assert.Equal(2, names.Length);
+        Assert.StartsWith(isWebRtc ? "audio mid " : "audio", names[0]);
+        Assert.StartsWith(isWebRtc ? "video mid " : "video", names[1]);
+        Assert.Equal(new[] { "Stop it", "Remove its track" }, Buttons(names[1]));
+
+        await Click(names[0], "Stop it");
+        await Act(lab, "offer", side);
+        Assert.Equal((MediaStreamStatusEnum.Inactive, MediaStreamStatusEnum.SendRecv), (Status(0), Status(1)));
+        Assert.Equal(new[] { "Start it again", "Remove its track" }, Buttons(names[0]));
+
+        await Click(names[0], "Start it again");
+        await Act(lab, "offer", side);
+        Assert.Equal(MediaStreamStatusEnum.SendRecv, Status(0));
+
+        await Click(names[1], "Remove its track");
+
+        if (!isWebRtc)
+        {
+            // SIP's has port 0 from then on, and another has an m-line of its own.
+            await Act(lab, "offer", side);
+            Assert.Equal(names[..1], Groups());
+            await Act(lab, "add-track", side, "video");
+            await Act(lab, "offer", side);
+            var offer = Events(log, "description").Last(x => x["type"]!.GetValue<string>() == "offer")["sdp"]!.GetValue<string>();
+            Assert.Matches(@"(?s)m=audio [1-9].*m=video 0 .*m=video [1-9].*a=sendrecv", offer);
+            Assert.Equal(new[] { names[0], "video 2" }, Groups());
+            return;
+        }
+
+        Assert.Equal(new[] { "Add a track" }, Buttons(names[1]));
+        await Act(lab, "offer", side);
+        Assert.Equal(MediaStreamStatusEnum.RecvOnly, Status(1));
+        Assert.Equal(new[] { "Stop it", "Add a track" }, Buttons(names[1]));
+
+        await Click(names[1], "Add a track");
+        await Act(lab, "offer", side);
+        Assert.Equal(MediaStreamStatusEnum.SendRecv, Status(1));
+        Assert.Equal(names, Groups());
+
+        JsonObject[] Controls() => lab.State()["actions"]!.AsArray().Select(x => x!.AsObject())
+            .Where(x => x["side"]?.GetValue<string>() == side && x["group"] != null).ToArray();
+        string[] Groups() => Controls().Select(x => x["group"]!.GetValue<string>()).Distinct().ToArray();
+        string[] Buttons(string group) => Controls().Where(x => x["group"]!.GetValue<string>() == group && x["choices"] == null)
+            .Select(x => x["label"]!.GetValue<string>()).ToArray();
+        MediaStreamStatusEnum? Status(int place) => session.GetMediaSnapshot().Streams[place].LocalStatus;
+
+        async Task Click(string group, string label)
+        {
+            var control = Controls().Single(x => x["group"]!.GetValue<string>() == group && x["label"]!.GetValue<string>() == label);
+            var state = await lab.ActAsync(new JsonObject(new[] { "action", "side", "kind", "target", "value" }
+                .Select(x => KeyValuePair.Create(x, control[x]?.DeepClone()))));
+            Assert.Null(state["error"]);
+        }
+    }
+
+    /// <summary>Two streams of a kind each have controls, and what the library can only do to the first is only the first's.</summary>
+    [Fact]
+    public async Task ASecondStreamOfAKindHasControlsOfItsOwn()
+    {
+        using var log = new SdpLabLog();
+        using var lab = Loopback(log, "webrtc-audio", "webrtc-audio");
+        await Act(lab, "add-track", "ours", "audio");
+        await Act(lab, "offer", "ours");
+
+        var controls = lab.State()["actions"]!.AsArray().Where(x => x!["side"]?.GetValue<string>() == "ours" && x["group"] != null).ToList();
+        Assert.Equal(2, controls.Select(x => x!["group"]!.GetValue<string>()).Distinct().Count());
+        Assert.DoesNotContain(controls, x => x!["target"]!.GetValue<string>() == "1" && x["action"]!.GetValue<string>() == "direction");
+
+        var second = new JsonObject { ["action"] = "prefer", ["side"] = "ours", ["kind"] = "audio", ["target"] = "1", ["value"] = "PCMA" };
+        Assert.Null((await lab.ActAsync(second))["error"]);
+        await Act(lab, "offer", "ours");
+        var lines = Events(log, "description")[2]["sdp"]!.GetValue<string>().Split("\r\n").Where(x => x.StartsWith("m=audio")).ToArray();
+        Assert.Matches(@"m=audio \d+ \S+ 0 ", lines[0]);
+        Assert.Matches(@"m=audio \d+ \S+ 8 ", lines[1]);
+
+        second = new JsonObject { ["action"] = "direction", ["side"] = "ours", ["kind"] = "audio", ["target"] = "1", ["value"] = "inactive" };
+        Assert.Contains("first audio stream only", (await lab.ActAsync(second))["error"]!.GetValue<string>());
     }
 
     [Fact]

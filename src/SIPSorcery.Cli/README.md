@@ -716,8 +716,9 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
 ```
 
 - **Loopback** passes the SDP between our session and another made from `--peer-profile` (the same
-  kind of session; `--profile`'s by default). Either side can offer, hold, resume, set a direction,
-  put a codec first, add or remove a track, restart ICE, add a data channel or roll back (WebRTC).
+  kind of session; `--profile`'s by default). Either side can offer, hold, resume, stop and start a
+  stream, set its direction, put a codec first, add or remove a track, restart ICE, add a data channel
+  or roll back (WebRTC). Each stream has its own controls, under its name.
   With **Hold before sending** each offer and answer waits once it's set: edit it by hand and send
   it (the trace notes the edit, with the checks on what was sent), or hold both sides' offers and
   send them for glare. The other session's view of each stream is under *Their session* in State.
@@ -730,11 +731,12 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
 - **Browser** has a browser's own `RTCPeerConnection` as the far end. The controls link to the peer
   page (`http://localhost:8090/peer.html`): open it in the browser to test, Chrome, Edge, Firefox or
   Safari, in a window of its own, as a browser slows a tab that isn't showing. It sends a tone and a
-  canvas, asks for no camera or microphone, and plays nothing. Either side can offer. The
-  browser's controls (add a transceiver, stop and start a stream, direction, codec first,
-  `replaceTrack`, an encoding on or off, remove, restart ICE, add a data channel, roll back) are on
-  both pages. **Stop it** sets a stream's direction to `inactive` and **Start it again** sets it back,
-  each with the next offer or answer. **Remove it** is `RTCRtpTransceiver.stop()`, which is for good.
+  canvas, asks for no camera or microphone, and plays nothing. Either side can offer. The two sides
+  have the same controls, as in loopback, and the browser's are on both pages. **Stop it** sets a
+  stream's direction to `inactive` and **Start it again** sets it back, and **Remove its track** is
+  `removeTrack`, which leaves the stream receiving, each with the next offer or answer. Three are only
+  the browser's, as SIPSorcery has no call for them: **Send no track** (`replaceTrack`), **Turn its
+  encoding off** (`setParameters`), and **Remove it**, `RTCRtpTransceiver.stop()`, which is for good.
   If that's the first stream the browser makes a new connection for the rest, which its SDP doesn't
   say, and our session takes the old one closing for the browser hanging up. The box says that's
   why the call ended. State puts what the
