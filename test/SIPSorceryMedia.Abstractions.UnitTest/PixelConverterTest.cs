@@ -35,7 +35,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that a BGR24 bitmap can be round tripped to I420 and back again.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void RoundtripBgr24ToI420Test()
         {
             Bitmap bmp = new Bitmap("img/ref-bgr24.bmp");
@@ -61,7 +61,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that a BGRA32 bitmap can be round tripped to I420 and back again.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void RoundtripBgra32ToI420Test()
         {
             Bitmap bmp = new Bitmap("img/ref-bgra32.bmp");
@@ -88,7 +88,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that a known image in I420 (ffmpeg -pix_fmt yuv420p) can be converted to a bitmap.
         /// </summary>
-        [Fact]
+        [WindowsFact]
          public unsafe void ConvertKnownI420ToBGRTest()
         {
             int width = 640;
@@ -108,7 +108,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that a known image in NV12 (ffmpeg -pix_fmt nv12) can be converted to a bitmap.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void ConvertKnownNV12ToBGRTest()
         {
             logger.LogDebug("--> " + System.Reflection.MethodBase.GetCurrentMethod().Name);
@@ -161,7 +161,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that a 480p image can be converted to I420 and back successfully.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void Roundtrip_Bitmap_640x480()
         {
             int width = 640;
@@ -191,7 +191,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that an image with an uneven height can be converted to I420 and back successfully.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void Roundtrip_Bitmap_720x405()
         {
             int width = 720;
@@ -222,7 +222,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that an image with an uneven width can be converted to I420 and back successfully.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void Roundtrip_Bitmap_719x404()
         {
             int width = 719;
@@ -252,7 +252,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// <summary>
         /// Tests that an image with an uneven width and height can be converted to I420 and back successfully.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void Roundtrip_Bitmap_719x405()
         {
             int width = 719;
@@ -283,7 +283,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// Tests that a known NV12 image can be converted to I420 and the resulting
         /// image can be rendered to a bitmap.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void ConvertNV12ToI420Test()
         {
             logger.LogDebug("--> " + System.Reflection.MethodBase.GetCurrentMethod().Name);
@@ -314,7 +314,7 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
         /// Tests that a known I420 image can be converted to NV12 and the resulting
         /// image can be rendered to a bitmap.
         /// </summary>
-        [Fact]
+        [WindowsFact]
         public unsafe void ConvertI420ToNV12Test()
         {
             logger.LogDebug("--> " + System.Reflection.MethodBase.GetCurrentMethod().Name);

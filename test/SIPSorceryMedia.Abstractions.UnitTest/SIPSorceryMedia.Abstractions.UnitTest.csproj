@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
@@ -24,7 +24,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj" />
-    <ProjectReference Include="..\unit\SIPSorcery.UnitTests.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\WindowsFactAttribute.cs" Link="WindowsFactAttribute.cs" />
   </ItemGroup>
 
   <ItemGroup>
