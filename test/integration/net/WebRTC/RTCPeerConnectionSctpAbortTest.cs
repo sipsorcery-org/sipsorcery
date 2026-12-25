@@ -55,7 +55,7 @@ namespace SIPSorcery.Net.IntegrationTests
                 bob.ondatachannel += dc => bobDcTask.TrySetResult(dc);
 
                 await NegotiateAsync(alice, bob);
-                await WithTimeout(Task.WhenAll(aliceOpened.Task, bobDcTask.Task));
+                await WithTimeout(Task.WhenAll(aliceOpened.Task, bobDcTask.Task), "the data channel to open", alice, bob);
                 var bobDc = await bobDcTask.Task;
 
                 string aliceError = null;
@@ -75,7 +75,7 @@ namespace SIPSorcery.Net.IntegrationTests
 
                 bob.sctp.RTCSctpAssociation.Abort(new SctpErrorUserInitiatedAbort { AbortReason = "Test over." });
 
-                await WithTimeout(Task.WhenAll(aliceClosed.Task, bobClosed.Task));
+                await WithTimeout(Task.WhenAll(aliceClosed.Task, bobClosed.Task), "the data channels to close", alice, bob);
 
                 Assert.Equal(RTCDataChannelState.closed, aliceDc.readyState);
                 Assert.StartsWith("sctp-failure", aliceError);
@@ -110,11 +110,14 @@ namespace SIPSorcery.Net.IntegrationTests
             Assert.Equal(SetDescriptionResultEnum.OK, offerer.setRemoteDescription(answer));
         }
 
-        private static async Task WithTimeout(Task task)
+        private static async Task WithTimeout(Task task, string description, RTCPeerConnection alice, RTCPeerConnection bob)
         {
             var completed = await Task.WhenAny(task, Task.Delay(Timeout));
-            Assert.Same(task, completed);
+            Assert.True(completed == task, $"Timed out waiting for {description}. Alice: {States(alice)}. Bob: {States(bob)}.");
             await task;
         }
+
+        private static string States(RTCPeerConnection pc) =>
+            $"connection {pc.connectionState}, ICE {pc.iceConnectionState}, DTLS {pc.dtlsState}, SCTP {pc.sctp.state}, association {pc.sctp.RTCSctpAssociation.State}";
     }
 }

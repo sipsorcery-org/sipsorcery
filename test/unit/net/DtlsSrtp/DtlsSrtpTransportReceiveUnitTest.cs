@@ -219,6 +219,49 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Datagrams nothing receives are only kept up to a limit, and the first ones in are the ones kept. The queue
+        /// had no limit, and grew for as long as the remote peer sent.
+        /// </summary>
+        [Fact]
+        public void WriteToRecvStream_NothingReceiving_QueueIsLimited()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new DtlsSrtpTransport(new DtlsSrtpClient(new BcTlsCrypto()));
+            transport.WriteToRecvStream(new byte[] { 1 });
+            for (int i = 0; i < DtlsSrtpTransport.MAXIMUM_QUEUED_DATAGRAMS + 100; i++)
+            {
+                transport.WriteToRecvStream(new byte[] { 2 });
+            }
+
+            Assert.Equal(DtlsSrtpTransport.MAXIMUM_QUEUED_DATAGRAMS, transport.QueuedDatagrams);
+
+            var buffer = new byte[8];
+            Assert.Equal(1, transport.Receive(buffer, 0, buffer.Length, LONG_WAIT_MILLISECONDS));
+            Assert.Equal(1, buffer[0]);
+
+            // There's room for one again.
+            transport.WriteToRecvStream(new byte[] { 3 });
+            Assert.Equal(DtlsSrtpTransport.MAXIMUM_QUEUED_DATAGRAMS, transport.QueuedDatagrams);
+        }
+
+        /// <summary>
+        /// A datagram bigger than the transport can receive isn't queued, which limits the bytes held as well as
+        /// the count.
+        /// </summary>
+        [Fact]
+        public void WriteToRecvStream_LargerThanTheReceiveLimit_NotQueued()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var transport = new DtlsSrtpTransport(new DtlsSrtpClient(new BcTlsCrypto()));
+            transport.WriteToRecvStream(new byte[DtlsSrtpTransport.MAXIMUM_MTU + 1]);
+            Assert.Equal(0, transport.QueuedDatagrams);
+            transport.WriteToRecvStream(new byte[DtlsSrtpTransport.MAXIMUM_MTU]);
+            Assert.Equal(1, transport.QueuedDatagrams);
+        }
+
+        /// <summary>
         /// A datagram too big for the buffer is dropped, and the same receive goes on to return the next
         /// one. Copying it threw, which BouncyCastle takes as fatal. See GHSA-x8r5-6rjr-439p.
         /// </summary>
@@ -256,13 +299,13 @@ namespace SIPSorcery.Net.UnitTests
                 {
                     while (!stop.IsCancellationRequested)
                     {
-                        transport.WriteToRecvStream(new byte[DtlsSrtpTransport.MAXIMUM_MTU + 1]);
+                        transport.WriteToRecvStream(new byte[DtlsSrtpTransport.MAXIMUM_MTU]);
                         Thread.Sleep(10);
                     }
                 }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
                 var receiveTask = Task.Factory.StartNew(
-                    () => transport.Receive(new byte[DtlsSrtpTransport.MAXIMUM_MTU], 0, DtlsSrtpTransport.MAXIMUM_MTU, 300),
+                    () => transport.Receive(new byte[DtlsSrtpTransport.MAXIMUM_MTU], 0, DtlsSrtpTransport.MAXIMUM_MTU - 1, 300),
                     CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
                 var winner = await Task.WhenAny(receiveTask, Task.Delay(LONG_WAIT_MILLISECONDS));

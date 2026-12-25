@@ -127,6 +127,45 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The remote party's INIT is already waiting on the DTLS transport when SCTP is started, many times over. It's
+        /// always answered. The receive thread discards packets until SCTP has started, and if it were running before
+        /// then the INIT could be lost, and the data channels would wait a second for it to be sent again.
+        /// </summary>
+        [Fact]
+        public void InitWaitingWhenSctpStarts_IsAnswered()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var remoteDtls = new RecordingDatagramTransport();
+            var remote = new RTCSctpTransport(5000, 5000, 0);
+            remote.Start(remoteDtls, true);
+            remote.Associate();
+            Assert.True(remoteDtls.Sent.TryPeek(out var init));
+            remote.Close();
+            remoteDtls.Close();
+
+            for (int i = 0; i < 300; i++)
+            {
+                var dtls = new RecordingDatagramTransport();
+                dtls.ToReceive.Enqueue(init);
+                var sctp = new RTCSctpTransport(5000, 5000, 0);
+                sctp.Start(dtls, false);
+
+                try
+                {
+                    // The INIT has been taken once the receive thread asks for a second packet.
+                    Assert.True(dtls.ReceivedAll.Wait(5000), $"Run {i}: the INIT wasn't received.");
+                    Assert.Contains(SctpChunkType.INIT_ACK, dtls.SentChunkTypes());
+                }
+                finally
+                {
+                    sctp.Close();
+                    dtls.Close();
+                }
+            }
+        }
+
+        /// <summary>
         /// The cookie the transport put in its INIT ACK to the remote party's INIT, echoed back: the
         /// association's own tag and TSN, as <see cref="RTCSctpTransport"/> answers.
         /// </summary>
@@ -146,13 +185,19 @@ namespace SIPSorcery.Net.UnitTests
         };
 
         /// <summary>
-        /// A DTLS transport that records what's sent over it and receives nothing.
+        /// A DTLS transport that records what's sent over it and receives only what a test gives it.
         /// </summary>
         private sealed class RecordingDatagramTransport : DatagramTransport
         {
             private readonly ManualResetEventSlim _closed = new ManualResetEventSlim(false);
 
             public ConcurrentQueue<byte[]> Sent { get; } = new ConcurrentQueue<byte[]>();
+
+            /// <summary>The packets to be received, in order.</summary>
+            public ConcurrentQueue<byte[]> ToReceive { get; } = new ConcurrentQueue<byte[]>();
+
+            /// <summary>Set by a receive that finds nothing left to receive.</summary>
+            public ManualResetEventSlim ReceivedAll { get; } = new ManualResetEventSlim(false);
 
             /// <summary>The types of the chunks sent, in order.</summary>
             public List<SctpChunkType> SentChunkTypes() =>
@@ -167,6 +212,13 @@ namespace SIPSorcery.Net.UnitTests
 
             public int Receive(byte[] buf, int off, int len, int waitMillis)
             {
+                if (ToReceive.TryDequeue(out var packet))
+                {
+                    Buffer.BlockCopy(packet, 0, buf, off, packet.Length);
+                    return packet.Length;
+                }
+
+                ReceivedAll.Set();
                 _closed.Wait(waitMillis);
                 return DtlsSrtpTransport.DTLS_RETRANSMISSION_CODE;
             }

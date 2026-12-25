@@ -701,6 +701,7 @@ namespace SIPSorcery.Net
             onnegotiationneeded += CancelOnNegotiationNeededTask;
 
             sctp = new RTCSctpTransport(SCTP_DEFAULT_PORT, SCTP_DEFAULT_PORT, _rtpIceChannel.RTPPort);
+            sctp.OnReceiveFailed += OnDtlsReceiveFailed;
 
             onnegotiationneeded?.Invoke();
 
@@ -2518,7 +2519,8 @@ namespace SIPSorcery.Net
                         dataChannel?.close();
                     }
 
-                    sctp.Close();
+                    // Not the whole transport: DTLS is still up, and has to be read.
+                    sctp.CloseAssociation();
                 }
                 else
                 {
@@ -2638,22 +2640,37 @@ namespace SIPSorcery.Net
         /// </summary>
         private async Task InitialiseSctpTransport()
         {
+            var dtlsTransport = _dtlsHandle?.Transport;
+            bool isHeldBack;
+
             lock (_sctpStartLock)
             {
-                if (_isRemoteSctpPortZero || _isRemoteDataChannelRejected)
-                {
-                    // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero, nor
-                    // without a data channel m-line that's taken.
-                    logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero or no data channel that's taken.");
-                    _isSctpStartHeldBack = true;
-                    return;
-                }
+                // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero, nor
+                // without a data channel m-line that's taken.
+                isHeldBack = _isRemoteSctpPortZero || _isRemoteDataChannelRejected;
+                _isSctpStartHeldBack = isHeldBack;
+            }
+
+            if (dtlsTransport == null)
+            {
+                logger.LogDebug("SCTP transport not started, the DTLS transport has been closed.");
+                return;
+            }
+
+            if (isHeldBack)
+            {
+                logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero or no data channel that's taken.");
+
+                // Something still has to read the DTLS transport, for the remote party's close_notify if nothing
+                // else. It isn't done when SCTP is about to start, as the remote party's INIT could be discarded.
+                sctp.StartReceiving(dtlsTransport, _dtlsHandle.IsClient);
+                return;
             }
 
             try
             {
                 sctp.OnStateChanged += OnSctpTransportStateChanged;
-                sctp.Start(_dtlsHandle.Transport, _dtlsHandle.IsClient);
+                sctp.Start(dtlsTransport, _dtlsHandle.IsClient);
 
                 // With no remote description at all (ICE set up without SDP) there's nothing to go by, and
                 // the association is attempted as it always was.
@@ -2666,7 +2683,7 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogError(excp, "SCTP exception establishing association, data channels will not be available. {ErrorMessage}", excp.Message);
-                sctp?.Close();
+                sctp.CloseAssociation();
             }
         }
 
@@ -3113,6 +3130,25 @@ namespace SIPSorcery.Net
             {
                 string alertMsg = !string.IsNullOrEmpty(alertDescription) ? $": {alertDescription}" : ".";
                 logger.LogWarning("DTLS unexpected {AlertLevel} alert {AlertType}{AlertMsg}", alertLevel, alertType, alertMsg);
+            }
+        }
+
+        /// <summary>
+        /// Event handler for the DTLS transport failing after the handshake, on a fatal alert from the remote party
+        /// or an error at this end.
+        /// </summary>
+        /// <remarks>
+        /// RFC 6347 has a fatal alert end the DTLS connection, and it can't be used again. As for a failed handshake
+        /// the DTLS transport moves to failed (W3C WebRTC section 5.5) and the peer connection is closed.
+        /// </remarks>
+        /// <param name="excp">The exception the DTLS transport failed with.</param>
+        private void OnDtlsReceiveFailed(Exception excp)
+        {
+            if (!IsClosed)
+            {
+                logger.LogWarning("Closing peer connection as its DTLS transport failed. {ErrorMessage}", excp.Message);
+                SetDtlsState(_dtlsHandle, RTCDtlsTransportState.failed, excp.Message, DtlsTransportInfo?.RemoteFingerprint);
+                Close("DTLS transport failed");
             }
         }
 
