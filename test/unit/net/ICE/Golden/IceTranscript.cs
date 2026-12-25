@@ -48,7 +48,8 @@ namespace SIPSorcery.Net.UnitTests.Golden
     /// sent again with the same transaction ID, and an answer the same again, show once: how often depends on
     /// the timers, and the ID is what the standards are about. A new transaction shows each time. A
     /// transaction is told by its ID and its method, as the channel gives a request of another method the ID
-    /// of an earlier one.
+    /// of an earlier one. A check for consent that goes in the phase its pair was nominated in is left out: the
+    /// checks' timer may tick once more before it slows down for the connected pair.
     /// </remarks>
     internal sealed class IceTranscript
     {
@@ -271,8 +272,10 @@ namespace SIPSorcery.Net.UnitTests.Golden
                     builder.Append('\n').Append(flow.Key).Append('\n');
                     var seen = new HashSet<string>();
                     var started = flow.GroupBy(Transaction).ToDictionary(x => x.Key, x => x.Min(y => y.Sequence));
+                    long nominated = flow.Where(x => IsCheck(x) && Nominates(x)).Select(x => x.Sequence).DefaultIfEmpty(long.MaxValue).First();
+                    var consent = new HashSet<string>(flow.Where(x => IsCheck(x) && !Nominates(x)).Select(Transaction).Where(x => started[x] > nominated));
 
-                    foreach (var entry in flow.OrderBy(x => started[Transaction(x)]).ThenBy(x => x.Sequence))
+                    foreach (var entry in flow.Where(x => !consent.Contains(Transaction(x))).OrderBy(x => started[Transaction(x)]).ThenBy(x => x.Sequence))
                     {
                         string attributes = Attributes(entry.Message);
                         string once = $"{entry.FromChannel}|{entry.TransactionId}|{entry.Type}|{attributes}|{entry.Wrapper}";
@@ -310,6 +313,12 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// message type without its class bits (RFC 8489 Section 5).
         /// </summary>
         private static string Transaction(Entry entry) => $"{entry.TransactionId}|{(ushort)entry.Type & 0xFEEF:X4}";
+
+        /// <summary>A connectivity check of the channel's, or its request to a STUN server.</summary>
+        private static bool IsCheck(Entry entry) => entry.FromChannel && entry.Type == STUNMessageTypesEnum.BindingRequest;
+
+        private static bool Nominates(Entry entry) =>
+            entry.Message.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.UseCandidate);
 
         private static string FlowName(Entry entry) =>
             entry.Via == null ? entry.Counterpart : $"{entry.Counterpart} via {entry.Via}";

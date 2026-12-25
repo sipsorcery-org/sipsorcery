@@ -1,4 +1,4 @@
-name: linux-x64
+name: linux
 
 on:
   push:
@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ ubuntu-latest, ubuntu-24.04-arm ]
     uses: ./.github/workflows/unit-tests.yml
     with:
-      runner: ubuntu-latest
+      runner: ${{ matrix.runner }}

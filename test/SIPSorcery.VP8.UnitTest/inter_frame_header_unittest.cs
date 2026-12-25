@@ -160,6 +160,7 @@ namespace Vpx.Net.UnitTest
             int signBiasAltRef     = dboolhuff.vp8dx_decode_bool(ref br, 128);
             int refreshEntropy     = dboolhuff.vp8dx_decode_bool(ref br, 128);
             int refreshLastFrame   = dboolhuff.vp8dx_decode_bool(ref br, 128);
+            System.GC.KeepAlive(partition);
 
             Assert.Equal(0,                  segmentation);
             Assert.Equal(cfg.FilterType,     filterType);
@@ -237,6 +238,7 @@ namespace Vpx.Net.UnitTest
             int y2ac = ReadDeltaQ(ref br);
             int uvdc = ReadDeltaQ(ref br);
             int uvac = ReadDeltaQ(ref br);
+            System.GC.KeepAlive(partition);
 
             Assert.Equal(cfg.Y1DcDeltaQ, y1dc);
             Assert.Equal(cfg.Y2DcDeltaQ, y2dc);

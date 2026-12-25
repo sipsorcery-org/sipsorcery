@@ -263,6 +263,7 @@ namespace Vpx.Net.UnitTest
                     // which mirrors how the encoder serialised them.
                 }
             }
+            System.GC.KeepAlive(padded);
             return result;
         }
     }

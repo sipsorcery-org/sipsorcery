@@ -1107,6 +1107,12 @@ a=sendrecv";
                     byesSentByBob, aliceHungup.Task.IsCompleted, bobHungup.Task.IsCompleted, alice.IsCallActive, bob.IsCallActive);
 
                 // With the call over Bob must be free to place another one.
+                // OnCallHungup is raised just before the user agent lets go of the call.
+                for (int i = 0; i < 50 && bob.Dialogue != null; i++)
+                {
+                    await Task.Delay(100);
+                }
+
                 string bobNextCallError = null;
                 bob.ClientCallFailed += (uac, error, resp) => bobNextCallError ??= error;
                 var bobNextCallTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());

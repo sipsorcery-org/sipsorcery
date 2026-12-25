@@ -37,9 +37,10 @@ public class RTCPSessionRoundTripTimeUnitTest
     [Fact]
     public void MeasuresRoundTripTimeFromReceptionReports()
     {
-        var session = new RTCPSession(SDPMediaTypesEnum.video, LOCAL_SSRC);
-        var start = DateTime.Now;
-        uint lastSenderReport = RTCPSession.DateTimeToNtpTimestamp32(start - SenderReportAge);
+        // A clock that stands still: the system time moves in steps of up to 15.6 ms on .NET Framework.
+        var clock = new NtpClock(() => 0, 1, DateTime.UtcNow);
+        var session = new RTCPSession(SDPMediaTypesEnum.video, LOCAL_SSRC, null, clock);
+        uint lastSenderReport = clock.NowNtp32 - (uint)(SenderReportAge.TotalSeconds * NTP_TIMESTAMP32_UNITS_PER_SECOND);
         uint delay = (uint)(ReceiverDelay.TotalSeconds * NTP_TIMESTAMP32_UNITS_PER_SECOND);
 
         session.UpdateRoundTripTime(ReceptionReport(LOCAL_SSRC + 1, lastSenderReport, delay));
@@ -47,8 +48,7 @@ public class RTCPSessionRoundTripTimeUnitTest
         Assert.Equal(TimeSpan.Zero, session.RoundTripTime);
 
         session.UpdateRoundTripTime(ReceptionReport(LOCAL_SSRC, lastSenderReport, delay));
-        var elapsed = DateTime.Now - start;
-        Assert.InRange(session.RoundTripTime, SenderReportAge - ReceiverDelay - TruncationTolerance, SenderReportAge - ReceiverDelay + elapsed + TruncationTolerance);
+        Assert.InRange(session.RoundTripTime, SenderReportAge - ReceiverDelay - TruncationTolerance, SenderReportAge - ReceiverDelay + TruncationTolerance);
     }
 
     /// <summary>

@@ -1,8 +1,9 @@
 name: unit-tests
 
-# The unit tests on one operating system, for the linux-x64, osx-x64 and win-x64 workflows to call.
+# The tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call: SIPSorcery's
+# unit tests, a job for each framework, and in one more job every other test project.
 #
-# The tests share static state, so in one process they run one after the other, and they spend most
+# The unit tests share static state, so in one process they run one after the other, and they spend most
 # of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
 # time. The last filter takes every test the others leave out, so a new test always runs.
 
@@ -23,6 +24,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # On Windows the default is C:, where restoring takes minutes. The workspace is on the faster D:.
+  NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
 
 jobs:
   test:
@@ -53,3 +58,30 @@ jobs:
         'FullyQualifiedName~.RtpIceChannel'
         'FullyQualifiedName!~.SIPUserAgent&FullyQualifiedName!~.RtpIceChannel'
         | xargs -P ${{ inputs.processes }} -I {} dotnet test test/unit/bin/Release/${{ matrix.framework }}/SIPSorcery.UnitTests.dll --filter {}
+
+  others:
+    name: codecs, CLI, softphone and integration
+    # The macOS jobs are kept to the fewest, as GitHub is short of its runners.
+    if: ${{ !startsWith(inputs.runner, 'macos') }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          10.0.x
+          11.0.x
+    # On its own, or the projects still to build wait for the tests of the others.
+    - name: Build
+      run: dotnet build Tests.slnf -c Release
+    - name: Tests
+      run: dotnet test Tests.slnf -c Release --no-build
+    # These make calls, and time out when the codecs' tests keep the processor busy. So they come after them,
+    # one project at a time. The dns tests ask servers on the internet.
+    - name: Real-time tests
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: >
+        printf '%s\n' SIPSorcery.Cli.UnitTest SIPSorcery.RealtimeAgents.UnitTest integration
+        | xargs -I {} dotnet test test/{} -c Release -f net10.0 --filter Category!=dns

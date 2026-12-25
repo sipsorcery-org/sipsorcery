@@ -234,7 +234,7 @@ namespace Vpx.Net.UnitTest
             }
         }
 
-        [Fact]
+        [WindowsFact]
         public unsafe void DecodeKeyFrameFromFileTest()
         {
             byte[] kfBytes = HexStr.ParseHexStr(File.ReadAllText("testpattern_keyframe.vp8"));

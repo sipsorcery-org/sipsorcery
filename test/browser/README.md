@@ -7,7 +7,7 @@ browser's on the other, usually once with each side making the offer.
 
 They're not unit or integration tests and don't run with them: they need a browser installed.
 CI runs them in [browser-interop.yml](../../.github/workflows/browser-interop.yml), one job per
-browser.
+browser, Safari's only on master and from "Run workflow".
 
 ## How they work
 
