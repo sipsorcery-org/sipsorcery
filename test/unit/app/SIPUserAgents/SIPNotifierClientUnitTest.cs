@@ -21,6 +21,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
@@ -128,7 +129,12 @@ namespace SIPSorcery.SIP.App.UnitTests
             var client = new SIPNotifierClient(transport, null, SIPEventPackagesEnum.Dialog, resourceUri, "user", "127.0.0.1", null, 600, null);
 
             var notifications = new List<string>();
-            client.NotificationReceived += (eventPackage, body) => notifications.Add(body);
+            using var notified = new SemaphoreSlim(0);
+            client.NotificationReceived += (eventPackage, body) =>
+            {
+                notifications.Add(body);
+                notified.Release();
+            };
 
             SIPRequest subscribe = null;
 
@@ -154,6 +160,8 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 Assert.NotNull(response);
                 Assert.Equal(SIPResponseStatusCodesEnum.Ok, response.Status);
+                // The client answers first and then tells the application.
+                Assert.True(await notified.WaitAsync(TimeSpan.FromSeconds(5)), "The application wasn't told of the NOTIFY.");
                 Assert.Single(notifications);
                 Assert.Equal(NOTIFY_BODY, notifications.Single());
             }
