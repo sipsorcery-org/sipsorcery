@@ -93,6 +93,7 @@ s=sipsorcery
 c=IN IP4 <IP>
 t=0 0
 m=audio 0 RTP/AVP 0
+a=rtpmap:0 PCMU/8000
 m=image 0 udptl t38
 o=: session id same, version +1
 standards: no conflict found

@@ -341,7 +341,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// A SIP answer has an m-line for each of the offer's, in its order: T.38's image, which the session
-        /// can't take, is rejected with port 0 and the offer's protocol and formats (RFC 3264 section 6).
+        /// can't take, is rejected with port 0 and the offer's protocol and format (RFC 3264 section 6).
         /// </summary>
         [Fact]
         public void SipAnswerHasALineForEachOfferLine()
@@ -360,7 +360,7 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A stream the negotiator rejected, here a second audio m-line, gets port 0 and the offer's formats.
+        /// A stream the negotiator rejected, here a second audio m-line, gets port 0 and the offer's format.
         /// </summary>
         [Fact]
         public void RejectedStreamIsAnsweredWithPortZero()
@@ -376,6 +376,37 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.Equal(new[] { 49000, 0 }, sdp.Media.Select(x => x.Port));
             Assert.Contains("m=audio 0 RTP/AVP 3", sdp.ToString());
+        }
+
+        /// <summary>
+        /// A rejected m-line has one of the offer's formats, the first, and says what it is if that's known: its
+        /// formats are ignored, but there has to be one, and one is enough (RFC 3264 sections 6 and 8.2). The rest of
+        /// what the offer has for its formats, fmtp and rtcp-fb, is left out with the other formats.
+        /// </summary>
+        [Theory]
+        [InlineData("m=video 0 RTP/AVP 96 97 98|a=rtpmap:96 VP8/90000|a=rtcp-fb:96 nack pli|a=rtpmap:97 rtx/90000|a=fmtp:97 apt=96|a=rtpmap:98 H264/90000",
+            "m=video 0 RTP/AVP 96|a=rtpmap:96 VP8/90000|")]
+        [InlineData("m=video 4002 RTP/AVP 98 96|a=rtpmap:96 VP8/90000|a=rtpmap:98 H264/90000|a=fmtp:98 packetization-mode=1", "m=video 0 RTP/AVP 98|a=rtpmap:98 H264/90000|")]
+        [InlineData("m=audio 4002 RTP/AVP 0 8 101|a=rtpmap:101 telephone-event/8000", "m=audio 0 RTP/AVP 0|a=rtpmap:0 PCMU/8000|")]
+        [InlineData("m=audio 4002 RTP/AVP 111 0|a=rtpmap:111 opus/48000/2", "m=audio 0 RTP/AVP 111|a=rtpmap:111 opus/48000/2|")]
+        [InlineData("m=video 4002 RTP/AVP 96 97", "m=video 0 RTP/AVP 96|")]
+        [InlineData("m=application 4002 RTP/AVP 100 101|a=rtpmap:100 H224/4800|a=rtpmap:101 x/90000", "m=application 0 RTP/AVP 100|a=rtpmap:100 H224/4800|")]
+        [InlineData("m=image 4002 udptl t38|a=T38FaxVersion:0", "m=image 0 udptl t38|")]
+        [InlineData("m=message 4002 TCP/MSRP *|a=accept-types:text/plain", "m=message 0 TCP/MSRP *|")]
+        [InlineData("m=foo 4002 RTP/AVP 96 97|a=rtpmap:96 bar/90000", "m=foo 0 RTP/AVP 96|")]
+        public void RejectedLineHasOneFormat(string offered, string expected)
+        {
+            var offer = Parse(new[] { "v=0", "o=- 1 1 IN IP4 192.0.2.10", "s=-", "c=IN IP4 192.0.2.10", "t=0 0", "m=audio 4000 RTP/AVP 0" }
+                .Concat(offered.Split('|')).ToArray());
+
+            var text = SdpBuilder.BuildAnswer(Input(offer, Stream(SDPMediaTypesEnum.audio, Pcmu)), offer, Sip(), Log).Sdp.ToString();
+
+            Assert.Equal(expected.Replace("|", "\r\n"), text.Substring(text.LastIndexOf("m=", StringComparison.Ordinal)));
+
+            // It's read back as it was written, and rejecting that gives the same.
+            var again = SDP.ParseSDPDescription(text);
+            Assert.Null(again.Unreadable);
+            Assert.Equal(expected.Replace("|", "\r\n"), SDPMediaAnnouncement.CreateRejected(again.Media[1]).ToString());
         }
 
         /// <summary>

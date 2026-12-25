@@ -60,5 +60,6 @@ a=fmtp:101 0-16
 a=sendrecv
 a=ssrc:<SSRC> cname:<CNAME>
 m=video 0 RTP/AVP 98
+a=rtpmap:98 H264/90000
 o=: first
 standards: no conflict found
