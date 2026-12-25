@@ -27,6 +27,23 @@ namespace SIPSorcery.Net
     {
         private static readonly ILogger logger = LogFactory.CreateLogger<RtpVideoFramer>();
 
+        /// <summary>
+        /// The fewest packets an unfinished frame can have before it's dropped, however small the maximum frame size.
+        /// </summary>
+        private const int MIN_FRAME_PACKET_LIMIT = 2048;
+
+        /// <summary>
+        /// The average payload size, in bytes, below which the packet limit is reached before the maximum frame size.
+        /// Each packet held costs memory beyond its payload, so tiny ones can't be limited by their size alone.
+        /// </summary>
+        private const int MIN_AVERAGE_PAYLOAD_SIZE = 256;
+
+        /// <summary>
+        /// The bytes of each payload that aren't counted towards the maximum frame size. The payload formats add a few
+        /// of their own to each packet, such as a fragmentation header or a VP9 payload descriptor.
+        /// </summary>
+        private const int PAYLOAD_FRAMING_ALLOWANCE = 16;
+
         private VideoCodecsEnum _codec;
         private int _maxFrameSize;
         private byte[] _currVideoFrame;
@@ -36,6 +53,12 @@ namespace SIPSorcery.Net
         private H264Depacketiser _h264Depacketiser;
         private H265Depacketiser _h265Depacketiser;
         private MJPEGDepacketiser _mJPEGDepacketiser;
+
+        // The unfinished frame held by the H264, H265, VP9 or AV1 depacketiser.
+        private uint _pendingTimestamp;
+        private long _pendingBytes;
+        private int _pendingPackets;
+        private bool _isDroppingFrame;
 
         public RtpVideoFramer(VideoCodecsEnum codec, int maxFrameSize)
         {
@@ -48,6 +71,14 @@ namespace SIPSorcery.Net
             _maxFrameSize = maxFrameSize;
             _currVideoFrame = new byte[maxFrameSize];
 
+            CreateDepacketiser();
+        }
+
+        /// <summary>
+        /// Creates the depacketiser for the codec, or replaces it with one holding no packets.
+        /// </summary>
+        private void CreateDepacketiser()
+        {
             if (_codec == VideoCodecsEnum.AV1)
             {
                 _av1Depacketiser = new AV1Depacketiser();
@@ -77,6 +108,37 @@ namespace SIPSorcery.Net
         {
             var payload = rtpPacket.GetPayloadBytes();
 
+            if (!HoldsPackets)
+            {
+                return Depacketise(rtpPacket, payload, framingSequence);
+            }
+
+            if (IsOverFrameLimit(rtpPacket.Header, payload.Length))
+            {
+                return null;
+            }
+
+            try
+            {
+                return Depacketise(rtpPacket, payload, framingSequence);
+            }
+            catch
+            {
+                // A malformed packet. The depacketiser still holds it, and would fail on it again.
+                CreateDepacketiser();
+                ResetPendingFrame();
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Whether the codec's depacketiser holds every packet of a frame until the last one arrives. The VP8 and MJPEG
+        /// frames are put together as the packets arrive, and have limits of their own.
+        /// </summary>
+        private bool HoldsPackets => _codec != VideoCodecsEnum.VP8 && _codec != VideoCodecsEnum.JPEG;
+
+        private byte[] Depacketise(RTPPacket rtpPacket, byte[] payload, ushort framingSequence)
+        {
             var hdr = rtpPacket.Header;
 
             if (_codec == VideoCodecsEnum.VP8)
@@ -164,6 +226,54 @@ namespace SIPSorcery.Net
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Limits the frame being put together by a depacketiser that holds its packets. Without it a sender that never
+        /// ends a frame uses up the memory.
+        /// </summary>
+        /// <returns>True if the packet belongs to a frame that's too big, and must be discarded.</returns>
+        private bool IsOverFrameLimit(RTPHeader hdr, int payloadLength)
+        {
+            if (hdr.Timestamp != _pendingTimestamp)
+            {
+                ResetPendingFrame();
+                _pendingTimestamp = hdr.Timestamp;
+            }
+
+            if (!_isDroppingFrame)
+            {
+                _pendingBytes += Math.Max(0, payloadLength - PAYLOAD_FRAMING_ALLOWANCE);
+                _pendingPackets++;
+
+                if (_pendingBytes > _maxFrameSize ||
+                    _pendingPackets > Math.Max(MIN_FRAME_PACKET_LIMIT, _maxFrameSize / MIN_AVERAGE_PAYLOAD_SIZE))
+                {
+                    logger.LogWarning("Dropping {Codec} frame with timestamp {Timestamp}, it reached {FrameSize} bytes in {PacketCount} packets and the maximum frame size is {MaxFrameSize} bytes.",
+                        _codec, hdr.Timestamp, _pendingBytes, _pendingPackets, _maxFrameSize);
+
+                    // The rest of the frame is discarded as well, or its end would be delivered as if it was whole.
+                    _isDroppingFrame = true;
+                    CreateDepacketiser();
+                }
+            }
+
+            bool isOverLimit = _isDroppingFrame;
+
+            if (hdr.MarkerBit == 1)
+            {
+                // The frame ends here. The next one can have the same timestamp.
+                ResetPendingFrame();
+            }
+
+            return isOverLimit;
+        }
+
+        private void ResetPendingFrame()
+        {
+            _pendingBytes = 0;
+            _pendingPackets = 0;
+            _isDroppingFrame = false;
         }
 
         /// <summary>
