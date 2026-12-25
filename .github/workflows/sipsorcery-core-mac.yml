@@ -17,3 +17,4 @@ jobs:
     uses: ./.github/workflows/unit-tests.yml
     with:
       runner: macos-latest
+      processes: 1 # The runner has 3 CPUs, the others 4.

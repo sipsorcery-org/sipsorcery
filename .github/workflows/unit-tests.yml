@@ -16,6 +16,10 @@ on:
         description: 'JSON array of the target frameworks, a job for each'
         type: string
         default: '["net10.0", "net11.0"]'
+      processes:
+        description: 'How many run at a time. With too many for the runner, tests that depend on timing fail'
+        type: number
+        default: 3
 
 permissions:
   contents: read
@@ -48,4 +52,4 @@ jobs:
         'FullyQualifiedName~.SIPUserAgent'
         'FullyQualifiedName~.RtpIceChannel'
         'FullyQualifiedName!~.SIPUserAgent&FullyQualifiedName!~.RtpIceChannel'
-        | xargs -P 3 -I {} dotnet test test/unit/bin/Release/${{ matrix.framework }}/SIPSorcery.UnitTests.dll --filter {}
+        | xargs -P ${{ inputs.processes }} -I {} dotnet test test/unit/bin/Release/${{ matrix.framework }}/SIPSorcery.UnitTests.dll --filter {}
