@@ -22,19 +22,26 @@ namespace Vpx.Net.UnitTest
     public unsafe class predictor_unittest
     {
         /// <summary>
-        /// Tests calling the predictor 16x16 functions.
+        /// Tests that the vertical 16x16 predictor copies the row above to each of the block's rows.
         /// </summary>
         [Fact]
         public unsafe void Predictor16x16Test()
         {
             reconintra.vp8_init_intra_predictors();
 
-            byte[] dst = new byte[16];
+            const int stride = 640;
+            byte[] dst = new byte[stride * 16];
             byte[] above = new byte[16];
+            new Random(1).NextBytes(above);
 
             fixed (byte* pDst = dst, pAbove = above)
             {
-                reconintra.pred[(int)MB_PREDICTION_MODE.V_PRED, (int)reconintra.PredictionSizes.SIZE_16](pDst, 640, pAbove, null);
+                reconintra.pred[(int)MB_PREDICTION_MODE.V_PRED, (int)reconintra.PredictionSizes.SIZE_16](pDst, stride, pAbove, null);
+            }
+
+            for (int row = 0; row < 16; row++)
+            {
+                Assert.Equal(above, dst.AsSpan(row * stride, 16).ToArray());
             }
         }
     }

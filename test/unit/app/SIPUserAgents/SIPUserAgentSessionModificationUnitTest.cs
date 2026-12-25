@@ -112,7 +112,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             var (holder, held) = isSenderHolding ? (call.Caller, call.Callee) : (call.Callee, call.Caller);
 
             holder.PutOnHold();
-            await WaitForAsync(() => held.IsOnRemoteHold && holder.Dialogue.RemoteSDP == held.Dialogue.SDP, "The hold wasn't answered.");
+            await WaitForAsync(() => IsAnswered(holder, held, MediaStreamStatusEnum.RecvOnly), "The hold wasn't answered.");
 
             var answered = RemoteAnswerAsync(call.Callee);
             Assert.True(await RetryAsync(call.Caller.SendReInviteWithoutOffer));
@@ -154,22 +154,22 @@ namespace SIPSorcery.SIP.App.UnitTests
             sender.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
             Assert.True(sender.SendUpdate());
 
-            await WaitForAsync(() => receiver.IsOnRemoteHold && sender.Dialogue.RemoteSDP == receiver.Dialogue.SDP, "The UPDATE wasn't answered.");
+            await WaitForAsync(() => IsAnswered(sender, receiver, MediaStreamStatusEnum.RecvOnly), "The UPDATE wasn't answered.");
 
+            Assert.True(receiver.IsOnRemoteHold);
             Assert.Equal(200, ok.StatusCode);
             Assert.Equal(SIPMethodsEnum.UPDATE, ok.Header.CSeqMethod);
             Assert.Contains("UPDATE", ok.Header.Allow);
             Assert.NotEmpty(ok.Header.Contact);
             Assert.Equal(MediaStreamStatusEnum.SendOnly, AudioDirection(sender.Dialogue.SDP));
-            Assert.Equal(MediaStreamStatusEnum.RecvOnly, AudioDirection(receiver.Dialogue.SDP));
             Assert.Equal(sender.Dialogue.SDP, receiver.Dialogue.RemoteSDP);
 
             sender.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendRecv);
             Assert.True(sender.SendUpdate());
 
-            await WaitForAsync(() => !receiver.IsOnRemoteHold && sender.Dialogue.RemoteSDP == receiver.Dialogue.SDP, "The second UPDATE wasn't answered.");
+            await WaitForAsync(() => IsAnswered(sender, receiver, MediaStreamStatusEnum.SendRecv), "The second UPDATE wasn't answered.");
 
-            Assert.Equal(MediaStreamStatusEnum.SendRecv, AudioDirection(receiver.Dialogue.SDP));
+            Assert.False(receiver.IsOnRemoteHold);
             Assert.True(sender.IsCallActive && receiver.IsCallActive);
             AssertStable(sender, receiver);
         }
@@ -233,7 +233,7 @@ namespace SIPSorcery.SIP.App.UnitTests
             call.Caller.MediaSession.SetMediaStreamStatus(SDPMediaTypesEnum.audio, MediaStreamStatusEnum.SendOnly);
             Assert.True(call.Caller.SendUpdate());
 
-            await WaitForAsync(() => call.Callee.IsOnRemoteHold && call.Caller.Dialogue.RemoteSDP == call.Callee.Dialogue.SDP, "The UPDATE wasn't answered.");
+            await WaitForAsync(() => IsAnswered(call.Caller, call.Callee, MediaStreamStatusEnum.RecvOnly), "The UPDATE wasn't answered.");
 
             lock (protocols)
             {
@@ -1448,6 +1448,13 @@ namespace SIPSorcery.SIP.App.UnitTests
 
         private static MediaStreamStatusEnum? AudioDirection(string sdp) =>
             SDP.ParseSDPDescription(sdp).Media.Single(x => x.Media == SDPMediaTypesEnum.audio).MediaStreamStatus;
+
+        /// <summary>
+        /// Whether the offerer has the answer with this direction. IsOnRemoteHold changes before the answer is made,
+        /// while both ends still have the SDP of the exchange before.
+        /// </summary>
+        private static bool IsAnswered(SIPUserAgent offerer, SIPUserAgent answerer, MediaStreamStatusEnum direction) =>
+            offerer.Dialogue.RemoteSDP == answerer.Dialogue.SDP && AudioDirection(answerer.Dialogue.SDP) == direction;
 
         private static void AssertStable(params SIPUserAgent[] agents)
         {

@@ -91,6 +91,12 @@ namespace SIPSorcery.SIP.IntegrationTests
                 Assert.True(restarterUa.SendReInvite());
                 await WithinAsync(Task.WhenAll(restarterAgain, otherAgain), "ICE didn't connect again after the restart.");
 
+                // The far end's checks can connect the restarter before the answer with its credentials gets there.
+                for (int i = 0; i < 100 && IceChannel(restarter).RemoteIceUser != IceChannel(other).LocalIceUser; i++)
+                {
+                    await Task.Delay(50);
+                }
+
                 // Both ends have the restart's credentials.
                 Assert.Equal(restartUser, IceChannel(other).RemoteIceUser);
                 Assert.NotEqual(otherUser, IceChannel(other).LocalIceUser);
