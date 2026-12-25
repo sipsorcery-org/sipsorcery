@@ -2641,29 +2641,29 @@ namespace SIPSorcery.Net
         private async Task InitialiseSctpTransport()
         {
             var dtlsTransport = _dtlsHandle?.Transport;
-
-            if (dtlsTransport != null)
-            {
-                // Whether or not SCTP starts, something has to read the DTLS transport, for the remote party's
-                // close_notify if nothing else.
-                sctp.StartReceiving(dtlsTransport, _dtlsHandle.IsClient);
-            }
+            bool isHeldBack;
 
             lock (_sctpStartLock)
             {
-                if (_isRemoteSctpPortZero || _isRemoteDataChannelRejected)
-                {
-                    // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero, nor
-                    // without a data channel m-line that's taken.
-                    logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero or no data channel that's taken.");
-                    _isSctpStartHeldBack = true;
-                    return;
-                }
+                // RFC 8841 Sections 10.3 and 10.4: no SCTP association with a remote port of zero, nor
+                // without a data channel m-line that's taken.
+                isHeldBack = _isRemoteSctpPortZero || _isRemoteDataChannelRejected;
+                _isSctpStartHeldBack = isHeldBack;
             }
 
             if (dtlsTransport == null)
             {
                 logger.LogDebug("SCTP transport not started, the DTLS transport has been closed.");
+                return;
+            }
+
+            if (isHeldBack)
+            {
+                logger.LogDebug("SCTP transport not started, the remote description has an SCTP port of zero or no data channel that's taken.");
+
+                // Something still has to read the DTLS transport, for the remote party's close_notify if nothing
+                // else. It isn't done when SCTP is about to start, as the remote party's INIT could be discarded.
+                sctp.StartReceiving(dtlsTransport, _dtlsHandle.IsClient);
                 return;
             }
 
@@ -2683,7 +2683,7 @@ namespace SIPSorcery.Net
             catch (Exception excp)
             {
                 logger.LogError(excp, "SCTP exception establishing association, data channels will not be available. {ErrorMessage}", excp.Message);
-                sctp?.CloseAssociation();
+                sctp.CloseAssociation();
             }
         }
 

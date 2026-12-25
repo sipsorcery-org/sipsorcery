@@ -232,8 +232,10 @@ namespace SIPSorcery.Net
         {
             if (!_isStarted)
             {
-                StartReceiving(dtlsTransport, isDtlsClient);
+                // Set first: the receive thread discards packets until it is, and the remote party's INIT may be
+                // waiting already.
                 _isStarted = true;
+                StartReceiving(dtlsTransport, isDtlsClient);
             }
         }
 
@@ -526,7 +528,7 @@ namespace SIPSorcery.Net
 
                 if (pkt.Chunks.Any(x => x.KnownType == SctpChunkType.INIT))
                 {
-                    var initChunk = pkt.Chunks.First(x => x.KnownType == SctpChunkType.INIT) as SctpInitChunk;
+                    var initChunk = (SctpInitChunk)pkt.Chunks.First(x => x.KnownType == SctpChunkType.INIT);
                     logger.LogDebug("SCTP INIT packet received, initial tag {InitiateTag}, initial TSN {InitialTSN}.", initChunk.InitiateTag, initChunk.InitialTSN);
 
                     GotInit(pkt, null);
