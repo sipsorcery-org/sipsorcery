@@ -735,8 +735,9 @@ sipsorcery sdp lab --loopback --trace lab.jsonl                                 
   `replaceTrack`, an encoding on or off, remove, restart ICE, add a data channel, roll back) are on
   both pages. **Stop it** sets a stream's direction to `inactive` and **Start it again** sets it back,
   each with the next offer or answer. **Remove it** is `RTCRtpTransceiver.stop()`, which is for good.
-  If that's the first stream the browser makes a new connection for the rest, and our session takes
-  the old one closing for the browser hanging up. State puts what the
+  If that's the first stream the browser makes a new connection for the rest, which its SDP doesn't
+  say, and our session takes the old one closing for the browser hanging up. The box says that's
+  why the call ended. State puts what the
   browser says of each stream, from its transceivers, `getParameters()` and `getStats()`, beside ours,
   and Extensions has the header extension IDs it sends and reads. **Hold before sending** is as in
   loopback; when offers cross, the browser is the polite side and takes ours.

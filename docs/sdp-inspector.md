@@ -447,7 +447,9 @@ on 22 December 2026, to start from less and add to it one thing at a time.
   know from two SDPs is what came before them: the ports, ICE and keys are its own, and a stream the
   history had closed is closed again by an exchange of its own first.
 - **The box** over Link has a refusal and its reason, and the standards checks' marks. Red is for one that
-  failed, or that was agreed and can't carry media, and yellow for a departure that SIPSorcery took.
+  failed, or that was agreed and can't carry media, and yellow for a departure that SIPSorcery took. When
+  removing the browser's first stream has ended the call, it says so: the browser makes another connection for
+  the rest and its SDP doesn't say it has, so all the trace had was the next offer's `WrongSignalingState`.
 - **The packets** (step 6), in a lab: each half of an arrow is solid while its packets are going, hollow while
   there are none, and red while they weren't agreed or are no use, with a few words under it. The box has what's
   wrong with them before the standards' marks, and says "the packets match" when nothing is. Step back, and it's
@@ -459,7 +461,7 @@ on 22 December 2026, to start from less and add to it one thing at a time.
 - **In a lab** the controls are a strip over the lanes, and the page follows the trace from its end; step
   back and it stays where it is. The lab's log is in Details.
 
-Files: `lanes.js` is what the page shows, with no drawing in it (395 lines), `lanespage.js` draws it
+Files: `lanes.js` is what the page shows, with no drawing in it (410 lines), `lanespage.js` draws it
 (361), `sdptext.js` reads one SDP (115), `packets.js` puts the packets on an arrow and in the box (39),
 `explain.js` is Explain (137), and `SdpWhatIf.cs` is 229.
 
