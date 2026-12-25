@@ -140,10 +140,11 @@ namespace SIPSorcery.Net
         internal string ReceivedFormatList;
 
         /// <summary>
-        /// For an answer's m= line that rejects an offered one, the offered format list, written in place of this
-        /// announcement's formats.
+        /// For an answer's m= line that rejects an offered one, the offer's first format, written in place of this
+        /// announcement's formats, and its rtpmap if it's known.
         /// </summary>
-        private string _rejectedFormatList;
+        private string _rejectedFormat;
+        private string _rejectedFormatRtpmap;
 
         /// <summary>
         /// The "ssrc" attributes group ID as specified in RFC5576.
@@ -526,12 +527,29 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// Creates the m= line an answer rejects an offered one with: the same media type and transport, port zero
-        /// (RFC 3264 section 6), and the offered formats. They're ignored, but an m= line has to list at least one.
+        /// (RFC 3264 section 6), and the offer's first format with its rtpmap. A rejected line's formats are ignored,
+        /// but it has to list one, and one is enough (sections 6 and 8.2).
         /// </summary>
         /// <param name="offered">The offer's m= line.</param>
         /// <returns>The answer's m= line.</returns>
         internal static SDPMediaAnnouncement CreateRejected(SDPMediaAnnouncement offered)
         {
+            var formats = offered.ReceivedFormatList ?? offered.GetFormatListToString();
+            var format = formats?.Split((char[])null, 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            string rtpmap = null;
+
+            if (offered.Media == SDPMediaTypesEnum.application)
+            {
+                if (format != null && offered.ApplicationMediaFormats.TryGetValue(format, out var applicationFormat))
+                {
+                    rtpmap = applicationFormat.Rtpmap;
+                }
+            }
+            else if (int.TryParse(format, out var payloadType) && offered.MediaFormats.TryGetValue(payloadType, out var mediaFormat))
+            {
+                rtpmap = mediaFormat.Rtpmap;
+            }
+
             return new SDPMediaAnnouncement
             {
                 Media = offered.Media,
@@ -540,13 +558,14 @@ namespace SIPSorcery.Net
                 Transport = offered.Transport,
                 MLineIndex = offered.MLineIndex,
                 MediaID = offered.MediaID,
-                _rejectedFormatList = offered.ReceivedFormatList ?? offered.GetFormatListToString()
+                _rejectedFormat = format,
+                _rejectedFormatRtpmap = rtpmap
             };
         }
 
         public string GetFormatListToString()
         {
-            if (_rejectedFormatList == null &&
+            if (_rejectedFormat == null &&
                 Media != SDPMediaTypesEnum.application &&
                 Media != SDPMediaTypesEnum.message &&
                 MediaFormats.Count == 0)
@@ -561,9 +580,9 @@ namespace SIPSorcery.Net
 
         public void WriteFormatListString(StringBuilder builder)
         {
-            if (_rejectedFormatList != null)
+            if (_rejectedFormat != null)
             {
-                builder.Append(_rejectedFormatList);
+                builder.Append(_rejectedFormat);
             }
             else if (Media == SDPMediaTypesEnum.application)
             {
@@ -601,9 +620,10 @@ namespace SIPSorcery.Net
 
         public string GetFormatListAttributesToString()
         {
-            if ((Media == SDPMediaTypesEnum.application && ApplicationMediaFormats.Count == 0) ||
+            if (_rejectedFormatRtpmap == null &&
+                ((Media == SDPMediaTypesEnum.application && ApplicationMediaFormats.Count == 0) ||
                 (Media != SDPMediaTypesEnum.application && Media != SDPMediaTypesEnum.message &&
-                    (MediaFormats == null || MediaFormats.Count == 0)))
+                    (MediaFormats == null || MediaFormats.Count == 0))))
             {
                 return null;
             }
@@ -615,7 +635,15 @@ namespace SIPSorcery.Net
 
         public void WriteFormatListAttributesString(StringBuilder builder)
         {
-            if (Media == SDPMediaTypesEnum.application)
+            if (_rejectedFormat != null)
+            {
+                if (_rejectedFormatRtpmap != null)
+                {
+                    builder.Append(MEDIA_FORMAT_ATTRIBUTE_PREFIX).Append(_rejectedFormat).Append(' ')
+                        .Append(_rejectedFormatRtpmap).Append(m_CRLF);
+                }
+            }
+            else if (Media == SDPMediaTypesEnum.application)
             {
                 foreach (var appFormat in ApplicationMediaFormats)
                 {

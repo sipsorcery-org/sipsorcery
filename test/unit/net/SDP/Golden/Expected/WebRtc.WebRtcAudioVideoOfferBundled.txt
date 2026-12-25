@@ -58,8 +58,10 @@ t=0 0
 m=audio 0 UDP/TLS/RTP/SAVPF 111
 c=IN IP4 <IP>
 a=mid:0
+a=rtpmap:111 opus/48000/2
 m=video 0 UDP/TLS/RTP/SAVPF 96
 c=IN IP4 <IP>
 a=mid:1
+a=rtpmap:96 VP8/90000
 o=: first
 standards: no conflict found

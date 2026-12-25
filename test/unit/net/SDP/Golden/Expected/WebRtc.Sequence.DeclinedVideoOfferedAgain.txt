@@ -142,6 +142,7 @@ a=ssrc:<SSRC> cname:<CNAME>
 m=video 0 UDP/TLS/RTP/SAVPF 97
 c=IN IP4 <IP>
 a=mid:1
+a=rtpmap:97 VP8/90000
 o=: session id same, version +1
 standards: no conflict found
 

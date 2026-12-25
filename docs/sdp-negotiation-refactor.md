@@ -655,8 +655,9 @@ such a description is rejected (S6); a WebRTC answer that doesn't match our offe
 As built: `SdpBuilder.BuildAnswer` walks the offer's m-lines. An audio, video or text line is
 answered from the stream the negotiator matched it to (the kind's n-th stream) unless the
 negotiation rejected it; any other line goes to the profile's `AnswerOtherMedia` (the WebRTC data
-channel; nothing for SIP); a line neither answers is rejected: port 0, the offer's media type,
-protocol and format list, its MID, and a c= line if the SDP has none. Each line takes the offer's
+channel; nothing for SIP); a line neither answers is rejected: port 0, the offer's media type and
+protocol, its first format with its rtpmap, its MID, and a c= line if the SDP has none. (It had the
+offer's whole format list, with nothing to say what the formats were, until December 2026.) Each line takes the offer's
 position, so the answer has the offer's m-lines in its order (S2). `SDP.AddRejectedMedia`, the
 patch after the answer, is gone.
 
@@ -684,7 +685,7 @@ Which rules apply comes from `SdpNegotiationSnapshot.IsWebRtc`, which `RTCPeerCo
 A remote answer with no format in common still fails: it doesn't answer our offer.
 
 An m-line the offer declines with port 0 is answered with the same rejected line, port 0 and the
-offer's formats (RFC 3264 §8.2). For SIP that only changes its shape: it had our formats, a
+offer's first format (RFC 3264 §8.2). For SIP that only changes its shape: it had our formats, a
 direction and an SSRC. A WebRTC session took no port-0 line as declined, since in a BUNDLE
 session port 0 can mean bundle-only, and answered a stream the offer had removed with port 9 and
 `a=inactive`. Now port 0 on an m-line outside the description's BUNDLE group is declined (RFC 9143

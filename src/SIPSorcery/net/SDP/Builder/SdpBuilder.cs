@@ -96,7 +96,7 @@ namespace SIPSorcery.Net
         /// <param name="profile">SIP or WebRTC.</param>
         /// <param name="logger">For warnings.</param>
         /// <remarks>
-        /// An m-line is rejected (port 0, the offer's media type, protocol and formats) when there's no stream
+        /// An m-line is rejected (port 0, the offer's media type, protocol and first format) when there's no stream
         /// for it, the offer declined it or negotiation rejected it (<see cref="SdpBuildStream.RejectedInAnswer"/>),
         /// or it isn't audio,
         /// video or text and the profile doesn't take it (for WebRTC, a data channel). It has the offer's MID if
@@ -197,8 +197,8 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// An offer's m-line rejected in the answer: port 0, with the offer's media type, protocol, formats and
-        /// MID, and nothing else (RFC 3264 section 6). It has a connection line of its own if the SDP has none
+        /// An offer's m-line rejected in the answer: port 0, with the offer's media type, protocol, first format
+        /// and MID, and nothing else (RFC 3264 section 6). It has a connection line of its own if the SDP has none
         /// (RFC 8866 section 5.7).
         /// </summary>
         internal static SDPMediaAnnouncement CreateRejectedLine(SDP answer, SDPMediaAnnouncement offered)
