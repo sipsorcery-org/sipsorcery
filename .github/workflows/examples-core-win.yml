@@ -19,10 +19,10 @@ jobs:
     steps:
     
       - name: Check out repository
-        uses: actions/checkout@v3 
+        uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             10.0.x

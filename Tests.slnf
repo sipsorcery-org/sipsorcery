@@ -1,0 +1,21 @@
+{
+  "solution": {
+    "path": "SIPSorcery.slnx",
+    "projects": [
+      "test\\SIPSorcery.AV1.UnitTest\\SIPSorcery.AV1.UnitTest.csproj",
+      "test\\SIPSorcery.Cli.UnitTest\\SIPSorcery.Cli.UnitTest.csproj",
+      "test\\SIPSorcery.H264.TestVectors\\SIPSorcery.H264.TestVectors.csproj",
+      "test\\SIPSorcery.H264.UnitTest\\SIPSorcery.H264.UnitTest.csproj",
+      "test\\SIPSorcery.OpenAI.Realtime.UnitTest\\SIPSorcery.OpenAI.Realtime.UnitTests.csproj",
+      "test\\SIPSorcery.RealtimeAgents.UnitTest\\SIPSorcery.RealtimeAgents.UnitTest.csproj",
+      "test\\SIPSorcery.Softphone.UnitTest\\SIPSorcery.Softphone.UnitTest.csproj",
+      "test\\SIPSorcery.VP8.TestVectors\\SIPSorcery.VP8.TestVectors.csproj",
+      "test\\SIPSorcery.VP8.UnitTest\\SIPSorcery.VP8.UnitTest.csproj",
+      "test\\SIPSorcery.VP9.TestVectors\\SIPSorcery.VP9.TestVectors.csproj",
+      "test\\SIPSorcery.VP9.UnitTest\\SIPSorcery.VP9.UnitTest.csproj",
+      "test\\SIPSorceryMedia.Abstractions.UnitTest\\SIPSorceryMedia.Abstractions.UnitTest.csproj",
+      "test\\SIPSorceryMedia.FFmpeg.UnitTest\\SIPSorceryMedia.FFmpeg.UnitTest.csproj",
+      "test\\integration\\SIPSorcery.IntegrationTests.csproj"
+    ]
+  }
+}

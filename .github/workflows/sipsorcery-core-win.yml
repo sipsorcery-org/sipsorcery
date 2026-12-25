@@ -17,7 +17,7 @@ jobs:
     uses: ./.github/workflows/unit-tests.yml
     with:
       runner: windows-latest
-      frameworks: '["net10.0"]'
+      frameworks: '["net10.0", "net472"]'
 
   package:
     name: build every target and pack

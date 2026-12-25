@@ -1,8 +1,9 @@
 name: unit-tests
 
-# The unit tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call.
+# The tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call: SIPSorcery's
+# unit tests, a job for each framework, and in one more job every other test project (Tests.slnf).
 #
-# The tests share static state, so in one process they run one after the other, and they spend most
+# The unit tests share static state, so in one process they run one after the other, and they spend most
 # of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
 # time. The last filter takes every test the others leave out, so a new test always runs.
 
@@ -53,3 +54,20 @@ jobs:
         'FullyQualifiedName~.RtpIceChannel'
         'FullyQualifiedName!~.SIPUserAgent&FullyQualifiedName!~.RtpIceChannel'
         | xargs -P ${{ inputs.processes }} -I {} dotnet test test/unit/bin/Release/${{ matrix.framework }}/SIPSorcery.UnitTests.dll --filter {}
+
+  others:
+    name: codecs, CLI, softphone and integration
+    # The macOS jobs are kept to the fewest, as GitHub is short of its runners.
+    if: ${{ !startsWith(inputs.runner, 'macos') }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          8.0.x
+          10.0.x
+          11.0.x
+    # The dns tests ask servers on the internet.
+    - run: dotnet test Tests.slnf -c Release --filter Category!=dns
