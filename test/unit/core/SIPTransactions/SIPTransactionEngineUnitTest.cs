@@ -150,6 +150,36 @@ namespace SIPSorcery.SIP.UnitTests
         }
 
         /// <summary>
+        /// Tests that the engine never sends a request that was received. Its thread takes up a transaction as soon
+        /// as it's added, so one added before it's marked as being processed looks like a request waiting to be
+        /// sent: a BYE went back to whoever its request URI names, which is us.
+        /// </summary>
+        [Fact]
+        public void ReceivedNonInviteRequestIsNeverSentTest()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            using SIPTransport sipTransport = new SIPTransport();
+            var channel = new SIPUDPChannel(IPAddress.Loopback, 0);
+            sipTransport.AddSIPChannel(channel);
+
+            int requestsSent = 0;
+            sipTransport.SIPRequestOutTraceEvent += (_, _, _) => System.Threading.Interlocked.Increment(ref requestsSent);
+
+            Parallel.For(0, 4000, i =>
+            {
+                SIPRequest request = ReceivedReferRequest();
+                request.URI = new SIPURI(SIPSchemesEnum.sip, channel.ListeningSIPEndPoint);
+                request.Header.Vias.TopViaHeader.Branch = CallProperties.CreateBranchId();
+
+                _ = new SIPNonInviteTransaction(sipTransport, request, null);
+            });
+
+            Assert.Equal(0, requestsSent);
+        }
+
+        /// <summary>
         /// A REFER as it arrives off the wire, with the end point it was received from set.
         /// </summary>
         private SIPRequest ReceivedReferRequest()

@@ -44,8 +44,10 @@ namespace SIPSorcery.SIP
                 //   to be detected for.
                 // This block is for the second case. The tx request has been received and the tx engine
                 // needs to be signalled that it is now at the request processing stage.
-                sipTransport.AddTransaction(this);
+                // The state goes first: the engine sends the request of a transaction it finds in the
+                // initial one, and its thread can take this one up as soon as it's added.
                 base.UpdateTransactionState(SIPTransactionStatesEnum.Proceeding);
+                sipTransport.AddTransaction(this);
             }
         }
 
