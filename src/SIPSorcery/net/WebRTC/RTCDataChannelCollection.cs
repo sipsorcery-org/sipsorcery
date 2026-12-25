@@ -12,10 +12,20 @@ namespace SIPSorcery.Net
         readonly ConcurrentDictionary<ushort, RTCDataChannel> activeChannels = new ConcurrentDictionary<ushort, RTCDataChannel>();
         readonly Func<bool> useEvenIds;
         
-        readonly object idSyncObj = new object();
+        // Held while a channel gets its ID, and while it goes from pending to active, so that it's always in one of the two.
+        readonly object syncObj = new object();
         ushort lastChannelId = ushort.MaxValue - 1;
 
-        public int Count => pendingChannels.Count + activeChannels.Count;
+        public int Count
+        {
+            get
+            {
+                lock (syncObj)
+                {
+                    return pendingChannels.Count + activeChannels.Count;
+                }
+            }
+        }
 
         /// <summary>Whether there are channels waiting for the SCTP association to open them.</summary>
         public bool HasPendingChannels => !pendingChannels.IsEmpty;
@@ -28,13 +38,26 @@ namespace SIPSorcery.Net
 
         public IEnumerable<RTCDataChannel> ActivatePendingChannels()
         {
-            while (pendingChannels.TryTake(out var channel))
+            while (TryActivatePendingChannel(out var channel))
             {
-                AddActiveChannel(channel);
                 yield return channel;
             }
         }
-        
+
+        bool TryActivatePendingChannel(out RTCDataChannel channel)
+        {
+            lock (syncObj)
+            {
+                if (!pendingChannels.TryTake(out channel))
+                {
+                    return false;
+                }
+
+                AddActiveChannel(channel);
+                return true;
+            }
+        }
+
         public bool TryGetChannel(ushort dataChannelID, out RTCDataChannel result)
             => activeChannels.TryGetValue(dataChannelID, out result);
         
@@ -73,7 +96,7 @@ namespace SIPSorcery.Net
         
         ushort GetNextChannelID()
         {
-            lock (idSyncObj)
+            lock (syncObj)
             {
                 unchecked
                 {
@@ -90,7 +113,12 @@ namespace SIPSorcery.Net
         }
 
         public IEnumerator<RTCDataChannel> GetEnumerator()
-            => pendingChannels.Concat(activeChannels.Select(e => e.Value)).GetEnumerator();
+        {
+            lock (syncObj)
+            {
+                return pendingChannels.Concat(activeChannels.Values).ToList().GetEnumerator();
+            }
+        }
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
