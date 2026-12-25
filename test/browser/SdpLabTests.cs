@@ -91,10 +91,17 @@ namespace SIPSorcery.BrowserTests
         private object? Script(string script, params object[] args) => ((IJavaScriptExecutor)Driver).ExecuteScript(script, args);
 
         /// <summary>Clicks one of the lab's buttons in the page that's in front, once it's there and can be.</summary>
-        private Task ClickAsync(string section, string label) => UntilAsync(
-            () => Script("const b = [...document.querySelectorAll(arguments[0] + ' button')].find(b => b.textContent.trim() === arguments[1] && !b.disabled);" +
-                         "if (!b) return false; b.click(); return true;", section, label) is true,
-            $"a \"{label}\" button in {section}");
+        /// <param name="group">The name over a stream's controls, or null for the first button with the label.</param>
+        private Task ClickAsync(string section, string label, string? group = null) => UntilAsync(
+            () => Script("const b = [...document.querySelectorAll(arguments[0] + ' button')].find(b => b.textContent.trim() === arguments[1] && !b.disabled" +
+                         " && (!arguments[2] || b.closest('.lab-group')?.querySelector('h4').textContent === arguments[2]));" +
+                         "if (!b) return false; b.click(); return true;", section, label, group!) is true,
+            $"a \"{label}\" button in {section} {group}");
+
+        /// <summary>A side's controls in the page, in order, with the names over each stream's.</summary>
+        private string[] Controls(string section)
+            => ((IReadOnlyCollection<object>)Script("return [...document.querySelectorAll(arguments[0] + ' :is(h4, button, label)')]" +
+                ".map(e => (e.tagName === 'LABEL' ? e.firstChild : e).textContent.trim());", section)!).Select(x => (string)x).ToArray();
 
         /// <summary>The page's text at a selector, a line for each element that matches.</summary>
         private string[] Texts(string selector)
@@ -241,6 +248,58 @@ namespace SIPSorcery.BrowserTests
             // One connection throughout.
             Assert.All(Transports().Skip(events), x => Assert.Equal("connected", x));
             Assert.Equal(new[] { "0", "1" }, Report!["transceivers"]!.AsArray().Select(x => x!["mid"]!.GetValue<string>()));
+        }
+
+        /// <summary>
+        /// The two sides have the same controls in the same order, but for the three only a browser has a call for. The
+        /// ones that have to do the same thing by other means do: hold and resume, and a track removed and another put on
+        /// its m-line.
+        /// </summary>
+        [Fact]
+        public async Task BothSidesHaveTheSameControls()
+        {
+            Driver.FindElement(By.TagName("h1")).Click();
+            await UntilAsync(() => TheirSide?["page"]!.GetValue<string>() == "here", "the peer page to join");
+
+            Driver.SwitchTo().Window(_inspector);
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
+
+            var onlyTheirs = new[] { "Send no track", "Turn its encoding off", "Remove it" };
+            await UntilAsync(() => Controls(OURS).Contains("video mid 1"), "our streams' controls");
+            Assert.Equal(Controls(OURS), Controls(THEIRS).Where(x => !onlyTheirs.Contains(x)));
+            Assert.All(onlyTheirs, x => Assert.Equal(2, Controls(THEIRS).Count(y => y == x)));
+            Assert.Equal(new[] { "Offer", "Hold", "Resume", "Add audio", "Add video", "Restart ICE", "Add a data channel",
+                "audio mid 0", "Stop it", "Remove its track", "direction", "codec first",
+                "video mid 1", "Stop it", "Remove its track", "direction", "codec first" }, Controls(OURS));
+
+            await ClickAsync(THEIRS, "Hold");
+            await UntilAsync(() => Agreed() == "sendonly sendonly", "the browser's hold to be agreed");
+            await ClickAsync(THEIRS, "Resume");
+            await UntilAsync(() => Agreed() == "sendrecv sendrecv" && Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways again");
+
+            await ClickAsync(THEIRS, "Remove its track", "video mid 1");
+            await UntilAsync(() => Transceiver("1")?["direction"]!.GetValue<string>() == "recvonly", "the browser to remove its track");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Agreed() == "sendrecv recvonly" && Packets == "audio Flowing Flowing, video - Flowing", "their video to stop");
+            await ClickAsync(THEIRS, "Add a track", "video mid 1");
+            await UntilAsync(() => Transceiver("1")?["direction"]!.GetValue<string>() == "sendrecv", "the browser to add a track");
+            await ClickAsync(THEIRS, "Offer");
+            await UntilAsync(() => Agreed() == "sendrecv sendrecv" && Packets == "audio Flowing Flowing, video Flowing Flowing", "their video to start again");
+
+            await ClickAsync(OURS, "Remove its track", "video mid 1");
+            await UntilAsync(() => Controls(OURS).Contains("Add a track"), "our track to be removed");
+            await ClickAsync(OURS, "Offer");
+            await UntilAsync(() => Agreed() == "sendrecv sendonly" && Packets == "audio Flowing Flowing, video Flowing -", "our video to stop");
+            await ClickAsync(OURS, "Add a track", "video mid 1");
+            await UntilAsync(() => !Controls(OURS).Contains("Add a track"), "our track to be added");
+            await ClickAsync(OURS, "Offer");
+            await UntilAsync(() => Agreed() == "sendrecv sendrecv" && Packets == "audio Flowing Flowing, video Flowing Flowing", "our video to start again");
+
+            // The same two m-lines throughout.
+            Assert.Equal(new[] { "0", "1" }, Report!["transceivers"]!.AsArray().Select(x => x!["mid"]!.GetValue<string>()));
+
+            string Agreed() => string.Join(" ", new[] { "0", "1" }.Select(x => Transceiver(x)?["currentDirection"]?.GetValue<string>()));
         }
 
         /// <summary>
