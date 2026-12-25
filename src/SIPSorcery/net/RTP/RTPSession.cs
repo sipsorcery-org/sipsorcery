@@ -391,8 +391,9 @@ namespace SIPSorcery.Net
         public List<SDPSecurityDescription.CryptoSuites> SrtpCryptoSuites { get; set; }
 
         /// <summary>
-        /// Indicates the maximum frame size that can be reconstructed from RTP packets during the depacketisation
-        /// process.
+        /// Indicates the maximum frame size, in bytes, that can be reconstructed from RTP packets during the
+        /// depacketisation process. A bigger frame is dropped. MJPEG frames have a fixed limit of 16MB instead. Set it
+        /// before the first video packet is received.
         /// </summary>
         public int MaxReconstructedVideoFrameSize { get => VideoStream.MaxReconstructedVideoFrameSize; set => VideoStream.MaxReconstructedVideoFrameSize = value; }
 
