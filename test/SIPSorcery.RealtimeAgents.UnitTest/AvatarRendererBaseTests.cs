@@ -18,6 +18,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -126,14 +127,17 @@ public sealed class AvatarRendererBaseTests
         using var avatar = new TestAvatar(encoder: null, Options()) { DrawTime = TimeSpan.FromMilliseconds(100) };
         avatar.OnVideoSourceRawSample += (duration, width, height, sample, format) => { };
 
+        var running = Stopwatch.StartNew();
         await avatar.StartVideo();
         await Task.Delay(600);
         await avatar.CloseVideo();
+        running.Stop();
         await Task.Delay(150);
 
         Assert.Equal(1, avatar.MostAtOnce);
-        // A frame every 100 ms at best, not the 15 the timer asked for.
-        Assert.InRange(avatar.Draws, 3, 8);
+        // A frame every 100 ms at best, not the one every 40 ms the timer asked for, for as long as it ran: on a busy
+        // machine the delay is longer.
+        Assert.InRange(avatar.Draws, 3, (int)(running.ElapsedMilliseconds / 100) + 2);
     }
 
     [Fact]

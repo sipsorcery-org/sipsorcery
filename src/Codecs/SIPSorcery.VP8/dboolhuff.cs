@@ -63,9 +63,9 @@ namespace Vpx.Net
 
         /// <summary>
         /// Starts the decoder on an array. The decoder keeps a pointer into <paramref name="source"/> after this
-        /// returns, so the array must not move while the decoder reads it: allocate it pinned, for example with
-        /// <see cref="System.GC.AllocateArray{T}(int, bool)"/>, or use the pointer overload inside a fixed block that
-        /// covers all the reading.
+        /// returns, so the array must not move or be freed while the decoder reads it: allocate it pinned, for example
+        /// with <see cref="System.GC.AllocateArray{T}(int, bool)"/>, and call <see cref="System.GC.KeepAlive"/> on it
+        /// after the last read, or use the pointer overload inside a fixed block that covers all the reading.
         /// </summary>
         public unsafe static int vp8dx_start_decode(ref BOOL_DECODER br, in byte[] source, uint source_sz)
         {

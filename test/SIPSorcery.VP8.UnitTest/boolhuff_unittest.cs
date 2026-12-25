@@ -57,7 +57,8 @@ namespace Vpx.Net.UnitTest
                     rnd = new Random(random_seed);
                     BOOL_CODER bw = new BOOL_CODER();
                     // Pinned: the coder and the decoder keep a pointer into the buffer after vp8_start_encode and
-                    // vp8dx_start_decode return, so the GC must not move it while they use it.
+                    // vp8dx_start_decode return, so the GC must not move it while they use it. Nor free it, as a
+                    // pointer doesn't count as a use: hence the GC.KeepAlive below.
                     byte[] bw_buffer = GC.AllocateArray<byte>(kBufferSize, pinned: true);
                     boolhuff.vp8_start_encode(ref bw, bw_buffer, kBufferSize);
 
@@ -108,6 +109,7 @@ namespace Vpx.Net.UnitTest
 
                         Assert.Equal(dboolhuff.vp8dx_decode_bool(ref br, probas[i]), bit);
                     }
+                    GC.KeepAlive(bw_buffer);
                 }
             }
         }

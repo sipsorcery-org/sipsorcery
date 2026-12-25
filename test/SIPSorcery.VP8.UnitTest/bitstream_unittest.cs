@@ -186,6 +186,7 @@ namespace Vpx.Net.UnitTest
             int modeRefLfDelta    = dboolhuff.vp8dx_decode_bool(ref br, 128);
             int log2NumPartitions = dboolhuff.vp8_decode_value(ref br, 2);
             int baseQindex        = dboolhuff.vp8_decode_value(ref br, 7);
+            System.GC.KeepAlive(partition);
 
             Assert.Equal(cfg.ColorSpace,    colorSpace);
             Assert.Equal(cfg.ClampType,     clampType);

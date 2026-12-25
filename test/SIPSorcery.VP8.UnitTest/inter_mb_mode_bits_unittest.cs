@@ -87,6 +87,7 @@ namespace Vpx.Net.UnitTest
             dboolhuff.vp8dx_start_decode(ref br, partition, (uint)partition.Length);
 
             int decoded = treereader.vp8_treed_read(ref br, entropymode.vp8_mv_ref_tree, probs);
+            System.GC.KeepAlive(partition);
             Assert.Equal((int)mode, decoded);
         }
 
@@ -104,6 +105,7 @@ namespace Vpx.Net.UnitTest
             dboolhuff.vp8dx_start_decode(ref br, partition, (uint)partition.Length);
 
             int isInter = dboolhuff.vp8dx_decode_bool(ref br, probIntra);
+            System.GC.KeepAlive(partition);
             Assert.Equal(0, isInter);
         }
 
@@ -171,6 +173,7 @@ namespace Vpx.Net.UnitTest
 
             int decodedMode = treereader.vp8_treed_read(
                 ref br, entropymode.vp8_mv_ref_tree, modeProbs);
+            System.GC.KeepAlive(partition);
             Assert.Equal((int)mode, decodedMode);
         }
 
@@ -189,6 +192,7 @@ namespace Vpx.Net.UnitTest
                     MV_REFERENCE_FRAME.INTRA_FRAME,
                     modeProbs,
                     MB_PREDICTION_MODE.ZEROMV));
+            System.GC.KeepAlive(buf);
         }
 
         // ---------- WriteInterMbZeroMvLast convenience wrapper ----------
@@ -220,6 +224,7 @@ namespace Vpx.Net.UnitTest
 
             int decodedMode = treereader.vp8_treed_read(
                 ref br, entropymode.vp8_mv_ref_tree, modeProbs);
+            System.GC.KeepAlive(partition);
             Assert.Equal((int)MB_PREDICTION_MODE.ZEROMV, decodedMode);
         }
 
