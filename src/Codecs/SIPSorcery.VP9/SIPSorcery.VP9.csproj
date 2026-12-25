@@ -3,7 +3,7 @@
   <PropertyGroup>
     <!-- net8.0 and net9.0 too, as the other SIPSorcery libraries (the net8.0 CLI tool).
          netstandard2.1 for Unity's Mono: no SIMD there (see netstandard/). -->
-    <TargetFrameworks>netstandard2.1;net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>netstandard2.1;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <!-- The port relies on C# 12: inline arrays, aliases for pointer and function pointer
          types. The repo-wide Directory.Build.props pins 8.0, so override it here. -->
     <LangVersion>12.0</LangVersion>
@@ -37,16 +37,17 @@ A pure .NET (no native code) port of the libvpx VP9 video codec: the full 8-bit 
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>SIPSorcery Video-Encoding VP9 libvpx</PackageTags>
-    <PackageReleaseNotes>-v10.0.24: Updated for main sipsorcery library release.
+    <PackageReleaseNotes>-v11.0.1: Memory exhaustion fix.
+-v10.0.24: Updated for main sipsorcery library release.
 -v10.0.23: Updated for main sipsorcery library release.
 -v10.0.22: Updated for main sipsorcery library release.
 -v10.0.21: Initial stable release.
 -v10.0.20-pre: Initial release.
     </PackageReleaseNotes>
     <NeutralLanguage>en</NeutralLanguage>
-    <Version>10.0.24</Version>
-    <AssemblyVersion>10.0.24</AssemblyVersion>
-    <FileVersion>10.0.24</FileVersion>
+    <Version>11.0.1</Version>
+    <AssemblyVersion>11.0.1</AssemblyVersion>
+    <FileVersion>11.0.1</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

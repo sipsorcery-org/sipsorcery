@@ -4,7 +4,7 @@
     <!-- Multi-targeted so consumers such as the net8.0 SIPSorcery.Cli global tool can reference
          it. Purely additive: the sole dependency (SIPSorceryMedia.Abstractions) already supports
          all of these frameworks. -->
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CS1570;CS1573;CS1591;CS1587;CS8981</NoWarn>
   </PropertyGroup>
@@ -30,7 +30,8 @@ A .NET library that implements the VP8 video codec. This package is intended to 
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>SIPSorcery Video-Encoding VP8</PackageTags>
-    <PackageReleaseNotes>-v10.0.24: Updated for main sipsorcery library release.
+    <PackageReleaseNotes>-v11.0.1: Memory exhaustion fix.
+-v10.0.24: Updated for main sipsorcery library release.
 -v10.0.23: Updated for main sipsorcery library release.
 -v10.0.22: Updated for main sipsorcery library release.
 -v10.0.21: Updated for main sipsorcery library release.
@@ -50,9 +51,9 @@ A .NET library that implements the VP8 video codec. This package is intended to 
 -v10.0.6: Initial release.
     </PackageReleaseNotes>
     <NeutralLanguage>en</NeutralLanguage>
-    <Version>10.0.24</Version>
-    <AssemblyVersion>10.0.24</AssemblyVersion>
-    <FileVersion>10.0.24</FileVersion>
+    <Version>11.0.1</Version>
+    <AssemblyVersion>11.0.1</AssemblyVersion>
+    <FileVersion>11.0.1</FileVersion>
   </PropertyGroup>
 
     <PropertyGroup Label="SourceLink">

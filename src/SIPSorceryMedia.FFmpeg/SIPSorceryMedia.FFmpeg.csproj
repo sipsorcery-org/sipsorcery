@@ -44,7 +44,8 @@
 		<RepositoryType>git</RepositoryType>
 		<RepositoryBranch>master</RepositoryBranch>
 		<PackageTags>WebRTC VoIP SIPSorcery Media FFmpeg</PackageTags>
-		<PackageReleaseNotes>-v10.0.24: Updated for main sipsorcery library release.
+		<PackageReleaseNotes>-v11.0.1: Updated for main sipsorcery library release.
+-v10.0.24: Updated for main sipsorcery library release.
 -v10.0.23: Updated for main sipsorcery library release.
 -v10.0.22: Updated for main sipsorcery library release.
 -v10.0.21: Updated for main sipsorcery library release.
@@ -63,34 +64,11 @@
 -v10.0.7: Updated for main sipsorcery library release.
 -v10.0.6: Updated for main sipsorcery library release.
 -v10.0.5: Updated for main sipsorcery library release.
--v8.0.12: Updated to latest abstractions package.
--v8.0.10: H265 and MJPEG support. RTCP feedback improvements.
--v8.0.8: Bug fixes, including segfault fix, for FFmpeg file source.
--v8.0.7: Updated to latest abstractions package.
--v1.4.2: Update to FFmpeg.AutoGen v7.0.0.
--v1.4.1: Bump SIPSorceryMedia.Abstractions to 1.2.1.
--v1.4.0: Stable release.
--v1.3.0-pre: Removed FFmpeg binaries from nuget package. On Windows use winget to obtain FFmpeg.
--v1.1.0: Enhance Audio Source encoding. Audio Codecs tested: PCMU (G711), PCMA (G711), G722, G729 and Opus
--v1.0.0: Use SIPSorceryMedia.Abstractions v1.2.0. Add Camera and Monitor detection on MacOs
--v0.0.18-pre: More great work and features from @ChristopheI. Netstandard2.0 target added.
--v0.0.12-pre: New features from @ChristopheI, including camera and microphone sources.
--v0.0.11-pre: Changed target framework from netcoreapp3.1 to netstandard2.1 for wider platform support.
--v0.0.10-pre: Updated to use latest abstractons package with change to IAudioEncoder and IVideoEncoder interfaces.
--v0.0.9-pre: Updated to use latest abstractions nuget package and video format parameter on IVideoSink.GotVideoFrame.
--v0.0.8-pre: Fixed the video decoder to return BGR instead of RGB.
--v0.0.7-pre: Updated the video encoder class to support the IVideoEncoder interface.
--v0.0.6-pre: Updated to use latest abstractions nuget package.
--v0.0.5-pre: Use pixel conversion class from abstractions package.
--v0.0.4-pre: Added codec manager support to FFmpegVideoEndPoint.
--v0.0.3-pre: Fixed bugs passing frames between file source decoder and video encoder.
--v0.0.2-pre: Added file based source.
--v0.0.1-pre: Initial release.
 		</PackageReleaseNotes>
 		<NeutralLanguage>en</NeutralLanguage>
-		<Version>10.0.24</Version>
-		<AssemblyVersion>10.0.24</AssemblyVersion>
-		<FileVersion>10.0.24</FileVersion>
+		<Version>11.0.1</Version>
+		<AssemblyVersion>11.0.1</AssemblyVersion>
+		<FileVersion>11.0.1</FileVersion>
 	</PropertyGroup>
 
 

@@ -33,13 +33,14 @@
     <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/SIPSorceryMedia.Windows</PackageProjectUrl>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>10.0.24</Version>
-    <AssemblyVersion>10.0.24</AssemblyVersion>
-    <FileVersion>10.0.24</FileVersion>
+    <Version>11.0.1</Version>
+    <AssemblyVersion>11.0.1</AssemblyVersion>
+    <FileVersion>11.0.1</FileVersion>
 	<RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>WebRTC VoIP SIPSorcery Audio Video Codecs Encoders Decoders</PackageTags>
-	  <PackageReleaseNotes>-v10.0.24: Updated for main sipsorcery library release.
+	  <PackageReleaseNotes>-v11.0.1: Updated for main sipsorcery library release.
+-v10.0.24: Updated for main sipsorcery library release.
 -v10.0.23: Updated for main sipsorcery library release.
 -v10.0.22: Updated for main sipsorcery library release.
 -v10.0.21: Updated for main sipsorcery library release.
@@ -58,29 +59,7 @@
 -v10.0.7: Updated for main sipsorcery library release.
 -v10.0.6: Updated for main sipsorcery library release.
 -v10.0.5: Updated for main sipsorcery library release. Bumped target framework to net10.0.
--v8.0.14: Improvements to audio sink handling and implemented IAudioEndPoint interface.
--v8.0.11: Support more than one audo channel.
--v8.0.7: Updated for changes to abstractions library.
--v6.0.5: Updated for changes to abstractions library.
--v6.0.4: Updated for changes to abstractions library.
--v6.0.1-pre: Fixed invalid cast exception acquiring webcam frames (properly this time, not just in test app).
--v6.0.0-pre: Target .net6 and lastest Windows SDK version.
--v0.0.32-pre: Updated to the latest Windows SDK version.
--v0.0.31-pre: Adjust audio playback rate dependent on selected audio format (fixes G722 playback).
--v0.0.30-pre: Updated to use latest abstractons package with change to IAudioEncoder and IVideoEncoder interfaces.
--v0.0.29-pre: Added new method to list video formats for a Windows video capture device.
--v0.0.28-pre: Removed dependency on SIPSorceryMedia.Encoders. Now using IVideoEncoder interface for more flexibility.
--v0.0.27-pre: Updated to use latest encoders package.
--v0.0.26-pre: Wired up video source raw sample event for convenient hook into locally generated video samples.
--v0.0.25-pre: Updated to use latest abstractions and encoder packages.
--v0.0.24-pre: Fixed endian issue converting microphone samples to signed PCM.
--v0.0.23-pre: Updated for SDP refactor in main library for improved audio and video format management.
--v0.0.21-pre: Updated to use latest abstractions and encoding packages.
--v0.0.20-pre: Refactored encoding functions into SIPSorceryMedia.Encoding.
--v0.0.19-pre: Added support for codec manager.
--v0.0.18-pre: Added events for video and audio source failures.
--v0.0.16-pre: Added webcam support.
--v0.0.15-pre: Initial pre-release</PackageReleaseNotes>
+</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

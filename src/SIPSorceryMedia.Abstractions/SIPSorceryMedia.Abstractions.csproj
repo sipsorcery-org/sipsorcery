@@ -25,12 +25,13 @@
     <PackageProjectUrl>https://github.com/sipsorcery-org/sipsorcery/tree/master/src/SIPSorceryMedia.Abstractions</PackageProjectUrl>
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>10.0.24</Version>
-    <AssemblyVersion>10.0.24</AssemblyVersion>
-    <FileVersion>10.0.24</FileVersion>
+    <Version>11.0.1</Version>
+    <AssemblyVersion>11.0.1</AssemblyVersion>
+    <FileVersion>11.0.1</FileVersion>
     <RepositoryBranch>master</RepositoryBranch>
     <PackageTags>WebRTC VoIP SIPSorcery Media</PackageTags>
-    <PackageReleaseNotes>-v10.0.24: License link fix.
+    <PackageReleaseNotes>-v11.0.1: Updated for main sipsorcery library release.
+-v10.0.24: License link fix.
 -v10.0.23: Updated for main sipsorcery library release.
 -v10.0.22: Updated for main sipsorcery library release.
 -v10.0.21: Updated for main sipsorcery library release.
@@ -49,17 +50,7 @@
 -v10.0.7: Updated for main sipsorcery library release.
 -v10.0.6: Updated for main sipsorcery library release.
 -v10.0.5: Updated for main sipsorcery library release.
--v8.0.12: Added IAudioEndPoint and GotEncodedMediaFrame to IAudioSink.
--v8.0.10: Change to text encoder interface.
--v8.0.7: New sampling frequencies and all sipsorcery packages release.
--v1.2.1: Expose LogFactory signature to generate generic logger. Added .net8.0 target
--v1.2.0: Add RawImage and new events / methods to avoid the use of byte[] to improve performance.
--v1.1.0: Stable release.
--v1.0.4-pre: Changed IAudioEncoder and IVideoEncoder to use SupportedFormats property instead of IsSupported method.
--v1.0.3-pre: Added video format to IVideoSink.GotVideoFrame. Removed 'V1' from namespace, the versioning mechanism is not going to be suitable for such a formative API.
--v1.0.2-pre: Improved pixel conversion routines to take a stride parameter and handle uneven dimensions.
--1.0.1: Added NV12 as a pixel format option.
--1.0.0: Initial stable release</PackageReleaseNotes>
+</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
