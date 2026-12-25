@@ -61,6 +61,8 @@ jobs:
           - browser: ${{ github.event_name == 'pull_request' && 'safari' || 'none' }}
     env:
       SIPSORCERY_BROWSER: ${{ matrix.browser }}
+      # On Windows the default is C:, where restoring takes minutes. The workspace is on the faster D:.
+      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
 

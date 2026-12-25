@@ -1,7 +1,8 @@
 name: unit-tests
 
 # The tests on one kind of runner, for the linux, osx-arm64 and win-x64 workflows to call: SIPSorcery's
-# unit tests, a job for each framework, and in one more job every other test project (Tests.slnf).
+# unit tests, a job for each framework, and in one more job every other test project: those in Tests.slnf at the
+# same time, then the two that run in real time, which a busy processor makes fail.
 #
 # The unit tests share static state, so in one process they run one after the other, and they spend most
 # of that time waiting on SIP and ICE timers. So three processes run them, each about a third of the
@@ -24,6 +25,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # On Windows the default is C:, where restoring takes minutes. The workspace is on the faster D:.
+  NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
 
 jobs:
   test:
@@ -66,12 +71,17 @@ jobs:
     - uses: actions/setup-dotnet@v6
       with:
         dotnet-version: |
-          8.0.x
           10.0.x
           11.0.x
     # On its own, or the projects still to build wait for the tests of the others.
     - name: Build
       run: dotnet build Tests.slnf -c Release
-    # The dns tests ask servers on the internet.
     - name: Tests
-      run: dotnet test Tests.slnf -c Release --no-build --filter Category!=dns
+      run: dotnet test Tests.slnf -c Release --no-build
+    - name: Realtime agents tests
+      if: ${{ !cancelled() }}
+      run: dotnet test test/SIPSorcery.RealtimeAgents.UnitTest -c Release
+    # The dns tests ask servers on the internet.
+    - name: Integration tests
+      if: ${{ !cancelled() }}
+      run: dotnet test test/integration -c Release -f net10.0 --filter Category!=dns
