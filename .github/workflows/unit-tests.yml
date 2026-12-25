@@ -69,5 +69,9 @@ jobs:
           8.0.x
           10.0.x
           11.0.x
+    # On its own, or the projects still to build wait for the tests of the others.
+    - name: Build
+      run: dotnet build Tests.slnf -c Release
     # The dns tests ask servers on the internet.
-    - run: dotnet test Tests.slnf -c Release --filter Category!=dns
+    - name: Tests
+      run: dotnet test Tests.slnf -c Release --no-build --filter Category!=dns
