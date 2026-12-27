@@ -3387,14 +3387,14 @@ namespace SIPSorcery.Net
                     }
                 }
 
-                if ((mediaStream == null) && (AudioStreamList.Count < 2) && (VideoStreamList.Count < 2) && (TextStreamList.Count < 2))
+                if ((mediaStream == null) && !_mediaStreams.HasSeveralOfAKind)
                 {
-                    mediaStream = GetMediaStreamFromPayloadType(hdr.PayloadType);
+                    mediaStream = _mediaStreams.FindByPayloadType(hdr.PayloadType);
                 }
 
                 if (mediaStream == null)
                 {
-                    mediaStream = GetMediaStreamByRTPPort(localPort);
+                    mediaStream = _mediaStreams.FindByRtpPort(localPort);
                 }
 
                 if (mediaStream == null)
@@ -3426,12 +3426,12 @@ namespace SIPSorcery.Net
 
             List<RTPHeaderExtensionData> extensions = null;
 
-            return FindMediaStreamForMid(AudioStreamList, hdr, ref extensions, ref mid) ??
-                FindMediaStreamForMid(VideoStreamList, hdr, ref extensions, ref mid);
+            return FindMediaStreamForMid(_mediaStreams.OfKind(SDPMediaTypesEnum.audio), hdr, ref extensions, ref mid) ??
+                FindMediaStreamForMid(_mediaStreams.OfKind(SDPMediaTypesEnum.video), hdr, ref extensions, ref mid);
         }
 
-        private static MediaStream FindMediaStreamForMid<T>(List<T> mediaStreams, RTPHeader hdr,
-            ref List<RTPHeaderExtensionData> extensions, ref string mid) where T : MediaStream
+        private static MediaStream FindMediaStreamForMid(MediaStream[] mediaStreams, RTPHeader hdr,
+            ref List<RTPHeaderExtensionData> extensions, ref string mid)
         {
             foreach (var mediaStream in mediaStreams)
             {
@@ -3466,116 +3466,7 @@ namespace SIPSorcery.Net
             return null;
         }
 
-        private MediaStream GetMediaStreamFromPayloadType(int payloadId)
-        {
-            foreach (var audioStream in AudioStreamList)
-            {
-                if (audioStream.RemoteTrack != null && audioStream.RemoteTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return audioStream;
-                }
-                else if (audioStream.LocalTrack != null && audioStream.LocalTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return audioStream;
-                }
-            }
-
-            foreach (var videoStream in VideoStreamList)
-            {
-                if (videoStream.RemoteTrack != null && videoStream.RemoteTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return videoStream;
-                }
-                else if (videoStream.LocalTrack != null && videoStream.LocalTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return videoStream;
-                }
-            }
-
-            foreach (var textStream in TextStreamList)
-            {
-                if (textStream.RemoteTrack != null && textStream.RemoteTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return textStream;
-                }
-                else if (textStream.LocalTrack != null && textStream.LocalTrack.IsPayloadIDMatch(payloadId))
-                {
-                    return textStream;
-                }
-            }
-
-            return null;
-        }
-
-        private MediaStream GetMediaStreamByRTPPort(int port)
-        {
-            foreach (var audioStream in AudioStreamList)
-            {
-                if (audioStream?.GetRTPChannel()?.RTPPort == port)
-                {
-                    return audioStream;
-                }
-            }
-
-            foreach (var videoStream in VideoStreamList)
-            {
-                if (videoStream?.GetRTPChannel()?.RTPPort == port)
-                {
-                    return videoStream;
-                }
-            }
-
-            foreach (var textStream in TextStreamList)
-            {
-                if (textStream?.GetRTPChannel()?.RTPPort == port)
-                {
-                    return textStream;
-                }
-            }
-
-            return null;
-        }
-
-        private MediaStream GetMediaStream(uint ssrc)
-        {
-            foreach (var audioStream in AudioStreamList)
-            {
-                if (audioStream?.RemoteTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return audioStream;
-                }
-                else if (audioStream?.LocalTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return audioStream;
-                }
-            }
-
-            foreach (var videoStream in VideoStreamList)
-            {
-                if (videoStream?.RemoteTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return videoStream;
-                }
-                else if (videoStream?.LocalTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return videoStream;
-                }
-            }
-
-            foreach (var textStream in TextStreamList)
-            {
-                if (textStream?.RemoteTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return textStream;
-                }
-                else if (textStream?.LocalTrack?.IsSsrcMatch(ssrc) == true)
-                {
-                    return textStream;
-                }
-            }
-
-            return null;
-        }
+        private MediaStream GetMediaStream(uint ssrc) => _mediaStreams.FindBySsrc(ssrc);
 
         /// <summary>
         /// Attempts to get MediaStream that matches a received RTCP report.

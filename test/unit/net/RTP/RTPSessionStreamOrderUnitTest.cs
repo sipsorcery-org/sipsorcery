@@ -303,5 +303,41 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.Equal((true, true, false), (session.IsAudioStarted, session.IsVideoStarted, session.IsTextStarted));
             }
         }
+
+        /// <summary>
+        /// Packets go on being received while the application adds tracks on another thread. The packets have no
+        /// known SSRC, so every stream is looked at for each.
+        /// </summary>
+        [Fact]
+        public async Task PacketsCanBeReceivedWhileTracksAreAdded()
+        {
+            using (var session = new TestSession(isMediaMultiplexed: true))
+            {
+                session.addTrack(Vp8());
+                session.addTrack(Pcmu());
+                int port = session.AudioStream.GetRTPChannel().RTPPort;
+                int received = 0;
+
+                // Inactive tracks need no transport, so they're quick to add.
+                var adding = Task.Run(() =>
+                {
+                    for (int i = 0; i < 300; i++)
+                    {
+                        session.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.audio, false, Pcmu().Capabilities, MediaStreamStatusEnum.Inactive));
+                        session.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.video, false, Vp8().Capabilities, MediaStreamStatusEnum.Inactive));
+                    }
+                });
+
+                do
+                {
+                    session.Receive(port, RemoteEndPoint, 0);
+                    received++;
+                } while (!adding.IsCompleted);
+                await adding;
+
+                Assert.Equal(received, session.Received.Count);
+                Assert.All(session.Received, x => Assert.Equal((SDPMediaTypesEnum.audio, 0), x));
+            }
+        }
     }
 }
