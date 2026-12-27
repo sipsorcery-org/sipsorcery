@@ -255,6 +255,9 @@ namespace SIPSorcery.SIP
                 {
                     // Attempt a new connection.
                     ClientWebSocket clientWebSocket = new ClientWebSocket();
+                    // RFC 7118 section 4.1: the client must ask for the sip subprotocol. Some servers refuse the
+                    // handshake if it doesn't.
+                    clientWebSocket.Options.AddSubProtocol(SIP_Sec_WebSocket_Protocol);
                     await clientWebSocket.ConnectAsync(serverUri, m_cts.Token).ConfigureAwait(false);
 
                     logger.LogDebug("Successfully connected web socket client to {ServerUri}.", serverUri);
