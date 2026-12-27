@@ -7,8 +7,9 @@ Where something was found by reading the code and not by running it, it says so.
 **Where it's got to** (27 December 2026): step 0 done (PR #2192): B1 is fixed, and
 `RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done (PR #2193):
 `MediaStreamCollection` has every stream, and the SDP is built from it. Step 2 done (PR #2194): the
-plain loops go through the collection. Step 3 done: so does adding and removing tracks, which fixes
-B3. Step 4 is next.
+plain loops go through the collection. Step 3 done (PR #2195): so does
+adding and removing tracks, which fixes B3. Step 4 done: so does the receive path, which fixes B2.
+Step 5 is next.
 
 ## Summary
 
@@ -82,10 +83,11 @@ outside the repo could do both.
   video from an address the SDP didn't give wasn't followed. Only the `GetNext…` methods copied the
   setting, and only to streams they made themselves; `ApplyNegotiation` makes streams with
   `GetOrCreateMediaStream`, and didn't.
-- **B2. The lists aren't safe to read while a track is added** (by reading; not reproduced). The
-  receive path goes through each `List<T>` for every packet, with no lock. `addTrack`, or an offer
-  with a new m-line, on another thread during a call makes the enumerator throw
-  `InvalidOperationException`.
+- **B2. The lists aren't safe to read while a track is added** (confirmed by a test in step 4;
+  fixed there). The receive path went through each `List<T>` for every packet, with no lock.
+  `addTrack`, or an offer with a new m-line, on another thread during a call could make the
+  enumerator throw `InvalidOperationException`. For a packet from a UDP socket that's caught and
+  logged as an error, and the packet is lost; it doesn't end the call.
 - **B3. The first text stream added to a connected peer connection got no SRTP keys**, nor did the
   first audio stream where video is the primary (found in step 3, confirmed by a test on `RTPSession`;
   fixed there). The six `GetNext…` methods weren't quite copies: the video ones always gave a new
@@ -199,8 +201,12 @@ new stream always gets the primary stream's keys and destination, which fixes B3
 primary stream (anything but a peer connection) has none to give. `RTPSessionTrackUnitTest` covers
 which stream a track goes on, for each kind, local and remote.
 
-**Step 4: the receive path.** The SSRC, payload type and port lookups move to the collection, and
-the MID lookup reads from it. This is what fixes B2. Measure packets per second before and after.
+**Step 4: the receive path.** *Done.* The SSRC, payload type and port lookups are `FindBySsrc`,
+`FindByPayloadType` and `FindByRtpPort` on the collection, and the MID lookup reads from it. This
+fixes B2: the test that receives packets while tracks are added failed every time on step 3's code.
+Packets per second are the same or slightly up (300 ns a packet for one audio and one video stream,
+before and after; 332 ns before and 317 after for eight audio and one video), with no more
+allocated per packet.
 
 **Step 5: the callers.** Add `MediaStreams`. `SdpNegotiationSnapshot.Take` takes one list and
 splits it by kind itself. `RTCPeerConnection`, `MediaSessionSnapshotBuilder`, the CLI and the

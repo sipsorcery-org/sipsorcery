@@ -79,6 +79,63 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Whether there are two or more streams of any one kind. A received packet's payload type can't tell
+        /// those apart.
+        /// </summary>
+        public bool HasSeveralOfAKind
+        {
+            get
+            {
+                var streams = _streams;
+                return streams.Audio.Length > 1 || streams.Video.Length > 1 || streams.Text.Length > 1;
+            }
+        }
+
+        // The searches are made for every packet received, so they're without LINQ and the closure it needs.
+
+        /// <summary>The first stream whose remote or local track has the SSRC, or null.</summary>
+        public MediaStream FindBySsrc(uint ssrc)
+        {
+            foreach (var stream in ByKind)
+            {
+                if (stream.RemoteTrack?.IsSsrcMatch(ssrc) == true || stream.LocalTrack?.IsSsrcMatch(ssrc) == true)
+                {
+                    return stream;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The first stream whose remote or local track has a format with the payload type, or null.</summary>
+        public MediaStream FindByPayloadType(int payloadType)
+        {
+            foreach (var stream in ByKind)
+            {
+                if (stream.RemoteTrack?.IsPayloadIDMatch(payloadType) == true || stream.LocalTrack?.IsPayloadIDMatch(payloadType) == true)
+                {
+                    return stream;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The first stream that receives RTP on the local port, or null.</summary>
+        public MediaStream FindByRtpPort(int port)
+        {
+            foreach (var stream in ByKind)
+            {
+                if (stream.GetRTPChannel()?.RTPPort == port)
+                {
+                    return stream;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// Adds an audio, video or text stream after the others and sets its
         /// <see cref="MediaStream.MediaInsertionOrder"/>. Does nothing if it's there already.
         /// </summary>
