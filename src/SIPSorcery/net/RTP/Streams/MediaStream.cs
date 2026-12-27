@@ -2434,6 +2434,13 @@ namespace SIPSorcery.Net
         { }
 
         /// <summary>
+        /// Raises the stream type's formats negotiated event with what the last exchange agreed, if there's
+        /// anything to report.
+        /// </summary>
+        internal virtual void CheckFormatsNegotiation()
+        { }
+
+        /// <summary>
         /// The formats the last exchange agreed, for the formats-negotiated events: the local track's, in its order
         /// and with its payload types, each with the fmtp the remote party gave it. That's what the far end asked
         /// for, which an application sets its encoder from. Where a codec's fmtp is each side's own (Opus, say) the

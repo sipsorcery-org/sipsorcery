@@ -901,6 +901,8 @@ namespace SIPSorcery.Net
             return RtpVideoFramer.GotRtpPacket(packet, framingSequence);
         }
 
+        internal override void CheckFormatsNegotiation() => CheckVideoFormatsNegotiation();
+
         /// <summary>
         /// Raises <see cref="OnVideoFormatsNegotiatedByIndex"/> with the agreed codecs, each with the fmtp the
         /// remote party gave it (what it asked us to send), if the local track has formats.

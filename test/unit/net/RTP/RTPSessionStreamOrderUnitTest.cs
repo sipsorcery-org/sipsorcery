@@ -14,6 +14,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Threading.Tasks;
 using SIPSorcery.SIP.App;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -215,6 +216,91 @@ namespace SIPSorcery.Net.UnitTests
                     session.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(HEADER + PCMU_LINE)));
 
                 Assert.True(session.AudioStream.AcceptRtpFromAny);
+            }
+        }
+
+        private static MediaStreamTrack T140() =>
+            Track(SDPMediaTypesEnum.text, new SDPAudioVideoMediaFormat(SDPMediaTypesEnum.text, 98, "t140", 1000));
+
+        [Fact]
+        public void SettingAcceptRtpFromAnySetsEveryStreams()
+        {
+            using (var session = new TestSession())
+            {
+                session.addTrack(Vp8());
+                session.addTrack(Pcmu());
+                session.addTrack(Pcmu());
+                session.addTrack(T140());
+
+                session.AcceptRtpFromAny = true;
+
+                Assert.All(session.AudioStreamList, x => Assert.True(x.AcceptRtpFromAny));
+                Assert.True(session.VideoStream.AcceptRtpFromAny);
+                Assert.True(session.TextStream.AcceptRtpFromAny);
+            }
+        }
+
+        [Fact]
+        public void TheTextFormatsNegotiatedEventIsLast()
+        {
+            using (var session = new TestSession())
+            {
+                session.addTrack(T140());
+                session.addTrack(Pcmu());
+
+                var raised = new List<string>();
+                session.OnTextFormatsNegotiated += _ => raised.Add("text");
+                session.OnAudioFormatsNegotiated += _ => raised.Add("audio");
+
+                Assert.Equal(SetDescriptionResultEnum.OK, session.SetRemoteDescription(SdpType.offer,
+                    SDP.ParseSDPDescription(HEADER + "m=text 20004 RTP/AVP 98\na=rtpmap:98 t140/1000\n" + PCMU_LINE)));
+
+                Assert.Equal(new[] { "audio", "text" }, raised);
+            }
+        }
+
+        /// <summary>A stream with nowhere to send yet is passed over for the SDP's address.</summary>
+        [Fact]
+        public void TheSdpAddressIsFromTheFirstStreamWithADestination()
+        {
+            using (var session = new TestSession())
+            {
+                session.addTrack(Pcmu());
+                session.addTrack(Vp8());
+                session.VideoStream.SetDestination(new IPEndPoint(IPAddress.Loopback, 20002), new IPEndPoint(IPAddress.Loopback, 20003));
+
+                Assert.Equal("127.0.0.1", session.CreateOffer(null).Connection.ConnectionAddress);
+            }
+        }
+
+        /// <summary>
+        /// Starting starts every stream there is of a kind that hasn't been started, but none added to a kind that
+        /// has, nor an inactive one.
+        /// </summary>
+        [Fact]
+        public async Task StartStartsEachKindOnce()
+        {
+            using (var session = new TestSession())
+            {
+                bool IsStarted(MediaStream stream) => stream.RtcpSession != null && stream.RtcpSession.StartedAt != System.DateTime.MinValue;
+
+                session.addTrack(Pcmu());
+                session.addTrack(Pcmu());
+                session.addTrack(new MediaStreamTrack(SDPMediaTypesEnum.text, false, T140().Capabilities, MediaStreamStatusEnum.Inactive));
+
+                await session.Start();
+
+                Assert.All(session.AudioStreamList, x => Assert.True(IsStarted(x)));
+                Assert.False(IsStarted(session.TextStream));
+                Assert.Equal((true, false, false), (session.IsAudioStarted, session.IsVideoStarted, session.IsTextStarted));
+
+                session.addTrack(Pcmu());
+                session.addTrack(Vp8());
+                await session.Start();
+
+                Assert.False(IsStarted(session.AudioStreamList[2]));
+                Assert.True(IsStarted(session.VideoStream));
+                Assert.Equal((true, true, false), (session.IsAudioStarted, session.IsVideoStarted, session.IsTextStarted));
             }
         }
     }

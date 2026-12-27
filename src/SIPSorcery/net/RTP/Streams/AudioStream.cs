@@ -426,6 +426,8 @@ namespace SIPSorcery.Net
             return SendDtmfEvent(dtmfEvent, ct);
         }
 
+        internal override void CheckFormatsNegotiation() => CheckAudioFormatsNegotiation();
+
         /// <summary>
         /// Raises <see cref="OnAudioFormatsNegotiatedByIndex"/> with the agreed codecs, each with the fmtp the
         /// remote party gave it (what it asked us to send), if there are any.
