@@ -6,8 +6,9 @@ Where something was found by reading the code and not by running it, it says so.
 
 **Where it's got to** (27 December 2026): step 0 done (PR #2192): B1 is fixed, and
 `RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done (PR #2193):
-`MediaStreamCollection` has every stream, and the SDP is built from it. Step 2 done: the plain loops
-go through the collection. Step 3 is next.
+`MediaStreamCollection` has every stream, and the SDP is built from it. Step 2 done (PR #2194): the
+plain loops go through the collection. Step 3 done: so does adding and removing tracks, which fixes
+B3. Step 4 is next.
 
 ## Summary
 
@@ -85,6 +86,12 @@ outside the repo could do both.
   receive path goes through each `List<T>` for every packet, with no lock. `addTrack`, or an offer
   with a new m-line, on another thread during a call makes the enumerator throw
   `InvalidOperationException`.
+- **B3. The first text stream added to a connected peer connection got no SRTP keys**, nor did the
+  first audio stream where video is the primary (found in step 3, confirmed by a test on `RTPSession`;
+  fixed there). The six `GetNext…` methods weren't quite copies: the video ones always gave a new
+  stream the primary stream's keys and destination, the others only from the second stream of the
+  kind on. `RTCPeerConnection` hands its keys to every stream once, when DTLS completes, so a stream
+  added after that without them stayed without them.
 - **Only the first stream of each kind is checked for SRTP keys** (by reading) in
   `IsSecureContextReady` and `IsAwaitingSecureContext`. With DTLS all the streams get their keys
   together. With SDES each has its own, so a second audio stream could still be waiting. Whether
@@ -185,10 +192,12 @@ stream an application adds to a public list itself isn't in the SDP (open questi
 - `ApplyCreatedDescription` still raises the events for audio and video itself. They're for codecs
   chosen by codec preferences, which text doesn't have.
 
-**Step 3: adding and removing tracks.** One `RemoveLocalTrack` and one `RemoveRemoteTrack` loop.
-The six `GetNext…` methods become one for local tracks and one for remote tracks, with the three
-protected virtual ones left calling the first. The most delicate step: placeholders, `addTrack`
-during a pending offer and `removeTrack` all go through it.
+**Step 3: adding and removing tracks.** *Done.* `RemoveLocalTrack` and `RemoveRemoteTrack` each
+look for the track once. One method, `GetNextStream`, replaces the six `GetNext…` ones: it's given
+what makes a stream free for the track, local or remote. The three protected virtual ones call it. A
+new stream always gets the primary stream's keys and destination, which fixes B3; a session with no
+primary stream (anything but a peer connection) has none to give. `RTPSessionTrackUnitTest` covers
+which stream a track goes on, for each kind, local and remote.
 
 **Step 4: the receive path.** The SSRC, payload type and port lookups move to the collection, and
 the MID lookup reads from it. This is what fixes B2. Measure packets per second before and after.

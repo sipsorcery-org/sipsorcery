@@ -2218,53 +2218,17 @@ namespace SIPSorcery.Net
         /// <param name="track">The local track to remove.</param>
         private bool RemoveLocalTrack(MediaStreamTrack track)
         {
-            // TODO - CI - Do we need to do something else ? How to remove an Audio/Video Stream ?
+            var stream = _mediaStreams.OfKind(track.Kind).FirstOrDefault(x => x.LocalTrack == track);
 
-            if (track == null)
+            if (stream == null)
             {
                 return false;
             }
 
-            if (track.Kind == SDPMediaTypesEnum.audio)
-            {
-                foreach (var audioStream in AudioStreamList)
-                {
-                    if (audioStream.LocalTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        audioStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
-                        audioStream.LocalTrack = null;
-                        return true;
-                    }
-                }
-            }
-            else if (track.Kind == SDPMediaTypesEnum.text)
-            {
-                foreach (var textStream in TextStreamList)
-                {
-                    if (textStream.LocalTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        textStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
-                        textStream.LocalTrack = null;
-                        return true;
-                    }
-                }
-            }
-            else if (track.Kind == SDPMediaTypesEnum.video)
-            {
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (videoStream.LocalTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        videoStream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
-                        videoStream.LocalTrack = null;
-                        return true;
-                    }
-                }
-            }
-            return false;
+            RequireRenegotiation = true;
+            stream.StatusWithoutLocalTrack = GetStatusWithoutLocalTrack(track);
+            stream.LocalTrack = null;
+            return true;
         }
 
         /// <summary>
@@ -2293,85 +2257,16 @@ namespace SIPSorcery.Net
         /// <param name="track">The remote track to remove.</param>
         private bool RemoveRemoteTrack(MediaStreamTrack track)
         {
-            // TODO - CI - Do we need to do something else ? How to remove an Audio/Video Stream ?
-            if (track == null)
+            var stream = _mediaStreams.OfKind(track.Kind).FirstOrDefault(x => x.RemoteTrack == track);
+
+            if (stream == null)
             {
                 return false;
             }
 
-            if (track.Kind == SDPMediaTypesEnum.audio)
-            {
-                AudioStream audioStream = null;
-
-                foreach (var checkAudioStream in AudioStreamList)
-                {
-                    if (checkAudioStream.RemoteTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        checkAudioStream.RemoteTrack = null;
-                        audioStream = checkAudioStream;
-                        break;
-                    }
-                }
-
-                if (audioStream != null)
-                {
-                    //if ( (audioStream.LocalTrack == null) && (audioStream.RemoteTrack == null) )
-                    //{
-                    //    AudioStreamList.Remove(audioStream);
-                    //}
-                    return true;
-                }
-
-            }
-            else if (track.Kind == SDPMediaTypesEnum.video)
-            {
-                VideoStream videoStream = null;
-                foreach (var checkVideoStream in VideoStreamList)
-                {
-                    if (checkVideoStream.RemoteTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        checkVideoStream.RemoteTrack = null;
-                        videoStream = checkVideoStream;
-                        break;
-                    }
-                }
-
-                if (videoStream != null)
-                {
-                    //if ( (videoStream.LocalTrack == null) && (videoStream.RemoteTrack == null) )
-                    //{
-                    //    VideoStreamList.Remove(videoStream);
-                    //}
-                    return true;
-                }
-            }
-            else if (track.Kind == SDPMediaTypesEnum.text)
-            {
-                TextStream textStream = null;
-                foreach (var checkTextStream in TextStreamList)
-                {
-                    if (checkTextStream.RemoteTrack == track)
-                    {
-                        RequireRenegotiation = true;
-                        checkTextStream.RemoteTrack = null;
-                        textStream = checkTextStream;
-                        break;
-                    }
-                }
-
-                if (textStream != null)
-                {
-                    //if ( (textStream.LocalTrack == null) && (textStream.RemoteTrack == null) )
-                    //{
-                    //    TextStreamList.Remove(textStream);
-                    //}
-                    return true;
-                }
-            }
-
-            return false;
+            RequireRenegotiation = true;
+            stream.RemoteTrack = null;
+            return true;
         }
 
         /// <summary>
@@ -2510,20 +2405,9 @@ namespace SIPSorcery.Net
         /// <param name="track">The remote track to add.</param>
         private void AddRemoteTrack(MediaStreamTrack track)
         {
-            MediaStream currentMediaStream;
-            if (track.Kind == SDPMediaTypesEnum.audio)
-            {
-                currentMediaStream = GetNextAudioStreamByRemoteTrack();
-            }
-            else if (track.Kind == SDPMediaTypesEnum.video)
-            {
-                currentMediaStream = GetNextVideoStreamByRemoteTrack();
-            }
-            else if (track.Kind == SDPMediaTypesEnum.text)
-            {
-                currentMediaStream = GetNextTextStreamByRemoteTrack();
-            }
-            else
+            var currentMediaStream = GetNextStream(track.Kind, x => x.RemoteTrack == null);
+
+            if (currentMediaStream == null)
             {
                 return;
             }
@@ -2570,154 +2454,39 @@ namespace SIPSorcery.Net
             }
         }
 
-        protected virtual TextStream GetNextTextStreamByLocalTrack()
+        protected virtual AudioStream GetNextAudioStreamByLocalTrack() =>
+            (AudioStream)GetNextStream(SDPMediaTypesEnum.audio, IsFreeForLocalTrack);
+
+        protected virtual VideoStream GetNextVideoStreamByLocalTrack() =>
+            (VideoStream)GetNextStream(SDPMediaTypesEnum.video, IsFreeForLocalTrack);
+
+        protected virtual TextStream GetNextTextStreamByLocalTrack() =>
+            (TextStream)GetNextStream(SDPMediaTypesEnum.text, IsFreeForLocalTrack);
+
+        /// <summary>
+        /// The stream a track goes on: the first of its kind that's free for it, or a new one, which gets the
+        /// primary stream's destination and security context if there's a primary stream.
+        /// </summary>
+        /// <param name="kind">The track's kind.</param>
+        /// <param name="isFree">Whether a stream can take the track.</param>
+        /// <returns>The stream, or null if the kind isn't audio, video or text.</returns>
+        private MediaStream GetNextStream(SDPMediaTypesEnum kind, Func<MediaStream, bool> isFree)
         {
-            int index = TextStreamList.Count;
-            if (index > 0)
+            var streams = _mediaStreams.OfKind(kind);
+            var stream = streams.FirstOrDefault(isFree);
+
+            if (stream == null)
             {
-                foreach (var textStream in TextStreamList)
+                stream = GetOrCreateMediaStream(kind, streams.Length);
+
+                if (stream != null)
                 {
-                    if (IsFreeForLocalTrack(textStream))
-                    {
-                        return textStream;
-                    }
+                    stream.AcceptRtpFromAny = AcceptRtpFromAny;
+                    InitIPEndPointAndSecurityContext(stream);
                 }
             }
 
-            var newTextStream = (TextStream)GetOrCreateMediaStream(SDPMediaTypesEnum.text, index);
-            newTextStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            if (index != 0)
-            {
-                InitIPEndPointAndSecurityContext(newTextStream);
-            }
-
-            return newTextStream;
-        }
-
-        private TextStream GetNextTextStreamByRemoteTrack()
-        {
-            int index = TextStreamList.Count;
-            if (index > 0)
-            {
-                foreach (var textStream in TextStreamList)
-                {
-                    if (textStream.RemoteTrack == null)
-                    {
-                        return textStream;
-                    }
-                }
-            }
-
-            // We need to create new TextStream
-            var newTextStream = (TextStream)GetOrCreateMediaStream(SDPMediaTypesEnum.text, index);
-            newTextStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            // If it's not the first one we need to init it
-            if (index != 0)
-            {
-                InitIPEndPointAndSecurityContext(newTextStream);
-            }
-
-            return newTextStream;
-        }
-
-        protected virtual AudioStream GetNextAudioStreamByLocalTrack()
-        {
-            int index = AudioStreamList.Count;
-            if (index > 0)
-            {
-                foreach (var audioStream in AudioStreamList)
-                {
-                    if (IsFreeForLocalTrack(audioStream))
-                    {
-                        return audioStream;
-                    }
-                }
-            }
-
-            // We need to create new AudioStream
-            var newAudioStream = (AudioStream)GetOrCreateMediaStream(SDPMediaTypesEnum.audio, index);
-            newAudioStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            // If it's not the first one we need to init it
-            if (index != 0)
-            {
-                InitIPEndPointAndSecurityContext(newAudioStream);
-            }
-
-            return newAudioStream;
-        }
-
-        private AudioStream GetNextAudioStreamByRemoteTrack()
-        {
-            int index = AudioStreamList.Count;
-            if (index > 0)
-            {
-                foreach (var audioStream in AudioStreamList)
-                {
-                    if (audioStream.RemoteTrack == null)
-                    {
-                        return audioStream;
-                    }
-                }
-            }
-
-            // We need to create new AudioStream
-            var newAudioStream = (AudioStream)GetOrCreateMediaStream(SDPMediaTypesEnum.audio, index);
-            newAudioStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            // If it's not the first one we need to init it
-            if (index != 0)
-            {
-                InitIPEndPointAndSecurityContext(newAudioStream);
-            }
-
-            return newAudioStream;
-        }
-
-        protected virtual VideoStream GetNextVideoStreamByLocalTrack()
-        {
-            int index = VideoStreamList.Count;
-            if (index > 0)
-            {
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (IsFreeForLocalTrack(videoStream))
-                    {
-                        return videoStream;
-                    }
-                }
-            }
-
-            // We need to create new VideoStream and Init it
-            var newVideoStream = (VideoStream)GetOrCreateMediaStream(SDPMediaTypesEnum.video, index);
-            newVideoStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            InitIPEndPointAndSecurityContext(newVideoStream);
-            return newVideoStream;
-        }
-
-        private VideoStream GetNextVideoStreamByRemoteTrack()
-        {
-            int index = VideoStreamList.Count;
-            if (index > 0)
-            {
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (videoStream.RemoteTrack == null)
-                    {
-                        return videoStream;
-                    }
-                }
-            }
-
-            // We need to create new VideoStream and Init it
-            var newVideoStream = (VideoStream)GetOrCreateMediaStream(SDPMediaTypesEnum.video, index);
-            newVideoStream.AcceptRtpFromAny = AcceptRtpFromAny;
-
-            InitIPEndPointAndSecurityContext(newVideoStream);
-            return newVideoStream;
+            return stream;
         }
 
         /// <summary>
