@@ -67,5 +67,22 @@ namespace SIPSorcery.SIP
 
             return null;
         }
+
+        /// <summary>
+        /// Checks whether this parameter identifies a dialog, from the point of view of the party that has
+        /// received it: the Call-ID, our tag in to-tag and the remote party's in from-tag must all match
+        /// (RFC 3891 section 3). A tag of "0" also matches a dialog that has no tag, which is how one with
+        /// an RFC 2543 user agent is identified.
+        /// </summary>
+        /// <param name="dialogue">The dialog to check.</param>
+        /// <returns>True if this parameter identifies the dialog.</returns>
+        public bool IsMatch(SIPDialogue dialogue) =>
+            dialogue != null &&
+            CallID?.Trim() == dialogue.CallId &&
+            IsTagMatch(ToTag, dialogue.LocalTag) &&
+            IsTagMatch(FromTag, dialogue.RemoteTag);
+
+        private static bool IsTagMatch(string replacesTag, string dialogueTag) =>
+            string.IsNullOrEmpty(dialogueTag) ? replacesTag?.Trim() == "0" : replacesTag?.Trim() == dialogueTag;
     }
 }

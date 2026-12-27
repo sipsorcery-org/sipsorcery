@@ -538,13 +538,31 @@ namespace SIPSorcery.SIP.App
         public event Action<SIPUserField> OnTransferToTargetFailed;
 
         /// <summary>
+        /// Optional. Decides whether an INVITE that asks to replace this agent's current call, the last
+        /// step of an attended transfer, is allowed to. True lets the new caller take over the call. False
+        /// answers the INVITE with 603 Decline and the current call carries on as it was.
+        ///
+        /// CAUTION: with no handler set every INVITE whose Replaces header matches the current call is
+        /// accepted. The match shows the sender knows the call's Call-ID and tags, not who they are, and
+        /// anyone who can read the call's signalling knows those. RFC 3891 section 3 requires the sender to
+        /// be authorised, so an application whose signalling can be read by others should set a handler
+        /// and check the request, its digest credentials or where it came from for example.
+        /// </summary>
+        /// <remarks>
+        /// Handler signature: <c>bool Handler(SIPRequest inviteRequest)</c>. It's called before any response
+        /// is sent and before <see cref="OnAttendedTransferRequested"/>, and only for an INVITE that matches
+        /// the current call. The INVITE is not answered until it returns, so it should return promptly.
+        /// </remarks>
+        public event Func<SIPRequest, bool> OnReplaceCallRequested;
+
+        /// <summary>
         /// An INVITE has arrived that replaces this agent's current call, and it is being taken
         /// over. This is the attended transfer seen from the party being transferred TO.
         /// </summary>
         /// <remarks>
         /// Informational, and raised before the current call is put on hold and the new one
-        /// answered. There is no way to decline from here: RFC 3891 matching has already
-        /// identified the dialog and acceptance is what this agent does with it.
+        /// answered. There is no way to decline from here, <see cref="OnReplaceCallRequested"/> is
+        /// where that's decided.
         ///
         /// Without this event the Transfer Target is the one role in an attended transfer that an
         /// application cannot observe at all, because the exchange is handled inside this class and
@@ -976,7 +994,8 @@ namespace SIPSorcery.SIP.App
         /// completes the transfer and the call being replaced gets hungup immediately afterwards.
         /// </summary>
         /// <param name="inviteRequest">The incoming INVITE request to check.</param>
-        /// <returns>True if the request has a Replaces header that matches the current dialog.</returns>
+        /// <returns>True if the request has a Replaces header that matches the current dialog's Call-ID
+        /// and both of its tags.</returns>
         private bool IsReplacingCurrentDialog(SIPRequest inviteRequest)
         {
             if (m_sipDialogue == null || string.IsNullOrWhiteSpace(inviteRequest?.Header?.Replaces))
@@ -986,7 +1005,7 @@ namespace SIPSorcery.SIP.App
 
             SIPReplacesParameter replaces = SIPReplacesParameter.Parse(inviteRequest.Header.Replaces);
 
-            return replaces != null && replaces.CallID == m_sipDialogue.CallId;
+            return replaces != null && replaces.IsMatch(m_sipDialogue);
         }
 
         /// <summary>
@@ -2100,10 +2119,17 @@ namespace SIPSorcery.SIP.App
                         }
                         else
                         {
-                            logger.LogDebug("Attended transfer INVITE ignored, Replaces header {ReplacesHeader} does not match our dialog Call-ID {DialogCallID}.", sipRequest.Header.Replaces, m_sipDialogue.CallId);
+                            logger.LogDebug("Attended transfer INVITE ignored, Replaces header {ReplacesHeader} does not match our dialog, Call-ID {DialogCallID}, local tag {LocalTag}, remote tag {RemoteTag}.", sipRequest.Header.Replaces, m_sipDialogue.CallId, m_sipDialogue.LocalTag, m_sipDialogue.RemoteTag);
                         }
 
                         return;
+                    }
+                    else if (OnReplaceCallRequested?.Invoke(sipRequest) == false)
+                    {
+                        logger.LogDebug("Attended transfer INVITE from {RemoteEndPoint} was declined by the application.", remoteEndPoint);
+
+                        var declineTransaction = new UASInviteTransaction(m_transport, sipRequest, m_outboundProxy);
+                        declineTransaction.SendFinalResponse(SIPResponse.GetResponse(sipRequest, SIPResponseStatusCodesEnum.Decline, null));
                     }
                     else
                     {

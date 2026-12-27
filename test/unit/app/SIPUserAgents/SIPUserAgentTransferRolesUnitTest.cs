@@ -733,7 +733,9 @@ namespace SIPSorcery.SIP.App.UnitTests
                 refused.Header.To.ToTag = CallProperties.CreateNewTag();
                 channel.FireMessageReceived(new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint), DummySIPEndPoint, Encoding.UTF8.GetBytes(refused.ToString()));
 
-                Assert.True(SpinWait.SpinUntil(() => agent.Dialogue == null, 5000), "The call was not ended.");
+                // The hung up event is raised last, just after the user agent has let go of the call.
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref hungup) > 0, 5000), "The call was not reported hung up.");
+                Assert.Null(agent.Dialogue);
                 Assert.Equal(1, failed);
                 Assert.Equal(1, hungup);
                 Assert.True(mediaSession.IsClosed, "The media was not closed.");
@@ -815,7 +817,7 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 var replacesInvite = CreateInviteRequest(CallProperties.CreateNewCallId(), channelEndPoint);
                 replacesInvite.Header.Replaces =
-                    $"{agent.Dialogue.CallId};to-tag={CallProperties.CreateNewTag()};from-tag={CallProperties.CreateNewTag()}";
+                    $"{agent.Dialogue.CallId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}";
 
                 var localEP = new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint);
                 channel.FireMessageReceived(localEP, DummySIPEndPoint, Encoding.UTF8.GetBytes(replacesInvite.ToString()));
