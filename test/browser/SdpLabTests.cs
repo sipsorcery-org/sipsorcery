@@ -265,13 +265,20 @@ namespace SIPSorcery.BrowserTests
             await ClickAsync(THEIRS, "Offer");
             await UntilAsync(() => Packets == "audio Flowing Flowing, video Flowing Flowing", "packets both ways");
 
+            // Our side has a choice of the codecs agreed, VP8 and H.264. Firefox on GitHub's runners has no H.264, so
+            // there only VP8 is, and there's nothing to choose from. The browser's choice is of all it supports.
+            var offer = SdpTraceReader.Read(_host.Lab.Log.Text, "lab").Events.First(x => x["event"]!.GetValue<string>() == "description");
+            var oneVideoCodec = !offer["sdp"]!.GetValue<string>().Contains(" H264/", StringComparison.OrdinalIgnoreCase);
+            _output.WriteLine($"The browser {(oneVideoCodec ? "didn't offer" : "offered")} H.264.");
+
             var onlyTheirs = new[] { "Send no track", "Turn its encoding off", "Remove it" };
             await UntilAsync(() => Controls(OURS).Contains("video mid 1"), "our streams' controls");
-            Assert.Equal(Controls(OURS), Controls(THEIRS).Where(x => !onlyTheirs.Contains(x)));
-            Assert.All(onlyTheirs, x => Assert.Equal(2, Controls(THEIRS).Count(y => y == x)));
+            var ours = Controls(OURS);
             Assert.Equal(new[] { "Offer", "Hold", "Resume", "Add audio", "Add video", "Restart ICE", "Add a data channel",
                 "audio mid 0", "Stop it", "Remove its track", "direction", "codec first",
-                "video mid 1", "Stop it", "Remove its track", "direction", "codec first" }, Controls(OURS));
+                "video mid 1", "Stop it", "Remove its track", "direction" }.Concat(oneVideoCodec ? Array.Empty<string>() : new[] { "codec first" }), ours);
+            Assert.Equal(oneVideoCodec ? ours.Append("codec first") : ours, Controls(THEIRS).Where(x => !onlyTheirs.Contains(x)));
+            Assert.All(onlyTheirs, x => Assert.Equal(2, Controls(THEIRS).Count(y => y == x)));
 
             await ClickAsync(THEIRS, "Hold");
             await UntilAsync(() => Agreed() == "sendonly sendonly", "the browser's hold to be agreed");
