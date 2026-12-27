@@ -1,0 +1,218 @@
+# One media stream list – plan
+
+How to move `RTPSession` from three lists of media streams (audio, video and text) to one. It was
+written on 27 December 2026 from master at `a62480e0d`, and line numbers are as of that commit.
+Where something was found by reading the code and not by running it, it says so.
+
+**Where it's got to** (27 December 2026): step 0 done: B1 is fixed, and
+`RTPSessionStreamOrderUnitTest` pins the search order. Step 1 is next.
+
+## Summary
+
+- **Why.** The same logic is written out three times, once per kind, in about 700 of
+  `RTPSession`'s 4,192 lines. Each copy can drift from the others, and a fourth kind would need a
+  fourth copy. The order across the lists has to be put back by sorting, and the lists are read by
+  the receive threads with nothing guarding them against a track being added.
+- **What.** An internal class, `MediaStreamCollection`, owns the streams: one list, in the order
+  they were added. `RTPSession` asks it for streams instead of looping over three lists.
+- **What stays.** Every public and protected member, including `AudioStreamList`,
+  `VideoStreamList` and `TextStreamList`, and the `AudioStream`, `VideoStream` and `TextStream`
+  classes. What's sent, and the SDP, don't change.
+- **The main trap.** Today's searches go through audio, then video, then text. One list in the
+  order added gives a different first match in a session that added video first
+  ([section 2.2](#22-two-orders)). The steps keep today's order everywhere.
+- **Order.** Fix one bug in place and pin the search order with tests, add the collection, then
+  collapse the copies in three PRs, then move the callers outside `RTPSession`
+  ([section 3](#3-steps)). Any step can be the last: each leaves the code working and simpler.
+
+## 1. Where things are now
+
+### 1.1 The copies
+
+All in `src/SIPSorcery/net/RTP/RTPSession.cs`:
+
+| Lines | What | Differs by kind? |
+|---|---|---|
+| 490-503 | `AcceptRtpFromAny` setter | No |
+| 1664-1713 | `GetOrCreate{Audio,Video,Text}Stream` | Only the class made |
+| 1963-1976 | Formats negotiated events | Yes: a method per class |
+| 2045-2073 | `GetMediaStream(kind, index)`, `GetOrCreateMediaStream` | No |
+| 2219-2269 | `RemoveLocalTrack` | No |
+| 2294-2375 | `RemoveRemoteTrack` | No |
+| 2541-2578 | `SetGlobalDestination`, `SetGlobalSecurityContext` | No |
+| 2593-2741 | `GetNext{Audio,Video,Text}StreamBy{Local,Remote}Track`, six methods | No |
+| 2747-2765 | First relay and server reflexive end points | No |
+| 2863-2922 | `GetSdpLocalAddress`, the stream's destination | No |
+| 3082-3128 | `Start` | Only the `Is…Started` flag |
+| 3284-3306 | `Close` | No |
+| 3763-3782 | `GetMediaStreamFromMid` | Leaves text out ([1.4](#14-found-on-the-way)) |
+| 3820-3930 | Lookups by payload type, port and SSRC | No |
+
+### 1.2 The order is kept separately
+
+Each stream has a `MediaInsertionOrder`, set from a counter when it's made. Four places join the
+lists and sort by it to get back the order one list would have had: `GetMediaStreamsForSdp`
+(line 3038), `RTCPeerConnection.ProcessRemoteTracks` and `getTransceivers` (lines 1585 and 2862),
+and `MediaSessionSnapshotBuilder` (line 44).
+
+It's the order the streams were **added**, not always the order of the m-lines. A session that
+added audio then video and is offered video then audio keeps the streams in the first order, and
+`SdpBuilder` places the m-lines from the remote description. One list doesn't change that.
+
+### 1.3 Callers outside `RTPSession`
+
+- **Library:** `RTCPeerConnection` (eight uses in four places), `MediaSessionSnapshotBuilder`, and
+  `SdpNegotiationSnapshot.Take`, which has a parameter per kind.
+- **Tools:** the CLI's SDP lab and the softphone's `Phone.cs`. Most of their uses join the lists.
+- **Tests:** eight files, mostly `VideoStreamList[n]` and `AudioStreamList[n]`.
+
+Nothing in the repo adds to or removes from the lists other than `GetOrCreate…Stream`, and nothing
+overrides the protected virtual `GetOrCreate…Stream` or `GetNext…StreamByLocalTrack`. Applications
+outside the repo could do both.
+
+### 1.4 Found on the way
+
+- **B1. A stream made by a remote offer ignored `AcceptRtpFromAny`** (confirmed by running it;
+  fixed in step 0).
+  With `AcceptRtpFromAny` set and only an audio track, an offer of audio and video gave a video
+  stream with it false, and it was still false after `addTrack` put a video track on that stream, so
+  video from an address the SDP didn't give wasn't followed. Only the `GetNext…` methods copied the
+  setting, and only to streams they made themselves; `ApplyNegotiation` makes streams with
+  `GetOrCreateMediaStream`, and didn't.
+- **B2. The lists aren't safe to read while a track is added** (by reading; not reproduced). The
+  receive path goes through each `List<T>` for every packet, with no lock. `addTrack`, or an offer
+  with a new m-line, on another thread during a call makes the enumerator throw
+  `InvalidOperationException`.
+- **Only the first stream of each kind is checked for SRTP keys** (by reading) in
+  `IsSecureContextReady` and `IsAwaitingSecureContext`. With DTLS all the streams get their keys
+  together. With SDES each has its own, so a second audio stream could still be waiting. Whether
+  that loses packets isn't known. Not changed here: see [section 5](#5-open-questions).
+- **Text has no MID routing.** `GetMediaStreamFromMid` leaves text out, and `SdesMidExtension` is
+  declared for audio and video only, so an `extmap` for it on a text m-line is ignored. We never
+  agree it for text, so a far end shouldn't send it. One list alone wouldn't add it, and this plan
+  doesn't.
+
+## 2. The target design
+
+### 2.1 `MediaStreamCollection`
+
+Internal, in `src/SIPSorcery/net/RTP/Streams`, with no knowledge of sockets, SDP or the session:
+
+```csharp
+internal sealed class MediaStreamCollection
+{
+    // In the order added. A new array replaces it on each add, so a reader never sees a change.
+    public IReadOnlyList<MediaStream> All { get; }
+
+    // Audio, then video, then text; each in the order added. Today's search order.
+    public IReadOnlyList<MediaStream> ByKind { get; }
+
+    public IReadOnlyList<MediaStream> OfKind(SDPMediaTypesEnum kind);
+    public void Add(MediaStream stream);          // sets MediaInsertionOrder
+
+    public MediaStream FindBySsrc(uint ssrc);
+    public MediaStream FindByPayloadType(int payloadType);
+    public MediaStream FindByRtpPort(int port);
+}
+```
+
+- **Threads.** `Add` takes a lock, builds new arrays and publishes them together. Readers take no
+  lock, and the receive path allocates nothing per packet. This fixes B2 for the library's own reads.
+- **Nothing is removed.** Streams stay for the life of the session today, since an m-line is never
+  removed (RFC 3264 section 8), and that stays so.
+- **`Index` stays**, as the position within the kind. The public `…ByIndex` events carry it, and
+  the negotiator matches m-lines to streams by it.
+
+### 2.2 Two orders
+
+`ByKind` exists because the first match is visible to applications. In a session that added video
+first, searching `All` instead would change:
+
+- which stream gets a packet matched by payload type, when both kinds use the same number;
+- which stream gets a packet matched by port, when they share one;
+- which stream's destination picks the address in the SDP's `c=` line;
+- the order of the formats negotiated events, and of the RTCP BYEs on closing.
+
+So every search and loop moved in steps 2 to 4 uses `ByKind`. `All` is for the four places that
+sort by `MediaInsertionOrder` now.
+
+### 2.3 The public surface
+
+- **The three lists** stay as `List<T>` properties holding the same objects, and `Add` appends to
+  the matching one. They become a copy for applications, which the library doesn't read. B2 stays
+  for an application that enumerates one while a track is added.
+- **An application that adds to a list itself** is no longer noticed by the session. That's the one
+  behaviour this plan gives up ([section 5](#5-open-questions)).
+- **The protected virtual methods** are still called, so overrides still work. An override of
+  `GetOrCreateAudioStream` can only have added its stream to the public list, so the session adds
+  the stream it gets back to the collection if it isn't there.
+- **New:** `public IReadOnlyList<MediaStream> MediaStreams`, returning `All`, for the callers that
+  join the three lists today.
+
+Package validation compares the API with the NuGet baseline on `dotnet pack`. Adding a property
+passes; removing or retyping the lists wouldn't.
+
+## 3. Steps
+
+Each is a PR of its own.
+
+**Step 0: fix B1 and pin the order.** *Done.* `ApplyNegotiation` gives a stream it makes the
+session's `AcceptRtpFromAny`, and leaves one that's there already alone, since an application can set
+a stream's own. `RTPSessionStreamOrderUnitTest` has sessions that add video before audio, for the
+payload type and port matches, the `c=` address, and the order of the events and of closing. Each of
+those tests fails if the code goes through video first.
+
+**Step 1: the collection.** Add `MediaStreamCollection` with its unit tests, and have
+`GetOrCreate…Stream` add to it. `GetAllMediaStreams` returns `ByKind`, and `GetMediaStreamsForSdp`
+uses `All` without the sort. `m_nextMediaInsertionOrder` moves into it.
+
+**Step 2: the plain loops.** `AcceptRtpFromAny`, `SetGlobalDestination`,
+`SetGlobalSecurityContext`, the relay and reflexive end points, `GetSdpLocalAddress`, `Start` and
+`Close`. For the formats negotiated events, an internal virtual `CheckFormatsNegotiation` on
+`MediaStream` calls each class's public method. `Start` keeps its three flags and what they do:
+once one stream of a kind has started, calling it again starts no others of that kind.
+
+**Step 3: adding and removing tracks.** One `RemoveLocalTrack` and one `RemoveRemoteTrack` loop.
+The six `GetNext…` methods become one for local tracks and one for remote tracks, with the three
+protected virtual ones left calling the first. The most delicate step: placeholders, `addTrack`
+during a pending offer and `removeTrack` all go through it.
+
+**Step 4: the receive path.** The SSRC, payload type and port lookups move to the collection, and
+the MID lookup reads from it. This is what fixes B2. Measure packets per second before and after.
+
+**Step 5: the callers.** Add `MediaStreams`. `SdpNegotiationSnapshot.Take` takes one list and
+splits it by kind itself. `RTCPeerConnection`, `MediaSessionSnapshotBuilder`, the CLI and the
+softphone stop joining lists. The peer connection's places are for audio and video only and must
+keep leaving text out.
+
+I'd expect `RTPSession` to lose around 400 lines in all. That's an estimate, not a count.
+
+### Not in this plan
+
+- **Matching m-lines to streams by MID or m-line position** rather than by kind and count. One list
+  makes it possible, but it changes negotiation, so it needs its own plan.
+- Reusing a stopped m-line for a new stream.
+- The per-kind properties (`AudioLocalTrack`, `VideoDestinationEndPoint` and so on) and `Send…`
+  methods. They're thin, and most applications have one stream of each kind.
+
+## 4. Testing
+
+- **The SDP golden tests** (`test/unit/net/SDP/Golden`) must pass with no change to the expected
+  files, at every step. They record the SDP and each stream's state.
+- **The unit tests** for renegotiation, `CreateAnswer`, FEC, MID routing and secure context
+  buffering cover most of steps 2 to 4.
+- **New:** the order tests from step 0; the collection's own tests; and, for step 4, a test that
+  sends packets on one thread while another adds streams. Run that one against step 3's code first,
+  to see whether B2 can be made to happen.
+- **The browser interop tests** for steps 3 and 5.
+
+## 5. Open questions
+
+1. **Can the session stop noticing streams an application adds to the public lists?** I'd say yes:
+   nothing in the repo does it, and such a stream already lacks a `MediaInsertionOrder` unless the
+   application sets one. It belongs in the release notes.
+2. **Should the three lists be marked obsolete** once `MediaStreams` exists? I'd wait a release:
+   they're a convenient way to reach the second stream of a kind.
+3. **Should the SRTP key checks cover every stream?** Try it with SDES and two audio streams first.
+   If packets are lost, it's a fix of its own, before or after this.
+4. **Should text get MID routing?** Only if a WebRTC peer that sends RTP text turns up.
