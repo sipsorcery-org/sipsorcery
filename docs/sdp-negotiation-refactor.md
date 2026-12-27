@@ -293,8 +293,9 @@ plus our streams the remote description left out (an answer that omits a line). 
 telephone-event rules (1471–1528), port-0 declines (1312–1339), best-effort SDES (1344–1403),
 FEC selection, direction (`SetLocalTrackStreamStatus`), omitted m-lines (1619–1643).
 
-**Apply** (`RTPSession`, private). Runs only on a result that succeeded, in a fixed order, with
-what can't be undone last:
+**Apply** (`RTPSession`, private; what it does to the streams and their tracks has since moved to the
+internal `SdpNegotiationApplier`, which needs no session or sockets). Runs only on a result that
+succeeded, in a fixed order, with what can't be undone last:
 
 1. create streams for new m-lines; set remote tracks (only on streams whose m-line changed,
    instead of clearing them all first) and MIDs;
