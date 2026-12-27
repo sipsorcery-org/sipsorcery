@@ -3199,7 +3199,7 @@ public sealed class Phone : IDisposable
         if (!string.IsNullOrWhiteSpace(req.Header.Replaces))
         {
             var replaces = SIPReplacesParameter.Parse(req.Header.Replaces);
-            if (replaces != null && Calls.Any(x => x.State == CallState.Connected && x.Ua?.Dialogue?.CallId == replaces.CallID)) return;
+            if (replaces != null && Calls.Any(x => x.State == CallState.Connected && replaces.IsMatch(x.Ua?.Dialogue))) return;
             Log?.Invoke($"INVITE with Replaces for a call we don't have ({req.Header.Replaces}): 481");
             await _transport.SendResponseAsync(SIPResponse.GetResponse(req, SIPResponseStatusCodesEnum.CallLegTransactionDoesNotExist, "No call to replace"));
             return;

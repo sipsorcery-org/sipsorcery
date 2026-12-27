@@ -39,5 +39,28 @@ namespace SIPSorcery.SIP.UnitTests
 
             logger.LogDebug("-----------------------------------------");
         }
+
+        /// <summary>
+        /// A dialog is identified by its Call-ID and both tags, to-tag being the receiver's own (RFC 3891 section 3).
+        /// </summary>
+        [Theory]
+        [InlineData("id1;to-tag=local;from-tag=remote", "local", "remote", true)]
+        [InlineData("id1;from-tag=remote;to-tag=local", "local", "remote", true)]
+        [InlineData("id1 ; to-tag=local ; from-tag=remote", "local", "remote", true)]
+        [InlineData("id2;to-tag=local;from-tag=remote", "local", "remote", false)]
+        [InlineData("id1;to-tag=wrong;from-tag=remote", "local", "remote", false)]
+        [InlineData("id1;to-tag=local;from-tag=wrong", "local", "remote", false)]
+        [InlineData("id1;to-tag=remote;from-tag=local", "local", "remote", false)]
+        [InlineData("id1;to-tag=LOCAL;from-tag=remote", "local", "remote", false)]
+        [InlineData("id1;to-tag=local;from-tag=0", "local", null, true)]
+        [InlineData("id1;to-tag=local;from-tag=0", "local", "remote", false)]
+        [InlineData("id1;to-tag=local;from-tag=", "local", null, false)]
+        public void MatchesDialogueByCallIDAndTags(string replaces, string localTag, string remoteTag, bool expected)
+        {
+            var dialogue = new SIPDialogue { CallId = "id1", LocalTag = localTag, RemoteTag = remoteTag };
+
+            Assert.Equal(expected, SIPReplacesParameter.Parse(replaces).IsMatch(dialogue));
+            Assert.False(SIPReplacesParameter.Parse(replaces).IsMatch(null));
+        }
     }
 }

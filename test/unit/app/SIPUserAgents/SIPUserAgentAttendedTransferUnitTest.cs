@@ -276,7 +276,7 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 // Inject an attended transfer INVITE with Replaces targeting this agent's dialog.
                 string transferCallId = CallProperties.CreateNewCallId();
-                string replacesValue = $"{callId};to-tag={CallProperties.CreateNewTag()};from-tag={CallProperties.CreateNewTag()}";
+                string replacesValue = $"{callId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}";
 
                 var transferInvite = CreateInviteRequest(transferCallId, CallProperties.CreateNewTag(), null, channelEndPoint);
                 transferInvite.Header.Replaces = replacesValue;
@@ -381,6 +381,106 @@ namespace SIPSorcery.SIP.App.UnitTests
                 Assert.NotNull(response);
                 Assert.StartsWith("SIP/2.0 481", response);
                 Assert.False(incomingCall, "An unmatched Replaces INVITE should not be offered as an incoming call.");
+            }
+            finally
+            {
+                agent.Dispose();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that a Replaces header with the call's Call-ID but another tag doesn't take over the
+        /// call: 481 if the agent has the transport to itself, and no response if it's shared.
+        /// </summary>
+        [Theory]
+        [InlineData(true, true, false)]
+        [InlineData(true, false, true)]
+        [InlineData(false, true, false)]
+        [InlineData(false, false, true)]
+        public async Task ReplacesInviteWithOtherTagsDoesNotReplaceCall(bool isExclusive, bool isToTagWrong, bool isFromTagWrong)
+        {
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6064);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null, isTransportExclusive: isExclusive);
+            bool asked = false;
+            agent.OnReplaceCallRequested += _ => asked = true;
+
+            try
+            {
+                string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
+
+                string toTag = isToTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.LocalTag;
+                string fromTag = isFromTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.RemoteTag;
+                string transferCallId = CallProperties.CreateNewCallId();
+
+                InjectReplacesInvite(channel, channelEndPoint, transferCallId, $"{callId};to-tag={toTag};from-tag={fromTag}");
+
+                if (isExclusive)
+                {
+                    string response = await WaitForResponseAsync(channel, transferCallId);
+                    Assert.NotNull(response);
+                    Assert.StartsWith("SIP/2.0 481", response);
+                }
+                else
+                {
+                    await Task.Delay(500);
+                    Assert.DoesNotContain(channel.AllSentMessages, x => x.Contains(transferCallId));
+                }
+
+                Assert.False(asked, "The application was asked about an INVITE that doesn't match its call.");
+                Assert.Equal(callId, agent.Dialogue?.CallId);
+                Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE "));
+            }
+            finally
+            {
+                agent.Dispose();
+                transport.Shutdown();
+            }
+        }
+
+        /// <summary>
+        /// Verifies that the application decides whether a matching Replaces INVITE takes over the call.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ApplicationDecidesWhetherCallIsReplaced(bool isAllowed)
+        {
+            var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6065);
+            var channel = new RecordingMockSIPChannel(channelEndPoint);
+            var transport = new SIPTransport();
+            transport.AddSIPChannel(channel);
+
+            var agent = new SIPUserAgent(transport, null);
+            string askedCallId = null;
+            bool transferRequested = false;
+            agent.OnReplaceCallRequested += invite => { askedCallId = invite.Header.CallId; return isAllowed; };
+            agent.OnAttendedTransferRequested += _ => transferRequested = true;
+
+            try
+            {
+                string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
+                string transferCallId = CallProperties.CreateNewCallId();
+
+                InjectReplacesInvite(channel, channelEndPoint, transferCallId,
+                    $"{callId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}");
+
+                string response = await WaitForResponseAsync(channel, transferCallId);
+
+                Assert.NotNull(response);
+                Assert.StartsWith(isAllowed ? "SIP/2.0 200" : "SIP/2.0 603", response);
+                Assert.Equal(transferCallId, askedCallId);
+                Assert.Equal(isAllowed, transferRequested);
+
+                if (!isAllowed)
+                {
+                    Assert.Equal(callId, agent.Dialogue?.CallId);
+                    Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE ") || x.StartsWith("INVITE "));
+                }
             }
             finally
             {

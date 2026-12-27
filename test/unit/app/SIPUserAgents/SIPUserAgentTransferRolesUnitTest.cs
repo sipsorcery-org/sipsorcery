@@ -815,7 +815,7 @@ namespace SIPSorcery.SIP.App.UnitTests
 
                 var replacesInvite = CreateInviteRequest(CallProperties.CreateNewCallId(), channelEndPoint);
                 replacesInvite.Header.Replaces =
-                    $"{agent.Dialogue.CallId};to-tag={CallProperties.CreateNewTag()};from-tag={CallProperties.CreateNewTag()}";
+                    $"{agent.Dialogue.CallId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}";
 
                 var localEP = new SIPEndPoint(SIPProtocolsEnum.udp, channelEndPoint);
                 channel.FireMessageReceived(localEP, DummySIPEndPoint, Encoding.UTF8.GetBytes(replacesInvite.ToString()));
