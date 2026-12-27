@@ -1873,46 +1873,9 @@ namespace SIPSorcery.Net
                 streams.Add(stream);
             }
 
-            // Remote tracks and MIDs. A stream no m-line is matched to has no remote track.
-            var matched = new HashSet<MediaStream>(streams);
-            foreach (var stream in GetAllMediaStreams().Where(s => !matched.Contains(s)))
-            {
-                stream.RemoteTrack = null;
-                stream.RejectedInAnswer = false;
-            }
-
-            for (int i = 0; i < streams.Count; i++)
-            {
-                var media = negotiation.Media[i];
-                var announcement = sessionDescription.Media[media.RemoteIndex];
-
-                var remoteTrack = new MediaStreamTrack(media.Kind, true, announcement.MediaFormats.Values.ToList(),
-                    announcement.MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv, announcement.SsrcAttributes, announcement.HeaderExtensions);
-                remoteTrack.Capabilities = media.RemoteFormats;
-                remoteTrack.StreamStatus = media.RemoteStatus;
-
-                streams[i].RemoteTrack = remoteTrack;
-                streams[i].MediaID = media.MediaID;
-                streams[i].RejectedInAnswer = media.Rejected || media.Declined;
-            }
-
-            // Each stream's formats, RTP event IDs, direction, destinations and FEC, then the format it sends.
-            var declined = new HashSet<MediaStream>();
-
-            for (int i = 0; i < streams.Count; i++)
-            {
-                if (!ApplyStreamNegotiation(streams[i], negotiation.Media[i], sessionDescription))
-                {
-                    declined.Add(streams[i]);
-                }
-            }
-
-            // A video stream the description doesn't have stops FEC and picks its send format again.
-            foreach (var videoStream in VideoStreamList.Where(s => s.RemoteTrack == null))
-            {
-                videoStream.DisableUlpfec("Remote description omitted the video stream.");
-                videoStream.ResetSendingFormat();
-            }
+            // The streams and tracks: everything that needs nothing of the session but its transports.
+            var declined = SdpNegotiationApplier.Apply(sessionDescription, negotiation, streams, GetAllMediaStreams().ToList(),
+                NegotiatesAsWebRtc, OpenPlaceholderTransport, logger);
 
             // The video FEC payload types the negotiation checked and recorded.
             _fecPayloadTypes.Adopt(negotiation.Fec);
@@ -1976,12 +1939,6 @@ namespace SIPSorcery.Net
                 var stream = omitted.Stream;
                 logger.LogWarning("Remote party's answer left out the {MediaType} stream, taken as declined.", stream.MediaType);
 
-                if (stream.LocalTrack != null)
-                {
-                    stream.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
-                }
-
-                declined.Add(stream);
                 CloseRtcpSession(stream);
                 drainPendingPackets = true;
             }
@@ -2025,137 +1982,18 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Installs what a negotiation agreed for one stream: its local track's formats, RTP event IDs,
-        /// direction and destinations, its FEC, and the format it sends. A stream with no local track gets a
-        /// placeholder with the formats negotiation gave it (<see cref="CreatePlaceholderTrack"/>).
+        /// Gives a stream whose placeholder receives (WebRTC, recvonly) what a stream made for a track of the
+        /// application's has, to take the remote party's media: the RTP channel, the RTCP session, and the
+        /// destination and security context of the primary stream.
         /// </summary>
-        /// <param name="stream">The stream the m-line is matched to. Its remote track is already set.</param>
-        /// <param name="media">What negotiation agreed for the m-line.</param>
-        /// <param name="sessionDescription">The remote description.</param>
-        /// <returns>False if the m-line is declined (port 0) or our answer rejects it.</returns>
-        private bool ApplyStreamNegotiation(MediaStream stream, SdpMediaNegotiation media, SDP sessionDescription)
+        private void OpenPlaceholderTransport(MediaStream stream)
         {
-            // What a remote offer agreed before the codec preferences, for an answer created with others.
-            stream.OfferAgreement = media.Declined || media.Rejected ? null : media.OfferAgreement;
-
-            if (media.Declined || media.Rejected)
+            if (!stream.HasRtpChannel())
             {
-                // RFC 3264 section 6: port zero declines the stream, the remote party's or ours in the
-                // answer. Its formats are kept, so a later offer can offer it again (RFC 3264 section 8).
-                if (media.Declined)
-                {
-                    logger.LogDebug("Remote party declined the {MediaType} stream (port 0).", stream.MediaType);
-                }
-                else
-                {
-                    logger.LogWarning("The remote offer's {MediaType} m-line can't be taken ({Reason}), so the answer rejects it.", stream.MediaType, media.RejectReason);
-                }
-
-                if (media.CreatesLocalTrack)
-                {
-                    stream.LocalTrack = CreatePlaceholderTrack(media);
-                }
-
-                SetLocalStatus(stream.LocalTrack, media);
-
-                if (stream.MediaType == SDPMediaTypesEnum.video)
-                {
-                    stream.DisableUlpfec(media.Declined ? "Remote party declined the video stream." : "The video stream is rejected.");
-                }
-
-                return false;
+                InitIPEndPointAndSecurityContext(stream);
+                InitMediaStream(stream);
             }
-
-            if (media.CreatesLocalTrack)
-            {
-                stream.LocalTrack = CreatePlaceholderTrack(media);
-            }
-
-            if (!media.CreatesLocalTrack || media.LocalStatus != MediaStreamStatusEnum.Inactive)
-            {
-                // A placeholder that receives (WebRTC, recvonly) needs what a stream made for a track of the
-                // application's has, to take the remote party's media: the RTP channel, the RTCP session, and the
-                // destination and security context of the primary stream.
-                if (stream.LocalTrack.IsPlaceholder && media.LocalStatus != MediaStreamStatusEnum.Inactive && !stream.HasRtpChannel())
-                {
-                    InitIPEndPointAndSecurityContext(stream);
-                    InitMediaStream(stream);
-                }
-
-                stream.LocalTrack.Capabilities = media.LocalFormats;
-
-                // The reporting session needs the RTP clock rate to pair the NTP and RTP timestamps in its
-                // sender reports and to measure jitter in RTP units.
-                stream.SetRtcpRtpClockRate(media.RemoteFormats);
-                stream.ConfigureResendBuffer(media.RemoteFormats);
-                stream.ConfigureLossFeedback(media.RemoteFormats);
-
-                if (media.NegotiatedRtpEventPayloadID.HasValue)
-                {
-                    stream.NegotiatedRtpEventPayloadID = media.NegotiatedRtpEventPayloadID.Value;
-                }
-
-                if (media.OfferedRtpEventPayloadID.HasValue)
-                {
-                    stream.OfferedRtpEventPayloadID = media.OfferedRtpEventPayloadID.Value;
-                }
-
-                SetLocalStatus(stream.LocalTrack, media);
-
-                var announcement = sessionDescription.Media[media.RemoteIndex];
-                if (announcement.Port < IPEndPoint.MinPort || announcement.Port > IPEndPoint.MaxPort)
-                {
-                    // The destination's port is left as "9", ignore, to be set some other way, such as by ICE
-                    // or the first RTP packet received.
-                    logger.LogWarning("Remote {SdpMediaType} announcement contained an invalid port number {Port}.", media.Kind, announcement.Port);
-                }
-
-                // With ICE the ICE layer sets the destination once it's connected, and the negotiator leaves
-                // it alone on renegotiation. For SIP the SDP's address is the destination.
-                if (media.DestinationEndPoint != null)
-                {
-                    stream.DestinationEndPoint = media.DestinationEndPoint;
-                }
-
-                if (media.ControlDestinationEndPoint != null)
-                {
-                    stream.ControlDestinationEndPoint = media.ControlDestinationEndPoint;
-                }
-
-                logger.LogDebug("Setting remote {SdpMediaType} track with sdp destination {DestinationEndPoint} and control destination {ControlDestinationEndPoint}.", stream.MediaType, stream.DestinationEndPoint, stream.ControlDestinationEndPoint);
-            }
-
-            if (stream.MediaType == SDPMediaTypesEnum.video)
-            {
-                if (media.Fec != null)
-                {
-                    stream.EnableUlpfec(media.Fec.RedPayloadType, media.Fec.UlpfecPayloadType, media.Fec.MediaPayloadType, stream.LocalTrack.FecConfig);
-                }
-                else
-                {
-                    stream.DisableUlpfec("Video track did not negotiate active RED and ULPFEC protection.");
-                }
-            }
-
-            // The next send picks its format from what this exchange agreed (RFC 3264 section 7).
-            stream.ResetSendingFormat();
-
-            return true;
         }
-
-        /// <summary>
-        /// The local track for a remote m-line no local track was there for, with the formats negotiation gave
-        /// it: recvonly for WebRTC audio and video, as the transceiver W3C WebRTC creates for it, otherwise inactive
-        /// (<see cref="SdpNegotiator.GetPlaceholderStatus"/>), narrowed as the remote description leaves it. A
-        /// track the application adds takes its place (<see cref="AddLocalTrack"/>).
-        /// </summary>
-        private MediaStreamTrack CreatePlaceholderTrack(SdpMediaNegotiation media) =>
-            new MediaStreamTrack(media.Kind, false, media.LocalFormats.ToList(), SdpNegotiator.GetPlaceholderStatus(NegotiatesAsWebRtc, media.Kind))
-            {
-                IsPlaceholder = true,
-                StreamStatus = media.LocalStatus,
-                StreamStatusBeforeAnswer = media.LocalStatusBeforeAnswer,
-            };
 
         /// <summary>
         /// Sets an answer from a SIP provisional response, such as a 183 Session Progress with early media. This
@@ -2189,18 +2027,6 @@ namespace SIPSorcery.Net
         /// <param name="sessionDescription">The remote description.</param>
         private protected virtual void OnRemoteDescriptionApplied(SDP sessionDescription)
         {
-        }
-
-        /// <summary>
-        /// Sets a local track's direction, and the one it had before an answer narrowed it, as negotiated.
-        /// </summary>
-        private static void SetLocalStatus(MediaStreamTrack localTrack, SdpMediaNegotiation media)
-        {
-            if (localTrack != null)
-            {
-                localTrack.StreamStatus = media.LocalStatus;
-                localTrack.StreamStatusBeforeAnswer = media.LocalStatusBeforeAnswer;
-            }
         }
 
         private void CloseRtcpSession(MediaStream stream)
@@ -2659,7 +2485,7 @@ namespace SIPSorcery.Net
             stream.RemoteTrack.StreamStatus = media.RemoteStatus;
             stream.RejectedInAnswer = media.Rejected || media.Declined;
 
-            bool accepted = ApplyStreamNegotiation(stream, media, RemoteDescription);
+            bool accepted = SdpNegotiationApplier.ApplyStream(stream, media, RemoteDescription, NegotiatesAsWebRtc, OpenPlaceholderTransport, logger);
 
             _fecPayloadTypes.Adopt(negotiation.Fec);
 
