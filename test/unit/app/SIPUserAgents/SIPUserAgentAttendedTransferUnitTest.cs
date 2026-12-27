@@ -402,44 +402,36 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6064);
             var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
+            using var transport = new SIPTransport();
             transport.AddSIPChannel(channel);
 
-            var agent = new SIPUserAgent(transport, null, isTransportExclusive: isExclusive);
+            using var agent = new SIPUserAgent(transport, null, isTransportExclusive: isExclusive);
             bool asked = false;
             agent.OnReplaceCallRequested += _ => asked = true;
 
-            try
+            string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
+
+            string toTag = isToTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.LocalTag;
+            string fromTag = isFromTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.RemoteTag;
+            string transferCallId = CallProperties.CreateNewCallId();
+
+            InjectReplacesInvite(channel, channelEndPoint, transferCallId, $"{callId};to-tag={toTag};from-tag={fromTag}");
+
+            if (isExclusive)
             {
-                string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
-
-                string toTag = isToTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.LocalTag;
-                string fromTag = isFromTagWrong ? CallProperties.CreateNewTag() : agent.Dialogue.RemoteTag;
-                string transferCallId = CallProperties.CreateNewCallId();
-
-                InjectReplacesInvite(channel, channelEndPoint, transferCallId, $"{callId};to-tag={toTag};from-tag={fromTag}");
-
-                if (isExclusive)
-                {
-                    string response = await WaitForResponseAsync(channel, transferCallId);
-                    Assert.NotNull(response);
-                    Assert.StartsWith("SIP/2.0 481", response);
-                }
-                else
-                {
-                    await Task.Delay(500);
-                    Assert.DoesNotContain(channel.AllSentMessages, x => x.Contains(transferCallId));
-                }
-
-                Assert.False(asked, "The application was asked about an INVITE that doesn't match its call.");
-                Assert.Equal(callId, agent.Dialogue?.CallId);
-                Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE "));
+                string response = await WaitForResponseAsync(channel, transferCallId);
+                Assert.NotNull(response);
+                Assert.StartsWith("SIP/2.0 481", response);
             }
-            finally
+            else
             {
-                agent.Dispose();
-                transport.Shutdown();
+                await Task.Delay(500);
+                Assert.DoesNotContain(channel.AllSentMessages, x => x.Contains(transferCallId));
             }
+
+            Assert.False(asked, "The application was asked about an INVITE that doesn't match its call.");
+            Assert.Equal(callId, agent.Dialogue?.CallId);
+            Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE "));
         }
 
         /// <summary>
@@ -452,40 +444,32 @@ namespace SIPSorcery.SIP.App.UnitTests
         {
             var channelEndPoint = new IPEndPoint(IPAddress.Loopback, 6065);
             var channel = new RecordingMockSIPChannel(channelEndPoint);
-            var transport = new SIPTransport();
+            using var transport = new SIPTransport();
             transport.AddSIPChannel(channel);
 
-            var agent = new SIPUserAgent(transport, null);
+            using var agent = new SIPUserAgent(transport, null);
             string askedCallId = null;
             bool transferRequested = false;
             agent.OnReplaceCallRequested += invite => { askedCallId = invite.Header.CallId; return isAllowed; };
             agent.OnAttendedTransferRequested += _ => transferRequested = true;
 
-            try
+            string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
+            string transferCallId = CallProperties.CreateNewCallId();
+
+            InjectReplacesInvite(channel, channelEndPoint, transferCallId,
+                $"{callId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}");
+
+            string response = await WaitForResponseAsync(channel, transferCallId);
+
+            Assert.NotNull(response);
+            Assert.StartsWith(isAllowed ? "SIP/2.0 200" : "SIP/2.0 603", response);
+            Assert.Equal(transferCallId, askedCallId);
+            Assert.Equal(isAllowed, transferRequested);
+
+            if (!isAllowed)
             {
-                string callId = await EstablishDialogAsync(agent, channel, channelEndPoint);
-                string transferCallId = CallProperties.CreateNewCallId();
-
-                InjectReplacesInvite(channel, channelEndPoint, transferCallId,
-                    $"{callId};to-tag={agent.Dialogue.LocalTag};from-tag={agent.Dialogue.RemoteTag}");
-
-                string response = await WaitForResponseAsync(channel, transferCallId);
-
-                Assert.NotNull(response);
-                Assert.StartsWith(isAllowed ? "SIP/2.0 200" : "SIP/2.0 603", response);
-                Assert.Equal(transferCallId, askedCallId);
-                Assert.Equal(isAllowed, transferRequested);
-
-                if (!isAllowed)
-                {
-                    Assert.Equal(callId, agent.Dialogue?.CallId);
-                    Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE ") || x.StartsWith("INVITE "));
-                }
-            }
-            finally
-            {
-                agent.Dispose();
-                transport.Shutdown();
+                Assert.Equal(callId, agent.Dialogue?.CallId);
+                Assert.DoesNotContain(channel.AllSentMessages, x => x.StartsWith("BYE ") || x.StartsWith("INVITE "));
             }
         }
 
