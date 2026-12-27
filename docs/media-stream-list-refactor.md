@@ -5,8 +5,9 @@ written on 27 December 2026 from master at `a62480e0d`, and line numbers are as 
 Where something was found by reading the code and not by running it, it says so.
 
 **Where it's got to** (27 December 2026): step 0 done (PR #2192): B1 is fixed, and
-`RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done: `MediaStreamCollection` has
-every stream, and the SDP is built from it. Step 2 is next.
+`RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done (PR #2193):
+`MediaStreamCollection` has every stream, and the SDP is built from it. Step 2 done: the plain loops
+go through the collection. Step 3 is next.
 
 ## Summary
 
@@ -172,11 +173,17 @@ takes over `m_nextMediaInsertionOrder`. `ByKind` replaces `GetAllMediaStreams`, 
 kind and index uses `OfKind`, and `GetMediaStreamsForSdp` uses `All` without the sort. From here a
 stream an application adds to a public list itself isn't in the SDP (open question 1).
 
-**Step 2: the plain loops.** `AcceptRtpFromAny`, `SetGlobalDestination`,
+**Step 2: the plain loops.** *Done.* `AcceptRtpFromAny`, `SetGlobalDestination`,
 `SetGlobalSecurityContext`, the relay and reflexive end points, `GetSdpLocalAddress`, `Start` and
-`Close`. For the formats negotiated events, an internal virtual `CheckFormatsNegotiation` on
-`MediaStream` calls each class's public method. `Start` keeps its three flags and what they do:
-once one stream of a kind has started, calling it again starts no others of that kind.
+`Close` each have one loop. For the formats negotiated events, an internal virtual
+`CheckFormatsNegotiation` on `MediaStream` calls each class's public method.
+
+- `Start` keeps its three flags and what they do: once a stream of a kind has started, calling it
+  again starts no others of that kind.
+- `GetSdpLocalAddress` changes in one case. If the machine has no route to a stream's destination it
+  tries the next stream, where before it went on to the next kind.
+- `ApplyCreatedDescription` still raises the events for audio and video itself. They're for codecs
+  chosen by codec preferences, which text doesn't have.
 
 **Step 3: adding and removing tracks.** One `RemoveLocalTrack` and one `RemoveRemoteTrack` loop.
 The six `GetNext…` methods become one for local tracks and one for remote tracks, with the three

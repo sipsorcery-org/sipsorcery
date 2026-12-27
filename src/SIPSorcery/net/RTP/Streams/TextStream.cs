@@ -112,6 +112,8 @@ namespace SIPSorcery.Net
             }
         }
 
+        internal override void CheckFormatsNegotiation() => CheckTextFormatsNegotiation();
+
         /// <summary>
         /// Raises <see cref="OnTextFormatsNegotiatedByIndex"/> with the agreed formats, each with the fmtp the
         /// remote party gave it, if the local track has formats.

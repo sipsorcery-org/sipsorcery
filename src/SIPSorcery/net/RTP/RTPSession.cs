@@ -489,17 +489,9 @@ namespace SIPSorcery.Net
             set
             {
                 m_acceptRtpFromAny = value;
-                foreach (var audioStream in AudioStreamList)
+                foreach (var stream in _mediaStreams.All)
                 {
-                    audioStream.AcceptRtpFromAny = value;
-                }
-                foreach (var videoStream in VideoStreamList)
-                {
-                    videoStream.AcceptRtpFromAny = value;
-                }
-                foreach (var textStream in TextStreamList)
-                {
-                    textStream.AcceptRtpFromAny = value;
+                    stream.AcceptRtpFromAny = value;
                 }
             }
         }
@@ -1966,19 +1958,9 @@ namespace SIPSorcery.Net
             RemoteDescription = sessionDescription;
             _isRemoteOfferPending = sdpType == SdpType.offer;
 
-            foreach (var audioStream in AudioStreamList.Where(s => !declined.Contains(s)))
+            foreach (var stream in _mediaStreams.ByKind.Where(s => !declined.Contains(s)))
             {
-                audioStream.CheckAudioFormatsNegotiation();
-            }
-
-            foreach (var videoStream in VideoStreamList.Where(s => !declined.Contains(s)))
-            {
-                videoStream.CheckVideoFormatsNegotiation();
-            }
-
-            foreach (var textStream in TextStreamList.Where(s => !declined.Contains(s)))
-            {
-                textStream.CheckTextFormatsNegotiation();
+                stream.CheckFormatsNegotiation();
             }
 
             OnRemoteDescriptionApplied(sessionDescription);
@@ -2516,9 +2498,7 @@ namespace SIPSorcery.Net
 
             if (accepted)
             {
-                (stream as AudioStream)?.CheckAudioFormatsNegotiation();
-                (stream as VideoStream)?.CheckVideoFormatsNegotiation();
-                (stream as TextStream)?.CheckTextFormatsNegotiation();
+                stream.CheckFormatsNegotiation();
             }
         }
 
@@ -2560,37 +2540,17 @@ namespace SIPSorcery.Net
 
         protected void SetGlobalDestination(IPEndPoint rtpEndPoint, IPEndPoint rtcpEndPoint)
         {
-            foreach (var audioStream in AudioStreamList)
+            foreach (var stream in _mediaStreams.ByKind)
             {
-                audioStream.SetDestination(rtpEndPoint, rtcpEndPoint);
-            }
-
-            foreach (var videoStream in VideoStreamList)
-            {
-                videoStream.SetDestination(rtpEndPoint, rtcpEndPoint);
-            }
-
-            foreach (var textStream in TextStreamList)
-            {
-                textStream.SetDestination(rtpEndPoint, rtcpEndPoint);
+                stream.SetDestination(rtpEndPoint, rtcpEndPoint);
             }
         }
 
         protected void SetGlobalSecurityContext(ProtectRtpPacket protectRtp, ProtectRtpPacket unprotectRtp, ProtectRtpPacket protectRtcp, ProtectRtpPacket unprotectRtcp)
         {
-            foreach (var audioStream in AudioStreamList)
+            foreach (var stream in _mediaStreams.ByKind)
             {
-                audioStream.SetSecurityContext(protectRtp, unprotectRtp, protectRtcp, unprotectRtcp);
-            }
-
-            foreach (var videoStream in VideoStreamList)
-            {
-                videoStream.SetSecurityContext(protectRtp, unprotectRtp, protectRtcp, unprotectRtcp);
-            }
-
-            foreach (var textStream in TextStreamList)
-            {
-                textStream.SetSecurityContext(protectRtp, unprotectRtp, protectRtcp, unprotectRtcp);
+                stream.SetSecurityContext(protectRtp, unprotectRtp, protectRtcp, unprotectRtcp);
             }
 
             DrainPendingSecurePackets();
@@ -2766,10 +2726,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private TurnRelayEndPoint GetFirstRelayEndPointFromMediaStreams()
         {
-            return
-                AudioStreamList.FirstOrDefault(x => x.IsUsingRelayEndPoint)?.RtpRelayEndPoint ??
-                VideoStreamList.FirstOrDefault(x => x.IsUsingRelayEndPoint)?.RtpRelayEndPoint ??
-                TextStreamList.FirstOrDefault(x => x.IsUsingRelayEndPoint)?.RtpRelayEndPoint;
+            return _mediaStreams.ByKind.FirstOrDefault(x => x.IsUsingRelayEndPoint)?.RtpRelayEndPoint;
         }
 
         /// <summary>
@@ -2778,10 +2735,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private IPEndPoint GetFirstRTPSrflxEndPointFromMediaStreams()
         {
-            return
-                AudioStreamList.Where(x => x.GetRTPChannel()?.RTPSrflxEndPoint != null).FirstOrDefault()?.GetRTPChannel()?.RTPSrflxEndPoint ??
-                VideoStreamList.Where(x => x.GetRTPChannel()?.RTPSrflxEndPoint != null).FirstOrDefault()?.GetRTPChannel()?.RTPSrflxEndPoint ??
-                TextStreamList.Where(x => x.GetRTPChannel()?.RTPSrflxEndPoint != null).FirstOrDefault()?.GetRTPChannel()?.RTPSrflxEndPoint;
+            return _mediaStreams.ByKind.Select(x => x.GetRTPChannel()?.RTPSrflxEndPoint).FirstOrDefault(x => x != null);
         }
 
         /// <summary>
@@ -2879,66 +2833,12 @@ namespace SIPSorcery.Net
                 }
                 else
                 {
-                    localAddress = null;
-                    foreach (var audioStream in AudioStreamList)
-                    {
-                        if (audioStream.DestinationEndPoint != null && audioStream.DestinationEndPoint.Address != null)
-                        {
-                            if (IPAddress.Any.Equals(audioStream.DestinationEndPoint.Address) || IPAddress.IPv6Any.Equals(audioStream.DestinationEndPoint.Address))
-                            {
-                                // If the remote party has set an inactive media stream via the connection address then we do the same.
-                                localAddress = audioStream.DestinationEndPoint.Address;
-                                break;
-                            }
-                            else
-                            {
-                                localAddress = NetServices.GetLocalAddressForRemote(audioStream.DestinationEndPoint.Address);
-                                break;
-                            }
-                        }
-                    }
-
-                    if (localAddress == null)
-                    {
-                        foreach (var videoStream in VideoStreamList)
-                        {
-                            if (videoStream.DestinationEndPoint != null && videoStream.DestinationEndPoint.Address != null)
-                            {
-                                if (IPAddress.Any.Equals(videoStream.DestinationEndPoint.Address) || IPAddress.IPv6Any.Equals(videoStream.DestinationEndPoint.Address))
-                                {
-                                    // If the remote party has set an inactive media stream via the connection address then we do the same.
-                                    localAddress = videoStream.DestinationEndPoint.Address;
-                                    break;
-                                }
-                                else
-                                {
-                                    localAddress = NetServices.GetLocalAddressForRemote(videoStream.DestinationEndPoint.Address);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if (localAddress == null)
-                    {
-                        foreach (var textStream in TextStreamList)
-                        {
-                            if (textStream.DestinationEndPoint != null && textStream.DestinationEndPoint.Address != null)
-                            {
-                                if (IPAddress.Any.Equals(textStream.DestinationEndPoint.Address) || IPAddress.IPv6Any.Equals(textStream.DestinationEndPoint.Address))
-                                {
-                                    // If the remote party has set an inactive media stream via the connection address then we do the same.
-                                    localAddress = textStream.DestinationEndPoint.Address;
-                                    break;
-                                }
-                                else
-                                {
-                                    localAddress = NetServices.GetLocalAddressForRemote(textStream.DestinationEndPoint.Address);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                    localAddress = _mediaStreams.ByKind
+                        .Select(x => x.DestinationEndPoint?.Address)
+                        .Where(x => x != null)
+                        // If the remote party has set an inactive media stream via the connection address then we do the same.
+                        .Select(x => IPAddress.Any.Equals(x) || IPAddress.IPv6Any.Equals(x) ? x : NetServices.GetLocalAddressForRemote(x))
+                        .FirstOrDefault(x => x != null);
 
                     if (localAddress == null)
                     {
@@ -3098,50 +2998,32 @@ namespace SIPSorcery.Net
         /// </summary>
         public virtual Task Start()
         {
-            if (!IsAudioStarted)
-            {
-                foreach (var audioStream in AudioStreamList)
-                {
-                    if (audioStream.HasAudio && IsStreamReadyToStart(audioStream))
-                    {
-                        // The local audio track may have been disabled if there were no matching capabilities with
-                        // the remote party.
-                        audioStream.RtcpSession.Start();
-                        IsAudioStarted = true;
-                    }
-                }
-            }
-
-            if (!IsVideoStarted)
-            {
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (videoStream.HasVideo && IsStreamReadyToStart(videoStream))
-                    {
-                        // The local video track may have been disabled if there were no matching capabilities with
-                        // the remote party.
-                        videoStream.RtcpSession.Start();
-                        IsVideoStarted = true;
-                    }
-                }
-            }
-
-            if (!IsTextStarted)
-            {
-                foreach (var textStream in TextStreamList)
-                {
-                    if (textStream.HasText && IsStreamReadyToStart(textStream))
-                    {
-                        // The local video track may have been disabled if there were no matching capabilities with
-                        // the remote party.
-                        textStream.RtcpSession.Start();
-                        IsTextStarted = true;
-                    }
-                }
-            }
+            IsAudioStarted = IsAudioStarted || StartRtcpSessions(SDPMediaTypesEnum.audio);
+            IsVideoStarted = IsVideoStarted || StartRtcpSessions(SDPMediaTypesEnum.video);
+            IsTextStarted = IsTextStarted || StartRtcpSessions(SDPMediaTypesEnum.text);
 
             OnStarted?.Invoke();
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Starts the RTCP session of each stream of a kind that's ready for it.
+        /// </summary>
+        /// <returns>True if there was one to start.</returns>
+        private bool StartRtcpSessions(SDPMediaTypesEnum kind)
+        {
+            bool isStarted = false;
+
+            foreach (var stream in _mediaStreams.OfKind(kind))
+            {
+                if (IsStreamReadyToStart(stream))
+                {
+                    stream.RtcpSession.Start();
+                    isStarted = true;
+                }
+            }
+
+            return isStarted;
         }
 
         /// <summary>
@@ -3298,28 +3180,9 @@ namespace SIPSorcery.Net
             {
                 IsClosed = true;
 
-                foreach (var audioStream in AudioStreamList)
+                foreach (var stream in _mediaStreams.ByKind)
                 {
-                    if (audioStream != null)
-                    {
-                        CloseMediaStream(reason, audioStream);
-                    }
-                }
-
-                foreach (var videoStream in VideoStreamList)
-                {
-                    if (videoStream != null)
-                    {
-                        CloseMediaStream(reason, videoStream);
-                    }
-                }
-
-                foreach (var textStream in TextStreamList)
-                {
-                    if (textStream != null)
-                    {
-                        CloseMediaStream(reason, textStream);
-                    }
+                    CloseMediaStream(reason, stream);
                 }
 
                 ClearPendingSecurePackets();
