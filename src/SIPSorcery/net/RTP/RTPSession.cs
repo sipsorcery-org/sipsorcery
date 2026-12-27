@@ -133,7 +133,7 @@ namespace SIPSorcery.Net
         private string m_lastSdpContent = null;         // The last SDP generated, with a zero version, to tell whether the next one has changed.
         private readonly object m_sdpVersionLock = new object();
         internal int m_rtpChannelsCount = 0;            // Need to know the number of RTP Channels
-        private int m_nextMediaInsertionOrder = 0;      // Need to keep track of insertion order of different media for SDP renegotiation.
+        private readonly MediaStreamCollection _mediaStreams = new MediaStreamCollection();
         private readonly RtpFecPayloadTypes _fecPayloadTypes = new RtpFecPayloadTypes();
 
         // The stream used for the underlying RTP session to create a single RTP channel that will
@@ -1671,7 +1671,7 @@ namespace SIPSorcery.Net
             else if (index == AudioStreamList.Count)
             {
                 AudioStream audioStream = new AudioStream(rtpSessionConfig, index);
-                audioStream.MediaInsertionOrder = Interlocked.Increment(ref m_nextMediaInsertionOrder);
+                _mediaStreams.Add(audioStream);
                 AudioStreamList.Add(audioStream);
                 return audioStream;
             }
@@ -1688,7 +1688,7 @@ namespace SIPSorcery.Net
             else if (index == VideoStreamList.Count)
             {
                 VideoStream videoStream = new VideoStream(rtpSessionConfig, index);
-                videoStream.MediaInsertionOrder = Interlocked.Increment(ref m_nextMediaInsertionOrder);
+                _mediaStreams.Add(videoStream);
                 VideoStreamList.Add(videoStream);
                 return videoStream;
             }
@@ -1704,7 +1704,7 @@ namespace SIPSorcery.Net
             else if (index == TextStreamList.Count)
             {
                 TextStream textStream = new TextStream(rtpSessionConfig, index);
-                textStream.MediaInsertionOrder = Interlocked.Increment(ref m_nextMediaInsertionOrder);
+                _mediaStreams.Add(textStream);
                 TextStreamList.Add(textStream);
                 return textStream;
             }
@@ -1880,7 +1880,7 @@ namespace SIPSorcery.Net
             }
 
             // The streams and tracks: everything that needs nothing of the session but its transports.
-            var declined = SdpNegotiationApplier.Apply(sessionDescription, negotiation, streams, GetAllMediaStreams().ToList(),
+            var declined = SdpNegotiationApplier.Apply(sessionDescription, negotiation, streams, _mediaStreams.ByKind,
                 NegotiatesAsWebRtc, OpenPlaceholderTransport, logger);
 
             // The video FEC payload types the negotiation checked and recorded.
@@ -1950,7 +1950,7 @@ namespace SIPSorcery.Net
             }
 
             // A stream with neither track has nothing to report on.
-            foreach (var stream in GetAllMediaStreams().Where(s => s.RemoteTrack == null && s.LocalTrack == null))
+            foreach (var stream in _mediaStreams.ByKind.Where(s => s.RemoteTrack == null && s.LocalTrack == null))
             {
                 CloseRtcpSession(stream);
             }
@@ -2050,36 +2050,47 @@ namespace SIPSorcery.Net
         /// </summary>
         private MediaStream GetMediaStream(SDPMediaTypesEnum kind, int index)
         {
-            switch (kind)
-            {
-                case SDPMediaTypesEnum.audio:
-                    return index < AudioStreamList.Count ? AudioStreamList[index] : null;
-                case SDPMediaTypesEnum.video:
-                    return index < VideoStreamList.Count ? VideoStreamList[index] : null;
-                case SDPMediaTypesEnum.text:
-                    return index < TextStreamList.Count ? TextStreamList[index] : null;
-                default:
-                    return null;
-            }
+            var streams = _mediaStreams.OfKind(kind);
+            return index < streams.Length ? streams[index] : null;
         }
 
+        /// <summary>
+        /// The stream of the kind at the index, made if it's the next one, or null if there are fewer.
+        /// </summary>
         private MediaStream GetOrCreateMediaStream(SDPMediaTypesEnum kind, int index)
         {
+            MediaStream stream;
+
             switch (kind)
             {
                 case SDPMediaTypesEnum.audio:
-                    return GetOrCreateAudioStream(index);
+                    stream = GetOrCreateAudioStream(index);
+                    break;
                 case SDPMediaTypesEnum.video:
-                    return GetOrCreateVideoStream(index);
+                    stream = GetOrCreateVideoStream(index);
+                    break;
                 case SDPMediaTypesEnum.text:
-                    return GetOrCreateTextStream(index);
+                    stream = GetOrCreateTextStream(index);
+                    break;
                 default:
                     return null;
             }
+
+            AddOverridesStream(stream);
+            return stream;
         }
 
-        private IEnumerable<MediaStream> GetAllMediaStreams() =>
-            AudioStreamList.Concat<MediaStream>(VideoStreamList).Concat(TextStreamList);
+        /// <summary>
+        /// Adds a stream a subclass made itself, in an override of one of the methods that get a stream. One made
+        /// here has been added already, and is left where it is.
+        /// </summary>
+        private void AddOverridesStream(MediaStream stream)
+        {
+            if (stream != null)
+            {
+                _mediaStreams.Add(stream);
+            }
+        }
 
         /// <summary>
         /// Sets the stream status on the primary local audio or primary video media track.
@@ -2154,6 +2165,7 @@ namespace SIPSorcery.Net
                 m_primaryStream = GetNextAudioStreamByLocalTrack();
             }
 
+            AddOverridesStream(m_primaryStream);
             InitMediaStream(m_primaryStream);
         }
 
@@ -2406,6 +2418,8 @@ namespace SIPSorcery.Net
                 return;
             }
 
+            AddOverridesStream(currentMediaStream);
+
             // A stream a remote offer made, whose placeholder the track takes the place of (W3C addTrack takes a
             // transceiver that has no track and has never sent). It gets the destination and security context a
             // stream made for a track gets.
@@ -2610,7 +2624,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            var newTextStream = GetOrCreateTextStream(index);
+            var newTextStream = (TextStream)GetOrCreateMediaStream(SDPMediaTypesEnum.text, index);
             newTextStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             if (index != 0)
@@ -2636,7 +2650,7 @@ namespace SIPSorcery.Net
             }
 
             // We need to create new TextStream
-            var newTextStream = GetOrCreateTextStream(index);
+            var newTextStream = (TextStream)GetOrCreateMediaStream(SDPMediaTypesEnum.text, index);
             newTextStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             // If it's not the first one we need to init it
@@ -2663,7 +2677,7 @@ namespace SIPSorcery.Net
             }
 
             // We need to create new AudioStream
-            var newAudioStream = GetOrCreateAudioStream(index);
+            var newAudioStream = (AudioStream)GetOrCreateMediaStream(SDPMediaTypesEnum.audio, index);
             newAudioStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             // If it's not the first one we need to init it
@@ -2690,7 +2704,7 @@ namespace SIPSorcery.Net
             }
 
             // We need to create new AudioStream
-            var newAudioStream = GetOrCreateAudioStream(index);
+            var newAudioStream = (AudioStream)GetOrCreateMediaStream(SDPMediaTypesEnum.audio, index);
             newAudioStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             // If it's not the first one we need to init it
@@ -2717,7 +2731,7 @@ namespace SIPSorcery.Net
             }
 
             // We need to create new VideoStream and Init it
-            var newVideoStream = GetOrCreateVideoStream(index);
+            var newVideoStream = (VideoStream)GetOrCreateMediaStream(SDPMediaTypesEnum.video, index);
             newVideoStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             InitIPEndPointAndSecurityContext(newVideoStream);
@@ -2739,7 +2753,7 @@ namespace SIPSorcery.Net
             }
 
             // We need to create new VideoStream and Init it
-            var newVideoStream = GetOrCreateVideoStream(index);
+            var newVideoStream = (VideoStream)GetOrCreateMediaStream(SDPMediaTypesEnum.video, index);
             newVideoStream.AcceptRtpFromAny = AcceptRtpFromAny;
 
             InitIPEndPointAndSecurityContext(newVideoStream);
@@ -3020,9 +3034,7 @@ namespace SIPSorcery.Net
         {
             var mediaStreams = new List<(MediaStream Stream, MediaStreamTrack Track)>();
 
-            foreach (var stream in AudioStreamList
-                .Concat<MediaStream>(VideoStreamList)
-                .Concat(TextStreamList))
+            foreach (var stream in _mediaStreams.All)
             {
                 if (stream.LocalTrack != null)
                 {
@@ -3041,7 +3053,6 @@ namespace SIPSorcery.Net
                 }
             }
 
-            mediaStreams.Sort((a, b) => a.Stream.MediaInsertionOrder.CompareTo(b.Stream.MediaInsertionOrder));
             return mediaStreams;
         }
 

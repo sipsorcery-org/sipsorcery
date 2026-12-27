@@ -4,8 +4,9 @@ How to move `RTPSession` from three lists of media streams (audio, video and tex
 written on 27 December 2026 from master at `a62480e0d`, and line numbers are as of that commit.
 Where something was found by reading the code and not by running it, it says so.
 
-**Where it's got to** (27 December 2026): step 0 done: B1 is fixed, and
-`RTPSessionStreamOrderUnitTest` pins the search order. Step 1 is next.
+**Where it's got to** (27 December 2026): step 0 done (PR #2192): B1 is fixed, and
+`RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done: `MediaStreamCollection` has
+every stream, and the SDP is built from it. Step 2 is next.
 
 ## Summary
 
@@ -102,19 +103,23 @@ Internal, in `src/SIPSorcery/net/RTP/Streams`, with no knowledge of sockets, SDP
 internal sealed class MediaStreamCollection
 {
     // In the order added. A new array replaces it on each add, so a reader never sees a change.
-    public IReadOnlyList<MediaStream> All { get; }
+    public MediaStream[] All { get; }
 
     // Audio, then video, then text; each in the order added. Today's search order.
-    public IReadOnlyList<MediaStream> ByKind { get; }
+    public MediaStream[] ByKind { get; }
 
-    public IReadOnlyList<MediaStream> OfKind(SDPMediaTypesEnum kind);
+    public MediaStream[] OfKind(SDPMediaTypesEnum kind);
     public void Add(MediaStream stream);          // sets MediaInsertionOrder
 
+    // Step 4.
     public MediaStream FindBySsrc(uint ssrc);
     public MediaStream FindByPayloadType(int payloadType);
     public MediaStream FindByRtpPort(int port);
 }
 ```
+
+They're arrays rather than `IReadOnlyList`, so that going through one for every packet doesn't
+allocate an enumerator.
 
 - **Threads.** `Add` takes a lock, builds new arrays and publishes them together. Readers take no
   lock, and the receive path allocates nothing per packet. This fixes B2 for the library's own reads.
@@ -138,14 +143,14 @@ sort by `MediaInsertionOrder` now.
 
 ### 2.3 The public surface
 
-- **The three lists** stay as `List<T>` properties holding the same objects, and `Add` appends to
-  the matching one. They become a copy for applications, which the library doesn't read. B2 stays
+- **The three lists** stay as `List<T>` properties holding the same objects, and
+  `GetOrCreate…Stream` appends to the matching one. They become a copy for applications, which the library doesn't read. B2 stays
   for an application that enumerates one while a track is added.
 - **An application that adds to a list itself** is no longer noticed by the session. That's the one
   behaviour this plan gives up ([section 5](#5-open-questions)).
 - **The protected virtual methods** are still called, so overrides still work. An override of
-  `GetOrCreateAudioStream` can only have added its stream to the public list, so the session adds
-  the stream it gets back to the collection if it isn't there.
+  `GetOrCreateAudioStream` or `GetNextAudioStreamByLocalTrack` can only have added its stream to the
+  public list, so the session adds the stream it gets back to the collection if it isn't there.
 - **New:** `public IReadOnlyList<MediaStream> MediaStreams`, returning `All`, for the callers that
   join the three lists today.
 
@@ -162,9 +167,10 @@ a stream's own. `RTPSessionStreamOrderUnitTest` has sessions that add video befo
 payload type and port matches, the `c=` address, and the order of the events and of closing. Each of
 those tests fails if the code goes through video first.
 
-**Step 1: the collection.** Add `MediaStreamCollection` with its unit tests, and have
-`GetOrCreate…Stream` add to it. `GetAllMediaStreams` returns `ByKind`, and `GetMediaStreamsForSdp`
-uses `All` without the sort. `m_nextMediaInsertionOrder` moves into it.
+**Step 1: the collection.** *Done.* `GetOrCreate…Stream` adds to `MediaStreamCollection`, which
+takes over `m_nextMediaInsertionOrder`. `ByKind` replaces `GetAllMediaStreams`, `GetMediaStream` by
+kind and index uses `OfKind`, and `GetMediaStreamsForSdp` uses `All` without the sort. From here a
+stream an application adds to a public list itself isn't in the SDP (open question 1).
 
 **Step 2: the plain loops.** `AcceptRtpFromAny`, `SetGlobalDestination`,
 `SetGlobalSecurityContext`, the relay and reflexive end points, `GetSdpLocalAddress`, `Start` and
