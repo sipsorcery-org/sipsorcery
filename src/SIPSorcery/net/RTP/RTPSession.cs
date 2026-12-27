@@ -1870,6 +1870,12 @@ namespace SIPSorcery.Net
                     return DescriptionFailed(SetDescriptionResultEnum.Error, $"The {media.Kind} stream {media.StreamIndex} changed while the description was being negotiated.");
                 }
 
+                if (media.Stream == null)
+                {
+                    // Made just now, for the m-line. The session's setting only went to the streams it had.
+                    stream.AcceptRtpFromAny = AcceptRtpFromAny;
+                }
+
                 streams.Add(stream);
             }
 
