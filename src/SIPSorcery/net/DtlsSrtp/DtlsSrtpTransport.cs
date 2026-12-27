@@ -23,6 +23,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
 using Microsoft.Extensions.Logging;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Tls;
 using SIPSorcery.Net.SharpSRTP.DTLS;
 using SIPSorcery.Net.SharpSRTP.DTLSSRTP;
@@ -123,6 +125,58 @@ namespace SIPSorcery.Net
             this._connection = connection;
             this._connection.OnSessionStarted += DtlsSrtpTransport_OnSessionStarted;
             this._connection.OnAlert += DtlsSrtpTransport_OnAlert;
+        }
+
+        /// <summary>
+        /// Creates a transport that takes the server role in the DTLS handshake (a=setup:passive), for an application
+        /// that has its own socket instead of using an <see cref="RTCPeerConnection"/>.
+        /// </summary>
+        /// <remarks>
+        /// Datagrams from the remote peer go in with <see cref="WriteToRecvStream(byte[])"/> and those to send come out
+        /// of <see cref="OnDataReady"/>, which needs its handler before <see cref="DoHandshake(out string)"/> is called.
+        /// The remote peer's certificate is not checked: compare the fingerprint of
+        /// <see cref="GetRemoteCertificate"/> with the expected one once the handshake has completed.
+        /// </remarks>
+        /// <param name="certificate">The certificate to present to the remote peer.</param>
+        /// <param name="privateKey">The certificate's private key, RSA or ECDSA.</param>
+        public static DtlsSrtpTransport CreateServer(Certificate certificate, AsymmetricKeyParameter privateKey)
+        {
+            short signatureAlgorithm = GetSignatureAlgorithm(certificate, privateKey);
+            // No MKI, the same as RTCPeerConnection.
+            return new DtlsSrtpTransport(new DtlsSrtpServer(certificate, privateKey, signatureAlgorithm) { ForceDisableMKI = true });
+        }
+
+        /// <summary>
+        /// Creates a transport that takes the client role in the DTLS handshake (a=setup:active). Otherwise the same as
+        /// <see cref="CreateServer(Certificate, AsymmetricKeyParameter)"/>.
+        /// </summary>
+        /// <param name="certificate">The certificate to present to the remote peer.</param>
+        /// <param name="privateKey">The certificate's private key, RSA or ECDSA.</param>
+        public static DtlsSrtpTransport CreateClient(Certificate certificate, AsymmetricKeyParameter privateKey)
+        {
+            short signatureAlgorithm = GetSignatureAlgorithm(certificate, privateKey);
+            return new DtlsSrtpTransport(new DtlsSrtpClient(certificate, privateKey, signatureAlgorithm));
+        }
+
+        private static short GetSignatureAlgorithm(Certificate certificate, AsymmetricKeyParameter privateKey)
+        {
+            // The DTLS peers generate a certificate of their own if either is missing.
+            if (certificate == null)
+            {
+                throw new ArgumentNullException(nameof(certificate));
+            }
+
+            switch (privateKey)
+            {
+                case null:
+                    throw new ArgumentNullException(nameof(privateKey));
+                case RsaKeyParameters _:
+                    return SignatureAlgorithm.rsa;
+                case ECKeyParameters _:
+                    return SignatureAlgorithm.ecdsa;
+                default:
+                    throw new ArgumentException("The private key must be RSA or ECDSA.", nameof(privateKey));
+            }
         }
 
         private void DtlsSrtpTransport_OnSessionStarted(object sender, DtlsSessionStartedEventArgs e)
