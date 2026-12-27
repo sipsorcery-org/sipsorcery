@@ -283,7 +283,7 @@ public sealed class SipTransferCommand : CommandBase
             return Fail(asJson, server, mode, parseError!, timeline, ExitCodes.InvalidArgument);
         }
 
-        if (!TryResolveProtocol(transport, serverUri, out var protocol, out string? transportError))
+        if (!TryResolveProtocol(transport, server, serverUri, out var protocol, out string? transportError))
         {
             return Fail(asJson, serverUri.ToString(), mode, transportError!, timeline, ExitCodes.InvalidArgument);
         }
@@ -884,8 +884,8 @@ public sealed class SipTransferCommand : CommandBase
     /// from the REGISTER until the transfer completes, which can be minutes, and because a stream
     /// connection lets in-dialog requests return over the flow the role opened.
     /// </summary>
-    private static bool TryResolveProtocol(
-        string? transport, SIPURI serverUri, out SIPProtocolsEnum protocol, out string? error)
+    internal static bool TryResolveProtocol(
+        string? transport, string server, SIPURI serverUri, out SIPProtocolsEnum protocol, out string? error)
     {
         error = null;
 
@@ -902,7 +902,10 @@ public sealed class SipTransferCommand : CommandBase
             return true;
         }
 
+        // A SIP URI never carries transport=udp, it's the default, so a "udp:" prefix is only seen on
+        // the argument itself.
         bool serverStatedTransport =
+            server.StartsWith("udp:", StringComparison.OrdinalIgnoreCase) ||
             serverUri.Scheme == SIPSchemesEnum.sips || serverUri.Parameters.Has(SIPHeaderAncillary.SIP_HEADERANC_TRANSPORT);
 
         protocol = serverStatedTransport ? serverUri.Protocol : SIPProtocolsEnum.tcp;
