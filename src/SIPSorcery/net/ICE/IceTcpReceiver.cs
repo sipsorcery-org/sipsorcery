@@ -182,17 +182,15 @@ public class IceTcpReceiver : UdpReceiver
         {
             // This is a connected TCP socket to a STUN/TURN server, so unlike the UDP case this is a real
             // RST from the peer rather than a possibly spurious ICMP "port unreachable": the connection is
-            // genuinely gone. It is still not a reason to close the receiver. The socket is reconnected
-            // lazily by IceServerConnections.Send the next time a message needs to go to that ICE server,
-            // and that reconnect only re-arms this receive loop while the receiver has not been closed.
-            // Closing here would make the reconnect permanently unable to resume receiving. Re-arming is
-            // safe because BeginReceiveFrom returns immediately while the socket is not connected.
+            // genuinely gone. IceServerConnections.Send notices the next time a message needs to go
+            // to that ICE server, and reports it. Re-arming is safe because BeginReceiveFrom returns
+            // immediately while the socket is not connected.
             logger.LogWarning(resetSockExcp, "SocketException IceTcpReceiver.EndReceiveFrom ({SocketErrorCode}). {ErrorMessage}", resetSockExcp.SocketErrorCode, resetSockExcp.Message);
         }
         catch (SocketException sockExcp)
         {
-            // Other socket errors are handled the same way and for the same reason: the reconnect in
-            // Send is what recovers the connection, and it needs this receiver left open to do it.
+            // Other socket errors needn't be the end of the connection: if it is still there Send starts
+            // receiving again, and it needs this receiver left open to do it.
             logger.LogWarning(sockExcp, "SocketException IceTcpReceiver.EndReceiveFrom ({SocketErrorCode}). {ErrorMessage}", sockExcp.SocketErrorCode, sockExcp.Message);
         }
         catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.

@@ -331,8 +331,8 @@ namespace SIPSorcery.Net.UnitTests
         /// Re-arming on it recursed (the re-arm completes synchronously with zero bytes and calls straight
         /// back into EndReceiveFrom) until the process died with a StackOverflowException, which is not
         /// catchable. Any TURN over TCP server closing the connection gracefully - idle timeout, restart -
-        /// was enough to trigger it. The receiver must instead go idle, staying open so that the reconnect
-        /// in IceServerConnections.Send can resume it.
+        /// was enough to trigger it. The receiver must instead go idle, staying open, and say why, so that
+        /// IceServerConnections.Send can report the connection lost.
         ///
         /// The harness caps the re-arm count rather than asserting on it after the fact, so a regression
         /// fails this test instead of taking the test host down with it.
@@ -368,7 +368,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 Assert.True(receiver.ReArmCount < REARM_CAP, $"The receive loop re-armed {receiver.ReArmCount} times after the remote closed; it is spinning.");
                 Assert.False(receiver.IsRunningReceive);   // gone idle.
-                Assert.False(receiver.IsClosed);           // but still open so a reconnect can resume it.
+                Assert.False(receiver.IsClosed);           // but still open.
                 Assert.True(receiver.IsEndOfStream);       // and the reason is visible to the send path.
 
                 // Socket.Connected is why the send path cannot work this out for itself. It still reports

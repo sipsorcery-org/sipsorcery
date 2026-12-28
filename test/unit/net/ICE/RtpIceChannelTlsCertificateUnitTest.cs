@@ -184,6 +184,50 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A TLS handshake that takes longer than the 1.25 s an ICE server has to answer its 25 requests
+        /// is waited for: the one request waits for the connection, and no more are sent, or counted, till
+        /// it's made.
+        /// </summary>
+        [Fact]
+        public async Task ASlowHandshakeIsWaitedFor()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            using (var certificate = CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback))
+            using (var server = new TlsStunServer(certificate, logger))
+            using (var finishHandshake = new ManualResetEventSlim(false))
+            {
+                var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, IceServers(server.Port),
+                    RTCIceTransportPolicy.all, false, 0, null, (sender, cert, chain, errors) => finishHandshake.Wait(Timeout));
+
+                try
+                {
+                    var gathered = WhenGatheringCompletes(channel);
+                    channel.StartGathering();
+
+                    await Task.Delay(TimeSpan.FromSeconds(2));
+
+                    var iceServer = Assert.Single(channel._iceServerResolver.IceServers.Values);
+                    Assert.Equal(SocketError.Success, iceServer.Error);
+                    Assert.Equal(1, iceServer.OutstandingRequestsSent);
+                    Assert.False(gathered.IsCompleted, "Gathering didn't wait for the handshake.");
+
+                    finishHandshake.Set();
+
+                    Assert.True(await Completes(gathered), "Gathering didn't complete.");
+                    Assert.Equal(SocketError.Success, iceServer.Error);
+                    Assert.Equal(TlsStunServer.MappedEndPoint, iceServer.ServerReflexiveEndPoint);
+                }
+                finally
+                {
+                    finishHandshake.Set();
+                    channel.Close("normal");
+                }
+            }
+        }
+
+        /// <summary>
         /// The default check accepts a certificate with no errors, and nothing else.
         /// </summary>
         [Theory]
