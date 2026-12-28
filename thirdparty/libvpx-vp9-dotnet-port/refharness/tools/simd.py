@@ -29,7 +29,8 @@ import os
 import re
 import sys
 
-HEADERS = ['vpx_dsp_rtcd.h', '%s_rtcd.h' % os.environ.get('PORT_CODEC', 'VP9').lower(), 'vpx_scale_rtcd.h']
+CODEC = os.environ.get('PORT_CODEC', 'VP9')
+HEADERS = ['aom_dsp_rtcd.h', 'av1_rtcd.h', 'aom_scale_rtcd.h'] if CODEC == 'AV1' else ['vpx_dsp_rtcd.h', '%s_rtcd.h' % CODEC.lower(), 'vpx_scale_rtcd.h']
 
 
 def simd_kernels(root):

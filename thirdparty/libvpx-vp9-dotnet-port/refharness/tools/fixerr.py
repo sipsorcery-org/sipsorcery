@@ -40,7 +40,10 @@ NUMERIC = {'sbyte', 'byte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong', '
 UNSIGNED = {'byte', 'ushort', 'uint', 'ulong', 'nuint'}
 
 
-def build(csproj, tfm='net8.0'):
+TFM = os.environ.get('PORT_TFM', 'net8.0')
+
+
+def build(csproj, tfm=TFM):
     p = subprocess.run(['dotnet', 'build', csproj, '-f', tfm, '-p:ErrorEndLocation=true',
                         '-nologo', '-v:q', '-clp:NoSummary;ErrorsOnly'],
                        capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -60,7 +63,7 @@ def build(csproj, tfm='net8.0'):
 
 
 def short_type(t):
-    t = re.sub(r'\bSIPSorcery\.VP[89]\.', '', t)
+    t = re.sub(r'\bSIPSorcery\.(?:VP[89]|AV1)\.', '', t)
     return t
 
 
@@ -537,12 +540,12 @@ def main():
     csproj = sys.argv[1]
     max_iter = int(sys.argv[2]) if len(sys.argv) > 2 else 30
     filt = sys.argv[3] if len(sys.argv) > 3 else None
-    fix_loop(csproj, 'net8.0', max_iter, filt)
+    fix_loop(csproj, TFM, max_iter, filt)
     if 'netstandard2.1' in targets(csproj):
         fix_loop(csproj, 'netstandard2.1', max_iter, filt, NETSTANDARD_CODES)
     cleanup(os.path.dirname(os.path.abspath(csproj)))
     remaining = 0
-    for tfm in ['net8.0'] + (['netstandard2.1'] if 'netstandard2.1' in targets(csproj) else []):
+    for tfm in [TFM] + (['netstandard2.1'] if 'netstandard2.1' in targets(csproj) else []):
         errs, out = build(csproj, tfm)
         if filt:
             errs = [e for e in errs if filt in e['file']]

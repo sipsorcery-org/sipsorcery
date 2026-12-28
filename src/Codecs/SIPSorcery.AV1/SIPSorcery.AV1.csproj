@@ -7,6 +7,9 @@
     <IsTrimmable>true</IsTrimmable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The decoder is libaom's C, translated: pointers, and C's names and style. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS1570;CS1573;CS1587;CS1591;CS8981;IDE1006;CS0649;CS0169;CS0414</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -62,6 +65,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SIPSorcery.AV1.UnitTest" />
+    <InternalsVisibleTo Include="SIPSorcery.AV1.TestVectors" />
   </ItemGroup>
 
 </Project>

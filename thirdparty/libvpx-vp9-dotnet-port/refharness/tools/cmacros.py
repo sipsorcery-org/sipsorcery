@@ -16,8 +16,11 @@ on, as longjmp(info->jmp) does.
 
 Usage: cmacros.py file.cs [file.cs ...]
 """
+import os
 import re
 import sys
+
+AV1 = os.environ.get('PORT_CODEC') == 'AV1'   # libaom's names: AOM_CHECK_MEM_ERROR, aom_internal_error
 
 
 def match_paren(s, i):
@@ -69,7 +72,7 @@ def split_args(a):
 
 def check_mem_error(s):
     while True:
-        m = re.search(r'\bCHECK_MEM_ERROR\(', s)
+        m = re.search(r'\b(?:AOM_)?CHECK_MEM_ERROR\(', s)
         if not m:
             return s
         o = m.end() - 1
@@ -82,15 +85,17 @@ def check_mem_error(s):
         rep = ('{ Debug.Assert((%s)->setjmp != 0); %s = %s; '
                'if (%s == null) vpx_internal_error(%s, VPX_CODEC_MEM_ERROR, "Failed to allocate %s"); }'
                % (err, lval, expr, lval, err, lval.replace('"', '\\"')))
+        if AV1:
+            rep = rep.replace('vpx_internal_error', 'aom_internal_error').replace('VPX_CODEC', 'AOM_CODEC')
         s = s[:m.start()] + rep + s[end:]
 
 
 def setjmp(s):
     while True:
-        m = re.search(r'\bif\s*\(\s*setjmp\((.*?)\.jmp\)\)\s*\{', s)
+        m = re.search(r'\bif\s*\(\s*setjmp\((.*?)(\.|->)jmp\)\)\s*\{', s)
         if not m:
             return s
-        info = m.group(1).strip()
+        info = ('&' if m.group(2) == '.' else '') + m.group(1).strip()
         hb = m.end() - 1
         he = match_paren(s, hb)
         handler = s[hb + 1:he]
@@ -110,8 +115,8 @@ def setjmp(s):
         rest = s[he + 1:be]
         line_start = s.rfind('\n', 0, m.start()) + 1
         ind = s[line_start:m.start()]
-        rep = ('try\n%s{%s\n%s}\n%scatch (VpxInternalError e) when (e.Info == &%s)\n%s{%s}\n'
-               % (ind, rest.rstrip(), ind, ind, info, ind, handler))
+        rep = ('try\n%s{%s\n%s}\n%scatch (%s e) when (e.Info == %s)\n%s{%s}\n'
+               % (ind, rest.rstrip(), ind, ind, 'AomInternalError' if AV1 else 'VpxInternalError', info, ind, handler))
         s = s[:m.start()] + rep + s[be:]
 
 

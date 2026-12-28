@@ -64,6 +64,23 @@ if os.environ.get('PORT_CODEC', 'VP9') == 'VP8':
     })
 
 
+if os.environ.get('PORT_CODEC', 'VP9') == 'AV1':   # libaom's decoder (libaom-av1-dotnet-port), with its threads
+    KNOWN.update({
+        'CONFIG_VP9_ENCODER': 0, 'CONFIG_VP9_DECODER': 0, 'CONFIG_VP9': 0,
+        'CONFIG_AV1_DECODER': 1, 'CONFIG_AV1_ENCODER': 0, 'CONFIG_AV1_HIGHBITDEPTH': 0, 'CONFIG_MULTITHREAD': 1,
+        'CONFIG_REALTIME_ONLY': 0, 'CONFIG_QUANT_MATRIX': 1, 'CONFIG_AMVR': 1, 'CONFIG_RD_DEBUG': 0,
+        'CONFIG_NORMAL_TILE_MODE': 0, 'CONFIG_CWG_C013': 0, 'CONFIG_AV1_TEMPORAL_DENOISING': 0, 'CONFIG_TUNE_VMAF': 0,
+        'CONFIG_SPEED_STATS': 0, 'CONFIG_THREE_PASS': 0, 'CONFIG_DENOISE': 0, 'CONFIG_HIGHWAY': 0, 'CONFIG_PYRAMID_ME': 0,
+        'CONFIG_EXCLUDE_SIMD_MISMATCH': 0, 'CONFIG_LPF_MASK': 0, 'HAVE_SSE4_2': 0, 'HAVE_PTHREAD_H': 0, 'HAVE_RVV': 0,
+        'AOM_ARCH_X86': 0, 'AOM_ARCH_X86_64': 0, 'AOM_ARCH_ARM': 0, 'AOM_ARCH_AARCH64': 0, 'AOM_ARCH_PPC': 0, 'AOM_ARCH_RISCV': 0,
+        'IS_DEC': 1,                       # decodeframe.c's, for reconinter_template.inc
+        'TXCOEFF_TIMER': 0, 'TXCOEFF_COST_TIMER': 0, 'EXT_TILE_DEBUG': 1, 'WARPED_MOTION_DEBUG': 0,
+        'DO_RANGE_CHECK_CLAMP': 0, 'DEC_MISMATCH_DEBUG': 0, 'USE_LIMITED_PREC_MULT': 0, 'DISABLE_CHROMA_U8X8_OBMC': 0,
+        'OD_MEASURE_EC_OVERHEAD': None, 'OD_ACCOUNTING': None, 'NDEBUG': 1, '_WIN32': 1, '__MINGW32__': None, '__APPLE__': None,
+        '__STDC_VERSION__': 201112, 'AOM_MAX_ALLOCABLE_MEMORY': None,
+    })
+
+
 # VP8's encoder is translated with its row threads; its decoder, and VP9, without theirs.
 THREADED = re.compile(r'vp8/(encoder/.*|vp8_cx_iface\.c|common/onyxc_int\.h|common/generic/systemdependent\.c)$')
 
