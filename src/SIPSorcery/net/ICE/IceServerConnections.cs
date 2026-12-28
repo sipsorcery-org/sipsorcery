@@ -389,7 +389,7 @@ internal sealed class IceServerConnections
             try
             {
                 //Connect to destination
-                Sockets.TryGetValue(iceServer?._uri, out Socket sendSocket);
+                Sockets.TryGetValue(iceServer._uri, out Socket sendSocket);
                 //LastRtpDestination = dstEndPoint;
 
                 if (sendSocket == null)
@@ -479,7 +479,7 @@ internal sealed class IceServerConnections
                 }
                 else
                 {
-                    Receivers.TryGetValue(iceServer?._uri, out IceTcpReceiver rtpTcpReceiver);
+                    Receivers.TryGetValue(iceServer._uri, out IceTcpReceiver rtpTcpReceiver);
 
                     // Socket.Connected reports the state as of the last I/O operation and stays true
                     // after the remote end closes the connection gracefully, so it cannot detect a half
@@ -497,7 +497,7 @@ internal sealed class IceServerConnections
                     // indirectly, once the retry and timeout heuristics happen to give up.
                     if (rtpTcpReceiver != null && rtpTcpReceiver.IsEndOfStream)
                     {
-                        logger.LogWarning("SendOverTCP the connection to ICE server {Uri} was closed by the remote party.", iceServer?._uri);
+                        logger.LogWarning("SendOverTCP the connection to ICE server {Uri} was closed by the remote party.", iceServer._uri);
                         return SocketError.NotConnected;
                     }
 
