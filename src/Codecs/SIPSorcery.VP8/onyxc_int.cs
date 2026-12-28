@@ -51,7 +51,15 @@ namespace Vpx.Net
             Array.Copy(uv_mode_prob, copy.uv_mode_prob, uv_mode_prob.Length);
             Array.Copy(sub_mv_ref_prob, copy.sub_mv_ref_prob, sub_mv_ref_prob.Length);
             Array.Copy(coef_probs, copy.coef_probs, coef_probs.Length);
-            Array.Copy(mvc, copy.mvc, mvc.Length);
+            for (int i = 0; i < mvc.Length; i++)
+            {
+                // MV_CONTEXT is a class, so its probabilities have to be copied rather than shared.
+                if (mvc[i] != null)
+                {
+                    copy.mvc[i] = new MV_CONTEXT();
+                    Array.Copy(mvc[i].prob, copy.mvc[i].prob, mvc[i].prob.Length);
+                }
+            }
             return copy;
         }
     }
