@@ -124,7 +124,7 @@ namespace Vpx.Net.UnitTest
             new Vp8GoldenScenario { Name = "I420_97x61", Width = 97, Height = 61, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 5,
                 ExpectedDigest = "6EF5BD37F10E431068F77316AC195033293925D1F366FF2A94823C6C648CD47B" },
             new Vp8GoldenScenario { Name = "Bgr_161x91", Width = 161, Height = 91, PixelFormat = VideoPixelFormatsEnum.Bgr, FrameCount = 5,
-                ExpectedDigest = "0F5A9F0A4B3ADA6CD279B9836B6A13B0A62CF41B128C0A0D73DD2CAE7E33C41C" },
+                ExpectedDigest = "56DED08A06768BA65140BAACF35A040D61138BB7152A4378628E6DE11CAD1A8A" },
             // A bitrate low enough to make the rate control work for it, and row threads.
             new Vp8GoldenScenario { Name = "I420_320x240_200k_2Threads", Width = 320, Height = 240, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 12,
                 TargetBitrateKbps = 200, Threads = 2, ExpectedDigest = "377D684F8CBBD5D424AA0FB70AEF2F99B66F6619F15C9785FEEAA83F6DAD4669" },

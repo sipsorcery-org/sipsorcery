@@ -254,11 +254,11 @@ and copying. libvpx is native.
 | Encode, 4 threads (the default) | – | 10.0 ms | 6.6 ms |
 | Bitrate and PSNR, 1 thread | 64.0 Mbit/s, 37.2 dB | 5.7 Mbit/s, 36.5 dB | 5.5 Mbit/s, 36.6 dB |
 | Decode to I420 | – | 5.5 ms | 4.6 ms |
-| Decode to BGR | 41.7 ms | 14.6 ms | – |
+| Decode to BGR | 41.7 ms | 8.1 ms | – |
 
 - **Both targets are met**: 1080p at 30 fps on 4 threads (100 fps), and 10 ms a decoded frame on one (5.5).
-- **BGR conversion is now the larger part of decoding**, 9 of the 14.6 ms. It is `PixelConverter`'s, in
-  SIPSorceryMedia.Abstractions, and scalar. Not changed here.
+- **BGR conversion** is `PixelConverter`'s, in SIPSorceryMedia.Abstractions. It took 9 ms a frame, longer than
+  the decoding, until PR 2199 gave it SIMD forms; with those, decoding to BGR went from 14.6 ms to 8.1.
 - **Exactness**: every comparison in step 2, 3 and 5 matches, with the C kernels and with SIMD.
 - **Old receivers** (section 5): master's decoder, with the mistakes of 1.5 still in it, and the one fixed in
   step 0 decode 11 of the new encoder's streams to the same bytes as the new decoder. They throw on a 12th,

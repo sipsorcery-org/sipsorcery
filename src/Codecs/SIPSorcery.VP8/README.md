@@ -94,7 +94,7 @@ is the same encoder and decoder as a SIPSorcery video source and sink.
 that doesn't decode, `KeyFrameRequired` is true until a key frame does: ask the
 sender for one with `pc.RequestKeyFrame()`.
 
-I420 is much cheaper than BGR, whose conversion takes longer than the decoding.
+Asking for I420 saves the conversion, which adds about a third to the decoding time.
 
 ## Upgrading from 11.0.1 and earlier
 
@@ -142,7 +142,7 @@ the default bitrate, best of three passes, on a desktop in use.
 | Encode, 4 threads | 1.8 | 4.7 | 10.0 |
 | Encode, 8 threads | 1.5 | 3.3 | 7.3 |
 | Decode to I420 | 0.8 | 2.4 | 5.5 |
-| Decode to BGR | 2.1 | 6.3 | 14.6 |
+| Decode to BGR | 1.1 | 3.5 | 8.1 |
 | *11.0.1, encode* | *9.5* | *28.0* | *64.6* |
 | *11.0.1, decode to BGR* | *not measured* | *20.4* | *41.7* |
 
