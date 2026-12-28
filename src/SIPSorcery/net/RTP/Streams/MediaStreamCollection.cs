@@ -9,6 +9,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace SIPSorcery.Net
@@ -27,6 +28,7 @@ namespace SIPSorcery.Net
         private sealed class Snapshot
         {
             public readonly MediaStream[] All;
+            public readonly IReadOnlyList<MediaStream> ReadOnly;
             public readonly MediaStream[] ByKind;
             public readonly MediaStream[] Audio;
             public readonly MediaStream[] Video;
@@ -35,6 +37,7 @@ namespace SIPSorcery.Net
             public Snapshot(MediaStream[] all)
             {
                 All = all;
+                ReadOnly = Array.AsReadOnly(all);
                 Audio = all.Where(x => x.MediaType == SDPMediaTypesEnum.audio).ToArray();
                 Video = all.Where(x => x.MediaType == SDPMediaTypesEnum.video).ToArray();
                 Text = all.Where(x => x.MediaType == SDPMediaTypesEnum.text).ToArray();
@@ -50,6 +53,11 @@ namespace SIPSorcery.Net
         /// a remote description has placed them.
         /// </summary>
         public MediaStream[] All => _streams.All;
+
+        /// <summary>
+        /// <see cref="All"/>, as a list an application can't change.
+        /// </summary>
+        public IReadOnlyList<MediaStream> ReadOnly => _streams.ReadOnly;
 
         /// <summary>
         /// The audio streams, then the video, then the text, each kind in the order added. A search for the

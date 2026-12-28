@@ -52,6 +52,31 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(new[] { 1, 2, 3, 4, 5 }, streams.All.Select(x => x.MediaInsertionOrder));
         }
 
+        /// <summary>
+        /// The public list has every kind, and one an application holds isn't changed by adding a stream or
+        /// by the application.
+        /// </summary>
+        [Fact]
+        public void ASessionsMediaStreamsAreInTheOrderAdded()
+        {
+            using (var session = new RTPSession(false, false, false))
+            {
+                Assert.Empty(session.MediaStreams);
+
+                session.addTrack(Vp8());
+                session.addTrack(Pcmu());
+                var before = session.MediaStreams;
+                session.addTrack(Vp8());
+
+                Assert.Equal(new MediaStream[] { session.VideoStreamList[0], session.AudioStreamList[0] }, before);
+                Assert.Equal(new MediaStream[] { session.VideoStreamList[0], session.AudioStreamList[0], session.VideoStreamList[1] },
+                    session.MediaStreams);
+                Assert.Same(session.MediaStreams, session.MediaStreams);
+                Assert.False(before is MediaStream[]);
+                Assert.True(((ICollection<MediaStream>)before).IsReadOnly);
+            }
+        }
+
         [Fact]
         public void AddingAStreamAgainLeavesItWhereItIs()
         {

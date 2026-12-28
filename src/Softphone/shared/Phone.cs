@@ -570,7 +570,7 @@ public sealed class Phone : IDisposable
     private void CountSrtpErrors(Call c, RTPSession rtp)
     {
         long auth = 0, replay = 0, other = 0, rtcp = 0;
-        foreach (var st in rtp.AudioStreamList.Cast<MediaStream>().Concat(rtp.VideoStreamList).Concat(rtp.TextStreamList))
+        foreach (var st in rtp.MediaStreams)
         {
             auth += st.SrtpErrors.Authentication;
             replay += st.SrtpErrors.Replay;

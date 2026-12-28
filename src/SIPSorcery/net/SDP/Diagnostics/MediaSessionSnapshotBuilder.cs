@@ -29,48 +29,32 @@ namespace SIPSorcery.Net
         {
             var remoteDescription = session.RemoteDescription;
 
-            var streams = new List<(MediaStream Stream, int Index)>();
-            AddStreams(streams, session.AudioStreamList.ToArray());
-            AddStreams(streams, session.VideoStreamList.ToArray());
-            AddStreams(streams, session.TextStreamList.ToArray());
-
             return new MediaSessionSnapshot
             {
                 RemoteDescriptionVersion = remoteDescription?.AnnouncementVersion,
                 RequireRenegotiation = session.RequireRenegotiation,
                 SecureMediaOption = secureMediaOption,
                 Cname = session.Cname,
-                Streams = streams
-                    .OrderBy(x => x.Stream.MediaInsertionOrder)
-                    .Select(x => BuildStream(x.Stream, x.Index, remoteDescription))
+                Streams = session.MediaStreams
+                    .Where(x => x.LocalTrack != null || x.RemoteTrack != null)
+                    .Select(x => BuildStream(x, remoteDescription))
                     .ToArray(),
                 PeerConnection = session is RTCPeerConnection peerConnection ? BuildPeerConnection(peerConnection) : null,
             };
         }
 
-        private static void AddStreams(List<(MediaStream, int)> streams, MediaStream[] ofKind)
-        {
-            for (int i = 0; i < ofKind.Length; i++)
-            {
-                if (ofKind[i].LocalTrack != null || ofKind[i].RemoteTrack != null)
-                {
-                    streams.Add((ofKind[i], i));
-                }
-            }
-        }
-
-        private static MediaStreamSnapshot BuildStream(MediaStream stream, int index, SDP remoteDescription)
+        private static MediaStreamSnapshot BuildStream(MediaStream stream, SDP remoteDescription)
         {
             var localTrack = stream.LocalTrack;
             var remoteTrack = stream.RemoteTrack;
             var remoteFormats = remoteTrack?.Capabilities?.ToArray();
-            int? remoteMLineIndex = remoteTrack == null ? null : FindRemoteMLine(remoteDescription, stream.MediaType, index);
+            int? remoteMLineIndex = remoteTrack == null ? null : FindRemoteMLine(remoteDescription, stream.MediaType, stream.Index);
             bool isAudio = stream.MediaType == SDPMediaTypesEnum.audio;
 
             var snapshot = new MediaStreamSnapshot
             {
                 Kind = stream.MediaType,
-                Index = index,
+                Index = stream.Index,
                 Mid = stream.MediaID,
                 RemoteMLineIndex = remoteMLineIndex,
                 LocalStatus = localTrack?.StreamStatus,

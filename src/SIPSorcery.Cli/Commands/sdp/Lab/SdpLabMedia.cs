@@ -110,7 +110,7 @@ internal sealed class SdpLabMedia : IDisposable
 
             var snapshot = _session.GetMediaSnapshot();
 
-            foreach (var stream in _session.AudioStreamList.Cast<MediaStream>().Concat(_session.VideoStreamList).ToList())
+            foreach (var stream in _session.MediaStreams.Where(x => x.MediaType != SDPMediaTypesEnum.text))
             {
                 var shown = snapshot.Streams.FirstOrDefault(x => x.Kind == stream.MediaType && x.Index == stream.Index);
                 var isUp = shown?.RemoteStatus != null && SdpPacketWatch.IsUp(_session, shown);

@@ -1410,16 +1410,10 @@ namespace SIPSorcery.Net
                 // Offers made here always have the MID and transport-wide sequence number header extensions,
                 // and answers have them when the offer did, so they're negotiated for each m= section that has
                 // them in the remote description.
-                foreach (var audioStream in AudioStreamList)
+                foreach (var stream in AudioAndVideoStreams)
                 {
-                    audioStream.UpdateMidHeaderExtension();
-                    audioStream.UpdateTransportWideCCHeaderExtension();
-                }
-
-                foreach (var videoStream in VideoStreamList)
-                {
-                    videoStream.UpdateMidHeaderExtension();
-                    videoStream.UpdateTransportWideCCHeaderExtension();
+                    stream.UpdateMidHeaderExtension();
+                    stream.UpdateTransportWideCCHeaderExtension();
                 }
 
                 string remoteIceUser = remoteSdp.IceUfrag;
@@ -1570,6 +1564,12 @@ namespace SIPSorcery.Net
             _transceivers.GetValue(stream, x => new RTCRtpTransceiver(x));
 
         /// <summary>
+        /// The streams that can have a transceiver, in the order they were added. WebRTC has no RTP text.
+        /// </summary>
+        private IEnumerable<MediaStream> AudioAndVideoStreams =>
+            MediaStreams.Where(x => x.MediaType != SDPMediaTypesEnum.text);
+
+        /// <summary>
         /// The track events a remote description that has been applied raises (W3C WebRTC section 5.1.1, "process
         /// remote tracks"): one for each audio or video m-line the remote party sends on, that isn't rejected,
         /// whose transceiver it wasn't already sending to. Each transceiver the description has an m-line for
@@ -1579,10 +1579,7 @@ namespace SIPSorcery.Net
         {
             var trackEvents = new List<RTCTrackEvent>();
 
-            foreach (var stream in AudioStreamList
-                .Concat<MediaStream>(VideoStreamList)
-                .Where(x => x.RemoteTrack != null)
-                .OrderBy(x => x.MediaInsertionOrder))
+            foreach (var stream in AudioAndVideoStreams.Where(x => x.RemoteTrack != null))
             {
                 var transceiver = GetTransceiver(stream);
                 var remoteStatus = stream.RemoteTrack.StreamStatus;
@@ -1610,9 +1607,7 @@ namespace SIPSorcery.Net
         {
             foreach (var announcement in answer.Media.Where(x => x.Media == SDPMediaTypesEnum.audio || x.Media == SDPMediaTypesEnum.video))
             {
-                var stream = AudioStreamList
-                    .Concat<MediaStream>(VideoStreamList)
-                    .FirstOrDefault(x => x.MediaType == announcement.Media && x.MediaID != null && x.MediaID == announcement.MediaID);
+                var stream = AudioAndVideoStreams.FirstOrDefault(x => x.MediaType == announcement.Media && x.MediaID != null && x.MediaID == announcement.MediaID);
 
                 if (stream == null)
                 {
@@ -2856,10 +2851,8 @@ namespace SIPSorcery.Net
         /// <returns>The transceivers. The same stream gives the same object each time.</returns>
         public List<RTCRtpTransceiver> getTransceivers()
         {
-            return AudioStreamList
-                .Concat<MediaStream>(VideoStreamList)
+            return AudioAndVideoStreams
                 .Where(stream => stream.LocalTrack != null || stream.RemoteTrack != null)
-                .OrderBy(stream => stream.MediaInsertionOrder)
                 .Select(GetTransceiver)
                 .ToList();
         }

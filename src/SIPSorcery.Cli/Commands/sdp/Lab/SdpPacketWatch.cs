@@ -112,14 +112,11 @@ internal sealed class SdpPacketWatch
         _hasEncoder = hasEncoder;
 
         // The first ask starts the counting.
-        foreach (var stream in Streams())
+        foreach (var stream in session.MediaStreams)
         {
             stream.GetCounters();
         }
     }
-
-    private List<MediaStream> Streams()
-        => _session.AudioStreamList.Cast<MediaStream>().Concat(_session.VideoStreamList).Concat(_session.TextStreamList).ToList();
 
     /// <summary>Whether packets can go both ways on a stream: it's connected, and has any keys it needs.</summary>
     public static bool IsUp(RTPSession session, MediaStreamSnapshot stream)
@@ -148,7 +145,7 @@ internal sealed class SdpPacketWatch
     public IReadOnlyList<SdpObservedStream>? Look(DateTime now, JsonObject? report = null, DateTime reportedAt = default)
     {
         // Every stream's asked, so the counting starts on one that's been added before it has any packets.
-        var counted = Streams().ToDictionary(x => x, x => x.GetCounters());
+        var counted = _session.MediaStreams.ToDictionary(x => x, x => x.GetCounters());
 
         if (_agreed is not MediaSessionSnapshot agreed || _session.IsClosed)
         {

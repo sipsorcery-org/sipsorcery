@@ -58,14 +58,17 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Takes a snapshot of a session's media streams.
         /// </summary>
+        /// <param name="streams">The streams of every kind, those of a kind in the order of their
+        /// <see cref="MediaStream.Index"/>.</param>
         public static SdpNegotiationSnapshot Take(
             RtpSessionConfig config,
             IEnumerable<SDPSecurityDescription.CryptoSuites> srtpCryptoSuites,
-            IEnumerable<MediaStream> audioStreams,
-            IEnumerable<MediaStream> videoStreams,
-            IEnumerable<MediaStream> textStreams,
+            IEnumerable<MediaStream> streams,
             RtpFecPayloadTypes fec)
         {
+            List<SdpStreamSnapshot> OfKind(SDPMediaTypesEnum kind) =>
+                streams.Where(x => x.MediaType == kind).Select(SdpStreamSnapshot.Take).ToList();
+
             return new SdpNegotiationSnapshot
             {
                 IsMediaMultiplexed = config.IsMediaMultiplexed,
@@ -73,9 +76,9 @@ namespace SIPSorcery.Net
                 UseSdpCryptoNegotiation = config.UseSdpCryptoNegotiation,
                 UseSdpCryptoBestEffort = config.UseSdpCryptoBestEffort,
                 SrtpCryptoSuites = srtpCryptoSuites?.ToList() ?? new List<SDPSecurityDescription.CryptoSuites>(),
-                AudioStreams = audioStreams.Select(SdpStreamSnapshot.Take).ToList(),
-                VideoStreams = videoStreams.Select(SdpStreamSnapshot.Take).ToList(),
-                TextStreams = textStreams.Select(SdpStreamSnapshot.Take).ToList(),
+                AudioStreams = OfKind(SDPMediaTypesEnum.audio),
+                VideoStreams = OfKind(SDPMediaTypesEnum.video),
+                TextStreams = OfKind(SDPMediaTypesEnum.text),
                 Fec = fec?.Clone() ?? new RtpFecPayloadTypes(),
             };
         }

@@ -68,7 +68,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             var snapshot = SdpNegotiationSnapshot.Take(config,
                 suites ?? new[] { SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80 },
-                audio, video ?? new MediaStream[0], text ?? new MediaStream[0], new RtpFecPayloadTypes());
+                audio.Concat(video ?? new MediaStream[0]).Concat(text ?? new MediaStream[0]), new RtpFecPayloadTypes());
             snapshot.IsWebRtc = webRtc;
 
             return SdpNegotiator.Negotiate(type, SDP.ParseSDPDescription(sdp), snapshot);
