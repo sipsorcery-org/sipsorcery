@@ -297,7 +297,7 @@ namespace SIPSorcery.Net.UnitTests
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             socket.SendBufferSize = 1000000;
 
-            RtpIceChannel.ConfigureTurnTcpSocket(socket, new STUNUri(STUNSchemesEnum.turn, "127.0.0.1", 3478));
+            IceServerConnections.ConfigureTurnTcpSocket(socket, new STUNUri(STUNSchemesEnum.turn, "127.0.0.1", 3478));
 
             Assert.True(socket.NoDelay);
 
@@ -336,7 +336,7 @@ namespace SIPSorcery.Net.UnitTests
             listener.Start();
 
             var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            RtpIceChannel.ConfigureTurnTcpSocket(client, new STUNUri(STUNSchemesEnum.turn, "127.0.0.1", 3478));
+            IceServerConnections.ConfigureTurnTcpSocket(client, new STUNUri(STUNSchemesEnum.turn, "127.0.0.1", 3478));
             client.Connect((IPEndPoint)listener.LocalEndpoint);
             var server = listener.AcceptSocket();
 

@@ -9,9 +9,10 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (21 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
+**Where it's got to** (28 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
-and B6; I5 and B6 were then fixed in place. PR #2098, merged, fixed I4. Step 2 is next.
+and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
+TCP and TLS connections into `IceServerConnections`. B3, in that class, is next, then step 3.
 
 ## Summary
 
@@ -385,7 +386,11 @@ allocation in step 4, the gatherer in step 6.
 options (`ConfigureTurnTcpSocket`, `TrySetNotSentLowWaterMark`), starting and closing the
 receivers, the TCP and TLS halves of `SendOverTCP`, the send queues and `TlsStreamTarget`, and
 `StartTlsReadLoop`. Received packets come back through a callback into the channel's
-`OnRTPPacketReceived`, as now. The protected members forward (2.5). After PR #2098. Then fix B3
+`OnRTPPacketReceived`, as now. The protected members forward (2.5). After PR #2098. `RtpIceChannel`
+went from 4,662 lines (it had grown since this plan) to 4,070, and the new class has 724. No
+transcript changed. The class has its own log category, so what it logs is no longer under
+`RtpIceChannel`'s. `StartTlsReadLoop`, `ConfigureTurnTcpSocket` and the certificate check moved
+with it, and the tests call them there; `IceServerConnectionsUnitTest` tests it alone. Then fix B3
 in the new class: connect and handshake once, off the caller's thread, queueing what's sent
 until then (behaviour: the first send no longer blocks; a PR of its own).
 

@@ -168,7 +168,7 @@ namespace SIPSorcery.Net.UnitTests
                     Assert.True(await Completes(errorsSeen.Task), "The certificate wasn't checked.");
                     var errors = await errorsSeen.Task;
                     Assert.True(errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch), $"The callback was given {errors}.");
-                    Assert.False(RtpIceChannel.IsIceServerCertificateValid(null, certificate, errors));
+                    Assert.False(IceServerConnections.IsIceServerCertificateValid(null, certificate, errors));
 
                     Assert.True(await Completes(gathered), "Gathering didn't complete.");
                     Assert.NotEqual(SocketError.Success, Assert.Single(channel._iceServerResolver.IceServers.Values).Error);
@@ -195,7 +195,7 @@ namespace SIPSorcery.Net.UnitTests
         public void DefaultCheckAcceptsOnlyNoErrors(SslPolicyErrors errors, bool expected)
         {
             var uri = new STUNUri(STUNSchemesEnum.turns, "turn.example.com", 5349);
-            Assert.Equal(expected, RtpIceChannel.IsIceServerCertificateValid(uri, null, errors));
+            Assert.Equal(expected, IceServerConnections.IsIceServerCertificateValid(uri, null, errors));
         }
 
         /// <summary>

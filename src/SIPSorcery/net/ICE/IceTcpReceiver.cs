@@ -183,7 +183,7 @@ public class IceTcpReceiver : UdpReceiver
             // This is a connected TCP socket to a STUN/TURN server, so unlike the UDP case this is a real
             // RST from the peer rather than a possibly spurious ICMP "port unreachable": the connection is
             // genuinely gone. It is still not a reason to close the receiver. The socket is reconnected
-            // lazily by RtpIceChannel.SendOverTCP the next time a message needs to go to that ICE server,
+            // lazily by IceServerConnections.Send the next time a message needs to go to that ICE server,
             // and that reconnect only re-arms this receive loop while the receiver has not been closed.
             // Closing here would make the reconnect permanently unable to resume receiving. Re-arming is
             // safe because BeginReceiveFrom returns immediately while the socket is not connected.
@@ -192,7 +192,7 @@ public class IceTcpReceiver : UdpReceiver
         catch (SocketException sockExcp)
         {
             // Other socket errors are handled the same way and for the same reason: the reconnect in
-            // SendOverTCP is what recovers the connection, and it needs this receiver left open to do it.
+            // Send is what recovers the connection, and it needs this receiver left open to do it.
             logger.LogWarning(sockExcp, "SocketException IceTcpReceiver.EndReceiveFrom ({SocketErrorCode}). {ErrorMessage}", sockExcp.SocketErrorCode, sockExcp.Message);
         }
         catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
@@ -214,7 +214,7 @@ public class IceTcpReceiver : UdpReceiver
             // On end of stream the receiver is left open but idle rather than closed. Closing here would
             // fire OnClosed and tear down state for what is a normal way for a connection to end. The flag
             // is published after m_isRunningReceive is cleared so a caller that observes the receiver as
-            // idle also sees why it went idle, which is what RtpIceChannel.SendOverTCP checks before it
+            // idle also sees why it went idle, which is what IceServerConnections.Send checks before it
             // tries to send anything else to that ICE server.
             if (endOfStream)
             {

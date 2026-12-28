@@ -39,7 +39,7 @@ namespace SIPSorcery.Net;
 /// <para>
 /// So a frame waits here rather than in the kernel. One thread writes, a frame at a time, and only
 /// once the socket can take more: with the kernel's unsent data kept small (TCP_NOTSENT_LOWAT, or a
-/// small send buffer where there's no such option, see <see cref="RtpIceChannel"/>), a socket that
+/// small send buffer where there's no such option, see <see cref="IceServerConnections"/>), a socket that
 /// polls writable has little unsent. RTP that has waited here longer than the delay this queue was
 /// made with is dropped, oldest first, as is the oldest RTP when RTP takes more than the queue's byte
 /// limit. Everything else, STUN, TURN requests, DTLS and RTCP, is never dropped, and every frame

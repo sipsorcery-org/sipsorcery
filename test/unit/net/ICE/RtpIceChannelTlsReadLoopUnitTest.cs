@@ -1,7 +1,7 @@
 //-----------------------------------------------------------------------------
 // Filename: RtpIceChannelTlsReadLoopUnitTest.cs
 //
-// Description: Unit tests for the TURNS / STUNS read loop in RtpIceChannel.
+// Description: Unit tests for the TURNS / STUNS read loop in IceServerConnections.
 //
 // The loop is driven over a plain loopback stream rather than a TLS one. Nothing
 // in the loop is TLS specific - the caller owns the handshake - so a socket pair
@@ -66,7 +66,7 @@ namespace SIPSorcery.Net.UnitTests
 
             try
             {
-                var readLoop = channel.StartTlsReadLoop(uri, client.GetStream(), new IPEndPoint(IPAddress.Loopback, 5349));
+                var readLoop = channel._iceServerConnections.StartTlsReadLoop(uri, client.GetStream(), new IPEndPoint(IPAddress.Loopback, 5349));
 
                 // A binding request with no attributes is exactly the 20 bytes of a STUN header, and its
                 // body length of zero frames it as one packet, so two of them are two dispatches.
@@ -169,7 +169,7 @@ namespace SIPSorcery.Net.UnitTests
 
             try
             {
-                _ = channel.StartTlsReadLoop(uri, client.GetStream(), new IPEndPoint(IPAddress.Loopback, 5349));
+                _ = channel._iceServerConnections.StartTlsReadLoop(uri, client.GetStream(), new IPEndPoint(IPAddress.Loopback, 5349));
 
                 var rtp = new byte[173];
                 rtp[0] = 0x80;
