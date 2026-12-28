@@ -57,6 +57,14 @@ namespace SIPSorcery.BrowserTests
     public sealed record BrowserBandwidth(double? AvailableOutgoingBitrate, double? TargetBitrate, long VideoBytesSent,
         int? FrameWidth, string? Limitation);
 
+    /// <summary>
+    /// The video the browser receives, as it decodes and shows it: the counts from its statistics, and the mean
+    /// red, green and blue of the middle of each quarter of the picture shown (top left, top right, bottom left,
+    /// bottom right), null until there is one.
+    /// </summary>
+    public sealed record BrowserVideo(long FramesDecoded, long KeyFramesDecoded, long PacketsLost, int? Width, int? Height,
+        string? Decoder, int[][]? Quarters);
+
     /// <summary>A data channel's error event (W3C RTCErrorEvent): the message, errorDetail and sctpCauseCode.</summary>
     public sealed record BrowserChannelError(string? Message, string? Detail, int? SctpCauseCode);
 
@@ -219,6 +227,8 @@ Promise.resolve()
         public IReadOnlyList<BrowserRtp> Rtp() => Call<List<BrowserRtp>>("rtp");
 
         public BrowserBandwidth Bandwidth() => Call<BrowserBandwidth>("bandwidth");
+
+        public BrowserVideo ReceivedVideo() => Call<BrowserVideo>("receivedVideo");
 
         public BrowserPair? SelectedPair()
         {

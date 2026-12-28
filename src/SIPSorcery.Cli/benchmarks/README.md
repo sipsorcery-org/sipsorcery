@@ -40,9 +40,8 @@ The encode and decode tables (`video-bench`):
   - **Decode H264 / VP8 / VP9 / H265 / AV1 (ffmpeg)**: the SIPSorcery FFmpeg decoder, on clips from
     the FFmpeg encoder. AV1 clips use a resolution based tile layout (1 tile up to 720p, 2×2 at
     1080p, 4×4 at 4K) so the decoder can use more than one core, as it would with a browser's stream.
-  - **Decode VP8 (vp8.net)**: the managed Vpx.Net VP8 decoder, on a **vp8.net** clip. It must use its
-    own encoder's bitstream: the managed decoder crashes on FFmpeg-encoded VP8 (a Vpx.Net
-    inter-prediction bug).
+  - **Decode VP8 (vp8.net)**: the managed Vpx.Net VP8 decoder, on the same FFmpeg VP8 clip (libvpx) as
+    the FFmpeg decoder.
   - **Decode H264 (h264.net)**: the managed SIPSorcery.H264 decoder, on the same FFmpeg H264 clip
     (libx264 Constrained Baseline) as the FFmpeg decoder, so the two are compared on one stream.
   - **Decode VP9 (vp9.net)**: the managed SIPSorcery.VP9 decoder, on the same FFmpeg VP9 clip
@@ -86,7 +85,7 @@ Useful parameters (all optional):
 | --- | --- | --- |
 | `-Presets` | `480p 720p 1080p 1440p 4k` | Resolutions to test. |
 | `-TargetFps` | `30` | The nominal rate the encoders run their rate control at. The measured rates are maximums either way. |
-| `-PresetBitrate` | per-preset map | Realistic bitrate (bps) per preset for the `ffmpeg` and `av1.net` encoders and the decode clips. Ignored by `vp8.net`. |
+| `-PresetBitrate` | per-preset map | Realistic bitrate (bps) per preset for the encoders and the decode clips. |
 | `-PipelineCodec` | `h264` | The codec the pipeline table sends with (ffmpeg encoder and decoder). `''` skips the table. |
 | `-PipelinePreEncodeFrames` | `300` | Frames the transport and receive probes pre-encode and replay. |
 | `-PipelineLossThreshold` | `0.02` | Largest fraction of sent frames the receive and full-call searches may lose and still pass. |
@@ -135,8 +134,8 @@ dotnet run -c Release --project src/SIPSorcery.Cli -- webrtc video-bench --prese
   a true one-way figure needs two machines.
 - **Decode speed depends on the stream as well as the decoder.** The same decoder can run at very
   different rates on clips from different encoders, AV1 tiling especially.
-- **`vp8.net` is single-threaded managed** and caps low, especially at high resolutions; the high
-  rates come from the `ffmpeg` encoder.
+- **`vp8.net` was rewritten after 11.0.1**, and is several times faster than the versions up to it.
+  Its threads: 1 below 720p, 2 from it, 4 from 1080p and 8 from 1440p.
 - **The managed encoders and FFmpeg's aren't doing the same work.** libx264 runs on every core
   with its own speed settings, and FFmpeg's libvpx-vp9 runs on every core with row multi-threading
   at cpu-used 8; `h264.net`, `vp8.net` and `vp9.net` follow libwebrtc's set-up of OpenH264 and libvpx

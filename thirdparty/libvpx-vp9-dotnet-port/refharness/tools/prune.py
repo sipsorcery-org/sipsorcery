@@ -49,6 +49,24 @@ KNOWN = {
     'ULONG_MAX': 0xffffffff, 'UINT32_MAX': 0xffffffff, 'INT_MAX': 0x7fffffff,
 }
 
+if os.environ.get('PORT_CODEC', 'VP9') == 'VP8':
+    KNOWN.update({
+        'CONFIG_VP9_ENCODER': 0, 'CONFIG_VP9_DECODER': 0, 'CONFIG_VP9': 0,
+        'CONFIG_VP8': 1, 'CONFIG_VP8_ENCODER': 1, 'CONFIG_VP8_DECODER': 1,
+        'CONFIG_TEMPORAL_DENOISING': 0, 'CONFIG_ONTHEFLY_BITPACKING': 0,
+        'CONFIG_SPATIAL_RESAMPLING': 1,
+        # defined in vp8 itself: vp8/common/onyx.h and vp8/encoder/encodeframe.c, onyx_int.h
+        'VP8_TEMPORAL_ALT_REF': 0, 'ACT_MEDIAN': 0, 'USE_ACT_INDEX': 0, 'ALT_ACT_MEASURE': 1,
+        'OUTPUT_NORM_ACT_STATS': 0, 'M_LOG2_E': None,
+        # debugging aids, never defined
+        'PACKET_TESTING': None, 'SECTIONBITS_OUTPUT': None, 'MODE_STATS': None, 'SPEEDSTATS': None,
+        'DROP_UNCODED_FRAMES': None,
+    })
+
+
+# VP8's encoder is translated with its row threads; its decoder, and VP9, without theirs.
+THREADED = re.compile(r'vp8/(encoder/.*|vp8_cx_iface\.c|common/onyxc_int\.h|common/generic/systemdependent\.c)$')
+
 
 def eval_cond(expr):
     """Return True/False if decidable from KNOWN, else None."""
@@ -176,6 +194,8 @@ def main():
     for f in files:
         with open(os.path.join(src, f), encoding='utf-8', errors='replace') as fh:
             lines = fh.readlines()
+        if KNOWN['CONFIG_VP8']:
+            KNOWN['CONFIG_MULTITHREAD'] = 1 if THREADED.match(f) else 0
         out = prune(lines)
         # collapse runs of blank lines
         res = []

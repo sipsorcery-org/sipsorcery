@@ -268,7 +268,7 @@ Found by reading.
 
 | Encoder | Bitrate while running |
 |---|---|
-| VP8 port (`VP8Codec`, `Vp8NetVideoEncoderEndPoint`) | None: no rate control. `BaseQIndex` (0–127) is read each frame (VP8Codec.cs:94, 419) |
+| VP8 port (`VP8Codec`, `Vp8NetVideoEncoderEndPoint`) | `TargetBitrateKbps`, on both, changes the running encoder. (Written before the [VP8 rewrite](vp8-rewrite.md), when it had no rate control.) |
 | VP9 port (`VP9Codec`) | `TargetBitrateKbps` (VP9Codec.cs:166), from the next frame |
 | H.264 port (`H264Codec`) | `TargetBitrateKbps` (H264Codec.cs:162). Educational, not packaged |
 | AV1 (`AV1VideoEncoder`) | `TargetBitrateKbps` (AV1VideoEncoder.cs:79) |
@@ -472,9 +472,7 @@ public interface IVideoBitrateControl
     `SetBitrate`, which rebuilds it.
   - `VideoTestCardSource`, `VideoTestPatternSource`, `FFmpegVideoSource` and
     `WindowsVideoEndPoint` forward to their encoder when it implements the interface.
-  - **The VP8 port** has no rate control (2.4). It gets a small one: after each frame, `BaseQIndex`
-    moves a step towards the size the target allows per frame (~80 lines in
-    `Vp8NetVideoEncoderEndPoint`). That's not as good as a real rate controller, but bounded.
+  - **The VP8 port** sets `TargetBitrateKbps` like the others, since the [VP8 rewrite](vp8-rewrite.md).
 - **`IVideoEncoder` and `IVideoSource` are left alone** (2.4).
 
 ### 3.7 Without the far end's help

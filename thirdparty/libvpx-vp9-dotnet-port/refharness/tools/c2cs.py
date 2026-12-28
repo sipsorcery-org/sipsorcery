@@ -19,6 +19,11 @@ import os
 import re
 import sys
 
+# Which port this is: SIPSorcery.VP9, or SIPSorcery.VP8 with PORT_CODEC=VP8 in the environment
+# (thirdparty/libvpx-vp8-dotnet-port, whose own port.py and patches.py use these tools).
+CODEC = os.environ.get('PORT_CODEC', 'VP9')
+NS = 'SIPSorcery.' + CODEC
+
 # --------------------------------------------------------------------------
 # Lexer
 # --------------------------------------------------------------------------
@@ -117,6 +122,7 @@ ALIAS_BASE = {
     'vpx_codec_flags_t': 'int', 'vpx_codec_pts_t': 'long',
     'vpx_codec_frame_flags_t': 'uint', 'vpx_codec_er_flags_t': 'uint',
     'vpx_enc_frame_flags_t': 'int', 'vpx_enc_deadline_t': 'uint',
+    'vpx_atomic_int': 'vpx_atomic_int', 'pthread_t': 'pthread_t', 'vp8_sem_t': 'vp8_sem_t',   # VP8's threading.cs
     'FILE': 'void', 'va_list': 'nint', 'jmp_buf': 'int',
 }
 PRIM = {'sbyte', 'byte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong',
@@ -184,9 +190,9 @@ class Registry:
                 return self.resolve_base(m.group(1), depth + 1) + m.group(2)
             return t
         if name in self.struct_alias:
-            return 'SIPSorcery.VP9.' + self.struct_alias[name]
+            return NS + '.' + self.struct_alias[name]
         if name in self.structs:
-            return 'SIPSorcery.VP9.' + name
+            return NS + '.' + name
         return name
 
     def is_struct(self, name):
@@ -2111,6 +2117,23 @@ def tr_body(body, ctx):
                     continue
             stmt_start = t.t in ('else', 'do')
             continue
+        if stmt_start and t.k == 'ident' and t.t == 'enum':
+            # a block's own enum { A, B = 4, C }; (vp8_find_near_mvs): local constants
+            j = _next_sig(body, i)
+            if j is not None and body[j].t == '{':
+                e = match(body, j)
+                parts, expr, off = [], '', 0
+                for item in split_top([x for x in body[j + 1:e] if x.k not in ('ws', 'comment')]):
+                    if not item:
+                        continue
+                    if len(item) > 2:
+                        expr, off = text(tr_expr_tokens(item[2:], ctx)).strip(), 0
+                    parts.append('%s = %s' % (item[0].t, '%s + %d' % (expr, off) if expr and off else expr or str(off)))
+                    off += 1
+                out.append(Tok('ident', 'const int ' + ', '.join(parts)))
+                i = e + 1
+                stmt_start = False
+                continue
         if stmt_start:
             r = try_decl(body, i, ctx, block_loop and block_loop[-1], paren_depth > 0)
             if r is not None:
@@ -2462,7 +2485,7 @@ def translate_files(reg, files, cls, out_path):
         print('%s: %d TODOs' % (f, ctx.todos), file=sys.stderr)
     code = '\n\n'.join(body)
     code = re.sub(r'\n{3,}', '\n\n', code)
-    res = file_header(out_path, files) + 'namespace SIPSorcery.VP9;\n\ninternal static unsafe partial class %s\n{\n%s\n}\n' % (cls, code)
+    res = file_header(out_path, files) + 'namespace %s;\n\ninternal static unsafe partial class %s\n{\n%s\n}\n' % (NS, cls, code)
     res = hoist_structs(res)
     open(out_path, 'w', encoding='utf-8', newline='\n').write(res)
     if all_used:
@@ -2471,13 +2494,17 @@ def translate_files(reg, files, cls, out_path):
         print('inline arrays: A' + ','.join(map(str, sorted(NEEDED_A))) + ' P' + ','.join(map(str, sorted(NEEDED_P))), file=sys.stderr)
 
 
+AUTHOR = ('5.5', '5-5') if CODEC == 'VP9' else ('5.6', '5-6')
+CREATED = '28 Nov 2026' if CODEC == 'VP9' else '28 Dec 2026'
+
+
 def file_header(out_path, files):
     rels = []
     year = '2010'
     for f in files:
         r = f.replace(chr(92), '/')
         # the path within libvpx (vp9/common/x.h, vpx_dsp/x.c), wherever the pruned tree is
-        m = re.search(r'(?:^|/)((?:vp9|vpx\w*)/(?:[^/]+/)?[^/]+)$', r)
+        m = re.search(r'(?:^|/)((?:vp[89]|vpx\w*)/(?:[^/]+/){0,2}[^/]+)$', r)
         rels.append(m.group(1) if m else r)
     src = open(files[0], encoding='utf-8', errors='replace').read()
     for f in files:
@@ -2493,10 +2520,10 @@ def file_header(out_path, files):
     h += ['// libvpx commit d1186e5b1.',
           '//',
           '// Author(s):',
-          '// Claude Opus 5.5 (Anthropic AI assistant, model: claude-opus-5-5), commissioned by Aaron Clauson',
+          '// Claude Opus %s (Anthropic AI assistant, model: claude-opus-%s), commissioned by Aaron Clauson' % AUTHOR,
           '//',
           '// History:',
-          '// 28 Nov 2026  Claude          Created.',
+          '// %s  Claude          Created.' % CREATED,
           '//',
           '// License:',
           '// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.',
@@ -2573,11 +2600,11 @@ def resolve_inner(t, reg, depth=0):
     def rep(m):
         n = m.group(0)
         if re.fullmatch(r'[AP]\d+', n):
-            return 'SIPSorcery.VP9.' + n
-        if n in PRIM or n in ('void', 'delegate', 'System', 'SIPSorcery', 'VP9'):
+            return NS + '.' + n
+        if n in PRIM or n in ('void', 'delegate', 'System', 'SIPSorcery', CODEC):
             return n
         if n in reg.structs:
-            return 'SIPSorcery.VP9.' + n
+            return NS + '.' + n
         r = reg.resolve_base(n)
         if r == n:
             return n

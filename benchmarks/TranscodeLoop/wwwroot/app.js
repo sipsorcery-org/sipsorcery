@@ -912,8 +912,7 @@ function render() {
         `<b>${size(h.dec.width, h.dec.height)}</b> · ${f1(decFps)} fps decoded${h.dec.number >= 0 ? ` · #${h.dec.number}` : ""}`,
         `decode ${ms(h.dec.ms)} · queue ${h.dec.queue}`,
         `encode ${ms(h.enc.ms)} · queue ${h.enc.queue} · ${bad(h.enc.skipped, "skipped")}` +
-          (h.enc.noOutput ? ` · <span title="Frames the encoder took and gave nothing back for: its rate control dropped them. Page B counts them as missing.">${bad(h.enc.noOutput, "dropped by encoder")}</span>` : "") +
-          (h.enc.cropped ? ` · <em>cropped to ${h.enc.cropped}</em>` : ""),
+          (h.enc.noOutput ? ` · <span title="Frames the encoder took and gave nothing back for: its rate control dropped them. Page B counts them as missing.">${bad(h.enc.noOutput, "dropped by encoder")}</span>` : ""),
         `drawn → decoded ${f0(sinceDrawn)} ms · in SIPSorcery ${h.inChain ? f1(h.inChain.p50) : "–"} ms`,
         `keyframes in ${h.a.keyIn} / out ${h.enc.keyOut} · requests to A ${h.a.pli} · from B ${h.b.pli + h.b.fir}`,
         `${bad(h.dec.errors + h.enc.errors, "errors")} · ${bad(h.dec.gaps, "missing")} · ${bad(h.dec.unreadable, "unreadable")}${h.dec.overruns ? ` · ${bad(h.dec.overruns, "overruns")}` : ""}`,

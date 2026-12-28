@@ -60,7 +60,7 @@ def build(csproj, tfm='net8.0'):
 
 
 def short_type(t):
-    t = t.replace('SIPSorcery.VP9.', '')
+    t = re.sub(r'\bSIPSorcery\.VP[89]\.', '', t)
     return t
 
 

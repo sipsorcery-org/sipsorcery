@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -28,6 +29,8 @@
     <None Update="TestVectors\*.ivf;TestVectors\*.md5">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- What the C decoder and encoder give, and the encoder's scripts (thirdparty/libvpx-vp8-dotnet-port). -->
+    <None Include="..\..\thirdparty\libvpx-vp8-dotnet-port\reference\decode.tsv;..\..\thirdparty\libvpx-vp8-dotnet-port\reference\damage.tsv;..\..\thirdparty\libvpx-vp8-dotnet-port\reference\encode.tsv;..\..\thirdparty\libvpx-vp8-dotnet-port\reference\encode-mt.tsv;..\..\thirdparty\libvpx-vp8-dotnet-port\refharness\scripts\encode-mt.txt;..\..\thirdparty\libvpx-vp8-dotnet-port\refharness\scripts\encode.txt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

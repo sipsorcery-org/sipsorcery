@@ -185,13 +185,13 @@ internal static class Codecs
     /// <summary>
     /// A new codec instance. SIPSorcery's codecs do both directions in one class; each chain makes
     /// one to decode and one to encode. A bitrate of 0 leaves the implementation's default.
-    /// h264.net's frame skipping is off (av1.net's and vp9.net's frame dropping is off by default), so every
+    /// h264.net's frame skipping is off (av1.net's, vp8.net's and vp9.net's frame dropping is off by default), so every
     /// frame that reaches an encoder is encoded and a frame missing at page B is one the chain
     /// couldn't keep up with, not one a rate control chose to skip.
     /// </summary>
     public static IVideoEncoder Create(string impl, int bitrateKbps) => impl switch
     {
-        Vp8Net => new Vpx.Net.VP8Codec(),
+        Vp8Net => new Vpx.Net.VP8Codec { TargetBitrateKbps = Math.Max(0, bitrateKbps) },
         Av1Net => bitrateKbps > 0 ? new AV1VideoEncoder(new Av1rt.Av1EncoderOptions { TargetBitrateKbps = bitrateKbps }) : new AV1VideoEncoder(),
         H264Net => new H264Codec { TargetBitrateKbps = Math.Max(0, bitrateKbps), FrameSkip = false },
         Vp9Net => bitrateKbps > 0 ? new VP9Codec(targetBitrateKbps: bitrateKbps) : new VP9Codec(),

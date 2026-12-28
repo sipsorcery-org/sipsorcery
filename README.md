@@ -86,7 +86,7 @@ The diagram below is a high level overview of a Real-time audio and video call b
    - [SIPSorceryMedia.FFmpeg](src/SIPSorceryMedia.FFmpeg/): A cross platform library that can be used for high performance video codecs using PInvoke and [FFmpeg](https://ffmpeg.org/).
 
  - This library includes audio codecs G711, G722, G729 and, thanks to [Concentus](https://github.com/lostromb/concentus), OPUS.
- - A C# port of the VP8 video codec is available at [SIPSorcery.VP8 directory](src/Codecs/SIPSorcery.VP8/) but it should be considered experimental and performs poorly at 1080p and greater. The advantage of the VP8 .NET port is it allows video streaming with NO native dependencies required.
+ - A C# port of the VP8 video codec is available at [SIPSorcery.VP8 directory](src/Codecs/SIPSorcery.VP8/). The advantage of the VP8 .NET port is it allows video streaming with NO native dependencies required.
  - High performance native video codecs (VP8, VP9, H264, H265 and AV1) are available via the [SIPSorcery FFmpeg](src/SIPSorceryMedia.FFmpeg/) package which in turn depends on [FFmpeg](https://ffmpeg.org/) being available at runtime. These video codecs (H264 is the fastest) can be used to stream 4k video at 30fps on a typical Windows machine. See [Video Pipeline Capacity](#video-pipeline-capacity) below for some benchmarking results.
 
 ## Installation

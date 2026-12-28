@@ -1,0 +1,84 @@
+# Encoder byte-match scripts. vp8ref encode (the realtime-only C build) records
+# the MD5 of every output packet into reference/encode.tsv; SIPSorcery.VP8's
+# encoder, driven through its ported vpx API with the same script line
+# (test/SIPSorcery.VP8.TestVectors/EncodeScript.cs), must produce the same
+# bytes. Keys: src/vp8_encode_run.h.
+
+# Speeds.
+enc-c1           cpu=-1 kbps=200
+enc-c2           cpu=-2 kbps=200 kind=2
+enc-c3           cpu=-3 kbps=200
+enc-c4           cpu=-4 kbps=200 kind=2
+enc-c5           cpu=-5 kbps=200
+enc-c6           cpu=-6 kbps=200 frames=40
+enc-c8           cpu=-8 kbps=200 kind=2 frames=20
+enc-c10          cpu=-10 kbps=200
+enc-c12          cpu=-12 kbps=200 kind=2 frames=30
+enc-c16          cpu=-16 kbps=200
+
+# Rate control.
+enc-vbr          end=vbr kbps=200 frames=20
+enc-cq           end=cq cq=30 kbps=300 frames=20
+enc-q20          minq=20 maxq=20 frames=10
+enc-q0           minq=0 maxq=0 frames=4
+enc-q63          minq=63 maxq=63 frames=10
+enc-low          kbps=30 frames=40 kind=2
+enc-high         kbps=3000 frames=20
+enc-drop         kbps=40 drop=30 frames=60 kind=2
+enc-buf          kbps=150 buf=300 bufinit=100 bufopt=150 frames=40 kind=2
+enc-maxintra     kbps=100 maxintra=300 frames=20
+enc-gfboost      kbps=200 gfboost=50 frames=40
+enc-static       kind=1 kbps=100 frames=30
+enc-flat         kind=3 kbps=100 frames=20
+enc-cells        kind=4 kbps=300 frames=20
+enc-webrtc       w=320 h=240 kbps=400 minq=2 maxq=56 under=100 over=15 drop=30 buf=1000 bufinit=500 bufopt=600 maxintra=900 sthresh=1 frames=90
+
+# Controls and events.
+enc-kf           kbps=200 frames=24 ev=kf@5,kf@6,kf@14
+enc-kfmax        kbps=200 frames=24 kfmax=7
+enc-kfoff        kbps=200 frames=30 kfauto=0 kind=2
+enc-bitrate      kbps=400 frames=40 ev=kbps@10=80,kbps@25=900
+enc-flags        kbps=200 frames=20 ev=flags@3=10000,flags@5=20000,flags@7=400000,flags@9=200000,flags@11=40000
+enc-noref        kbps=200 frames=8 ev=flags@4=230000
+enc-er1          er=1 kbps=200 frames=20
+enc-er2          er=2 parts=2 kbps=200 frames=20
+enc-er3          er=3 parts=3 kbps=200 frames=20
+enc-parts1       parts=1 kbps=200
+enc-parts2       parts=2 kbps=200
+enc-parts3       parts=3 kbps=200
+enc-sharp        sharp=4 kbps=100
+enc-sharp7       sharp=7 kbps=60
+enc-sthresh      sthresh=500 kbps=200 frames=20 kind=1
+enc-screen1      screen=1 kind=1 kbps=300 frames=20
+enc-screen2      screen=2 kind=2 kbps=300 frames=20
+enc-ssim         tune=1 kbps=200
+enc-map          kbps=200 frames=12 ev=map@4
+enc-roi          kbps=200 frames=12 ev=roi@2
+enc-roi-c4       cpu=-4 kbps=200 frames=12 ev=roi@0
+enc-scale        w=320 h=240 kbps=300 frames=12 ev=scale@4=11,scale@8=00
+
+# Sizes.
+enc-odd          w=97 h=61 kbps=120 frames=12
+enc-odd2         w=175 h=143 kbps=200 frames=12
+enc-tiny         w=8 h=8 kbps=30 frames=6
+enc-one          w=1 h=1 kbps=30 frames=3
+enc-16           w=16 h=16 kbps=30 frames=6
+enc-wide         w=400 h=16 kbps=100 frames=8
+enc-tall         w=16 h=400 kbps=100 frames=8
+enc-vga          w=640 h=480 kbps=800 frames=12
+enc-720          w=1280 h=720 kbps=1500 frames=6
+enc-1080         w=1920 h=1080 kbps=3000 frames=4
+enc-resize       w=352 h=288 kbps=300 frames=20 ev=size@6=176x144,size@12=352x288
+enc-resize-odd   w=352 h=288 kbps=300 frames=16 ev=size@8=251x133
+enc-autoresize   w=320 h=240 kbps=30 resize=1 frames=60 kind=2
+
+# Temporal layers.
+enc-ts2          ts=2 kbps=200 frames=24
+enc-ts3          ts=3 kbps=300 frames=40
+enc-ts3-er       ts=3 er=1 kbps=300 frames=24 ev=kf@9,kbps@14=150
+enc-ts3-drop     ts=3 kbps=60 drop=30 frames=48 kind=2
+# The good-quality deadline, which a realtime-only build codes as realtime. The speeds are fixed
+# (negative): a positive cpu picks its own from a timer, so its packets depend on the machine.
+enc-good0        cpu=-4 dl=good kbps=200 frames=6
+enc-good3        cpu=-3 dl=good kbps=200 frames=8
+enc-good5        cpu=-5 dl=good kbps=200 frames=8

@@ -90,7 +90,7 @@ namespace Vpx.Net.UnitTest
         [Fact]
         public void EncodeVideoToBufferWriter_EachFrameIsOneSpanOfItsLength()
         {
-            var scenario = Vp8GoldenScenario.Get("I420_176x144_Gop4_IntraFallback_Forced");
+            var scenario = Vp8GoldenScenario.Get("I420_176x144_Gop4_Forced");
             var output = new RecordingBufferWriter();
 
             var frames = scenario.Run((codec, w, h, sample, fmt) =>
@@ -182,7 +182,7 @@ namespace Vpx.Net.UnitTest
         {
             const int width = 320, height = 240, frames = 16;
 
-            var codec = new VP8Codec();
+            var codec = new VP8Codec { FrameRate = 30, TargetBitrateKbps = 1000 };
             var scenario = Vp8GoldenScenario.Create("AdHoc", width, height, pixelFormat, frameCount: 2);
             var inputs = new[] { scenario.CreateFrame(0), scenario.CreateFrame(1) };
             var output = new ArrayBufferWriter<byte>();

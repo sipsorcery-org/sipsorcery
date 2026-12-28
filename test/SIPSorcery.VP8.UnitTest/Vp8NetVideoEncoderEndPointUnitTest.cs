@@ -24,13 +24,13 @@ namespace Vpx.Net.UnitTest
 {
     public class Vp8NetVideoEncoderEndPointUnitTest
     {
-        private static readonly Vp8GoldenScenario Scenario = Vp8GoldenScenario.Get("I420_176x144_Gop4_IntraFallback_Forced");
+        private static readonly Vp8GoldenScenario Scenario = Vp8GoldenScenario.Get("I420_176x144_Gop4_Forced");
 
         private static Vp8NetVideoEncoderEndPoint CreateEndPoint() => new Vp8NetVideoEncoderEndPoint
         {
             KeyframeIntervalFrames = Scenario.KeyframeInterval,
             BaseQIndex = Scenario.BaseQIndex,
-            EnableIntraFallback = Scenario.IntraFallback,
+            FrameRate = 30,
         };
 
         private static void Feed(Vp8NetVideoEncoderEndPoint endPoint, int frames)

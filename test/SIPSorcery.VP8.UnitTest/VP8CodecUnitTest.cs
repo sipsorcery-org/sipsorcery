@@ -32,109 +32,6 @@ namespace Vpx.Net.UnitTest
             logger = TestLogger.GetLogger(output).CreateLogger(this.GetType().Name);
         }
 
-        /// <summary>
-        /// Not a real test. Used to double check the existing SIPSorceryMedia VP8 encoder.
-        /// </summary>
-        //[Fact]
-        //public void EncodeTestPattern()
-        //{
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Encoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-
-        //    using (StreamReader sr = new StreamReader("testpattern.i420"))
-        //    {
-        //        byte[] buffer = new byte[sr.BaseStream.Length];
-        //        sr.BaseStream.Read(buffer, 0, buffer.Length);
-        //        var encodedSample = vp8Encoder.EncodeVideo(640, 480, buffer, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
-
-        //        logger.LogDebug(encodedSample.ToHexStr());
-        //    }
-        //}
-
-        /// <summary>
-        /// Not a real test. Used to double check the existing SIPSorceryMedia VP8 encoder.
-        /// </summary>
-        //[Fact]
-        //public void EncodeTestPatternBitmap()
-        //{
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Encoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-
-        //    using(var bmp = new Bitmap("testpattern_32x24.bmp"))
-        //    {
-        //        var i420 = ImgHelper.BitmapToI420(bmp);
-        //        var encodedSample = vp8Encoder.EncodeVideo(bmp.Width, bmp.Height, i420, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
-
-        //        logger.LogDebug(encodedSample.ToHexStr());
-        //    }
-        //}
-
-        /// <summary>
-        /// Not a real test. Used to double check the existing SIPSorceryMedia VP8 encoder.
-        /// </summary>
-        //[Fact]
-        //public unsafe void DecodeTestPattern()
-        //{
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Encoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-
-        //    string hexKeyFrame = File.ReadAllText("testpattern_keyframe.vp8");
-        //    byte[] buffer = HexStr.ParseHexStr(hexKeyFrame.Trim());
-
-        //    var encodedSample = vp8Encoder.DecodeVideo(buffer, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8).First();
-
-        //    fixed (byte* bmpPtr = encodedSample.Sample)
-        //    {
-        //        Bitmap bmp = new Bitmap((int)encodedSample.Width, (int)encodedSample.Height, (int)encodedSample.Width * 3, System.Drawing.Imaging.PixelFormat.Format24bppRgb, new IntPtr(bmpPtr));
-        //        bmp.Save("decodetestpattern.bmp");
-        //        bmp.Dispose();
-        //    }
-        //}
-
-        /// <summary>
-        /// Not a real test. Used to double check the existing SIPSorceryMedia VP8 encoder.
-        /// </summary>
-        //[Fact]
-        //public unsafe void DecodeTestPatternHex()
-        //{
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Encoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-
-        //    string hexKeyFrame = "9019009d012a2000180000070885858899848802020275ba24f8de73c58dbdeeeb752712ff80fc8ee701f51cfee1f8e5c007f80ff0dfe73c003fa21e881d603fc07f8e7a287fa3ff25f023fab9fe6bfc4fc00ff1cfe65f3ff800ff46f00fbc5f6f3d5bfdb9cbc7f27fc6dfc88e101fc01f51bfca3f103f29f3817e19fd0ff1d3f243900fa07fe03fc6ff18bf93ed02ff2dfebdfcdff557fa07ba3fecdf8abeb97e10fe9bf8ddf403fc1ff8bff33feaffae5fd73ff9f801fd33f606fd1ff6c52ce5c70fb5b31d19c4d1585982a1d52c92d5044bc6aa90fef98e25c70b5cf745c149e105a557265f8bc910ddd4cb886b7cab7d10d34adb33e89d81e79b23b3a3ff957ee062251d2a350da030f3835bc63663210934f752180ffb727ff1ac46176ff32907dd7e3136e783b35efaa7942bfd44dd8a235af1bffe17985fffecf7417c6a03bfc1a1ff1e474a5479d36a984997847937cf7de46dc9d8424924a7dc90824d92568e635ab5c4cab28adeee56ffca4b7028431c57bf29ffd0701a77d57d889e00cdf4246f94c7b8194e9ad794bf04e08f5e8dfd8e3ba85c9a53b79e07c0a6d522e450d2ba59615f4f32eec7ae529aa1a871fffda4ab9f0eb584bb38392ba87671a35de7973c05c29fff88a95de247f6655a0f2e8797ffd68abf90d359fcde42b78024fce7892f06dd5575f4aa219675afcc85394428ebbbf936ebb3d81f450fab8eef7b81ef5d6227a3b407ffc14c75532c8d63acc8dcdf9b3a1ffedf5b100dab2fd860df7d26843529006b70dacfc8268965c55bf618fc8ff4f04fe10332828dc085ff0aab9895f725562063dda67442d6b9ca8be8c3b70f554050da944adfe1cc2376c6281e4fff013f0f100955110987a750de86d1fb7fe1aba62217c31dda0724eea48372f9e61f8838a080ee4e1bd3233ea3afefabf5cf05f77fe410622f9ef87d3d537ff8a73b22787a00542a940442bfad80c41fb5d46080bba901d21ade640c613c61ad4b15f8a0f91da42ccfa575ee4957adff967140aff4a206acf3c9ab3782d143b9466924de898db1c9cbd5b63736ffc89bda8a44f6f1082f8517a52ad728935e1f0c34927f73600b6dab38ff1e6608ed9b15428092f08bb3e62955bd4bd5513f624fb5ae3618e8dbfeaf992bbc3282ad97653164983f4f2438fad2f7f683b5d6fc6175bb07d3a65ea3483b32fe2125349d3a92c79c011b6c15056ad73bd3620402d301057a904ab755692eb271d2475b6f48acf2538ef6f637d65dfe3f8b70d4603bad4b837def9978d193795afe313bb7ffca3bfcc1aa3dfdf3e325249c59e8b81868f080801ecc7824bb0f0e50ecb3c86ca7e0487fff85bee14ad77c104158879fd1cddd63327ef8fff9b5f84c597dd4723025d87f1dd79bdcd6b7d62625b45f6de1ecb49739363d3ed99fe0fd4d62898af987fc2cda27c6b4bd6816557338d93ddc25632b668fe7fffd70e1027eb39241eb02077844bb7888a09659b1508601742cbdc438ac3bd51130a3fc7caab667259a10914a1743685e196f66df1f4ec0365e69dbab16259d65cb406275c560664079ffd4779362e1f875d3ffe440dd4fe464d64800";
-        //    byte[] buffer = HexStr.ParseHexStr(hexKeyFrame.Trim());
-
-        //    var encodedSample = vp8Encoder.DecodeVideo(buffer, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8).First();
-
-        //    fixed (byte* bmpPtr = encodedSample.Sample)
-        //    {
-        //        Bitmap bmp = new Bitmap((int)encodedSample.Width, (int)encodedSample.Height, (int)encodedSample.Width * 3, System.Drawing.Imaging.PixelFormat.Format24bppRgb, new IntPtr(bmpPtr));
-        //        bmp.Save("decodetestpattern_32x24.bmp");
-        //        bmp.Dispose();
-        //    }
-        //}
-
-        /// <summary>
-        /// Not a real test. Used to double check the existing SIPSorceryMedia VP8 encoder.
-        /// </summary>
-        //[Fact]
-        //public unsafe void RoundtripTestPatternEncode()
-        //{
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Encoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-        //    SIPSorceryMedia.Encoders.VideoEncoder vp8Decoder = new SIPSorceryMedia.Encoders.VideoEncoder();
-
-        //    using (StreamReader sr = new StreamReader("testpattern.i420"))
-        //    {
-        //        byte[] buffer = new byte[sr.BaseStream.Length];
-        //        sr.BaseStream.Read(buffer, 0, buffer.Length);
-        //        var encodedSample = vp8Encoder.EncodeVideo(640, 480, buffer, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
-
-        //        var decodedSample = vp8Decoder.DecodeVideo(encodedSample, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8).First();
-
-        //        fixed (byte* bmpPtr = decodedSample.Sample)
-        //        {
-        //            Bitmap bmp = new Bitmap((int)decodedSample.Width, (int)decodedSample.Height, (int)decodedSample.Width * 3, System.Drawing.Imaging.PixelFormat.Format24bppRgb, new IntPtr(bmpPtr));
-        //            bmp.Save("roundtrip_testpattern.bmp");
-        //            bmp.Dispose();
-        //        }
-        //    }
-        //}
-
         [WindowsFact]
         public unsafe void DecodeKeyFrame()
         {
@@ -143,7 +40,7 @@ namespace Vpx.Net.UnitTest
 
             VP8Codec vp8Codec = new VP8Codec();
 
-            var rgbSamples = vp8Codec.DecodeVideo(buffer, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
+            var rgbSamples = vp8Codec.DecodeVideo(buffer, VideoPixelFormatsEnum.Bgr, VideoCodecsEnum.VP8);
 
             Assert.Single(rgbSamples);
 
@@ -178,6 +75,236 @@ namespace Vpx.Net.UnitTest
             Assert.Equal(1, inter[0] & 0x01);
             Assert.Equal(0, resized[0] & 0x01);
             Assert.Equal(fromNewCodec, resized);
+        }
+
+        /// <summary>A gradient that moves a pixel each frame, with the chroma rounded up for odd sizes.</summary>
+        internal static byte[] Gradient(int width, int height, int index)
+        {
+            int cw = (width + 1) / 2, ch = (height + 1) / 2;
+            var frame = new byte[width * height + 2 * cw * ch];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    frame[y * width + x] = (byte)(48 + Math.Abs((x + 2 * y + index) % 256 - 128));
+                }
+            }
+            for (int i = 0; i < cw * ch; i++)
+            {
+                frame[width * height + i] = (byte)(100 + i % cw * 40 / cw);
+                frame[width * height + cw * ch + i] = (byte)(150 - i / cw * 40 / ch);
+            }
+            return frame;
+        }
+
+        private static double Psnr(byte[] a, byte[] b)
+        {
+            Assert.Equal(a.Length, b.Length);
+            double sse = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                sse += (a[i] - b[i]) * (a[i] - b[i]);
+            }
+            return sse == 0 ? 100 : 10 * Math.Log10(255.0 * 255 * a.Length / sse);
+        }
+
+        private static byte[] Decode(VP8Codec codec, byte[] frame, VideoPixelFormatsEnum format = VideoPixelFormatsEnum.I420) =>
+            Assert.Single(codec.DecodeVideo(frame, format, VideoCodecsEnum.VP8)).Sample;
+
+        /// <summary>Any size goes both ways, whole macroblocks or not, down to one pixel.</summary>
+        [Theory]
+        [InlineData(1, 1)]
+        [InlineData(15, 17)]
+        [InlineData(97, 61)]
+        [InlineData(320, 180)]
+        [InlineData(641, 481)]
+        public void AnySize_RoundTrips(int width, int height)
+        {
+            using var codec = new VP8Codec { BaseQIndex = 10, FrameRate = 30 };
+            for (int i = 0; i < 4; i++)
+            {
+                byte[] source = Gradient(width, height, i);
+                byte[] encoded = codec.EncodeVideo(width, height, source, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
+                var decoded = Assert.Single(codec.DecodeVideo(encoded, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8));
+                Assert.Equal(((uint)width, (uint)height), (decoded.Width, decoded.Height));
+                double psnr = Psnr(source, decoded.Sample);
+                Assert.True(psnr > 38, $"Frame {i}: {psnr:F1} dB.");
+            }
+        }
+
+        /// <summary>
+        /// A packed frame's row stride is in bytes, not pixels: getting it wrong smears the picture sideways. The two
+        /// encode methods give the same frame, the pointer one also from rows with padding between them.
+        /// </summary>
+        [Theory]
+        [InlineData(VideoPixelFormatsEnum.Rgb, 3)]
+        [InlineData(VideoPixelFormatsEnum.Bgr, 3)]
+        [InlineData(VideoPixelFormatsEnum.Rgba, 4)]
+        [InlineData(VideoPixelFormatsEnum.Bgra, 4)]
+        public unsafe void PackedPixels_RoundTrip(VideoPixelFormatsEnum format, int bytesPerPixel)
+        {
+            const int width = 98, height = 62, stride = width * 4 + 24;
+            var source = new byte[width * height * bytesPerPixel];
+            var padded = new byte[stride * height];
+            bool rgb = format == VideoPixelFormatsEnum.Rgb || format == VideoPixelFormatsEnum.Rgba;
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int p = (y * width + x) * bytesPerPixel;
+                    source[p + (rgb ? 0 : 2)] = (byte)(60 + x);
+                    source[p + 1] = (byte)(60 + y);
+                    source[p + (rgb ? 2 : 0)] = 90;
+                }
+                Array.Copy(source, y * width * bytesPerPixel, padded, y * stride, width * bytesPerPixel);
+            }
+
+            using var codec = new VP8Codec { BaseQIndex = 4, FrameRate = 30 };
+            byte[] encoded = codec.EncodeVideo(width, height, source, format, VideoCodecsEnum.VP8);
+
+            byte[] decoded = Decode(codec, encoded, VideoPixelFormatsEnum.Rgb);
+            int row = decoded.Length / height;
+            foreach ((int x, int y) in new[] { (4, 4), (90, 5), (5, 55), (88, 54), (49, 31) })
+            {
+                int p = y * row + x * 3;
+                Assert.InRange(decoded[p], 60 + x - 8, 60 + x + 8);
+                Assert.InRange(decoded[p + 1], 60 + y - 8, 60 + y + 8);
+                Assert.InRange(decoded[p + 2], 82, 98);
+            }
+
+            using var other = new VP8Codec { BaseQIndex = 4, FrameRate = 30 };
+            fixed (byte* p = padded)
+            {
+                var image = new RawImage { Width = width, Height = height, Stride = stride, Sample = (IntPtr)p, PixelFormat = format };
+                Assert.Equal(encoded, other.EncodeVideoFaster(image, VideoCodecsEnum.VP8));
+            }
+        }
+
+        /// <summary>
+        /// The coded bitrate follows the target, and a change to it, on content that would take more.
+        /// </summary>
+        [Fact]
+        public void TargetBitrate_IsMet()
+        {
+            const int width = 320, height = 240, second = 30;
+            var scenario = Vp8GoldenScenario.Create("Bitrate", width, height, VideoPixelFormatsEnum.I420, frameCount: 0);
+            using var codec = new VP8Codec { FrameRate = 30, TargetBitrateKbps = 300, KeyframeIntervalFrames = 1000 };
+            int n = 0;
+            double Kbps(int seconds)
+            {
+                long bytes = 0;
+                for (int i = 0; i < seconds * second; i++)
+                {
+                    bytes += codec.EncodeVideo(width, height, scenario.CreateFrame(n++), VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8).Length;
+                }
+                return bytes * 8 / 1000.0 / seconds;
+            }
+
+            Kbps(2);   // The first key frame's bits are paid back.
+            Assert.InRange(Kbps(4), 240, 360);
+            codec.TargetBitrateKbps = 1000;
+            Kbps(1);
+            Assert.InRange(Kbps(4), 800, 1200);
+        }
+
+        [Theory]
+        [InlineData(640, 480, 921)]
+        [InlineData(1280, 720, 2764)]
+        [InlineData(1920, 1080, 6220)]
+        [InlineData(16, 16, 100)]
+        public void DefaultBitrate_FollowsTheFrameSize(int width, int height, int kbps) =>
+            Assert.Equal(kbps, VP8Codec.DefaultBitrateKbps(width, height));
+
+        [Theory]
+        [InlineData(640, 480, 16, 1)]
+        [InlineData(1280, 720, 16, 2)]
+        [InlineData(1920, 1080, 16, 4)]
+        [InlineData(3840, 2160, 16, 8)]
+        [InlineData(1920, 1080, 2, 2)]
+        public void DefaultThreads_FollowTheFrameSizeAndProcessors(int width, int height, int cores, int threads) =>
+            Assert.Equal(threads, VP8Codec.ThreadsForFrameSize(width, height, cores));
+
+        /// <summary>A fixed quantiser changes from one frame to the next without a key frame, and back.</summary>
+        [Fact]
+        public void BaseQIndex_IsFixedAndCanChange()
+        {
+            var scenario = Vp8GoldenScenario.Create("Q", 320, 240, VideoPixelFormatsEnum.I420, frameCount: 0);
+            using var codec = new VP8Codec { FrameRate = 30 };
+            Assert.Equal(-1, codec.BaseQIndex);
+            int n = 0;
+            byte[] Next() => codec.EncodeVideo(320, 240, scenario.CreateFrame(n++), VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8);
+
+            codec.BaseQIndex = 20;
+            byte[] key = Next();
+            byte[] fine = Next();
+            codec.BaseQIndex = 110;
+            byte[] coarse = Next();
+            Assert.True(coarse.Length * 3 < fine.Length, $"{coarse.Length} bytes at 110, {fine.Length} at 20.");
+            codec.BaseQIndex = -1;
+            Next();
+            Assert.Equal(4, codec.FramesSinceLastKeyframe);
+            Assert.Equal(0, key[0] & 1);
+        }
+
+        [Fact]
+        public void Settings_OutOfRange_Throw()
+        {
+            using var codec = new VP8Codec();
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.BaseQIndex = 128);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.BaseQIndex = -2);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.TargetBitrateKbps = -1);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.Speed = 0);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.Speed = 17);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.Threads = 65);
+            Assert.Throws<ArgumentOutOfRangeException>(() => codec.FrameRate = -1);
+            Assert.Throws<NotSupportedException>(() => codec.EncodeVideo(0, 16, new byte[0], VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8));
+            Assert.Throws<NotSupportedException>(() => codec.EncodeVideo(16384, 16, new byte[16384 * 24], VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8));
+        }
+
+        /// <summary>
+        /// A timer source calls the codec from a different thread pool thread each frame, and the application changes
+        /// settings from others: every frame still follows from the one before.
+        /// </summary>
+        [Fact]
+        public void CallsFromManyThreads_KeepTheStreamDecodable()
+        {
+            using var encoder = new VP8Codec { FrameRate = 30, BaseQIndex = 20 };
+            using var decoder = new VP8Codec();
+            for (int i = 0; i < 24; i++)
+            {
+                byte[] source = Gradient(176, 144, i), encoded = null;
+                var encode = new System.Threading.Thread(() => encoded = encoder.EncodeVideo(176, 144, source, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8));
+                var change = new System.Threading.Thread(() =>
+                {
+                    encoder.Speed = 4 + i % 8;
+                    encoder.Threads = 1 + i / 8;
+                });
+                encode.Start();
+                change.Start();
+                encode.Join();
+                change.Join();
+                Assert.True(Psnr(source, Decode(decoder, encoded)) > 34);
+                Assert.False(decoder.KeyFrameRequired);
+            }
+        }
+
+        /// <summary>Codecs that are dropped rather than disposed are collected, with an encoder's threads running.</summary>
+        [Fact]
+        public void UndisposedCodecs_AreCollected()
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            static WeakReference Drop()
+            {
+                var codec = new VP8Codec { Threads = 4 };
+                Decode(codec, codec.EncodeVideo(176, 144, Gradient(176, 144, 0), VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8));
+                return new WeakReference(codec);
+            }
+
+            WeakReference dropped = Drop();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.False(dropped.IsAlive);
         }
     }
 }

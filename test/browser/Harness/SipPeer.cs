@@ -68,6 +68,9 @@ namespace SIPSorcery.BrowserTests
 
         public RTCPeerConnection Pc { get; }
 
+        /// <summary>False to send no placeholder video, for a test that sends real frames itself.</summary>
+        public bool SendPlaceholderVideo { get; set; } = true;
+
         public int NegotiationNeeded => Volatile.Read(ref _negotiationNeeded);
 
         public IEnumerable<string> Events => _events;
@@ -250,7 +253,7 @@ namespace SIPSorcery.BrowserTests
                 });
             }
 
-            if (videoTick)
+            if (videoTick && SendPlaceholderVideo)
             {
                 foreach (var stream in Pc.VideoStreamList.ToList())
                 {

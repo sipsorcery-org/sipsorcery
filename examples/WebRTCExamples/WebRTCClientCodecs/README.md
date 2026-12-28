@@ -91,5 +91,4 @@ for one, so `VideoReceiver` sends an RTCP PLI when:
 It asks at most once a second.
 
 A decoder that throws is replaced with a new one, which the next key frame
-starts off. vp8.net needs this: given a damaged key frame, it throws on every
-frame after it, key frames included.
+starts off.
