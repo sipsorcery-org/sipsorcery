@@ -53,4 +53,5 @@ arguments it doesn't handle.
 
 `KernelTests` compares each with its C version, and setting `AV1_C_KERNELS=1` runs all the stream tests
 on the C kernels. The tests also run with `DOTNET_EnableAVX2=0` (128-bit vectors) and
-`DOTNET_EnableHWIntrinsic=0` (the portable paths). The Arm branches have not been run on Arm hardware.
+`DOTNET_EnableHWIntrinsic=0` (the portable paths). CI runs them on
+Arm64 as well, which covers the Arm branches.
