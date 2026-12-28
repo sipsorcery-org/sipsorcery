@@ -83,7 +83,8 @@ param(
     [int]      $Runs = 1,
     [string]   $FfmpegPath = '',
     [int]      $Port = 8080,
-    [string]   $OutputDir = (Join-Path $PSScriptRoot 'results'),
+    # Defaults to the results folder beside this script.
+    [string]   $OutputDir = '',
     # Leaves out the h264.net columns, and builds the CLI as it is published, without SIPSorcery.H264.
     [switch]   $SkipH264Net,
     # Leaves out the vp9.net columns.
@@ -93,6 +94,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in a parameter's default when run with -File.
+if (-not $OutputDir) { $OutputDir = Join-Path $PSScriptRoot 'results' }
 $listenUrl = "http://localhost:$Port/whip"
 
 # Encode configs (label, video-bench --encoder, --codec, and any other arguments). Labelled and
@@ -139,7 +142,7 @@ if ($Codecs.Count -gt 0) {
 # ---------------------------------------------------------------------------
 # Build the CLI once in Release so per-run JIT/build noise is out of the loop.
 # ---------------------------------------------------------------------------
-$proj = Join-Path $PSScriptRoot '..' 'SIPSorcery.Cli.csproj'
+$proj = Join-Path $PSScriptRoot '../SIPSorcery.Cli.csproj'
 # Publish to temp (not the output dir) so the results folder holds only the committable report.
 $binDir = Join-Path ([System.IO.Path]::GetTempPath()) 'sipsorcery-vbench-bin'
 Write-Host "Publishing CLI (Release) ..." -ForegroundColor Cyan
@@ -165,6 +168,8 @@ function Get-PresetBitrate([string] $preset) {
 # Runs the CLI and returns its parsed JSON result (or $null on failure).
 function Invoke-Cli([string[]] $cliArgs) {
     if ($FfmpegPath) { $cliArgs += @('--ffmpeg-path', $FfmpegPath) }
+    # Windows PowerShell 5.1 turns redirected stderr output, the CLI's progress messages, into errors.
+    $ErrorActionPreference = 'Continue'
     $stdout = & $exe @cliArgs 2>$null | Out-String
     if ([string]::IsNullOrWhiteSpace($stdout)) { return $null }
     try { return $stdout | ConvertFrom-Json } catch { return $null }
@@ -259,7 +264,7 @@ function Test-DecodeRate([string] $preset, [int] $fps, [bool] $preEncode) {
         }
         $published = if ($null -ne $r.publishedFrames) { [double]$r.publishedFrames } else { 0 }
         $decoded = if ($null -ne $r.videoFrames) { [double]$r.videoFrames } else { 0 }
-        $losses += ($published -gt 0 ? [math]::Max(0, $published - $decoded) / $published : 1.0)
+        $losses += if ($published -gt 0) { [math]::Max(0, $published - $decoded) / $published } else { 1.0 }
     }
     $loss = Get-Median $losses
     $pass = $loss -le $PipelineLossThreshold
@@ -277,7 +282,7 @@ function Find-MaxDecodeRate([string] $preset, [double] $upper, [bool] $preEncode
         $mid = [int][math]::Floor(($lo + $hi) / 2)
         if (Test-DecodeRate $preset $mid $preEncode) { $lo = $mid } else { $hi = $mid }
     }
-    return ($lo -gt 0 ? $lo : [double]::NaN)
+    if ($lo -gt 0) { return $lo } else { return [double]::NaN }
 }
 
 # ---------------------------------------------------------------------------
