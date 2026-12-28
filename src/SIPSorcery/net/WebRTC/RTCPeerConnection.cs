@@ -2055,7 +2055,7 @@ namespace SIPSorcery.Net
                         created.NewTracks.Add((stream, track));
                     }
 
-                    var buildStream = SdpBuildStream.Take(stream, track, 0);
+                    var buildStream = SdpBuildStream.TakeSnapshot(stream, track, 0);
                     buildStreams.Add(buildStream);
 
                     if (stream.RejectedInAnswer)
@@ -2202,7 +2202,7 @@ namespace SIPSorcery.Net
                 IsRemoteSctpPortZero = _isRemoteSctpPortZero,
             };
 
-            var input = SdpBuildInput.Take(LocalSdpSessionID, RemoteDescription, buildStreams, _rtpExtensionsUsed);
+            var input = SdpBuildInput.TakeSnapshot(LocalSdpSessionID, RemoteDescription, buildStreams, _rtpExtensionsUsed);
 
             var build = mode == SdpType.offer ?
                 SdpBuilder.BuildOffer(input, profile, logger) :

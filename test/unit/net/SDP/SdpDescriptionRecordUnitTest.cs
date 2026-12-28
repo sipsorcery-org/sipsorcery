@@ -561,7 +561,7 @@ a=sendrecv");
             negotiation.Rejected = true;
             negotiation.RejectReason = SetDescriptionResultEnum.VideoIncompatible;
             negotiation.LocalFormats = null;
-            negotiation.Stream = new SdpStreamSnapshot();
+            negotiation.Stream = SdpStreamSnapshot.TakeSnapshot(new VideoStream(new RtpSessionConfig(), 0));
             var rejected = SdpDescriptionRecording.BuildDecision(negotiation);
             Assert.Equal(SdpMediaOutcome.Rejected, rejected.Outcome);
             Assert.Equal(SetDescriptionResultEnum.VideoIncompatible, rejected.RejectReason);

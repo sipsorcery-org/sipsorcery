@@ -53,9 +53,8 @@ namespace SIPSorcery.Net.UnitTests
             public SdpNegotiationResult SetRemote(SdpType type, string sdp, bool hasTransports = true)
             {
                 var remote = SDP.ParseSDPDescription(sdp);
-                var snapshot = SdpNegotiationSnapshot.Take(_config, new SDPSecurityDescription.CryptoSuites[0],
-                    All, new RtpFecPayloadTypes());
-                snapshot.IsWebRtc = _isWebRtc;
+                var snapshot = SdpNegotiationSnapshot.TakeSnapshot(_config, new SDPSecurityDescription.CryptoSuites[0],
+                    All, new RtpFecPayloadTypes(), _isWebRtc);
 
                 var negotiation = SdpNegotiator.Negotiate(type, remote, snapshot);
                 Assert.True(negotiation.Succeeded, negotiation.FailureReason);

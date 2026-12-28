@@ -68,7 +68,7 @@ added audio then video and is offered video then audio keeps the streams in the 
 ### 1.3 Callers outside `RTPSession`
 
 - **Library:** `RTCPeerConnection` (eight uses in four places), `MediaSessionSnapshotBuilder`, and
-  `SdpNegotiationSnapshot.Take`, which has a parameter per kind.
+  `SdpNegotiationSnapshot.TakeSnapshot`, which has a parameter per kind.
 - **Tools:** the CLI's SDP lab and the softphone's `Phone.cs`. Most of their uses join the lists.
 - **Tests:** eight files, mostly `VideoStreamList[n]` and `AudioStreamList[n]`.
 
@@ -210,7 +210,7 @@ Packets per second are the same or slightly up (300 ns a packet for one audio an
 before and after; 332 ns before and 317 after for eight audio and one video), with no more
 allocated per packet.
 
-**Step 5: the callers.** *Done.* `MediaStreams` is public. `SdpNegotiationSnapshot.Take` takes one
+**Step 5: the callers.** *Done.* `MediaStreams` is public. `SdpNegotiationSnapshot.TakeSnapshot` takes one
 list and splits it by kind itself. `RTCPeerConnection`, `MediaSessionSnapshotBuilder`, the CLI and
 the softphone read `MediaStreams` instead of joining lists. The peer connection's three places leave
 text out through one property, `AudioAndVideoStreams`, and `RTCPeerConnectionStreamOrderUnitTest`

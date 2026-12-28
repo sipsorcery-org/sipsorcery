@@ -1187,7 +1187,7 @@ namespace SIPSorcery.Net
                     created.NewTracks.Add((stream, track));
                 }
 
-                var buildStream = SdpBuildStream.Take(stream, track, rtpPort?.Invoke(stream) ?? 0);
+                var buildStream = SdpBuildStream.TakeSnapshot(stream, track, rtpPort?.Invoke(stream) ?? 0);
                 buildStream.Formats = created.Fec.GetVideoFormats(track) ?? buildStream.Formats;
 
                 // The codec preferences of the stream's transceiver choose and order the offer's codecs, from all
@@ -1566,7 +1566,7 @@ namespace SIPSorcery.Net
                     connectionAddress,
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
-                var buildStreams = mediaStreams.Select(x => SdpBuildStream.Take(x, GetRtpPortForSessionDescription(x))).ToList();
+                var buildStreams = mediaStreams.Select(x => SdpBuildStream.TakeSnapshot(x, GetRtpPortForSessionDescription(x))).ToList();
                 var created = new CreatedDescription { Type = SdpType.answer };
 
                 BuildSessionDescription(SdpType.answer, buildStreams, created, sdpConnectionAddress, offer);
@@ -1834,11 +1834,7 @@ namespace SIPSorcery.Net
         /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
         /// </summary>
         internal SdpNegotiationSnapshot TakeNegotiationSnapshot()
-        {
-            var snapshot = SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, _mediaStreams.All, _fecPayloadTypes);
-            snapshot.IsWebRtc = NegotiatesAsWebRtc;
-            return snapshot;
-        }
+            => SdpNegotiationSnapshot.TakeSnapshot(rtpSessionConfig, SrtpCryptoSuites, _mediaStreams.All, _fecPayloadTypes, NegotiatesAsWebRtc);
 
         /// <summary>
         /// Whether descriptions are negotiated by WebRTC's rules (RFC 9429) rather than SIP's: see
@@ -2541,7 +2537,7 @@ namespace SIPSorcery.Net
                 SrtpCryptoSuites = SrtpCryptoSuites?.ToList() ?? new List<SDPSecurityDescription.CryptoSuites>(),
             };
 
-            var input = SdpBuildInput.Take(m_sdpSessionID, RemoteDescription, buildStreams, null);
+            var input = SdpBuildInput.TakeSnapshot(m_sdpSessionID, RemoteDescription, buildStreams, null);
 
             var build = mode == SdpType.offer ?
                 SdpBuilder.BuildOffer(input, profile, logger) :
