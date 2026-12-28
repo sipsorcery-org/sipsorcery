@@ -4,6 +4,9 @@ How to give SIPSorcery a managed AV1 decoder, and bring the encoder's source int
 has no outside dependency. Written on 28 December 2026 from master at `fec9e42ee`. Numbers marked
 *estimate* have not been measured; everything else was run or read.
 
+**All the steps were done on 28 December 2026.** [Section 7](#7-how-it-came-out) has the results and
+what changed on the way; the sections before it are the plan as it was written.
+
 ## Summary
 
 - **Two pieces of work that don't depend on each other.** Bring in the encoder (one PR), and port the
@@ -161,3 +164,42 @@ until D4.
 3. **10-bit?** *Suggested:* no. It nearly doubles the kernels to write.
 4. **When to regenerate the encoder with our tools?** *Suggested:* after D4, and only if Arm64 speed or
    an older .NET is wanted. By then `av1/common` will exist in generated form, so it's much less work.
+
+## 7. How it came out
+
+| | Target | Result |
+|---|---|---|
+| Frames | Same as the C | Every frame of the 87 streams, on 1, 2, 4 and 8 threads |
+| 1080p, one thread | 25 ms | 10.0 ms (realtime stream with tiles), 15.4 ms (good quality, one tile) |
+| 1080p, four threads | 10 ms | 3.7 ms with tiles, 10.1 ms with one tile |
+| Encoder | Same packets as the fixed C encoder | Yes |
+
+i9-10900. On the C's kernels the C# takes 1.3 to 1.5 times as long as the C, inside the go/no-go; SIMD did
+the rest. The benchmark (`webrtc video-bench`, to BGR) at 1080p gives 127 frames a second for av1.net
+and 232 for FFmpeg's dav1d.
+
+**One tile gains little past two threads**: 10.3 ms on two, 10.1 on eight. A tile's symbols are read in
+order, on one thread. libaom's C stops in the same place (49.7 ms on one thread, 27.3 on two, 25.0 on eight).
+
+### What changed from the plan
+
+- **The encoder has an assembly of its own**, `SIPSorcery.AV1.Encoder`, inside the same package, not a
+  folder of `SIPSorcery.AV1`. A project in this repo that uses `Av1EncoderOptions` references both.
+- **Threads are libaom's, translated**, not written by hand; only the thread primitives are by hand.
+- **More formats:** 4:2:2, 4:4:4 and monochrome decode too, and come out as 4:2:0.
+- **Colour:** RGB is made with the matrix and range the stream signals, BT.601 if it signals none.
+  Chrome sends a canvas as full range BT.709 and doesn't signal it in the AV1 stream.
+- **`WebRTCClientCodecs`** decodes with av1.net as well.
+
+### Checked with browsers
+
+`test/browser/Av1CodecTests.cs`, on Chrome, Edge and Firefox: video both ways, recovery after lost
+packets, and (Chrome and Edge) three temporal layers with the highest dropped. Whole streams from Chrome
+and Firefox were also decoded with dav1d, and the frames were the same.
+
+### Not done
+
+- The Arm paths have not run on Arm hardware, and Safari has not been tried.
+- libaom's published test vectors were not used: they are a download.
+- The package is not published: `nuget.yml` still leaves it out. It is 1.4 MB.
+- av1rt's author has not been told.

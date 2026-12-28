@@ -41,8 +41,8 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="" />
     <None Include="..\..\..\LICENSE.md" Pack="true" PackagePath="" />
-    <None Include="..\SIPSorcery.AV1.Encoder\LIBAOM_LICENSE" Pack="true" PackagePath="" Visible="false" />
-    <None Include="..\SIPSorcery.AV1.Encoder\LIBAOM_PATENTS" Pack="true" PackagePath="" Visible="false" />
+    <None Include="LIBAOM_LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="LIBAOM_PATENTS" Pack="true" PackagePath="" Visible="false" />
     <None Include="..\..\SIPSorcery\icon.png" Pack="true" PackagePath="" Visible="false" />
   </ItemGroup>
 

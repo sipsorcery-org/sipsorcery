@@ -27,7 +27,7 @@ namespace SIPSorcery.AV1.TestVectors;
 
 public class CodecTests
 {
-    private static string? Md5(AV1VideoEncoder codec, byte[] unit)
+    private static string Md5(AV1VideoEncoder codec, byte[] unit)
     {
         VideoSample? s = codec.DecodeVideo(unit, VideoPixelFormatsEnum.I420, VideoCodecsEnum.AV1).Cast<VideoSample?>().SingleOrDefault();
         return s == null ? null : Convert.ToHexString(MD5.HashData(s.Value.Sample)).ToLowerInvariant();
@@ -68,7 +68,7 @@ public class CodecTests
             {
                 continue;
             }
-            string? got = Md5(codec, units[i]);
+            string got = Md5(codec, units[i]);
             Assert.NotNull(got);
             Assert.EndsWith(got, want[i]);
             Assert.False(codec.KeyFrameRequired);
