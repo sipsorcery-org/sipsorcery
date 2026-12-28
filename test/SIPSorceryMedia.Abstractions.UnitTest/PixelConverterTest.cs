@@ -14,9 +14,12 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -513,6 +516,249 @@ namespace SIPSorceryMedia.Abstractions.UnitTest
             // channel would put the 255 into b and leave r at 0, which these comfortably catch.
             Assert.True(r > 200, $"Expected a red result but got B={b} G={g} R={r}.");
             Assert.True(b < 60, $"Expected no blue in the result but got B={b} G={g} R={r}.");
+        }
+
+        /// <summary>
+        /// Tests that the I420 to BGR and RGB conversions, which use SIMD where they can, give the same bytes as
+        /// converting a pixel at a time. The sizes cover rows shorter than a vector, every length of row left over
+        /// after the last vector and every amount of row padding.
+        /// </summary>
+        [Theory]
+        [InlineData(VideoPixelFormatsEnum.Bgr)]
+        [InlineData(VideoPixelFormatsEnum.Rgb)]
+        public void I420ToPackedRgbMatchesScalarForAllSizesTest(VideoPixelFormatsEnum pixelFormat)
+        {
+            var random = new Random(12345);
+
+            for (int width = 1; width <= 70; width++)
+            {
+                for (int height = 1; height <= 7; height++)
+                {
+                    // The exact size, so that a read past the end of the sample would be an error.
+                    byte[] i420 = new byte[width * height + (width + 1) / 2 * ((height + 1) / 2) * 2];
+                    random.NextBytes(i420);
+
+                    AssertMatchesScalar(i420, width, height, pixelFormat);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Tests that the I420 to BGR and RGB conversions give the same bytes as converting a pixel at a time for
+        /// every combination of Y, Cb and Cr.
+        /// </summary>
+        [Theory]
+        [InlineData(VideoPixelFormatsEnum.Bgr)]
+        [InlineData(VideoPixelFormatsEnum.Rgb)]
+        public void I420ToPackedRgbMatchesScalarForAllColoursTest(VideoPixelFormatsEnum pixelFormat)
+        {
+            // Each frame has one Cb value, with Y changing down it and Cr changing across it.
+            const int size = 512;
+            const int ySize = size * size;
+            const int uvSize = ySize / 4;
+            byte[] i420 = new byte[ySize + uvSize * 2];
+
+            for (int i = 0; i < ySize; i++)
+            {
+                i420[i] = (byte)(i / size / 2);
+            }
+
+            for (int i = 0; i < uvSize; i++)
+            {
+                i420[ySize + uvSize + i] = (byte)i;
+            }
+
+            for (int cb = 0; cb <= 255; cb++)
+            {
+                i420.AsSpan(ySize, uvSize).Fill((byte)cb);
+                AssertMatchesScalar(i420, size, size, pixelFormat);
+            }
+        }
+
+        /// <summary>
+        /// Tests that images with odd widths and heights convert to I420 with the chroma in the right place. Each
+        /// 2x2 block is one colour, so an odd sized image has the same chroma planes as the image with its last
+        /// column and row repeated to make the size even.
+        /// </summary>
+        [Theory]
+        [InlineData(VideoPixelFormatsEnum.Bgr)]
+        [InlineData(VideoPixelFormatsEnum.Bgra)]
+        [InlineData(VideoPixelFormatsEnum.Rgb)]
+        [InlineData(VideoPixelFormatsEnum.Rgba)]
+        public void ToI420OddDimensionsMatchEvenTest(VideoPixelFormatsEnum pixelFormat)
+        {
+            var random = new Random(12345);
+            int bytesPerPixel = pixelFormat == VideoPixelFormatsEnum.Bgra || pixelFormat == VideoPixelFormatsEnum.Rgba ? 4 : 3;
+
+            foreach (var (width, height) in OddAndEvenSizes())
+            {
+                int evenWidth = (width + 1) / 2 * 2;
+                int evenHeight = (height + 1) / 2 * 2;
+                int evenStride = evenWidth * bytesPerPixel;
+                byte[] even = new byte[evenStride * evenHeight];
+
+                for (int row = 0; row < evenHeight; row += 2)
+                {
+                    for (int col = 0; col < evenWidth; col += 2)
+                    {
+                        var pixel = even.AsSpan(row * evenStride + col * bytesPerPixel, bytesPerPixel);
+                        random.NextBytes(pixel);
+                        pixel.CopyTo(even.AsSpan(row * evenStride + (col + 1) * bytesPerPixel));
+                    }
+
+                    even.AsSpan(row * evenStride, evenStride).CopyTo(even.AsSpan((row + 1) * evenStride));
+                }
+
+                byte[] sample = Crop(even, evenStride, width * bytesPerPixel, height);
+
+                byte[] evenI420 = PixelConverter.ToI420(evenWidth, evenHeight, evenStride, even, pixelFormat);
+                byte[] i420 = PixelConverter.ToI420(width, height, width * bytesPerPixel, sample, pixelFormat);
+
+                byte[] expected = Crop(evenI420, evenWidth, width, height).Concat(evenI420.Skip(evenWidth * evenHeight)).ToArray();
+                Assert.True(expected.AsSpan().SequenceEqual(i420), $"{pixelFormat} to I420 is wrong at {width}x{height}.");
+            }
+        }
+
+        /// <summary>
+        /// Tests that I420 and NV12 images with odd widths and heights take their chroma from the right place when
+        /// converted to RGB. They have the same chroma planes as an image one bigger, so the pixels have to match it.
+        /// </summary>
+        [Fact]
+        public void I420AndNV12OddDimensionsMatchEvenTest()
+        {
+            var random = new Random(12345);
+
+            foreach (var (width, height) in OddAndEvenSizes())
+            {
+                int evenWidth = (width + 1) / 2 * 2;
+                int evenHeight = (height + 1) / 2 * 2;
+                byte[] even = new byte[evenWidth * evenHeight * 3 / 2];
+                random.NextBytes(even);
+
+                byte[] i420 = Crop(even, evenWidth, width, height).Concat(even.Skip(evenWidth * evenHeight)).ToArray();
+
+                byte[] expected = Crop(PixelConverter.I420toBGR(even, evenWidth, evenHeight, out int evenStride), evenStride, width * 3, height);
+                byte[] bgr = Crop(PixelConverter.I420toBGR(i420, width, height, out int stride), stride, width * 3, height);
+                Assert.True(expected.AsSpan().SequenceEqual(bgr), $"I420 to BGR is wrong at {width}x{height}.");
+
+                byte[] nv12 = PixelConverter.I420toNV12(i420, width, height);
+                byte[] nv12Bgr = PixelConverter.NV12toBGR(nv12, width, height, width * 3);
+                Assert.True(expected.AsSpan().SequenceEqual(nv12Bgr), $"NV12 to BGR is wrong at {width}x{height}.");
+
+                expected = Crop(PixelConverter.I420toRGB(even, evenWidth, evenHeight, out evenStride), evenStride, width * 3, height);
+                byte[] rgb = Crop(PixelConverter.I420toRGB(i420, width, height, out stride), stride, width * 3, height);
+                Assert.True(expected.AsSpan().SequenceEqual(rgb), $"I420 to RGB is wrong at {width}x{height}.");
+            }
+        }
+
+        private static IEnumerable<(int Width, int Height)> OddAndEvenSizes()
+        {
+            for (int width = 1; width <= 40; width++)
+            {
+                for (int height = 1; height <= 9; height++)
+                {
+                    yield return (width, height);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Copies the start of each row, so the result has no padding between its rows.
+        /// </summary>
+        private static byte[] Crop(byte[] buffer, int stride, int rowLength, int rows)
+        {
+            byte[] result = new byte[rowLength * rows];
+
+            for (int row = 0; row < rows; row++)
+            {
+                buffer.AsSpan(row * stride, rowLength).CopyTo(result.AsSpan(row * rowLength));
+            }
+
+            return result;
+        }
+
+        private static void AssertMatchesScalar(byte[] i420, int width, int height, VideoPixelFormatsEnum pixelFormat)
+        {
+            bool isBgr = pixelFormat == VideoPixelFormatsEnum.Bgr;
+            byte[] expected = ScalarI420ToPackedRgb(i420, width, height, isBgr, out int expectedStride);
+
+            byte[] actual = isBgr
+                ? PixelConverter.I420toBGR(i420, width, height, out int stride)
+                : PixelConverter.I420toRGB(i420, width, height, out stride);
+
+            Assert.Equal(expectedStride, stride);
+            Assert.True(expected.AsSpan().SequenceEqual(actual), $"{pixelFormat} array differs at {width}x{height}.");
+
+            // A writer can hand out a buffer that has been used before, and the row padding still has to be zero.
+            var writer = new UsedBufferWriter(expected.Length);
+            int written = isBgr
+                ? PixelConverter.I420toBGR(writer, i420, width, height, out stride)
+                : PixelConverter.I420toRGB(writer, i420, width, height, out stride);
+
+            Assert.Equal(expectedStride, stride);
+            Assert.Equal(expected.Length, written);
+            Assert.Equal(expected.Length, writer.WrittenCount);
+            Assert.True(expected.AsSpan().SequenceEqual(writer.Buffer.AsSpan(0, written)), $"{pixelFormat} writer differs at {width}x{height}.");
+            Assert.True(writer.Buffer.AsSpan(written).IndexOfAnyExcept(UsedBufferWriter.Filler) < 0, $"{pixelFormat} wrote past the end at {width}x{height}.");
+        }
+
+        /// <summary>
+        /// Converts I420 a pixel at a time.
+        /// </summary>
+        private static byte[] ScalarI420ToPackedRgb(byte[] i420, int width, int height, bool isBgr, out int stride)
+        {
+            int ySize = width * height;
+            int uOffset = ySize;
+            int uvWidth = (width + 1) / 2;
+            int vOffset = ySize + uvWidth * ((height + 1) / 2);
+            stride = (width * 3 + 3) / 4 * 4;
+            byte[] result = new byte[stride * height];
+
+            for (int row = 0; row < height; row++)
+            {
+                for (int col = 0; col < width; col++)
+                {
+                    int uvPosn = col / 2 + row / 2 * uvWidth;
+                    int luma = (i420[row * width + col] - 16) * 76309 + 32768;
+                    int cb = i420[uOffset + uvPosn] - 128;
+                    int cr = i420[vOffset + uvPosn] - 128;
+
+                    byte r = (byte)Math.Clamp((luma + 104597 * cr) >> 16, 0, 255);
+                    byte g = (byte)Math.Clamp((luma - 25675 * cb - 53279 * cr) >> 16, 0, 255);
+                    byte b = (byte)Math.Clamp((luma + 132201 * cb) >> 16, 0, 255);
+
+                    int posn = row * stride + col * 3;
+                    result[posn] = isBgr ? b : r;
+                    result[posn + 1] = g;
+                    result[posn + 2] = isBgr ? r : b;
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// A buffer writer whose buffer starts out full of non-zero bytes, with some to spare at the end.
+        /// </summary>
+        private sealed class UsedBufferWriter : IBufferWriter<byte>
+        {
+            public const byte Filler = 0xa5;
+
+            public byte[] Buffer { get; }
+
+            public int WrittenCount { get; private set; }
+
+            public UsedBufferWriter(int size)
+            {
+                Buffer = new byte[size + 64];
+                Buffer.AsSpan().Fill(Filler);
+            }
+
+            public void Advance(int count) => WrittenCount += count;
+
+            public Memory<byte> GetMemory(int sizeHint = 0) => Buffer;
+
+            public Span<byte> GetSpan(int sizeHint = 0) => Buffer;
         }
 
         private static byte[] BitmapToBuffer(Bitmap bitmap, out int stride)
