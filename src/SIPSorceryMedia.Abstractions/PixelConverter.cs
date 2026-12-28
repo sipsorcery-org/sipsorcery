@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 #if NET8_0_OR_GREATER
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 #endif
 
 namespace SIPSorceryMedia.Abstractions
@@ -638,7 +639,19 @@ namespace SIPSorceryMedia.Abstractions
             // RGB: Byte order is Red, Green, Blue.
             for (var row = 0; row < height; row++)
             {
-                for (var col = 0; col < width; col++)
+                var col = 0;
+
+#if NET8_0_OR_GREATER
+                var uvRow = row / 2 * width / 2;
+                col = I420RowToPackedRgbSimd(
+                    rgb.Slice(row * lclStride, width * 3),
+                    data.Slice(row * width, width),
+                    data.Slice(uOffset + uvRow, width / 2),
+                    data.Slice(vOffset + uvRow, width / 2),
+                    blueFirst: false);
+#endif
+
+                for (; col < width; col++)
                 {
                     var uvposn = col / 2 + row / 2 * width / 2;
 
@@ -728,7 +741,19 @@ namespace SIPSorceryMedia.Abstractions
             // BGR: Byte order is Blue, Green, Red.
             for (var row = 0; row < height; row++)
             {
-                for (var col = 0; col < width; col++)
+                var col = 0;
+
+#if NET8_0_OR_GREATER
+                var uvRow = row / 2 * width / 2;
+                col = I420RowToPackedRgbSimd(
+                    bgr.Slice(row * lclStride, width * 3),
+                    data.Slice(row * width, width),
+                    data.Slice(uOffset + uvRow, width / 2),
+                    data.Slice(vOffset + uvRow, width / 2),
+                    blueFirst: true);
+#endif
+
+                for (; col < width; col++)
                 {
                     var uvposn = col / 2 + row / 2 * width / 2;
 
@@ -740,6 +765,154 @@ namespace SIPSorceryMedia.Abstractions
                 }
             }
         }
+
+#if NET8_0_OR_GREATER
+        /// <summary>
+        /// Converts as much of a row of I420 as fills whole vectors to packed 24 bit RGB or BGR. The arithmetic is
+        /// exact, so every pixel is the same as <see cref="YuvToRgb"/> gives.
+        /// </summary>
+        /// <param name="dst">The row to write, 3 bytes for each luma sample.</param>
+        /// <param name="ySrc">The row's luma samples.</param>
+        /// <param name="uSrc">The row's Cb samples, one for each pair of luma samples.</param>
+        /// <param name="vSrc">The row's Cr samples, one for each pair of luma samples.</param>
+        /// <param name="blueFirst">True to write BGR, false to write RGB.</param>
+        /// <returns>The number of pixels converted. The caller has to convert the rest of the row.</returns>
+        private static int I420RowToPackedRgbSimd(Span<byte> dst, ReadOnlySpan<byte> ySrc, ReadOnlySpan<byte> uSrc, ReadOnlySpan<byte> vSrc, bool blueFirst)
+        {
+            if (!Vector128.IsHardwareAccelerated)
+            {
+                return 0;
+            }
+
+            // Most of the coefficients are too big for a 16 bit multiply. Taking whole multiples of 2^16 out of them
+            // leaves remainders that fit, and those multiples can be added after the shift without changing the result:
+            //   R = y + 2 cr + ((yRem y + rFromV cr + half) >> 16)
+            //   G = y -   cr + ((yRem y + GFromU cb + gFromV cr + half) >> 16)
+            //   B = y + 2 cb + ((yRem y + bFromU cb + half) >> 16)
+            const short yRem = RgbFromY - (1 << FixedPointShift);
+            const short rFromV = RFromV - (2 << FixedPointShift);
+            const short gFromV = GFromV + (1 << FixedPointShift);
+            const short bFromU = BFromU - (2 << FixedPointShift);
+
+            ref var dstRef = ref MemoryMarshal.GetReference(dst);
+            ref var yRef = ref MemoryMarshal.GetReference(ySrc);
+            ref var uRef = ref MemoryMarshal.GetReference(uSrc);
+            ref var vRef = ref MemoryMarshal.GetReference(vSrc);
+
+            var col = 0;
+
+            // 16 pixels at a time, which take 8 Cb and 8 Cr samples and make 48 bytes.
+            for (; col <= ySrc.Length - 16; col += 16)
+            {
+                var y = Vector128.LoadUnsafe(ref Unsafe.Add(ref yRef, col));
+                var cb = Vector128.WidenLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref uRef, col / 2)).ToVector128Unsafe()).AsInt16() - Vector128.Create((short)128);
+                var cr = Vector128.WidenLower(Vector64.LoadUnsafe(ref Unsafe.Add(ref vRef, col / 2)).ToVector128Unsafe()).AsInt16() - Vector128.Create((short)128);
+
+                var y0 = Vector128.WidenLower(y).AsInt16() - Vector128.Create((short)16);
+                var y1 = Vector128.WidenUpper(y).AsInt16() - Vector128.Create((short)16);
+
+                // Each chroma sample covers two pixels.
+                var cb0 = Vector128.Shuffle(cb, Vector128.Create((short)0, 0, 1, 1, 2, 2, 3, 3));
+                var cb1 = Vector128.Shuffle(cb, Vector128.Create((short)4, 4, 5, 5, 6, 6, 7, 7));
+                var cr0 = Vector128.Shuffle(cr, Vector128.Create((short)0, 0, 1, 1, 2, 2, 3, 3));
+                var cr1 = Vector128.Shuffle(cr, Vector128.Create((short)4, 4, 5, 5, 6, 6, 7, 7));
+
+                var zero = Vector128<short>.Zero;
+                var r = PackToBytes(
+                    y0 + cr0 + cr0 + WeightedSum(y0, yRem, cr0, rFromV, zero, 0),
+                    y1 + cr1 + cr1 + WeightedSum(y1, yRem, cr1, rFromV, zero, 0));
+                var g = PackToBytes(
+                    y0 - cr0 + WeightedSum(y0, yRem, cb0, GFromU, cr0, gFromV),
+                    y1 - cr1 + WeightedSum(y1, yRem, cb1, GFromU, cr1, gFromV));
+                var b = PackToBytes(
+                    y0 + cb0 + cb0 + WeightedSum(y0, yRem, cb0, bFromU, zero, 0),
+                    y1 + cb1 + cb1 + WeightedSum(y1, yRem, cb1, bFromU, zero, 0));
+
+                StoreInterleaved(ref Unsafe.Add(ref dstRef, col * 3), blueFirst ? b : r, g, blueFirst ? r : b);
+            }
+
+            return col;
+        }
+
+        /// <summary>
+        /// Calculates (a * aWeight + b * bWeight + c * cWeight + half) >> 16 in 32 bits for each element.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<short> WeightedSum(Vector128<short> a, short aWeight, Vector128<short> b, short bWeight, Vector128<short> c, short cWeight)
+        {
+            var half = Vector128.Create(FixedPointHalf);
+
+            if (Sse2.IsSupported)
+            {
+                var abWeights = Vector128.Create((ushort)aWeight | (bWeight << 16)).AsInt16();
+                var lower = Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(a, b), abWeights) + half;
+                var upper = Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(a, b), abWeights) + half;
+
+                if (cWeight != 0)
+                {
+                    var cWeights = Vector128.Create((int)(ushort)cWeight).AsInt16();
+                    lower += Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(c, c), cWeights);
+                    upper += Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(c, c), cWeights);
+                }
+
+                return Sse2.PackSignedSaturate(lower >> FixedPointShift, upper >> FixedPointShift);
+            }
+            else
+            {
+                var lower = Vector128.WidenLower(a) * aWeight + Vector128.WidenLower(b) * bWeight + half;
+                var upper = Vector128.WidenUpper(a) * aWeight + Vector128.WidenUpper(b) * bWeight + half;
+
+                if (cWeight != 0)
+                {
+                    lower += Vector128.WidenLower(c) * cWeight;
+                    upper += Vector128.WidenUpper(c) * cWeight;
+                }
+
+                return Vector128.Narrow(lower >> FixedPointShift, upper >> FixedPointShift);
+            }
+        }
+
+        /// <summary>
+        /// Narrows two vectors to bytes, clamping each element as <see cref="ClampToByte"/> does.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<byte> PackToBytes(Vector128<short> lower, Vector128<short> upper)
+        {
+            if (Sse2.IsSupported)
+            {
+                return Sse2.PackUnsignedSaturate(lower, upper);
+            }
+
+            var max = Vector128.Create((short)255);
+            lower = Vector128.Min(Vector128.Max(lower, Vector128<short>.Zero), max);
+            upper = Vector128.Min(Vector128.Max(upper, Vector128<short>.Zero), max);
+
+            return Vector128.Narrow(lower.AsUInt16(), upper.AsUInt16());
+        }
+
+        /// <summary>
+        /// Writes three vectors as 48 bytes of a0, b0, c0, a1, b1, c1 and so on. A shuffle index of 255 gives zero.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void StoreInterleaved(ref byte dst, Vector128<byte> a, Vector128<byte> b, Vector128<byte> c)
+        {
+            const byte z = 255;
+
+            var out0 = Vector128.Shuffle(a, Vector128.Create((byte)0, z, z, 1, z, z, 2, z, z, 3, z, z, 4, z, z, 5))
+                | Vector128.Shuffle(b, Vector128.Create(z, 0, z, z, 1, z, z, 2, z, z, 3, z, z, 4, z, z))
+                | Vector128.Shuffle(c, Vector128.Create(z, z, 0, z, z, 1, z, z, 2, z, z, 3, z, z, 4, z));
+            var out1 = Vector128.Shuffle(a, Vector128.Create(z, z, 6, z, z, 7, z, z, 8, z, z, 9, z, z, 10, z))
+                | Vector128.Shuffle(b, Vector128.Create((byte)5, z, z, 6, z, z, 7, z, z, 8, z, z, 9, z, z, 10))
+                | Vector128.Shuffle(c, Vector128.Create(z, 5, z, z, 6, z, z, 7, z, z, 8, z, z, 9, z, z));
+            var out2 = Vector128.Shuffle(a, Vector128.Create(z, 11, z, z, 12, z, z, 13, z, z, 14, z, z, 15, z, z))
+                | Vector128.Shuffle(b, Vector128.Create(z, z, 11, z, z, 12, z, z, 13, z, z, 14, z, z, 15, z))
+                | Vector128.Shuffle(c, Vector128.Create((byte)10, z, z, 11, z, z, 12, z, z, 13, z, z, 14, z, z, 15));
+
+            out0.StoreUnsafe(ref dst);
+            out1.StoreUnsafe(ref dst, 16);
+            out2.StoreUnsafe(ref dst, 32);
+        }
+#endif
 
         [Obsolete("Use overload with stride parameter in order to deal with uneven dimensions.")]
         public static byte[] NV12toBGR(byte[] data, int width, int height)
