@@ -332,7 +332,7 @@ namespace SIPSorcery.Net.UnitTests
         /// back into EndReceiveFrom) until the process died with a StackOverflowException, which is not
         /// catchable. Any TURN over TCP server closing the connection gracefully - idle timeout, restart -
         /// was enough to trigger it. The receiver must instead go idle, staying open so that the reconnect
-        /// in RtpIceChannel.SendOverTCP can resume it.
+        /// in IceServerConnections.Send can resume it.
         ///
         /// The harness caps the re-arm count rather than asserting on it after the fact, so a regression
         /// fails this test instead of taking the test host down with it.
@@ -372,7 +372,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.True(receiver.IsEndOfStream);       // and the reason is visible to the send path.
 
                 // Socket.Connected is why the send path cannot work this out for itself. It still reports
-                // true even though the remote end has gone, which is what left SendOverTCP unable to tell a
+                // true even though the remote end has gone, which is what left the send unable to tell a
                 // half closed connection from a live one.
                 Assert.True(client.Connected);
             }
@@ -387,7 +387,7 @@ namespace SIPSorcery.Net.UnitTests
         /// <summary>
         /// Pins the platform behaviour the end of stream handling is built on: a connected socket cannot be
         /// reused. Socket.Connect throws InvalidOperationException after Socket.Disconnect whatever endpoint
-        /// is passed, so there is no recovering the connection in place and RtpIceChannel.SendOverTCP has to
+        /// is passed, so there is no recovering the connection in place and IceServerConnections.Send has to
         /// report the failure rather than attempt a reconnect. If a future runtime relaxes this, this test
         /// flags it and the send path could be revisited.
         /// </summary>
