@@ -68,7 +68,7 @@ internal sealed class TranscodeChain : IDisposable
     private bool _haveSeqA;
     private readonly HashSet<ushort> _missingA = [];
     private long _reorderedA;
-    private string? _encodeErrorLogged, _cropped;
+    private string? _encodeErrorLogged;
     private bool _disposed;
 
     /// <summary>Leg B's stand-in network, which drops packets for the loss slider. Null if it couldn't be put in.</summary>
@@ -459,7 +459,7 @@ internal sealed class TranscodeChain : IDisposable
             }
             if (_disposed) continue;
 
-            var (bgr, w, h) = FitForEncoder(f);
+            var (bgr, w, h) = (f.Bgr, f.Width, f.Height);
             double t0 = Clock.NowMs;
             byte[]? encoded;
             try
@@ -502,25 +502,6 @@ internal sealed class TranscodeChain : IDisposable
             _inChainMs.Add(Clock.NowMs - f.ArrivedMs);
             SendToB(f.Ts, encoded);
         }
-    }
-
-    /// <summary>
-    /// vp8.net only encodes sizes that are multiples of 16, so other sizes are cropped to fit
-    /// (the overlay says so). FFmpeg takes any even size.
-    /// </summary>
-    private (byte[] Bgr, int W, int H) FitForEncoder(DecodedFrame f)
-    {
-        if (_cfg.Encoder != Codecs.Vp8Net || (f.Width % 16 == 0 && f.Height % 16 == 0))
-        {
-            _cropped = null;
-            return (f.Bgr, f.Width, f.Height);
-        }
-        int w = f.Width & ~15, h = f.Height & ~15;
-        var crop = new byte[w * h * 3];
-        for (int y = 0; y < h; y++) Buffer.BlockCopy(f.Bgr, y * f.Width * 3, crop, y * w * 3, w * 3);
-        if (_cropped == null) _log($"vp8.net encodes multiples of 16 only: {f.Width}x{f.Height} is cropped to {w}x{h}");
-        _cropped = $"{w}x{h}";
-        return (crop, w, h);
     }
 
     /// <summary>Forces a keyframe from our encoder (as a PLI from page B would). In relay mode, asks page A instead.</summary>
@@ -619,7 +600,7 @@ internal sealed class TranscodeChain : IDisposable
             enc = _cfg.Relay ? null : new
             {
                 encoded = _encoded, skipped = _encodeSkipped, noOutput = _encodeNoOutput, queue = _toEncode.Count, ms = _encodeMs.Summary(), errors = _encodeErrors,
-                keyOut = _keyOut, bytesOut = _bytesOut, cropped = _cropped, forced = Interlocked.Read(ref _forced),
+                keyOut = _keyOut, bytesOut = _bytesOut, forced = Interlocked.Read(ref _forced),
             },
             inChain = _inChainMs.Summary(),
             b = new

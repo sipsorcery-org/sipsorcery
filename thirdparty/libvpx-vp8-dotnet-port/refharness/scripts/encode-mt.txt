@@ -1,0 +1,64 @@
+# The threaded encoder's scripts, as encode.txt but run by vp8refmt (CONFIG_MULTITHREAD)
+# into reference/encode-mt.tsv. libvpx gives each thread every nth macroblock row, so its
+# packets depend on the thread count and not on the timing.
+
+mt-cif-t2        threads=2 w=352 h=288 kbps=300 frames=20
+mt-c4-t2         threads=2 cpu=-4 w=352 h=288 kbps=300 frames=10 kind=2
+mt-c12-t2        threads=2 cpu=-12 w=352 h=288 kbps=300 frames=20
+mt-odd-t2        threads=2 w=251 h=133 kbps=200 frames=12
+mt-webrtc-t2     threads=2 w=640 h=360 kbps=600 minq=2 maxq=56 under=100 over=15 drop=30 buf=1000 bufinit=500 bufopt=600 maxintra=900 sthresh=1 frames=30
+mt-vga-t2        threads=2 w=640 h=480 kbps=800 frames=12 kind=2
+mt-720-t2        threads=2 w=1280 h=720 kbps=2800 frames=8
+mt-1080-t2       threads=2 w=1920 h=1080 kbps=6000 frames=5 kind=2
+mt-er3-t2        threads=2 w=352 h=288 er=3 parts=3 kbps=300 frames=16
+mt-parts2-t2     threads=2 w=352 h=288 parts=2 kbps=300 frames=12
+mt-ssim-t2       threads=2 w=352 h=288 tune=1 kbps=300 frames=10
+mt-screen-t2     threads=2 w=352 h=288 screen=1 kind=1 kbps=300 frames=16
+mt-roi-t2        threads=2 w=352 h=288 kbps=300 frames=12 ev=roi@2
+mt-events-t2     threads=2 w=352 h=288 kbps=300 frames=24 ev=kf@5,kbps@9=100,kbps@16=900
+mt-resize-t2     threads=2 w=352 h=288 kbps=300 frames=20 ev=size@6=176x144,size@12=352x288
+mt-ts3-t2        threads=2 w=352 h=288 ts=3 kbps=400 frames=24
+mt-q0-t2         threads=2 w=352 h=288 minq=0 maxq=0 frames=4
+
+mt-cif-t4        threads=4 w=352 h=288 kbps=300 frames=20
+mt-c4-t4         threads=4 cpu=-4 w=352 h=288 kbps=300 frames=10 kind=2
+mt-c12-t4        threads=4 cpu=-12 w=352 h=288 kbps=300 frames=20
+mt-odd-t4        threads=4 w=251 h=133 kbps=200 frames=12
+mt-webrtc-t4     threads=4 w=640 h=360 kbps=600 minq=2 maxq=56 under=100 over=15 drop=30 buf=1000 bufinit=500 bufopt=600 maxintra=900 sthresh=1 frames=30
+mt-vga-t4        threads=4 w=640 h=480 kbps=800 frames=12 kind=2
+mt-720-t4        threads=4 w=1280 h=720 kbps=2800 frames=8
+mt-1080-t4       threads=4 w=1920 h=1080 kbps=6000 frames=5 kind=2
+mt-er3-t4        threads=4 w=352 h=288 er=3 parts=3 kbps=300 frames=16
+mt-parts2-t4     threads=4 w=352 h=288 parts=2 kbps=300 frames=12
+mt-ssim-t4       threads=4 w=352 h=288 tune=1 kbps=300 frames=10
+mt-screen-t4     threads=4 w=352 h=288 screen=1 kind=1 kbps=300 frames=16
+mt-roi-t4        threads=4 w=352 h=288 kbps=300 frames=12 ev=roi@2
+mt-events-t4     threads=4 w=352 h=288 kbps=300 frames=24 ev=kf@5,kbps@9=100,kbps@16=900
+mt-resize-t4     threads=4 w=352 h=288 kbps=300 frames=20 ev=size@6=176x144,size@12=352x288
+mt-ts3-t4        threads=4 w=352 h=288 ts=3 kbps=400 frames=24
+mt-q0-t4         threads=4 w=352 h=288 minq=0 maxq=0 frames=4
+
+mt-cif-t8        threads=8 w=352 h=288 kbps=300 frames=20
+mt-c4-t8         threads=8 cpu=-4 w=352 h=288 kbps=300 frames=10 kind=2
+mt-c12-t8        threads=8 cpu=-12 w=352 h=288 kbps=300 frames=20
+mt-odd-t8        threads=8 w=251 h=133 kbps=200 frames=12
+mt-webrtc-t8     threads=8 w=640 h=360 kbps=600 minq=2 maxq=56 under=100 over=15 drop=30 buf=1000 bufinit=500 bufopt=600 maxintra=900 sthresh=1 frames=30
+mt-vga-t8        threads=8 w=640 h=480 kbps=800 frames=12 kind=2
+mt-720-t8        threads=8 w=1280 h=720 kbps=2800 frames=8
+mt-1080-t8       threads=8 w=1920 h=1080 kbps=6000 frames=5 kind=2
+mt-er3-t8        threads=8 w=352 h=288 er=3 parts=3 kbps=300 frames=16
+mt-parts2-t8     threads=8 w=352 h=288 parts=2 kbps=300 frames=12
+mt-ssim-t8       threads=8 w=352 h=288 tune=1 kbps=300 frames=10
+mt-screen-t8     threads=8 w=352 h=288 screen=1 kind=1 kbps=300 frames=16
+mt-roi-t8        threads=8 w=352 h=288 kbps=300 frames=12 ev=roi@2
+mt-events-t8     threads=8 w=352 h=288 kbps=300 frames=24 ev=kf@5,kbps@9=100,kbps@16=900
+mt-resize-t8     threads=8 w=352 h=288 kbps=300 frames=20 ev=size@6=176x144,size@12=352x288
+mt-ts3-t8        threads=8 w=352 h=288 ts=3 kbps=400 frames=24
+mt-q0-t8         threads=8 w=352 h=288 minq=0 maxq=0 frames=4
+
+# More threads than the frame has rows or columns for, and sizes with one of either.
+mt-tiny          threads=4 w=8 h=8 kbps=30 frames=6
+mt-wide          threads=4 w=400 h=16 kbps=100 frames=8
+mt-tall          threads=4 w=16 h=400 kbps=100 frames=8
+mt-narrow        threads=8 w=48 h=400 kbps=100 frames=8
+mt-64            threads=64 w=640 h=480 kbps=800 frames=6

@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CODEC = os.environ.get('PORT_CODEC', 'VP9')   # VP8: libvpx-vp8-dotnet-port's port_vp8.py
 
 API = [
     ('vpx/vpx_integer.cs', 'vpx_integer', ['vpx/vpx_integer.h']),
@@ -247,9 +248,9 @@ ARRAY_HEADER = '''//------------------------------------------------------------
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
-namespace SIPSorcery.VP9;
+namespace SIPSorcery.%s;
 
-'''
+''' % CODEC
 A_SIZES = list(range(1, 65)) + [65, 66, 68, 72, 80, 81, 88, 96, 100, 120, 128, 130, 135, 144, 160,
                                 192, 200, 252, 255, 256, 257, 288, 320, 384, 512, 576, 1024,
                                 1056, 2048, 4096, 32767]

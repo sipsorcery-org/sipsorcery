@@ -3,7 +3,9 @@
     "path": "SIPSorcery.slnx",
     "projects": [
       "src\\Codecs\\SIPSorcery.VP8\\SIPSorcery.VP8.csproj",
-      "test\\SIPSorcery.VP8.UnitTest\\SIPSorcery.VP8.UnitTest.csproj"
+      "test\\SIPSorcery.VP8.UnitTest\\SIPSorcery.VP8.UnitTest.csproj",
+      "test\\SIPSorcery.VP8.TestVectors\\SIPSorcery.VP8.TestVectors.csproj",
+      "benchmarks\\SIPSorcery.VP8\\VP8Benchmarks\\VP8Benchmarks.csproj"
     ]
   }
 }

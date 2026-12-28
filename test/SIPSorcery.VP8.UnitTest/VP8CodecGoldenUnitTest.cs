@@ -86,41 +86,51 @@ namespace Vpx.Net.UnitTest
         public VideoPixelFormatsEnum PixelFormat { get; private set; }
         public int FrameCount { get; private set; }
         public int KeyframeInterval { get; private set; } = 30;
-        public int BaseQIndex { get; private set; } = 32;
-        public bool IntraFallback { get; private set; }
+        /// <summary>A fixed quantiser, or -1 for the rate control.</summary>
+        public int BaseQIndex { get; private set; } = -1;
+        public int TargetBitrateKbps { get; private set; }
+        public int Threads { get; private set; } = 1;
         public int ForceKeyFrameAt { get; private set; } = -1;
 
         public static readonly Vp8GoldenScenario[] All =
         {
             // One keyframe and then inter frames, default settings.
             new Vp8GoldenScenario { Name = "I420_64x48_Default", Width = 64, Height = 48, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 12,
-                ExpectedDigest = "C056A33FE9CFC8463026E8850338BD8E7651E7FEDB2279C01180CDC94B101E9E" },
-            // Short GOP, intra fallback, a forced key frame part way through and a non default quantizer.
-            new Vp8GoldenScenario { Name = "I420_176x144_Gop4_IntraFallback_Forced", Width = 176, Height = 144, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 10,
-                KeyframeInterval = 4, IntraFallback = true, BaseQIndex = 60, ForceKeyFrameAt = 6,
-                ExpectedDigest = "F91A6E284ACB7A51B29D608F9227AD272312EE25957B08B9CD66F7848CF67320" },
+                ExpectedDigest = "9D90E48FBC3A2BC94224070E84EACA73628A9D43C09A55D8A432650BC5374936" },
+            // Short GOP, a forced key frame part way through and a non default quantizer.
+            new Vp8GoldenScenario { Name = "I420_176x144_Gop4_Forced", Width = 176, Height = 144, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 10,
+                KeyframeInterval = 4, BaseQIndex = 60, ForceKeyFrameAt = 6,
+                ExpectedDigest = "DD53A43B6DF9AFB426ADF6AD625E8BBD796B48C20412166A5EC8EE1C092D3462" },
             // The quantizer extremes, which give the largest and smallest frames.
             new Vp8GoldenScenario { Name = "I420_96x64_Q0", Width = 96, Height = 64, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 4, BaseQIndex = 0,
-                ExpectedDigest = "49107CD0BD3563353FAC76BEA67F21ABBF727FDF318C1FE98C01D85B2EC71A42" },
+                ExpectedDigest = "300F50C5BC5210388136644AE3DCCE80C874BA23F5EC4C66E1B1F4C5AA9ADE75" },
             new Vp8GoldenScenario { Name = "I420_96x64_Q127", Width = 96, Height = 64, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 4, BaseQIndex = 127,
-                ExpectedDigest = "4512DDBCE05F2508584F5B9B06F2DFD6B2EAE977A179EC23BC7362B7C0D9F038" },
+                ExpectedDigest = "33E0EF54F9D51A7E043A930B3DAF18CEE247C815AACCB7E7DD80A6EEE397E8D5" },
             // Every frame a key frame.
             new Vp8GoldenScenario { Name = "I420_80x64_AllKeyframes", Width = 80, Height = 64, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 4, KeyframeInterval = 1,
-                ExpectedDigest = "452F8181C7E1A9280FAB84853AEB5892F697B48C1E29C9C2233BBB992E1A1BC2" },
+                ExpectedDigest = "CC316B16815140D648262ACF0B65043C68EC8172D3984CE3B147E62932F2E4F7" },
             // Each input format that is converted to I420 before encoding.
             new Vp8GoldenScenario { Name = "Bgr_160x96", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.Bgr, FrameCount = 5,
-                ExpectedDigest = "48094D8A0F54F59F0236A87879A0709BE4A7C0B66E7B9FFD19FB8723226DBBCE" },
+                ExpectedDigest = "6C102DB165EA87C63B16606CA006D5C9460D652DEDAA1D20557F4CBE32F5E46D" },
             new Vp8GoldenScenario { Name = "Bgra_160x96", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.Bgra, FrameCount = 5,
-                ExpectedDigest = "EFC1EE61121C728154F7821EED735EF6BFAC0A37CADFFA802C0EEA4943954048" },
+                ExpectedDigest = "5B105C44843A10204344F4BB6770D39BA13BFA6C0E5F153D918E2454AE5EB299" },
             new Vp8GoldenScenario { Name = "Rgb_160x96", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.Rgb, FrameCount = 5,
-                ExpectedDigest = "B096856FC529472ED2EB8EEFD6EF9D3EE18B927FDA78C32BD544146817C54EC6" },
+                ExpectedDigest = "0B2AA6FDECDD0ED3DD0E9FFCAAA1DACF844D6A86CFA82BBE9458E5EB3EDFD0FB" },
             new Vp8GoldenScenario { Name = "Rgba_160x96", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.Rgba, FrameCount = 5,
-                ExpectedDigest = "38F021A36E557A75B03ABDBB240061AA79EAA316E81C1CF0563D967F190F76C8" },
-            new Vp8GoldenScenario { Name = "NV12_160x96_IntraFallback", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.NV12, FrameCount = 5, IntraFallback = true,
-                ExpectedDigest = "2E99345AC412D5DD29E598C6F55A8D9F14DBF2D9F7B2F3D1F74CCA87F130F678" },
-            // A realistic size, large enough for the output buffer to live on the large object heap.
+                ExpectedDigest = "3B614B8C767E3467878CE87F5DDAE0EDD1F58F83BA686E0F52BCDD0E81EE1EDE" },
+            new Vp8GoldenScenario { Name = "NV12_160x96", Width = 160, Height = 96, PixelFormat = VideoPixelFormatsEnum.NV12, FrameCount = 5,
+                ExpectedDigest = "163053830FF95C68F6E5911DF8AAB478FE1951FF0BA5224AD36464EEB521C6CD" },
+            // Sizes that aren't whole macroblocks.
+            new Vp8GoldenScenario { Name = "I420_97x61", Width = 97, Height = 61, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 5,
+                ExpectedDigest = "6EF5BD37F10E431068F77316AC195033293925D1F366FF2A94823C6C648CD47B" },
+            new Vp8GoldenScenario { Name = "Bgr_161x91", Width = 161, Height = 91, PixelFormat = VideoPixelFormatsEnum.Bgr, FrameCount = 5,
+                ExpectedDigest = "0F5A9F0A4B3ADA6CD279B9836B6A13B0A62CF41B128C0A0D73DD2CAE7E33C41C" },
+            // A bitrate low enough to make the rate control work for it, and row threads.
+            new Vp8GoldenScenario { Name = "I420_320x240_200k_2Threads", Width = 320, Height = 240, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 12,
+                TargetBitrateKbps = 200, Threads = 2, ExpectedDigest = "377D684F8CBBD5D424AA0FB70AEF2F99B66F6619F15C9785FEEAA83F6DAD4669" },
+            // A realistic size.
             new Vp8GoldenScenario { Name = "I420_640x480", Width = 640, Height = 480, PixelFormat = VideoPixelFormatsEnum.I420, FrameCount = 3,
-                ExpectedDigest = "07FF8998E8E421297AC355B2E6F360BBE51A75B8A9280EFE4E758329A1185515" },
+                ExpectedDigest = "3AB2B80D20580B9A3DFC3F008FFA9987E44CB7045E15CCC3D14B72895B3EA762" },
         };
 
         /// <summary>
@@ -146,7 +156,10 @@ namespace Vpx.Net.UnitTest
         {
             KeyframeIntervalFrames = KeyframeInterval,
             BaseQIndex = BaseQIndex,
-            EnableIntraFallback = IntraFallback,
+            TargetBitrateKbps = TargetBitrateKbps,
+            Threads = Threads,
+            // The rate control follows the frames' times, so without this the output would follow the clock.
+            FrameRate = 30,
         };
 
         /// <summary>
@@ -172,8 +185,8 @@ namespace Vpx.Net.UnitTest
 
         /// <summary>
         /// Creates frame <paramref name="index"/> of the scenario: a gradient that moves a little each frame, a block
-        /// that moves faster and some noise, so key frames, inter frames and the intra fallback decision all have
-        /// something to work on.
+        /// that moves faster and some noise, so key frames, inter frames and the choice between them for each
+        /// macroblock all have something to work on.
         /// </summary>
         public byte[] CreateFrame(int index)
         {
@@ -185,10 +198,11 @@ namespace Vpx.Net.UnitTest
             {
                 case VideoPixelFormatsEnum.I420:
                     {
-                        var frame = new byte[w * h * 3 / 2];
+                        int cw = (w + 1) / 2, ch = (h + 1) / 2;
+                        var frame = new byte[w * h + 2 * cw * ch];
                         FillLuma(frame, 0, w, h, index, ref seed);
-                        FillChroma(frame, w * h, w / 2, h / 2, index, 1, ref seed);
-                        FillChroma(frame, w * h + (w / 2) * (h / 2), w / 2, h / 2, index, 1, ref seed);
+                        FillChroma(frame, w * h, cw, ch, index, 1, ref seed);
+                        FillChroma(frame, w * h + cw * ch, cw, ch, index, 1, ref seed);
                         return frame;
                     }
                 case VideoPixelFormatsEnum.NV12:

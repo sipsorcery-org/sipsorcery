@@ -42,6 +42,9 @@
   <Folder Name="/benchmarks/SIPSorcery.H264/">
     <Project Path="benchmarks/SIPSorcery.H264/H264Benchmarks/H264Benchmarks.csproj" />
   </Folder>
+  <Folder Name="/benchmarks/SIPSorcery.VP8/">
+    <Project Path="benchmarks/SIPSorcery.VP8/VP8Benchmarks/VP8Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/benchmarks/SIPSorcery.VP9/">
     <Project Path="benchmarks/SIPSorcery.VP9/VP9Benchmarks/VP9Benchmarks.csproj" />
   </Folder>

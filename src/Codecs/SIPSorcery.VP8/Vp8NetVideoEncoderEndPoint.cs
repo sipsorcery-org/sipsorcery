@@ -110,10 +110,19 @@ namespace Vpx.Net
         }
 
         /// <summary>
-        /// VP8 base quantizer index in the range [0, 127] used for every frame (higher = smaller
-        /// frames and lower quality). Defaults to the <see cref="VP8Codec"/> default. This is the
-        /// primary lever for trading bitrate against quality on this keyframe-oriented encoder,
-        /// which has no rate control.
+        /// Target bitrate in kilobits per second, or 0 (the default) to choose it by frame size. See
+        /// <see cref="VP8Codec.TargetBitrateKbps"/>.
+        /// </summary>
+        public int TargetBitrateKbps
+        {
+            get => _vp8Codec.TargetBitrateKbps;
+            set => _vp8Codec.TargetBitrateKbps = value;
+        }
+
+        /// <summary>
+        /// A fixed VP8 quantiser index, in the range [0, 127] (higher = smaller frames and lower quality), used for
+        /// every frame in place of a target bitrate. Defaults to -1: the rate control chooses. See
+        /// <see cref="VP8Codec.BaseQIndex"/>.
         /// </summary>
         public int BaseQIndex
         {
@@ -122,16 +131,26 @@ namespace Vpx.Net
         }
 
         /// <summary>
-        /// Opt-in per-macroblock intra-fallback mode decision on inter frames. Prevents
-        /// quality drift on content ZEROMV prediction cannot represent (slow ramps/fades,
-        /// fast-changing detail) at roughly double the inter-frame encode cost. Defaults to
-        /// false. See <see cref="VP8Codec.EnableIntraFallback"/> for details.
+        /// The frame rate to stamp frames at, or 0 (the default) to time them by their arrival. See
+        /// <see cref="VP8Codec.FrameRate"/>.
         /// </summary>
-        public bool EnableIntraFallback
+        public int FrameRate
         {
-            get => _vp8Codec.EnableIntraFallback;
-            set => _vp8Codec.EnableIntraFallback = value;
+            get => _vp8Codec.FrameRate;
+            set => _vp8Codec.FrameRate = value;
         }
+
+        /// <summary>
+        /// Has no effect. See <see cref="VP8Codec.EnableIntraFallback"/>.
+        /// </summary>
+        [Obsolete("The encoder always considers intra prediction. This has no effect.")]
+        public bool EnableIntraFallback { get; set; }
+
+        /// <summary>
+        /// True when the received picture is missing or damaged until the next key frame, so the sender should be asked
+        /// for one. See <see cref="VP8Codec.KeyFrameRequired"/>.
+        /// </summary>
+        public bool KeyFrameRequired => _vp8Codec.KeyFrameRequired;
 
         public void RestrictFormats(Func<VideoFormat, bool> filter) => _formatManager.RestrictFormats(filter);
         public List<VideoFormat> GetVideoSourceFormats() => _formatManager.GetSourceFormats();
@@ -207,7 +226,9 @@ namespace Vpx.Net
             {
                 foreach (var decoded in _vp8Codec.DecodeVideo(frame, VideoPixelFormatsEnum.Bgr, VideoCodecsEnum.VP8))
                 {
-                    OnVideoSinkDecodedSample(decoded.Sample, decoded.Width, decoded.Height, (int)(decoded.Width * 3), VideoPixelFormatsEnum.Bgr);
+                    // Each row is padded to a multiple of 4 bytes.
+                    int stride = decoded.Sample.Length / (int)decoded.Height;
+                    OnVideoSinkDecodedSample?.Invoke(decoded.Sample, decoded.Width, decoded.Height, stride, decoded.PixelFormat);
                 }
             }
         }

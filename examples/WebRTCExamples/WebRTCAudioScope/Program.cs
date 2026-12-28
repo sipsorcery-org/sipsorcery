@@ -142,17 +142,13 @@ class Program
         };
         var pc = new RTCPeerConnection(config);
 
-        // Managed VP8 encoder. The audio scope is high-motion content (every frame
-        // changes) at 640x480, so every encoded frame is large and spans ~10 RTP
-        // packets. A lost packet the browser can't get again corrupts every inter frame
-        // until the next keyframe; the browser then asks for one (see OnKeyFrameRequested
-        // below), but waiting for it still costs a round trip of frames. A short GOP bounds
-        // that to a few frames; for this content keyframes are actually smaller than inter
-        // frames, so a short interval costs little bitrate. Lower to 1 (every frame a
-        // keyframe) for maximum loss resilience, or raise BaseQIndex to shrink frames further.
+        // Managed VP8 encoder. The audio scope is high-motion content (every frame changes),
+        // so it gets twice the default bitrate for 640x480. A lost packet the browser can't
+        // get again corrupts every inter frame until the next keyframe, which it asks for
+        // (see OnKeyFrameRequested below).
         var videoEndPoint = new Vp8NetVideoEncoderEndPoint
         {
-            KeyframeIntervalFrames = 1
+            TargetBitrateKbps = 1800
         };
         var audioEncoder = new AudioEncoder();
 

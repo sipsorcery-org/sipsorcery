@@ -245,12 +245,9 @@ does today (the bandwidth estimation checklist wants one per transport; [section
 
 ### 2.3 The encoders
 
-- **VP8** (src/Codecs/SIPSorcery.VP8). `VP8Codec` has no rate control: `BaseQIndex` sets the
-  quality, `KeyframeIntervalFrames` the GOP. Frame sizes must be multiples of 16
-  (VP8Codec.cs:342, frame_encoder.cs:322, 672). That rules out the usual ladders: 640×480 halves
-  to 320×240 but quarters to 160×120, and 1280×720 halves to 640×360. The VP8 bitstream itself
-  carries any size (RFC 6386 §9.1), so the port can pad to whole macroblocks and write the real
-  size (step 6). Found by reading.
+- **VP8** (src/Codecs/SIPSorcery.VP8). Since the [VP8 rewrite](vp8-rewrite.md): `TargetBitrateKbps`,
+  `KeyframeIntervalFrames` for the GOP, and any frame size. Before it there was no rate control and
+  sizes had to be multiples of 16, which step 6 was to lift: nothing is left of that step.
 - **VP9** (src/Codecs/SIPSorcery.VP9). `TargetBitrateKbps` (VP9Codec.cs:166), and odd sizes are
   handled (295).
 - **H.264** (src/Codecs/SIPSorcery.H264). The port refuses simulcast and more than one spatial
@@ -441,8 +438,7 @@ what makes the fallback safe: `RTPSession.SendVideo` always reaches the encoding
 - **`active: false`** skips the encoder as well as the sending, so a paused layer costs nothing.
 - **`maxBitrate`** goes to the encoder's target bitrate through the optional bitrate interface
   the bandwidth estimation work plans (2.3; [open question 8](#8-open-questions)): VP9, H.264,
-  AV1 and FFmpeg have one. The VP8 port has no rate control, so for VP8 the factory picks each
-  layer's `BaseQIndex`, and `maxBitrate` is documented as not enforced.
+  AV1, FFmpeg and, since its rewrite, the VP8 port have one.
 - **Codecs.** VP8 after step 6, VP9 now, H.264 through FFmpeg (or the port, for learning), AV1:
   one instance per encoding for all of them, so the H.264 port's missing simulcast mode doesn't
   matter.

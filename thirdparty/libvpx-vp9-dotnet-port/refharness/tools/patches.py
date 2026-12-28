@@ -12,6 +12,7 @@ The decoder pipeline (tools/regen.sh runs it):
 Each fix says why; anything C-semantic (not just C# syntax) is called out.
 """
 import glob
+import os
 import re
 import sys
 
@@ -181,7 +182,7 @@ def dec_alias():
     write('TypeAliases.cs', '\n'.join(s))
 
 
-def dec_api():
+def dec_api_image():
     # vpx_image.h: the plane #defines sit inside struct vpx_image, which c2cs
     # can't split; the planes field went with them.
     resub('vpx/vpx_image.cs', r'    // TODO\(c2cs\) field: #define VPX_PLANE_PACKED.*\n', '')
@@ -197,9 +198,10 @@ def dec_api():
     internal const int VPX_PLANE_V = 2;        // V (Chroma) plane
     internal const int VPX_PLANE_ALPHA = 3;    // A (Transparency) plane
 ''')
+
+
+def dec_api_ctrl(note):
     # VPX_CTRL_USE_TYPE: the typed control wrappers C generates per control id.
-    note = ('    // VPX_CTRL_USE_TYPE(...) declarations (typed vpx_codec_control_ wrappers per\n'
-            '    // control id) are not ported; callers use vpx_codec_control_(ctx, id, (nint)arg).\n')
     for f in ('vpx/vp8.cs', 'vpx/vp8dx.cs', 'vpx/vp8cx.cs'):
         s = read(f)
         s = re.sub(r'\n    internal static int __declspec\(/\*TODO\(c2cs\) param\*/int deprecated\)\n    \{\s*\n\s*return vpx_codec_control_\(ctx, ctrl_id, data\);\s*\n\s*\}', '', s)
@@ -214,6 +216,13 @@ def dec_api():
     sub('vpx/vpx_encoder.cs', 'public A0<byte>/*TODO(c2cs) dim*/ pad;',
         'public fixed byte pad[124];   // 128 - sizeof(enum vpx_codec_cx_pkt_kind)')
     sub('vpx/vpx_encoder.cs', 'list->pkts[list->cnt++] = *pkt;', '(&list->pkts)[0][(int)list->cnt++] = *pkt;')
+
+
+def dec_api():
+    note = ('    // VPX_CTRL_USE_TYPE(...) declarations (typed vpx_codec_control_ wrappers per\n'
+            '    // control id) are not ported; callers use vpx_codec_control_(ctx, id, (nint)arg).\n')
+    dec_api_image()
+    dec_api_ctrl(note)
     append('vpx/vpx_codec_internal.cs', '''
 // C: the opaque struct vpx_codec_alg_priv; each codec interface defines its
 // own (vp9_dx_alg_priv, vp9_cx_alg_priv) and the API layer only passes it on.
@@ -255,6 +264,10 @@ def dec_dsp():
         'size_t n = VPXMIN((nuint)9, bytes_left);   // sizeof(r->clear_buffer)')
     # (BD_VALUE)*buffer++ : C# reads the cast as a multiplication.
     sub('vpx_dsp/bitreader.cs', 'value |= (BD_VALUE)*buffer++ << shift;', 'value |= (BD_VALUE)(*buffer++) << shift;')
+    dec_dsp_shared()
+
+
+def dec_dsp_shared():
     # intrapred: the gcc 4.8 branch is not taken (prune can't see __GNUC_MINOR__).
     s = read('vpx_dsp/intrapred.cs')
     a = s.index('// TODO(c2cs) pp: #if defined(__GNUC__) && __GNUC__ == 4')
@@ -272,7 +285,7 @@ def dec_dsp():
   delegate*<byte*, int, uint, uint, byte*, int, uint, uint, void> Scale1Dv = &scale1d_c;
   delegate*<byte*, int, uint, uint, byte*, int, uint, uint, void> Scale1Dh = &scale1d_c;''')
     # (size_t)-(align) in yv12_align_addr: C# reads "(size_t) - (x)" as a subtraction.
-    resub('vpx_scale/yv12config.cs', r'\(size_t\) - \(\s*(\w+)\)', r'unchecked((size_t)(-(nint)(\1)))')
+    resub('vpx_scale/yv12config.cs', r'\(size_t\) - \(\s*(\w+)\)', r'unchecked((size_t)(-(nint)(\1)))', must='VP9' in os.getcwd())
 
 
 def dec_common():

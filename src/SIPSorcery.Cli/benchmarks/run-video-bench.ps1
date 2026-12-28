@@ -21,8 +21,7 @@
                 the decoder alone decodes it in a loop flat out. achievedFps is its maximum rate.
                 Measured for the FFmpeg decoder on H264, VP8, VP9, H265 and AV1 (clips from the
                 FFmpeg encoder; AV1 clips use a resolution based tile layout), for the managed
-                vp8.net decoder on VP8 (clips from the vp8.net encoder, since it cannot decode
-                FFmpeg's VP8), for the managed h264.net decoder on the FFmpeg H264 clip (libx264
+                vp8.net decoder on the FFmpeg VP8 clip (libvpx), for the managed h264.net decoder on the FFmpeg H264 clip (libx264
                 Constrained Baseline), the same clip the FFmpeg H264 decoder gets, and for the managed
                 vp9.net decoder on the FFmpeg VP9 clip (libvpx-vp9).
 
@@ -70,8 +69,7 @@ param(
     # The nominal frame rate the encoders run their rate control at, and the pass mark video-bench
     # compares against. The measured rates are maximums either way.
     [int]      $TargetFps = 30,
-    # Realistic target bitrate (bps) per preset for the ffmpeg and av1.net encoders and the decode
-    # clips. Ignored by vp8.net (fixed quantiser).
+    # Realistic target bitrate (bps) per preset for the encoders and the decode clips.
     [hashtable] $PresetBitrate = @{ '360p' = 700000; '480p' = 1500000; '720p' = 4000000; '1080p' = 8000000; '1440p' = 16000000; '2160p' = 25000000; '4k' = 25000000 },
     # The codec the pipeline table sends with (ffmpeg encoder and decoder); '' skips the table.
     [string]   $PipelineCodec = 'h264',
@@ -112,14 +110,14 @@ $encodeConfigs = @(
     @{ Label = 'AV1 (av1.net)';   Encoder = 'av1.net';  Codec = 'av1'  }
 )
 # Decode configs (label, video-bench --decoder, --codec, and --encoder for the clip). The managed
-# vp8.net decoder gets a vp8.net clip: it cannot decode FFmpeg-encoded VP8 (a Vpx.Net inter-prediction bug).
+# decoders get the FFmpeg clip the FFmpeg decoder gets.
 $decodeConfigs = @(
     @{ Label = 'H264 (ffmpeg)'; Decoder = 'ffmpeg';  Codec = 'h264'; ClipEncoder = 'ffmpeg'  },
     @{ Label = 'VP8 (ffmpeg)';  Decoder = 'ffmpeg';  Codec = 'vp8';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'VP9 (ffmpeg)';  Decoder = 'ffmpeg';  Codec = 'vp9';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'H265 (ffmpeg)'; Decoder = 'ffmpeg';  Codec = 'h265'; ClipEncoder = 'ffmpeg'  },
     @{ Label = 'AV1 (ffmpeg)';  Decoder = 'ffmpeg';  Codec = 'av1';  ClipEncoder = 'ffmpeg'  },
-    @{ Label = 'VP8 (vp8.net)'; Decoder = 'vp8.net'; Codec = 'vp8';  ClipEncoder = 'vp8.net' },
+    @{ Label = 'VP8 (vp8.net)'; Decoder = 'vp8.net'; Codec = 'vp8';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'H264 (h264.net)'; Decoder = 'h264.net'; Codec = 'h264'; ClipEncoder = 'ffmpeg' },
     @{ Label = 'VP9 (vp9.net)'; Decoder = 'vp9.net'; Codec = 'vp9';  ClipEncoder = 'ffmpeg'  }
 )

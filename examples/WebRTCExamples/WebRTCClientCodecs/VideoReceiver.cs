@@ -42,8 +42,7 @@ namespace demo;
 /// - h264.net says it needs one, which it does when it has concealed damage.
 /// It asks at most once every <see cref="KEY_FRAME_REQUEST_INTERVAL_MS"/>.
 ///
-/// A decoder that throws is replaced with a new one, since it may not decode anything again:
-/// vp8.net, given a damaged key frame, throws on every frame after it, key frames included.
+/// A decoder that throws is replaced with a new one, since it may not decode anything again.
 /// </remarks>
 internal sealed class VideoReceiver : IDisposable
 {

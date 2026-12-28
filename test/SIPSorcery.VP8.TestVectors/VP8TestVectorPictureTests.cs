@@ -19,11 +19,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using SIPSorceryMedia.Abstractions;
 using Xunit;
 
 namespace Vpx.Net.TestVectors
 {
-    public unsafe class VP8TestVectorPictureTests
+    public class VP8TestVectorPictureTests
     {
         private const string VectorFolder = "TestVectors";
         private const string DigestFile = "libvpx.md5";
@@ -42,33 +43,18 @@ namespace Vpx.Net.TestVectors
         [MemberData(nameof(Vectors))]
         public void DecodesToLibvpxPictures(string vector, string expectedMd5)
         {
-            var ivf = IvfReader.FromFile(Path.Combine(VectorFolder, vector));
-
-            var decoder = new vpx_codec_ctx_t();
-            Assert.Equal(vpx_codec_err_t.VPX_CODEC_OK, vpx_decoder.vpx_codec_dec_init(
-                decoder, vp8_dx.vpx_codec_vp8_dx(), new vpx_codec_dec_cfg_t { threads = 1 }, 0));
-
+            using var codec = new VP8Codec();
             using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
 
-            foreach (var frame in ivf.Frames)
+            foreach (byte[] frame in SIPSorcery.VP8.TestVectors.Ivf.Read(Path.Combine(VectorFolder, vector)).Frames)
             {
-                fixed (byte* data = frame.Data)
-                {
-                    Assert.Equal(vpx_codec_err_t.VPX_CODEC_OK,
-                        vpx_decoder.vpx_codec_decode(decoder, data, frame.Size, IntPtr.Zero, 0));
-                }
-
                 // A frame can be marked as not to be shown, and then there is no picture.
-                var img = vpx_decoder.vpx_codec_get_frame(decoder, IntPtr.Zero);
-                if (img != null)
+                foreach (var sample in codec.DecodeVideo(frame, VideoPixelFormatsEnum.I420, VideoCodecsEnum.VP8))
                 {
-                    AppendPlane(md5, img, 0, img.d_w, img.d_h);
-                    AppendPlane(md5, img, 1, (img.d_w + 1) / 2, (img.d_h + 1) / 2);
-                    AppendPlane(md5, img, 2, (img.d_w + 1) / 2, (img.d_h + 1) / 2);
+                    md5.AppendData(sample.Sample);
                 }
+                Assert.False(codec.KeyFrameRequired);
             }
-
-            vpx_codec.vpx_codec_destroy(decoder);
 
             Assert.Equal(expectedMd5, Convert.ToHexString(md5.GetHashAndReset()).ToLowerInvariant());
         }
@@ -83,14 +69,6 @@ namespace Vpx.Net.TestVectors
             var listed = Vectors().Select(v => (string)v[0]).OrderBy(x => x, StringComparer.Ordinal);
 
             Assert.Equal(files, listed);
-        }
-
-        private static void AppendPlane(IncrementalHash md5, vpx_image_t img, int plane, uint width, uint height)
-        {
-            for (uint row = 0; row < height; row++)
-            {
-                md5.AppendData(new ReadOnlySpan<byte>(img.planes[plane] + row * img.stride[plane], (int)width));
-            }
         }
     }
 }

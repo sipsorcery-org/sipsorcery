@@ -134,7 +134,12 @@ public static class LibraryVideoPublisher
         IVideoEncoder videoEncoder;
         if (cfg.Encoder == ENCODER_VP8_NET)
         {
-            videoEncoder = new VP8Codec();
+            videoEncoder = new VP8Codec
+            {
+                FrameRate = settings.Fps,
+                TargetBitrateKbps = Math.Max(1, effectiveBitrate / 1000),
+                KeyframeIntervalFrames = Math.Max(1, settings.Fps),
+            };
         }
         else if (cfg.Encoder == ENCODER_AV1_NET)
         {
@@ -444,8 +449,7 @@ public static class LibraryVideoPublisher
                 return false;
             }
 
-            // The managed VP8 encoder requires positive multiples of 16.
-            (width, height) = (RoundUpTo16(width), RoundUpTo16(height));
+            (width, height) = (RoundUpToEven(width), RoundUpToEven(height));
             codec = VideoCodecsEnum.VP8;
             videoFormat = LibraryVideoFormat(codec);
         }
@@ -492,8 +496,6 @@ public static class LibraryVideoPublisher
         cfg = new Config(width, height, codec, videoFormat, encoder, codec.ToString().ToLowerInvariant(), pattern == PATTERN_TESTCARD);
         return true;
     }
-
-    private static int RoundUpTo16(int value) => (value + 15) & ~15;
 
     private static int RoundUpToEven(int value) => (value + 1) & ~1;
 

@@ -8,25 +8,31 @@ A **pure C# VP8 video codec** for the
 communications library. No native binaries, no PInvoke -- runs anywhere
 .NET runs.
 
-This is a port of Google's reference VP8 implementation
-([libvpx](https://chromium.googlesource.com/webm/libvpx)) into managed
-C#. Use this package when you want VP8 video support without the
-FFmpeg native dependency required by
+It is a port of the WebM project's
+[libvpx](https://chromium.googlesource.com/webm/libvpx) (v1.14.0, commit
+`d1186e5b1`): its VP8 decoder and its realtime encoder, the one browsers use
+for WebRTC. Use this package when you want VP8 video without the FFmpeg native
+dependency required by
 [SIPSorceryMedia.FFmpeg](https://www.nuget.org/packages/SIPSorceryMedia.FFmpeg).
+
+libvpx is BSD licensed and comes with Google's patent grant, reproduced here in
+`LIBVPX_LICENSE` and `LIBVPX_PATENTS`.
 
 ## Status
 
+**The decoder and the realtime encoder work, byte for byte as libvpx does.** The
+port is checked against a C-only build of the same libvpx commit (see
+[`thirdparty/libvpx-vp8-dotnet-port`](https://github.com/sipsorcery-org/sipsorcery/tree/master/thirdparty/libvpx-vp8-dotnet-port)).
+
 | Path | State |
 |---|---|
-| **Decoder** | Working. Functional but slow -- the C-to-C# port hasn't been performance-tuned. Acceptable for low-resolution / low-frame-rate WebRTC peers. |
-| **Encoder -- keyframe (I-frame)** | Working. DC_PRED for Y / UV, single token partition, default quantizer Q=32. |
-| **Encoder -- inter (P-frame)** | Working. ZEROMV referencing LAST_FRAME for every macroblock. No real motion estimation yet (NEWMV is on the roadmap). |
-| **WebRTC interop** | Verified end-to-end against Chrome via the example apps below. |
+| **Decoder** | Every frame of the 61 libvpx test vectors decodes to the C decoder's MD5, and so do the same streams with bytes damaged and frames cut short. |
+| **Encoder** (libvpx's realtime one-pass mode) | Every packet of 67 scripted encodes on one thread, and of 56 on 2, 4 and 8 threads, matches the C encoder's bytes: rate control and fixed quantisers, odd sizes, key frame requests, bitrate and size changes, temporal layers and error resilience among them. |
+| **Browsers** | Chrome, Edge and Firefox decode its video and it decodes theirs ([test/browser](https://github.com/sipsorcery-org/sipsorcery/tree/master/test/browser)). |
 
-For the technical write-up, the foundation-PR sequence, and the
-ongoing roadmap (real motion estimation, additional intra modes,
-GOLDEN / ALTREF references, loop filter), see
-[`diary/2026-04-26-Claude-Opus-4.7/result.md`](https://github.com/sipsorcery-org/sipsorcery/blob/master/diary/2026-04-26-Claude-Opus-4.7/result.md).
+Not ported: libvpx's good-quality and two-pass encoding, the denoiser, the
+postprocessor, error concealment and its own SIMD code (the port has C# SIMD
+kernels of its own).
 
 ## Installation
 
@@ -44,14 +50,8 @@ using Vpx.Net;
 
 var pc = new RTCPeerConnection(null);
 
-// VP8Codec implements both IVideoEncoder (encode) and IVideoSink (decode).
+// VP8Codec implements IVideoEncoder, which both encodes and decodes.
 var vp8Codec = new VP8Codec();
-
-// Wrap it as an encoder end-point.
-var encoderEndPoint = new Vp8NetVideoEncoderEndPoint(vp8Codec);
-
-// Drive it from a test pattern source -- pass the codec directly, no
-// I420->BGR->I420 round-trip in the wiring.
 var testPatternSource = new VideoTestPatternSource(vp8Codec);
 
 var track = new MediaStreamTrack(testPatternSource.GetVideoSourceFormats(),
@@ -62,17 +62,57 @@ testPatternSource.OnVideoSourceEncodedSample += pc.SendVideo;
 pc.OnVideoFormatsNegotiated += formats =>
     testPatternSource.SetVideoSourceFormat(formats.First());
 
+// The browser asks for a key frame when it joins or loses one.
+pc.OnKeyFrameRequested += _ => vp8Codec.ForceKeyFrame();
+
 await testPatternSource.StartVideo();
 ```
 
-## Configuration
+## Encoding
 
-`VP8Codec` exposes a few tuning knobs:
+`EncodeVideo` takes I420, NV12, BGRA, RGBA, BGR and RGB frames of any size up to
+16383x16383, and returns one VP8 frame each. It is set up as libwebrtc sets up
+libvpx: realtime one-pass CBR with no frame dropping. A new frame size starts a
+new stream with a key frame.
 
 | Property | Default | Purpose |
 |---|---|---|
-| `BaseQIndex` | 32 | VP8 base quantizer index, range 0-127. Lower = better quality, higher bitrate. |
-| `KeyframeIntervalFrames` | 30 | One keyframe per N frames (1 keyframe/sec at 30 fps default). Set to 1 to force every frame to be a keyframe. |
+| `TargetBitrateKbps` | 0 | The bitrate to aim for. 0 picks 0.1 bits a pixel at 30 fps: 921 kbit/s at 640x480, 2764 at 1280x720, 6220 at 1920x1080. Can change at any time. |
+| `BaseQIndex` | -1 | -1 leaves quality to the rate control. 0 (best) to 127 fixes the quantiser and ignores the bitrate. |
+| `KeyframeIntervalFrames` | 30 | The most frames from one key frame to the next. 1 makes every frame a key frame. |
+| `Speed` | 6 | 1 (best quality) to 16 (fastest): libvpx's realtime `cpu-used`. |
+| `Threads` | 0 | Encoder threads. 0 picks 1 below 720p, 2 from it, 4 from 1080p and 8 from 1440p, no more than the processors. More threads cost a little quality. |
+| `FrameRate` | 0 | The rate the bitrate is shared over. 0 times frames by when they arrive. Set it when encoding faster or slower than real time, from a file say. |
+
+`ForceKeyFrame` makes the next frame a key frame. `Vp8NetVideoEncoderEndPoint`
+is the same encoder and decoder as a SIPSorcery video source and sink.
+
+## Decoding
+
+`DecodeVideo` returns I420, RGB or BGR, and BGR for any other format asked for.
+`DecodeVideoFaster` returns the same in a buffer the codec re-uses. After a frame
+that doesn't decode, `KeyFrameRequired` is true until a key frame does: ask the
+sender for one with `pc.RequestKeyFrame()`.
+
+I420 is much cheaper than BGR, whose conversion takes longer than the decoding.
+
+## Upgrading from 11.0.1 and earlier
+
+Those versions had a hand-ported decoder and a much simpler encoder. Changes to
+know about:
+
+- **The encoder aims for a bitrate** instead of using a fixed quantiser of 32. Set
+  `BaseQIndex` for a fixed quantiser. For the same picture it needs about a tenth
+  of the bits.
+- **`DecodeVideo` returns the pixel format it's asked for.** It used to return BGR
+  whatever was asked for.
+- **`EnableIntraFallback` does nothing** and is obsolete: intra prediction is always
+  considered.
+- **The codec's internals are no longer public** (`frame_encoder`, `mb_encoder`,
+  `vpx_decoder`, `vp8_dx`, `StrHelper` and so on). `VP8Codec` and
+  `Vp8NetVideoEncoderEndPoint` are the API.
+- Older versions decode the new encoder's streams, but not at odd sizes (321x241):
+  they never supported those.
 
 ## Examples
 
@@ -90,14 +130,29 @@ The repository includes two end-to-end demos that use this package:
   with vp8.net as the managed VP8 decoder. (Originally
   WebRTCClientVP8Net.)
 
-## Performance characteristics
+## Speed
 
-- **Encoder**: optimised for allocation hygiene -- effectively zero
-  allocations per frame after warmup. Single-threaded; one core
-  comfortably handles 30 fps at typical webcam resolutions on a
-  modern CPU.
-- **Decoder**: not yet performance-tuned. For 1080p / 30 fps you'll
-  want the FFmpeg-based decoder.
+Milliseconds a frame on an i9-10900 with .NET 10, for 60 frames of a film clip at
+the default bitrate, best of three passes, on a desktop in use.
+
+| | 640x480 | 1280x720 | 1920x1088 |
+|---|---|---|---|
+| Encode, 1 thread | 3.1 | 8.8 | 19.3 |
+| Encode, 2 threads | 1.9 | 7.3 | 16.0 |
+| Encode, 4 threads | 1.8 | 4.7 | 10.0 |
+| Encode, 8 threads | 1.5 | 3.3 | 7.3 |
+| Decode to I420 | 0.8 | 2.4 | 5.5 |
+| Decode to BGR | 2.1 | 6.3 | 14.6 |
+| *11.0.1, encode* | *9.5* | *28.0* | *64.6* |
+| *11.0.1, decode to BGR* | *not measured* | *20.4* | *41.7* |
+
+The hot kernels have SIMD forms (C# `Vector128`: SSE2 on x64 and AdvSimd on
+Arm64, with SSSE3 and AVX2 where they help) that give exactly what the C kernels
+give. The `SIPSorcery.VP8.DisableSimd` `AppContext` switch turns them off. The first
+few frames are slower while the JIT compiles the codec.
+
+[`benchmarks/SIPSorcery.VP8`](https://github.com/sipsorcery-org/sipsorcery/tree/master/benchmarks/SIPSorcery.VP8)
+measures it on generated frames.
 
 ## Related packages
 

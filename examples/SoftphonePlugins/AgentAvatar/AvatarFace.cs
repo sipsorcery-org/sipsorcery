@@ -91,7 +91,7 @@ public sealed class AvatarFace
 
     private static IVideoEncoder CreateEncoder(VideoCodecsEnum codec, int frameRate) => codec switch
     {
-        VideoCodecsEnum.VP8 => new VP8Codec { KeyframeIntervalFrames = frameRate * KeyframeSeconds },
+        VideoCodecsEnum.VP8 => new VP8Codec { TargetBitrateKbps = VideoBitrateKbps, KeyframeIntervalFrames = frameRate * KeyframeSeconds },
         VideoCodecsEnum.VP9 => new VP9Codec(VideoBitrateKbps, keyFrameInterval: frameRate * KeyframeSeconds),
         // SIPSorcery.H264 is for educational use (see its README): the softphone's iPhone app does only H.264.
         VideoCodecsEnum.H264 => new H264Codec

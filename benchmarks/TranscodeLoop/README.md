@@ -163,8 +163,6 @@ number after it used to count it again).
   browser's bandwidth estimate never climbs past where it starts (around 300 kbit/s). Leg A's offer
   is given `x-google-start-bitrate` and `x-google-max-bitrate` so the browser sends at the chosen
   "browser bitrate" from the start.
-- **vp8.net encodes sizes that are multiples of 16 only**, so other sizes (640×360, say) are cropped
-  to fit and the overlay says so.
 - **Relay mode** (Pipeline: relay) skips both codecs: leg A's frames go to leg B as they came. It's
   the baseline, the plumbing alone.
 - **A fixed source size**: page A's video track is marked as "detail" content and its sender set
@@ -228,10 +226,11 @@ What the runs turned up in SIPSorcery. Three are fixed on master; the rest are s
   now sets it to 0, and VP8 to VP9 at 720p has 59 ms latency and passes.
 - **No bandwidth estimation feedback.** SIPSorcery sends no REMB or transport-cc, so a browser
   sending to it stays at its start bitrate (worked around above).
-- **vp8.net at 720p.** Encoding takes 25 ms a frame (p95 29 ms), so at 30 fps about 1 frame in 8 is
-  skipped, and its per-frame allocations cause around 2 gen-2 garbage collections a second. It
-  also has no rate control yet: its output is about twice the browser's bitrate for the same
-  picture. At 640×480 it keeps up; at 1080p it manages 14 fps (encode 70 ms).
+- **Fixed: vp8.net at 720p and up.** The hand-ported codec (up to 11.0.1) took 25 ms to encode a 720p
+  frame, had no rate control and allocated enough for around 2 gen-2 garbage collections a second.
+  It is now a port of libvpx's realtime encoder and decoder
+  ([benchmarks/SIPSorcery.VP8](../SIPSorcery.VP8/README.md) has its speeds). Not measured in this app
+  since.
 - **FFmpeg at 1080p and 4K.** 1080p keeps up with VP8 and H264 (VP8 decode 4 ms, encode 15 ms;
   H264 decode 3 ms, encode 7 ms). At 4K, H264 decoding takes 14 to 21 ms and encoding about 32 ms
   (p95 35 to 40 ms), right at the 33 ms a frame lasts at 30 fps, so 1 to 4% of frames are skipped.

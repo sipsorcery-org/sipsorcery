@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -46,6 +47,11 @@
     <None Update="testpattern_keyframe.vp8">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- libvpx's kernels' output (thirdparty/libvpx-vp8-dotnet-port). -->
+    <None Include="..\..\thirdparty\libvpx-vp8-dotnet-port\reference\kernels.tsv" Link="kernels.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

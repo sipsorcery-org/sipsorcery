@@ -29,7 +29,7 @@ import os
 import re
 import sys
 
-HEADERS = ['vpx_dsp_rtcd.h', 'vp9_rtcd.h', 'vpx_scale_rtcd.h']
+HEADERS = ['vpx_dsp_rtcd.h', '%s_rtcd.h' % os.environ.get('PORT_CODEC', 'VP9').lower(), 'vpx_scale_rtcd.h']
 
 
 def simd_kernels(root):
@@ -49,13 +49,14 @@ def main():
         text = open(path, encoding='utf-8', newline='').read()
 
         def repl(m):
+            # group 4, the entry's own name, differs for VP8's simple loop filters
             ret, name, args = m.group(1).rstrip(), m.group(2), m.group(3)
             if name not in kernels:
                 return m.group(0)
             done.add(name)
-            return '%s %s_c(%s);\n%s %s_simd(%s);\n#define %s %s_simd' % (ret, name, args, ret, name, args, name, name)
+            return '%s %s_c(%s);\n%s %s_simd(%s);\n#define %s %s_simd' % (ret, name, args, ret, name, args, m.group(4), name)
 
-        text = re.sub(r'^([^\n;#]*?)\b(\w+)_c\(([^;]*)\);\n#define \2 \2_c$', repl, text, flags=re.M)
+        text = re.sub(r'^([^\n;#]*?)\b(\w+)_c\(([^;]*)\);\n#define (\w+) \2_c$', repl, text, flags=re.M)
         open(path, 'w', encoding='utf-8', newline='').write(text)
     missing = sorted(kernels - done)
     if missing:

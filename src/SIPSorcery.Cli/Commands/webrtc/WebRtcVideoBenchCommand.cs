@@ -234,9 +234,9 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
 
         var threadsOption = new Option<int>("--threads")
         {
-            Description = "Encoder thread count for the ffmpeg stages, for h264.net (1 to 4, one slice a thread) and for vp9.net " +
-                          "(its encoder, sharing out superblock rows, and its decoder, a tile column a thread). 0 lets the encoder decide; " +
-                          "h264.net and vp9.net pick by frame size (h264.net 1 up to 640x480, 2 to 3 above, 4 from 1080p; vp9.net 2 from " +
+            Description = "Encoder thread count for the ffmpeg stages, for vp8.net (macroblock rows " +
+                          "shared out), for h264.net (1 to 4, one slice a thread) and for vp9.net (its encoder, sharing out superblock rows, and its decoder, a tile column a thread). 0 lets the encoder decide; " +
+                          "the .net ones pick by frame size (vp8.net 1 below 720p, 2 from it, 4 from 1080p, 8 from 1440p; h264.net 1 up to 640x480, 2 to 3 above, 4 from 1080p; vp9.net 2 from " +
                           "360p, 4 from 720p, 8 from 1080p, 16 from 1440p, no more than the processors).",
             DefaultValueFactory = _ => 0
         };
@@ -408,7 +408,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
                         $"The vp8.net managed encoder only supports --codec vp8. Use --encoder ffmpeg for {codec.ToLowerInvariant()}."),
                         ExitCodes.InvalidArgument);
                 }
-                return RunVp8Encode(width, height, fps, durationSeconds, codec, asJson, logger, ct);
+                return RunVp8Encode(width, height, fps, durationSeconds, bitrate, codec, tuning, asJson, logger, ct);
 
             case AV1_NET_STAGE:
                 if (codecEnum != VideoCodecsEnum.AV1)
@@ -531,24 +531,22 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
 
     /// <summary>
     /// Stage 3: managed Vpx.Net VP8 codec. Encodes synthetic I420 frames flat out with
-    /// VP8Codec.EncodeVideo. This is the throughput the library delivers today with no native deps.
+    /// VP8Codec.EncodeVideo, at the --bitrate target. This is the throughput the library delivers
+    /// today with no native deps.
     /// </summary>
-    private static int RunVp8Encode(int width, int height, int fps, int durationSeconds, string codec,
-        bool asJson, ILogger logger, CancellationToken ct)
+    private static int RunVp8Encode(int width, int height, int fps, int durationSeconds, int bitrate, string codec,
+        FfmpegTuning tuning, bool asJson, ILogger logger, CancellationToken ct)
     {
-        // VP8 requires the coded dimensions to be positive multiples of 16, so round up (encoders
-        // pad to macroblock boundaries internally anyway). 1080 is not a multiple of 16, so 1080p
-        // is encoded as 1088 lines.
-        int encWidth = RoundUpTo16(width);
-        int encHeight = RoundUpTo16(height);
+        int encWidth = RoundUpToEven(width);
+        int encHeight = RoundUpToEven(height);
 
         if (encWidth != width || encHeight != height)
         {
-            Console.Error.WriteLine($"Rounded {width}x{height} up to {encWidth}x{encHeight} (VP8 needs multiples of 16).");
+            Console.Error.WriteLine($"Rounded {width}x{height} up to {encWidth}x{encHeight} (even dimensions required).");
         }
 
         byte[][] ring = GenerateRing(encWidth, encHeight);
-        using var encoder = new VP8Codec();
+        using var encoder = CreateVp8NetCodec(fps, bitrate, tuning.Threads);
 
         var result = RunEncoderLoop("vp8.net", encoder, encWidth, encHeight, ring, fps, durationSeconds, codec, VideoCodecsEnum.VP8, logger, ct);
         return WriteResult(asJson, result, result.Success ? ExitCodes.Ok : ExitCodes.Failed);
@@ -652,6 +650,11 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
         return WriteResult(asJson, result, result.Success ? ExitCodes.Ok : ExitCodes.Failed);
     }
 
+    // Frames are stamped at the nominal rate, as below. --threads sets the encoder's threads (0: the
+    // codec's choice).
+    private static VP8Codec CreateVp8NetCodec(int fps, int bitrate, int threads) =>
+        new() { TargetBitrateKbps = Math.Max(1, bitrate / 1000), Threads = Math.Clamp(threads, 0, 64), FrameRate = fps };
+
     // Frames are stamped at the nominal rate, so the rate control spends the same bits a frame however
     // fast the loop runs. --threads sets the encoder's and the decoder's threads (0: the codec's choice).
     private static SIPSorcery.VP9.VP9Codec CreateVp9NetCodec(int fps, int bitrate, int threads) =>
@@ -737,9 +740,8 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
             }
         }
 
-        // The managed VP8 encoder needs multiples of 16; the others even dimensions.
-        int encWidth = clipEncoder == "vp8.net" ? RoundUpTo16(width) : RoundUpToEven(width);
-        int encHeight = clipEncoder == "vp8.net" ? RoundUpTo16(height) : RoundUpToEven(height);
+        int encWidth = RoundUpToEven(width);
+        int encHeight = RoundUpToEven(height);
         if (encWidth != width || encHeight != height)
         {
             Console.Error.WriteLine($"Rounded {width}x{height} up to {encWidth}x{encHeight} for the {clipEncoder} encoder.");
@@ -876,7 +878,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
                 break;
             }
             case "vp8.net":
-                encoder = new VP8Codec();
+                encoder = CreateVp8NetCodec(fps, bitrate, tuning.Threads);
                 encode = raw => encoder.EncodeVideo(encWidth, encHeight, raw, VideoPixelFormatsEnum.I420, codecEnum);
                 break;
 #if H264NET
@@ -1392,7 +1394,6 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
         return true;
     }
 
-    private static int RoundUpTo16(int value) => (value + 15) & ~15;
 
     private static int RoundUpToEven(int value) => (value + 1) & ~1;
 

@@ -31,6 +31,7 @@ const h = (() => {
   let audioCtx = null;
   let microphone = null;           // A fake microphone held for Firefox's sake: see holdMicrophone.
   let nextTrackId = 1;
+  let shown = null;                // The <video> playing what is received: see receivedVideo.
 
   const log = (type, value) => events.push({ type, value: value === undefined ? null : value, t: Math.round(performance.now()) });
 
@@ -413,6 +414,51 @@ const h = (() => {
     async holdMicrophone() {
       microphone = microphone || await navigator.mediaDevices.getUserMedia({ audio: true });
       return true;
+    },
+
+    // The first received video: what the statistics say was decoded, and the mean colour of the middle of
+    // each quarter of the picture now shown.
+    async receivedVideo() {
+      const receiver = requirePc().getTransceivers().map(t => t.receiver).find(r => r.track.kind === 'video');
+      if (!shown) {
+        shown = document.createElement('video');
+        shown.muted = true;
+        shown.playsInline = true;
+        shown.srcObject = new MediaStream([receiver.track]);
+        document.getElementById('media').appendChild(shown);
+        shown.play().catch(e => log('error', `play: ${e.message}`));
+      }
+      const result = { framesDecoded: 0, keyFramesDecoded: 0, packetsLost: 0, width: null, height: null, decoder: null, quarters: null };
+      (await receiver.getStats()).forEach(s => {
+        if (s.type === 'inbound-rtp') {
+          result.framesDecoded = s.framesDecoded || 0;
+          result.keyFramesDecoded = s.keyFramesDecoded || 0;
+          result.packetsLost = s.packetsLost || 0;
+          result.decoder = s.decoderImplementation || null;
+        }
+      });
+      const w = shown.videoWidth, hgt = shown.videoHeight;
+      if (w && hgt && shown.readyState >= 2) {
+        result.width = w;
+        result.height = hgt;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = hgt;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(shown, 0, 0);
+        result.quarters = [[1, 1], [3, 1], [1, 3], [3, 3]].map(([x, y]) => {
+          const size = 8;
+          const data = ctx.getImageData(Math.floor(w * x / 4) - size / 2, Math.floor(hgt * y / 4) - size / 2, size, size).data;
+          return [0, 1, 2].map(c => {
+            let sum = 0;
+            for (let i = c; i < data.length; i += 4) {
+              sum += data[i];
+            }
+            return Math.round(sum / (size * size));
+          });
+        });
+      }
+      return result;
     },
 
     // The page's media sources: whether the audio context is running, the tracks are live and the
