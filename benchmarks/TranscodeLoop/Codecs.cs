@@ -1,6 +1,6 @@
 // The video codecs the chain can decode and encode with, by name:
 //   vp8.net - SIPSorcery.VP8, the managed libvpx port (VP8 only, no native code);
-//   av1.net - SIPSorcery.AV1, the managed port of libaom's realtime encoder (AV1, encode only);
+//   av1.net - SIPSorcery.AV1, the managed ports of libaom's decoder and realtime encoder (AV1);
 //   h264.net - SIPSorcery.H264, the managed OpenH264 port (H264 Constrained Baseline);
 //   vp9.net - SIPSorcery.VP9, the managed libvpx VP9 port (decoder and realtime encoder);
 //   ffmpeg - SIPSorceryMedia.FFmpeg, FFmpeg's native codecs, if FFmpeg's shared libraries are
@@ -37,7 +37,7 @@ internal static class Codecs
     public static void Probe(Action<string> log)
     {
         _implementations[Vp8Net] = (["VP8"], ["VP8"]);
-        _implementations[Av1Net] = ([], ["AV1"]);
+        _implementations[Av1Net] = (["AV1"], ["AV1"]);
         _implementations[H264Net] = (["H264"], ["H264"]);
         _implementations[Vp9Net] = (["VP9"], ["VP9"]);
         try

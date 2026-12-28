@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- net10.0 because SIPSorcery.AV1 (and its av1rt dependency) only ship net10.0. -->
+    <!-- net10.0 because SIPSorcery.AV1 only targets net10.0. -->
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -83,6 +83,7 @@
     <!-- Managed AV1 encoder (av1rt, no native deps) for the route "video-encoder av1.net" test
          pattern and the webrtc video-bench av1.net stage. -->
     <ProjectReference Include="..\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\Codecs\SIPSorcery.AV1.Encoder\SIPSorcery.AV1.Encoder.csproj" />
     <!-- WebRTC client for the OpenAI Realtime API, used by the "bridge web openai" agent endpoint.
          No longer published as its own NuGet package; the source lives with the OpenAI examples
          and is bundled into the CLI tool package. -->

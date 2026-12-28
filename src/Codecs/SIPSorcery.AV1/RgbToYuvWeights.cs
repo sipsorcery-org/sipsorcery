@@ -59,7 +59,7 @@ internal readonly record struct RgbToYuvWeights(short YR, short YG, short YB, in
     }
 
     // KR and KB of the non-constant-luminance matrices, from ITU-T H.273 table 4.
-    private static bool TryGetLumaWeights(Av1MatrixCoefficients matrix, out double kr, out double kb)
+    internal static bool TryGetLumaWeights(Av1MatrixCoefficients matrix, out double kr, out double kb)
     {
         (kr, kb) = matrix switch
         {

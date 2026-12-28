@@ -5,6 +5,8 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CS8981;IDE1006</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,8 +20,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1.Encoder\SIPSorcery.AV1.Encoder.csproj" />
     <!-- VideoTestPatternSource, to test the encoder in a real video source. -->
     <ProjectReference Include="..\..\src\SIPSorcery\SIPSorcery.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Encoder\encoder-reference.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

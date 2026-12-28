@@ -7,11 +7,14 @@
     <IsTrimmable>true</IsTrimmable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The decoder is libaom's C, translated: pointers, and C's names and style. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS1570;CS1573;CS1587;CS1591;CS8981;IDE1006;CS0649;CS0169;CS0414</NoWarn>
   </PropertyGroup>
 
   <PropertyGroup>
     <Authors>SIPSorcery contributors</Authors>
-    <Description>A realtime AV1 video encoder for the SIPSorcery real-time communications library, built on av1rt, a managed port of libaom's realtime encoder.</Description>
+    <Description>An AV1 video decoder and realtime encoder for the SIPSorcery real-time communications library: managed ports of libaom's, with no native dependencies. The encoder is av1rt.</Description>
     <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
@@ -19,7 +22,7 @@
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
-    <PackageTags>SIPSorcery WebRTC Video-Encoding AV1</PackageTags>
+    <PackageTags>SIPSorcery WebRTC Video-Encoding Video-Decoding AV1</PackageTags>
     <PackageReleaseNotes>-v10.0.19-pre: Initial release.</PackageReleaseNotes>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <Version>10.0.19-pre</Version>
@@ -38,19 +41,31 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="" />
     <None Include="..\..\..\LICENSE.md" Pack="true" PackagePath="" />
+    <None Include="LIBAOM_LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="LIBAOM_PATENTS" Pack="true" PackagePath="" Visible="false" />
     <None Include="..\..\SIPSorcery\icon.png" Pack="true" PackagePath="" Visible="false" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Av1rt" VersionOverride="0.1.1" />
-  </ItemGroup>
+  <!-- The encoder's assembly goes into this package instead of being a package of its own. -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);PackEncoderAssembly</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+
+  <Target Name="PackEncoderAssembly" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <_EncoderAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'SIPSorcery.AV1.Encoder.dll'" />
+      <BuildOutputInPackage Include="@(_EncoderAssembly);@(_EncoderAssembly->'%(RootDir)%(Directory)%(Filename).xml')" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
+    <ProjectReference Include="..\SIPSorcery.AV1.Encoder\SIPSorcery.AV1.Encoder.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\..\SIPSorceryMedia.Abstractions\SIPSorceryMedia.Abstractions.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="SIPSorcery.AV1.UnitTest" />
+    <InternalsVisibleTo Include="SIPSorcery.AV1.TestVectors" />
   </ItemGroup>
 
 </Project>

@@ -3,6 +3,8 @@
     "path": "SIPSorcery.slnx",
     "projects": [
       "src\\Codecs\\SIPSorcery.AV1\\SIPSorcery.AV1.csproj",
+      "src\\Codecs\\SIPSorcery.AV1.Encoder\\SIPSorcery.AV1.Encoder.csproj",
+      "test\\SIPSorcery.AV1.TestVectors\\SIPSorcery.AV1.TestVectors.csproj",
       "test\\SIPSorcery.AV1.UnitTest\\SIPSorcery.AV1.UnitTest.csproj"
     ]
   }

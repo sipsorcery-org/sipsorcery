@@ -46,6 +46,9 @@ The encode and decode tables (`video-bench`):
     (libx264 Constrained Baseline) as the FFmpeg decoder, so the two are compared on one stream.
   - **Decode VP9 (vp9.net)**: the managed SIPSorcery.VP9 decoder, on the same FFmpeg VP9 clip
     (libvpx-vp9) as the FFmpeg decoder.
+  - **Decode AV1 (av1.net)**: the managed SIPSorcery.AV1 decoder, on the same FFmpeg AV1 clip
+    (SVT-AV1) as the FFmpeg decoder, whose AV1 decoder is dav1d. It picks 1 thread up to 640x360, 2
+    below 1280x720 and 4 from there.
 
 `h264.net`, the managed OpenH264 port, is for educational use only (H.264 is covered by patents; see
 its [README](../../Codecs/SIPSorcery.H264/README.md)) and is never packaged, so the published tool leaves it

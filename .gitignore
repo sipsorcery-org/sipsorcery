@@ -199,6 +199,8 @@ mono_crash.*
 [Rr]eleases/
 x64/
 x86/
+# libaom's x86 source folders, not build output.
+!src/Codecs/SIPSorcery.AV1.Encoder/Aom/**/x86/
 [Aa][Rr][Mm]/
 [Aa][Rr][Mm]64/
 bld/

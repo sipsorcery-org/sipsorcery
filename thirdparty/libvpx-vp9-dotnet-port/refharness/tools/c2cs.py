@@ -125,6 +125,12 @@ ALIAS_BASE = {
     'vpx_atomic_int': 'vpx_atomic_int', 'pthread_t': 'pthread_t', 'vp8_sem_t': 'vp8_sem_t',   # VP8's threading.cs
     'FILE': 'void', 'va_list': 'nint', 'jmp_buf': 'int',
 }
+if CODEC == 'AV1':
+    ALIAS_BASE = {k: v for k, v in ALIAS_BASE.items() if not k.startswith(('vpx_', 'vp8_', 'BD_'))}
+    ALIAS_BASE.update({
+        'tran_high_t': 'long', 'tran_low_t': 'int', 'aom_codec_pts_t': 'long',
+        'pthread_t': 'pthread_t', 'pthread_mutex_t': 'pthread_mutex_t', 'pthread_cond_t': 'pthread_cond_t',
+    })
 PRIM = {'sbyte', 'byte', 'short', 'ushort', 'int', 'uint', 'long', 'ulong',
         'float', 'double', 'bool', 'nint', 'nuint', 'char'}
 CS_KEYWORDS = {
@@ -218,9 +224,13 @@ def eval_const(expr, reg, depth=0):
     """Numeric value of a C constant expression, or None."""
     if depth > 30:
         return None
+    if any(m.group(1) in reg.macros and reg.macros[m.group(1)]['params'] is not None
+           for m in re.finditer(r'\b([A-Za-z_]\w*)\(', expr)):
+        # a dimension such as CDF_SIZE(MV_CLASSES)
+        expr = text(expand_macros(lex(expr), reg, {}, True)[0])
     e = expr
     e = re.sub(r'\b(0[xX][0-9a-fA-F]+|\d+)([uUlL]+)\b', r'\1', e)
-    e = re.sub(r'\((?:const\s+)?(?:unsigned\s+)?(?:int|char|short|long|int8_t|uint8_t|int16_t|uint16_t|int32_t|uint32_t|int64_t|uint64_t|BLOCK_SIZE|TX_SIZE|PREDICTION_MODE|vpx_prob|INTERP_FILTER|MV_REFERENCE_FRAME|TX_TYPE)\)', '', e)
+    e = re.sub(r'\((?:const\s+)?(?:unsigned\s+)?(?:int|char|short|long|int8_t|uint8_t|int16_t|uint16_t|int32_t|uint32_t|int64_t|uint64_t|BLOCK_SIZE|TX_SIZE|PREDICTION_MODE|vpx_prob|INTERP_FILTER|MV_REFERENCE_FRAME|TX_TYPE|aom_cdf_prob|tran_low_t)\)', '', e)
 
     def rep(m):
         n = m.group(0)
@@ -349,7 +359,9 @@ TYPE_WORDS = {'unsigned', 'signed', 'int', 'char', 'short', 'long', 'float', 'do
 QUALS = {'const', 'volatile', 'register', 'restrict', '__restrict', 'INLINE', 'inline',
          '__inline', 'static', 'extern', 'typedef', 'VPX_UNUSED',
          # sanitizer attributes (empty under MSVC)
-         'VPX_NO_UNSIGNED_OVERFLOW_CHECK', 'VPX_NO_UNSIGNED_SHIFT_CHECK', 'VPX_NO_SIGNED_OVERFLOW_CHECK'}
+         'VPX_NO_UNSIGNED_OVERFLOW_CHECK', 'VPX_NO_UNSIGNED_SHIFT_CHECK', 'VPX_NO_SIGNED_OVERFLOW_CHECK',
+         # libaom's
+         'AOM_FORCE_INLINE', '__forceinline', 'AOM_NOINLINE', 'AOM_INLINE', 'OD_WARN_UNUSED_RESULT', 'CLANG_ANALYZER_NORETURN'}
 
 
 def parse_base_type(s, k, reg):
@@ -593,7 +605,7 @@ def scan_file(path, rel, reg):
                 params = None
                 if m.group(2) is not None:
                     params = [x.strip() for x in m.group(3).split(',') if x.strip()]
-                if re.match(r'^VPX_\w+_H_$|^VP9_\w+_H_$', name):
+                if re.match(r'^VPX_\w+_H_$|^VP9_\w+_H_$|^AOM_\w+_H_$', name):
                     continue
                 if params is None and body and re.match(r'^[\s\w()+\-*/<>|&~^?:.,]+$', body) \
                         and not re.search(r'->', body):
@@ -716,6 +728,8 @@ def scan_stmt(st, rel, reg):
                 reg.fntype[d['name']] = fn_ptr_text(bt, d['stars'], d['proto'], reg)
             else:
                 t = (bt or 'int') + '*' * d['stars']
+                if d.get('ptr_to_array') and CODEC == 'AV1':
+                    t = type_text(bt, d, reg)   # typedef T (*MapCdf)[N]
                 if d['dims']:
                     dims = [eval_const(text_sp(x), reg) if x else None for x in d['dims']]
                     if dims and dims[0] is None:
@@ -873,6 +887,10 @@ KEEP_MACROS = {
     'VPX_NO_SIGNED_OVERFLOW_CHECK', 'VPX_CODEC_ERROR', 'TPL_DEP_COST_SCALE_LOG2',
     'vp9_foreach_transformed_block_in_plane',
 }
+if CODEC == 'AV1':
+    KEEP_MACROS |= {'AOMMIN', 'AOMMAX', 'AOM_CHECK_MEM_ERROR', 'ROUND_POWER_OF_TWO_64', 'ROUND_POWER_OF_TWO_SIGNED_64',
+                    'ALIGN_POWER_OF_TWO_UNSIGNED', 'CEIL_POWER_OF_TWO', 'AOM_CTRL_USE_TYPE', 'aom_codec_control', 'IMPLIES', 'AOM_NOINLINE'}
+    KEEP_MACROS -= {'CHECK_MEM_ERROR', 'NELEMENTS', 'ARRAY_SIZE'}
 
 
 def expand_macros(toks, reg, local_macros, expand_all_header):
@@ -1806,6 +1824,13 @@ def tr_table(bt, d, ctx, vis, storage):
         emit(ctx, '    %s static readonly %s* %s = Tab.Make<%s, %s>(\n%s);' % (
             vis, ptype, name, ptype, pb, fmt_list(vals)))
         return
+    if bt in reg.fnptr and not stars and CODEC == 'AV1':
+        # a table of a function pointer typedef: nint, cast at each use (patches_av1.fn_tables)
+        vals = tr_scalar_list(flatten_init(init, dims, reg), ctx)
+        ptype = elem_type_of('nint', dims[1:])
+        emit(ctx, '    %s static readonly %s* %s = Tab.Make<%s, nint>(   // fn table of %s\n%s);' % (
+            vis, ptype, name, ptype, bt, fmt_list(['0' if v in ('0', 'null') else '(nint)((%s)(&%s))' % (bt, v) for v in vals], 4)))
+        return
     if stars or d.get('fn'):
         flat = flatten_init(init, dims, reg)
         vals = tr_scalar_list(flat, ctx)
@@ -2032,7 +2057,7 @@ def tr_function(toks, ctx, leading):
     e = match(head, k + 1)
     params = cs_param_list(head[k + 2:e], reg)
     is_static = 'static' in storage
-    inline = any(t.t in ('INLINE', 'inline') for t in head[:k])
+    inline = any(t.t in ('INLINE', 'inline', '__forceinline') for t in head[:k])
     vis = 'private' if (is_static and not ctx.is_header) else 'internal'
     ctx.local_types = {}
     ctx.func_name = name
@@ -2042,6 +2067,9 @@ def tr_function(toks, ctx, leading):
     ptxt = ', '.join('%s %s' % (t, ident_out(n)) for t, n in params)
     sig_ = '%s    %s static %s %s(%s)' % (attr, vis, bt + '*' * stars, name, ptxt)
     body_txt = tr_body(body, ctx)
+    if CODEC == 'AV1':   # two functions of a file can each have a static of the same name
+        body_txt = apply_renames(body_txt, ctx)
+        ctx.renames = {}
     ctx.out.append(sig_ + '\n    ' + body_txt)
 
 
@@ -2459,7 +2487,7 @@ def translate_files(reg, files, cls, out_path):
                 continue
             if kind == 'comment':
                 c = it[0].t
-                if 'Copyright' in c and 'WebM project' in c:
+                if 'Copyright' in c and ('WebM project' in c or 'Alliance for Open Media' in c):
                     continue
                 ctx.out.append('    ' + c.replace('\n', '\n    ') if c.startswith('/*') else '    ' + c)
                 continue
@@ -2504,11 +2532,11 @@ def file_header(out_path, files):
     for f in files:
         r = f.replace(chr(92), '/')
         # the path within libvpx (vp9/common/x.h, vpx_dsp/x.c), wherever the pruned tree is
-        m = re.search(r'(?:^|/)((?:vp[89]|vpx\w*)/(?:[^/]+/){0,2}[^/]+)$', r)
+        m = re.search(r'(?:^|/)((?:vp[89]|vpx\w*|av1|aom\w*)/(?:[^/]+/){0,2}[^/]+)$', r)
         rels.append(m.group(1) if m else r)
     src = open(files[0], encoding='utf-8', errors='replace').read()
     for f in files:
-        m = re.search(r'Copyright \(c\) (\d{4}) The WebM', open(f, encoding='utf-8', errors='replace').read())
+        m = re.search(r'Copyright \(c\) (\d{4})(?: The WebM|, Alliance)', open(f, encoding='utf-8', errors='replace').read())
         if m:
             year = m.group(1)
             break
@@ -2541,6 +2569,25 @@ def file_header(out_path, files):
           ' *  be found in the AUTHORS file in the root of the source tree.',
           ' */',
           '', '']
+    if CODEC == 'AV1':
+        i = h.index('// libvpx commit d1186e5b1.')
+        h[i] = '// libaom commit d03d2c63a.'
+        i = next(j for j, l in enumerate(h) if l.startswith('// The ported code'))
+        h[i:i + 2] = ['// The ported code is covered by the libaom LICENSE (BSD 2-Clause) and PATENTS',
+                      '// files, reproduced in LIBAOM_LICENSE and LIBAOM_PATENTS.']
+        i = h.index('/*')
+        h[i:] = ['/*',
+                 ' * Copyright (c) %s, Alliance for Open Media. All rights reserved.' % year,
+                 ' *',
+                 ' * This source code is subject to the terms of the BSD 2 Clause License and',
+                 ' * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License',
+                 ' * was not distributed with this source code in the LICENSE file, you can',
+                 ' * obtain it at www.aomedia.org/license/software. If the Alliance for Open',
+                 ' * Media Patent License 1.0 was not distributed with this source code in the',
+                 ' * PATENTS file, you can obtain it at www.aomedia.org/license/patent.',
+                 ' */', '',
+                 '#nullable disable',
+                 '', '']
     return chr(10).join(h)
 
 
@@ -2567,6 +2614,8 @@ def const_type(expr, reg):
 def do_aliases(reg, out):
     lines = ['// Generated by refharness/tools/c2cs.py aliases: the C typedef names, as',
              '// global aliases of their C storage type.', '']
+    if CODEC == 'AV1':
+        lines[0] = '// Generated by the VP9 port\'s refharness/tools/c2cs.py aliases: the C typedef names, as'
     seen = set()
     for name in sorted(reg.typedefs):
         if name in ALIAS_BASE or name in reg.structs:

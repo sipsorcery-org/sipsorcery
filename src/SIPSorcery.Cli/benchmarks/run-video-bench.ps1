@@ -22,8 +22,9 @@
                 Measured for the FFmpeg decoder on H264, VP8, VP9, H265 and AV1 (clips from the
                 FFmpeg encoder; AV1 clips use a resolution based tile layout), for the managed
                 vp8.net decoder on the FFmpeg VP8 clip (libvpx), for the managed h264.net decoder on the FFmpeg H264 clip (libx264
-                Constrained Baseline), the same clip the FFmpeg H264 decoder gets, and for the managed
-                vp9.net decoder on the FFmpeg VP9 clip (libvpx-vp9).
+                Constrained Baseline), the same clip the FFmpeg H264 decoder gets, for the managed
+                vp9.net decoder on the FFmpeg VP9 clip (libvpx-vp9), and for the managed av1.net
+                decoder on the FFmpeg AV1 clip (SVT-AV1).
 
     h264.net, the managed OpenH264 port, is for educational use only and is never packaged, so the
     published tool leaves it out. This script publishes the CLI from source with
@@ -99,8 +100,7 @@ if (-not $OutputDir) { $OutputDir = Join-Path $PSScriptRoot 'results' }
 $listenUrl = "http://localhost:$Port/whip"
 
 # Encode configs (label, video-bench --encoder, --codec, and any other arguments). Labelled and
-# ordered as the decode configs are, so the two tables' columns line up; av1.net, which has no
-# decoder, comes last.
+# ordered as the decode configs are, so the two tables' columns line up.
 $encodeConfigs = @(
     @{ Label = 'H264 (ffmpeg)';   Encoder = 'ffmpeg';   Codec = 'h264' },
     @{ Label = 'VP8 (ffmpeg)';    Encoder = 'ffmpeg';   Codec = 'vp8'  },
@@ -122,7 +122,8 @@ $decodeConfigs = @(
     @{ Label = 'AV1 (ffmpeg)';  Decoder = 'ffmpeg';  Codec = 'av1';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'VP8 (vp8.net)'; Decoder = 'vp8.net'; Codec = 'vp8';  ClipEncoder = 'ffmpeg'  },
     @{ Label = 'H264 (h264.net)'; Decoder = 'h264.net'; Codec = 'h264'; ClipEncoder = 'ffmpeg' },
-    @{ Label = 'VP9 (vp9.net)'; Decoder = 'vp9.net'; Codec = 'vp9';  ClipEncoder = 'ffmpeg'  }
+    @{ Label = 'VP9 (vp9.net)'; Decoder = 'vp9.net'; Codec = 'vp9';  ClipEncoder = 'ffmpeg'  },
+    @{ Label = 'AV1 (av1.net)'; Decoder = 'av1.net'; Codec = 'av1';  ClipEncoder = 'ffmpeg'  }
 )
 if ($SkipH264Net) {
     $encodeConfigs = @($encodeConfigs | Where-Object { $_.Encoder -ne 'h264.net' })

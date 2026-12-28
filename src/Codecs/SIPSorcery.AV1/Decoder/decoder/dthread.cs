@@ -1,0 +1,62 @@
+//-----------------------------------------------------------------------------
+// Filename: dthread.cs
+//
+// Description: Port of:
+//  - av1/decoder/dthread.h
+// libaom commit d03d2c63a.
+//
+// Author(s):
+// Claude Opus 5.6 (Anthropic AI assistant, model: claude-opus-5-6), commissioned by Aaron Clauson
+//
+// History:
+// 28 Dec 2026  Claude          Created.
+//
+// License:
+// BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
+// The ported code is covered by the libaom LICENSE (BSD 2-Clause) and PATENTS
+// files, reproduced in LIBAOM_LICENSE and LIBAOM_PATENTS.
+//-----------------------------------------------------------------------------
+
+/*
+ * Copyright (c) 2016, Alliance for Open Media. All rights reserved.
+ *
+ * This source code is subject to the terms of the BSD 2 Clause License and
+ * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
+ * was not distributed with this source code in the LICENSE file, you can
+ * obtain it at www.aomedia.org/license/software. If the Alliance for Open
+ * Media Patent License 1.0 was not distributed with this source code in the
+ * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
+ */
+
+#nullable disable
+
+namespace SIPSorcery.AV1;
+
+internal static unsafe partial class dthread
+{
+    // ---- dthread.h ----
+
+
+
+}
+
+internal unsafe struct DecWorkerData
+{
+    public ThreadData* td;
+    public uint8_t* data_end;
+    public aom_internal_error_info error_info;
+}
+
+// WorkerData for the FrameWorker thread. It contains all the information of
+// the worker and decode structures for decoding a frame.
+internal unsafe struct FrameWorkerData
+{
+    public AV1Decoder* pbi;
+    public uint8_t* data;
+    public uint8_t* data_end;
+    public size_t data_size;
+    public void* user_priv;
+    public int received_frame;
+    public int frame_context_ready;
+    public int frame_decoded;
+}

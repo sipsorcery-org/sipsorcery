@@ -36,11 +36,11 @@ one before it.
 | `vp8.net` | VP8 | SIPSorcery.VP8 | Nothing native. |
 | `vp9.net` | VP9 | SIPSorcery.VP9 | Nothing native. |
 | `h264.net` | H264 | SIPSorcery.H264 | Nothing native. |
+| `av1.net` | AV1 | SIPSorcery.AV1 | Nothing native. |
 | `ffmpeg` | VP8, VP9, H264, H265, AV1 | SIPSorceryMedia.FFmpeg | The FFmpeg 8 shared libraries, e.g. `winget install Gyan.FFmpeg.Shared` on Windows. |
 
 For each codec the page picks the first available decoder in the table, so the
-managed one when there is one. SIPSorcery.AV1 isn't here because it only
-encodes.
+managed one when there is one.
 
 SIPSorcery.H264 is for educational purposes only. H.264 is covered by patents,
 and anyone wishing to use it in a live application should check their patent
@@ -74,7 +74,8 @@ puts its choice in the web socket's query string, `/ws?codec=H264&library=h264.n
 For each connection the program offers one receive only video track, and
 `RTCPeerConnection.OnVideoFrameReceived` passes the frames it assembles to that
 library's `IVideoSink`: `Vp8NetVideoEncoderEndPoint`, `VP9NetVideoEndPoint`,
-`H264NetVideoEndPoint` or `FFmpegVideoEndPoint`. Each raises BGR pictures, which `VideoWindow` draws.
+`H264NetVideoEndPoint`, `FFmpegVideoEndPoint` or, for av1.net, this example's
+[`Av1VideoSink`](Av1VideoSink.cs), over SIPSorcery.AV1's codec. Each raises BGR pictures, which `VideoWindow` draws.
 
 A browser sends a key frame when the video starts and then only when it's asked
 for one, so `VideoReceiver` sends an RTCP PLI when:

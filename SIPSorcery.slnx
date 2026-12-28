@@ -21,6 +21,7 @@
     <Project Path="test/SIPSorcery.OpenAI.Realtime.UnitTest/SIPSorcery.OpenAI.Realtime.UnitTests.csproj" />
     <Project Path="test/SIPSorcery.RealtimeAgents.UnitTest/SIPSorcery.RealtimeAgents.UnitTest.csproj" />
     <Project Path="test/SIPSorcery.Softphone.UnitTest/SIPSorcery.Softphone.UnitTest.csproj" />
+    <Project Path="test/SIPSorcery.AV1.TestVectors/SIPSorcery.AV1.TestVectors.csproj" />
     <Project Path="test/SIPSorcery.VP8.TestVectors/SIPSorcery.VP8.TestVectors.csproj" />
     <Project Path="test/SIPSorcery.VP8.UnitTest/SIPSorcery.VP8.UnitTest.csproj" />
     <Project Path="test/SIPSorcery.VP9.TestVectors/SIPSorcery.VP9.TestVectors.csproj" />
@@ -183,6 +184,7 @@
   </Folder>
   <Folder Name="/src/Codecs/">
     <Project Path="src/Codecs/SIPSorcery.AV1/SIPSorcery.AV1.csproj" />
+    <Project Path="src/Codecs/SIPSorcery.AV1.Encoder/SIPSorcery.AV1.Encoder.csproj" />
     <Project Path="src/Codecs/SIPSorcery.H264/SIPSorcery.H264.csproj" />
     <Project Path="src/Codecs/SIPSorcery.VP8/SIPSorcery.VP8.csproj" />
     <Project Path="src/Codecs/SIPSorcery.VP9/SIPSorcery.VP9.csproj" />

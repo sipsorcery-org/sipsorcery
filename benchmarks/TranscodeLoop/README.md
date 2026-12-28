@@ -39,7 +39,7 @@ has just the one codec, so the browser has to use it. What does the work in SIPS
 | | Decodes | Encodes |
 |---|---|---|
 | **vp8.net** (SIPSorcery.VP8, managed) | VP8 | VP8 |
-| **av1.net** (SIPSorcery.AV1, managed port of libaom's realtime encoder) | | AV1 |
+| **av1.net** (SIPSorcery.AV1, managed ports of libaom's decoder and realtime encoder) | AV1 (8-bit) | AV1 |
 | **h264.net** (SIPSorcery.H264, managed port of OpenH264) | H264 (Constrained Baseline, as WebRTC sends) | H264 (Constrained Baseline) |
 | **vp9.net** (SIPSorcery.VP9, managed port of libvpx's VP9 decoder and realtime encoder) | VP9 (profiles 0 and 1) | VP9 (profile 0) |
 | **ffmpeg** (SIPSorceryMedia.FFmpeg) | VP8, VP9, H264, H265, AV1 (dav1d) | VP8 (libvpx), VP9 (libvpx-vp9), H264 (libx264), H265 (libx265), AV1 (SVT-AV1) |
@@ -193,7 +193,7 @@ TranscodeLoop.exe --exit-after 15 --stats run.json --capture run.png --capture-a
 | `--size 640x480`, `--fps 30` | the source's size (up to `3840x2160`) and frame rate |
 | `--mode transcode\|relay` | decode and encode, or pass frames through |
 | `--codec-in`, `--codec-out` | `VP8`, `VP9`, `H264`, `H265` (out only, with `--try-h265`) or `AV1`. A codec a leg can't use isn't swapped for another: the run doesn't start, and a scripted one exits with `refused` in its stats |
-| `--decoder`, `--encoder` | `vp8.net` or `ffmpeg`; `h264.net` decodes and encodes H264, `vp9.net` VP9, and `av1.net` encodes AV1 |
+| `--decoder`, `--encoder` | `vp8.net` or `ffmpeg`; `h264.net` decodes and encodes H264, `vp9.net` VP9 and `av1.net` AV1 |
 | `--try-h265` | offer H265 out though WebView2 can't receive it (it crashes WebView2 158) |
 | `--browser-kbps`, `--encoder-kbps` | bitrates for page A's encoder and SIPSorcery's (default: picked for the size) |
 | `--drop-a <percent>` | leg A frames dropped before decode |

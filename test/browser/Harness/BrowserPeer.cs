@@ -148,6 +148,9 @@ Promise.resolve()
         /// </summary>
         public int AddMovingVideo(int width, int height, int fps) => Call<int>("addVideo", null, new { width, height, moving = true, fps });
 
+        /// <summary>Adds a video track sent in one codec with a WebRTC-SVC scalability mode, e.g. L1T3.</summary>
+        public int AddLayeredVideo(string codec, string scalabilityMode) => Call<int>("addVideo", new[] { codec }, new { scalabilityMode, fps = 30 });
+
         public void RemoveTrack(int trackId) => Call("removeTrack", trackId);
 
         public string? TrackMid(int trackId)

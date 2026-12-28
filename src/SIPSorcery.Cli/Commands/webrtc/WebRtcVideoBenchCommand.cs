@@ -19,7 +19,7 @@
 //   Stage 3c (--encoder h264.net):   the managed SIPSorcery.H264 (OpenH264 port) encoder,
 //                                    in source builds with -p:IncludeH264Net=true only.
 //   Stage 3d (--encoder vp9.net):    the managed SIPSorcery.VP9 (libvpx port) encoder.
-//   Stage 4 (--decoder ffmpeg|vp8.net|h264.net|vp9.net): a decoder on its own. A short clip is
+//   Stage 4 (--decoder ffmpeg|vp8.net|h264.net|vp9.net|av1.net): a decoder on its own. A short clip is
 //                                    encoded first (untimed), then only the
 //                                    decoding of it, looped, is timed.
 //
@@ -47,6 +47,7 @@
 //                              leaves the threads to the codec, by frame size.
 // 29 Nov 2026	Claude		vp9.net's --threads help for its row based multi-threading.
 // 04 Dec 2026	Claude		vp9.net is always built in, now that SIPSorcery.VP9 is packaged.
+// 28 Dec 2026	Claude		The av1.net decoder.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -92,7 +93,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
     // Number of distinct frames pre-generated and cycled through so the encoder sees motion.
     private const int RING_SIZE = 16;
 
-    /// <summary>The --encoder name of the managed SIPSorcery.AV1 stage.</summary>
+    /// <summary>The --encoder and --decoder name of the managed SIPSorcery.AV1 codec.</summary>
     private const string AV1_NET_STAGE = "av1.net";
 
     /// <summary>
@@ -211,7 +212,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
             Description = "The video codec to encode/packetise as: vp8, vp9, h264, h265 (alias hevc) or av1. The in-process " +
                           "ffmpeg encoder supports all five; vp8.net is VP8 only, av1.net is AV1 only, h264.net is H264 only, " +
                           "vp9.net is VP9 only and ffmpeg-piped supports vp8 and vp9 (IVF) only. Defaults to av1 for av1.net, h264 " +
-                          "for h264.net and vp9 for vp9.net (encoder or decoder), and vp8 otherwise."
+                          "for h264.net and vp9 for vp9.net (each as encoder or decoder), and vp8 otherwise."
         };
 
         var ffmpegPathOption = new Option<string?>("--ffmpeg-path")
@@ -237,7 +238,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
             Description = "Encoder thread count for the ffmpeg stages, for vp8.net (macroblock rows " +
                           "shared out), for h264.net (1 to 4, one slice a thread) and for vp9.net (its encoder, sharing out superblock rows, and its decoder, a tile column a thread). 0 lets the encoder decide; " +
                           "the .net ones pick by frame size (vp8.net 1 below 720p, 2 from it, 4 from 1080p, 8 from 1440p; h264.net 1 up to 640x480, 2 to 3 above, 4 from 1080p; vp9.net 2 from " +
-                          "360p, 4 from 720p, 8 from 1080p, 16 from 1440p, no more than the processors).",
+                          "360p, 4 from 720p, 8 from 1080p, 16 from 1440p, no more than the processors). Also sets the av1.net decoder's threads (0: 1 up to 360p, 2 below 720p, 4 from it).",
             DefaultValueFactory = _ => 0
         };
 
@@ -258,7 +259,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
         {
             Description = "Benchmark a decoder instead of an encoder: ffmpeg (SIPSorceryMedia.FFmpeg, any codec), vp8.net " +
                           "(managed Vpx.Net, VP8 only), h264.net (managed SIPSorcery.H264, H264 only, in source builds made with " +
-                          "-p:IncludeH264Net=true only) or vp9.net (managed SIPSorcery.VP9, VP9 only). A short --codec clip is " +
+                          "-p:IncludeH264Net=true only), vp9.net (managed SIPSorcery.VP9, VP9 only) or av1.net (managed SIPSorcery.AV1, AV1 only). A short --codec clip is " +
                           "encoded first, untimed, by --encoder (left as " +
                           "none, ffmpeg, the native encoders a remote WebRTC peer most likely uses; or vp8.net, av1.net, h264.net or " +
                           "vp9.net), then " +
@@ -329,7 +330,8 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
     {
         string codec = !string.IsNullOrWhiteSpace(codecArg)
             ? codecArg!
-            : string.Equals(encoder, AV1_NET_STAGE, StringComparison.OrdinalIgnoreCase) ? "av1"
+            : string.Equals(encoder, AV1_NET_STAGE, StringComparison.OrdinalIgnoreCase)
+              || string.Equals(decoder?.Trim(), AV1_NET_STAGE, StringComparison.OrdinalIgnoreCase) ? "av1"
             : string.Equals(encoder, H264_NET_STAGE, StringComparison.OrdinalIgnoreCase)
               || string.Equals(decoder?.Trim(), H264_NET_STAGE, StringComparison.OrdinalIgnoreCase) ? "h264"
             : string.Equals(encoder, VP9_NET_STAGE, StringComparison.OrdinalIgnoreCase)
@@ -680,10 +682,16 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
             return WriteResult(asJson, Empty(stage, codec, width, height, fps, H264_NET_NOT_BUILT), ExitCodes.InvalidArgument);
         }
 #endif
-        if (decoderName != "ffmpeg" && decoderName != "vp8.net" && decoderName != H264_NET_STAGE && decoderName != VP9_NET_STAGE)
+        if (decoderName != "ffmpeg" && decoderName != "vp8.net" && decoderName != H264_NET_STAGE && decoderName != VP9_NET_STAGE && decoderName != AV1_NET_STAGE)
         {
             return WriteResult(asJson, Empty(stage, codec, width, height, fps,
-                $"Unknown --decoder \"{decoderName}\". Expected ffmpeg, vp8.net, h264.net or vp9.net."), ExitCodes.InvalidArgument);
+                $"Unknown --decoder \"{decoderName}\". Expected ffmpeg, vp8.net, h264.net, vp9.net or av1.net."), ExitCodes.InvalidArgument);
+        }
+        if (decoderName == AV1_NET_STAGE && codecEnum != VideoCodecsEnum.AV1)
+        {
+            return WriteResult(asJson, Empty(stage, codec, width, height, fps,
+                $"The av1.net decoder only supports --codec av1. Use --decoder ffmpeg for {codec.ToLowerInvariant()}."),
+                ExitCodes.InvalidArgument);
         }
         if (decoderName == VP9_NET_STAGE && codecEnum != VideoCodecsEnum.VP9)
         {
@@ -773,6 +781,7 @@ public sealed class WebRtcVideoBenchCommand : CommandBase
             H264_NET_STAGE => new SIPSorcery.H264.H264Codec(),
 #endif
             VP9_NET_STAGE => CreateVp9NetCodec(fps, bitrate, tuning.Threads),
+            AV1_NET_STAGE => new AV1VideoEncoder { DecoderThreads = Math.Clamp(tuning.Threads, 0, 64) },
             _ => new FFmpegVideoEncoder(),
         };
 
