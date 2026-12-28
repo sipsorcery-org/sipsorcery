@@ -25,7 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="TestVectors\vp80-00-comprehensive-001.ivf">
+    <None Update="TestVectors\*.ivf;TestVectors\*.md5">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

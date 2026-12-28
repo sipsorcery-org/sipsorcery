@@ -761,7 +761,7 @@ namespace Vpx.Net
             if (pc.refresh_entropy_probs == 0)
             {
                 //memcpy(pc.fc, pc.lfc, sizeof(pc.fc));
-                pc.lfc = pc.fc.CopyOf();
+                pc.fc = pc.lfc.CopyOf();
                 pbi.independent_partitions = prev_independent_partitions;
             }
 

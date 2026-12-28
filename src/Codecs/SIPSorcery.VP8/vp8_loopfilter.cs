@@ -173,7 +173,7 @@ namespace Vpx.Net
                     //memset(lfi->lvl[seg][0], lvl_seg, 4 * 4);
                     fixed(byte* plfi = lfi.lvl)
                     {
-                        byte* pseg = plfi + seg * lfi.lvl.GetLength(1);
+                        byte* pseg = plfi + seg * lfi.lvl.GetLength(1) * lfi.lvl.GetLength(2);
                         for(int i=0; i<4*4; i++)
                         {
                             *pseg++ = (byte)lvl_seg;
