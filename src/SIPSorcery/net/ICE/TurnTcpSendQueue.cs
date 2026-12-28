@@ -100,6 +100,7 @@ internal sealed class TurnTcpSendQueue : IDisposable
     private readonly long _maxMediaDelayMilliseconds;
     private readonly int _maxMediaBytes;
     private readonly Func<long> _nowMilliseconds;
+    private readonly Func<bool> _connect;
     private readonly Thread _writer;
 
     private bool _disposed;
@@ -126,19 +127,24 @@ internal sealed class TurnTcpSendQueue : IDisposable
     /// <param name="maxMediaBytes">The most RTP, in bytes, that can wait here.</param>
     /// <param name="startWriter">False to leave the frames to <see cref="WriteNext"/>, for tests.</param>
     /// <param name="nowMilliseconds">The clock, for tests. A monotonic one by default.</param>
+    /// <param name="connect">Makes the connection, run by the writer thread before it writes anything, or
+    /// null if it's made already. If it returns false the queue is disposed of.</param>
     public TurnTcpSendQueue(
         string name,
         ITarget target,
         int maxMediaDelayMilliseconds,
         int maxMediaBytes,
         bool startWriter = true,
-        Func<long> nowMilliseconds = null)
+        Func<long> nowMilliseconds = null,
+        Func<bool> connect = null)
     {
         _name = name;
         _target = target ?? throw new ArgumentNullException(nameof(target));
         _maxMediaDelayMilliseconds = Math.Max(0, maxMediaDelayMilliseconds);
         _maxMediaBytes = Math.Max(0, maxMediaBytes);
         _nowMilliseconds = nowMilliseconds ?? (() => (long)(Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency));
+
+        _connect = connect;
 
         if (startWriter)
         {
@@ -338,6 +344,12 @@ internal sealed class TurnTcpSendQueue : IDisposable
     {
         try
         {
+            if (_connect != null && !_connect())
+            {
+                Dispose();
+                return;
+            }
+
             while (true)
             {
                 lock (_lock)

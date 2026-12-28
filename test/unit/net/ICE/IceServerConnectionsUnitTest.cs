@@ -16,9 +16,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
@@ -41,7 +46,7 @@ namespace SIPSorcery.Net.UnitTests
         private static IceServerConnections Create(PacketReceivedDelegate onPacketReceived, Func<bool> isClosed, params string[] urls) =>
             new IceServerConnections(
                 urls.Select(x => new RTCIceServer { urls = x }).ToList(),
-                IPAddress.Loopback, 0, null, null, onPacketReceived, isClosed);
+                IPAddress.Loopback, 0, null, null, onPacketReceived, isClosed, () => DateTime.UtcNow);
 
         /// <summary>
         /// There's a socket for each server reached over TCP or TLS, one however often it's listed, and
@@ -91,7 +96,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var connections = new IceServerConnections(null, null, 0, null, null, (r, p, e, b) => { }, () => false);
+            var connections = new IceServerConnections(null, null, 0, null, null, (r, p, e, b) => { }, () => false, () => DateTime.UtcNow);
 
             Assert.Empty(connections.Sockets);
             Assert.False(connections.StartReceivers());
@@ -156,6 +161,271 @@ namespace SIPSorcery.Net.UnitTests
             {
                 connections.Close("normal");
                 listener.Stop();
+            }
+        }
+
+        private static IceServer Server(IceServerConnections connections, int port)
+        {
+            var uri = Assert.Single(connections.Sockets).Key;
+            return new IceServer(uri, 0, "user", "password") { ServerEndPoint = new IPEndPoint(IPAddress.Loopback, port) };
+        }
+
+        private static byte[] Message() => new STUNMessage(STUNMessageTypesEnum.BindingRequest).ToByteBuffer(null, false);
+
+        private static async Task<bool> Until(Func<bool> condition)
+        {
+            var waited = Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (waited.Elapsed > _timeout)
+                {
+                    return false;
+                }
+                await Task.Delay(10);
+            }
+            return true;
+        }
+
+        private static async Task<byte[]> ReadAsync(Stream stream, int count)
+        {
+            var got = new byte[count];
+            int read = 0;
+            while (read < count)
+            {
+                var reading = stream.ReadAsync(got, read, count - read);
+                Assert.Same(reading, await Task.WhenAny(reading, Task.Delay(_timeout)));
+                int n = await reading;
+                Assert.NotEqual(0, n);
+                read += n;
+            }
+            return got;
+        }
+
+        /// <summary>
+        /// A send doesn't wait for the connection: not for a server that accepts it and never answers the
+        /// TLS handshake. Until December 2026 the first send did, with the channel's locks held.
+        /// </summary>
+        [Fact]
+        public async Task SendDoesNotWaitForTheHandshake()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var now = DateTime.UtcNow;
+
+            var connections = new IceServerConnections(
+                new List<RTCIceServer> { new RTCIceServer { urls = $"turns:127.0.0.1:{port}" } },
+                IPAddress.Loopback, 0, null, null, (r, p, e, b) => { }, () => false, () => now);
+
+            try
+            {
+                var iceServer = Server(connections, port);
+                var sending = Task.Run(() => (connections.Send(iceServer, Message(), false), connections.Send(iceServer, Message(), false)));
+
+                Assert.True(await Task.WhenAny(sending, Task.Delay(_timeout)) == sending, "The send waited for the TLS handshake.");
+                Assert.Equal((SocketError.Success, SocketError.Success), await sending);
+                Assert.True(connections.IsConnecting(iceServer._uri, out bool timedOut));
+                Assert.False(timedOut);
+
+                now = now.AddSeconds(IceServerConnections.CONNECT_TIMEOUT_SECONDS + 1);
+                Assert.True(connections.IsConnecting(iceServer._uri, out timedOut));
+                Assert.True(timedOut);
+
+                // An ICE restart waits for it afresh.
+                connections.Restart();
+                Assert.True(connections.IsConnecting(iceServer._uri, out timedOut));
+                Assert.False(timedOut);
+            }
+            finally
+            {
+                connections.Close("normal");
+                listener.Stop();
+            }
+        }
+
+        /// <summary>
+        /// What's sent while the connection is being made goes once it is, in order.
+        /// </summary>
+        [Fact]
+        public async Task MessagesSentWhileConnectingGoInOrder()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            using var certificate = RtpIceChannelTlsCertificateUnitTest.CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback);
+            using var finishHandshake = new ManualResetEventSlim(false);
+
+            var connections = new IceServerConnections(
+                new List<RTCIceServer> { new RTCIceServer { urls = $"turns:127.0.0.1:{port}" } },
+                IPAddress.Loopback, 0, null, (sender, cert, chain, errors) => finishHandshake.Wait(_timeout),
+                (r, p, e, b) => { }, () => false, () => DateTime.UtcNow);
+
+            try
+            {
+                var iceServer = Server(connections, port);
+                var messages = Enumerable.Range(0, 3).Select(_ => Message()).ToList();
+
+                foreach (var message in messages)
+                {
+                    Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
+                }
+
+                using var server = await listener.AcceptTcpClientAsync();
+                using var tls = new SslStream(server.GetStream(), false);
+                var handshake = tls.AuthenticateAsServerAsync(certificate);
+                Assert.True(connections.IsConnecting(iceServer._uri, out _));
+
+                finishHandshake.Set();
+                await handshake;
+
+                Assert.Equal(messages.SelectMany(x => x), await ReadAsync(tls, messages.Sum(x => x.Length)));
+                Assert.False(connections.IsConnecting(iceServer._uri, out _));
+            }
+            finally
+            {
+                finishHandshake.Set();
+                connections.Close("normal");
+                listener.Stop();
+            }
+        }
+
+        /// <summary>
+        /// A connection that's refused is reported once, and the next send tries again. Only on Windows can
+        /// that work: elsewhere .NET won't connect a socket again after a failed attempt, so it fails, and
+        /// is reported, again.
+        /// </summary>
+        [Fact]
+        public async Task ARefusedConnectionIsReportedOnceThenTriedAgain()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // A port that's free: bound, so nothing else takes it, but not listening.
+            using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)listener.LocalEndPoint).Port;
+
+            var connections = Create((r, p, e, b) => { }, () => false, $"turn:127.0.0.1:{port}?transport=tcp");
+
+            try
+            {
+                connections.StartReceivers();
+                var iceServer = Server(connections, port);
+
+                Assert.Equal(SocketError.Success, connections.Send(iceServer, Message(), false));
+
+                var error = SocketError.Success;
+                Assert.True(await Until(() => connections.TryTakeFailure(iceServer._uri, out error)), "The refusal wasn't reported.");
+                Assert.Equal(SocketError.ConnectionRefused, error);
+                Assert.False(connections.TryTakeFailure(iceServer._uri, out _));
+
+                listener.Listen(1);
+                var message = Message();
+                Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
+
+                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    Assert.True(await Until(() => connections.TryTakeFailure(iceServer._uri, out error)), "The second attempt wasn't reported.");
+                    return;
+                }
+
+                Assert.True(await Until(() => listener.Poll(0, SelectMode.SelectRead)), "It wasn't tried again.");
+                using var server = listener.Accept();
+                using var stream = new NetworkStream(server, false);
+                Assert.Equal(message, await ReadAsync(stream, message.Length));
+            }
+            finally
+            {
+                connections.Close("normal");
+            }
+        }
+
+        /// <summary>
+        /// A connection the server closes, or resets, is lost for good: every send after says so.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ALostConnectionIsNotMadeAgain(bool reset)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            var connections = Create((r, p, e, b) => { }, () => false, $"turn:127.0.0.1:{port}?transport=tcp");
+
+            try
+            {
+                connections.StartReceivers();
+                var iceServer = Server(connections, port);
+                var message = Message();
+                Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
+
+                var server = await listener.AcceptTcpClientAsync();
+                await ReadAsync(server.GetStream(), message.Length);
+                if (reset)
+                {
+                    server.Client.LingerState = new LingerOption(true, 0);
+                }
+                server.Close();
+
+                Assert.True(await Until(() => connections.Send(iceServer, message, false) == SocketError.NotConnected), "The connection wasn't found to be lost.");
+                Assert.Equal(SocketError.NotConnected, connections.Send(iceServer, message, false));
+                Assert.False(listener.Pending());
+            }
+            finally
+            {
+                connections.Close("normal");
+                listener.Stop();
+            }
+        }
+
+        /// <summary>
+        /// A server whose TLS handshake hangs doesn't hold up the others, and is given up on in time.
+        /// </summary>
+        [Fact]
+        public async Task AHangingHandshakeDoesNotHoldUpTheOtherServers()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var hanging = new TcpListener(IPAddress.Loopback, 0);
+            hanging.Start();
+            var working = new TcpListener(IPAddress.Loopback, 0);
+            working.Start();
+
+            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, new List<RTCIceServer>
+            {
+                new RTCIceServer { urls = $"turns:127.0.0.1:{((IPEndPoint)hanging.LocalEndpoint).Port}", username = "user", credential = "password" },
+                new RTCIceServer { urls = $"turn:127.0.0.1:{((IPEndPoint)working.LocalEndpoint).Port}?transport=tcp", username = "user", credential = "password" }
+            });
+
+            try
+            {
+                channel.StartGathering();
+
+                var accept = working.AcceptTcpClientAsync();
+                Assert.Same(accept, await Task.WhenAny(accept, Task.Delay(_timeout)));
+                using var client = await accept;
+                await ReadAsync(client.GetStream(), STUNHeader.STUN_HEADER_LENGTH);
+
+                var hangingServer = channel._iceServerResolver.IceServers.Values.Single(x => x._uri.Scheme == STUNSchemesEnum.turns);
+                Assert.Equal(SocketError.Success, hangingServer.Error);
+
+                var later = DateTime.UtcNow.AddSeconds(IceServerConnections.CONNECT_TIMEOUT_SECONDS + 1);
+                channel.Clock = () => later;
+                Assert.True(await Until(() => hangingServer.Error == SocketError.TimedOut), "The hanging server wasn't given up on.");
+            }
+            finally
+            {
+                channel.Close("normal");
+                hanging.Stop();
+                working.Stop();
             }
         }
     }

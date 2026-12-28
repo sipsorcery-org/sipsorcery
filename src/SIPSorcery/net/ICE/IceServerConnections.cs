@@ -15,7 +15,6 @@
 //-----------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -36,8 +35,21 @@ namespace SIPSorcery.Net;
 /// a TLS stream), and the <see cref="TurnTcpSendQueue"/> that writes to it.
 /// </summary>
 /// <remarks>
-/// The sockets are made with the channel, and connected, with the TLS handshake, on the first send to
-/// the server, on the thread that sends. What's received is passed on to the channel a message at a time.
+/// <para>
+/// The sockets are made with the channel, and connected by the first send to the server. The connect and
+/// the TLS handshake can take seconds, and a send can come from a thread that holds a lock or paces
+/// media, so they're done on the connection's own thread, the one that then writes to it. What's sent
+/// meanwhile waits in its queue. An attempt that fails is reported by the next send, or by
+/// <see cref="TryTakeFailure"/>, and the send after that tries again. That can only succeed on Windows:
+/// elsewhere .NET won't connect a socket again after an attempt that failed.
+/// </para>
+/// <para>
+/// A connection that has been made and is lost isn't made again: a socket that has been connected can't
+/// be, and to a TURN server another connection is another 5-tuple, without the allocation.
+/// </para>
+/// <para>
+/// What's received is passed on to the channel a message at a time.
+/// </para>
 /// </remarks>
 internal sealed class IceServerConnections
 {
@@ -50,14 +62,10 @@ internal sealed class IceServerConnections
     /// </summary>
     private const int TURN_TCP_MAX_MEDIA_BYTES = 256 * 1024;
 
-    // Tracks one SslStream per TURNS/STUNS server URI so subsequent sends reuse the TLS session.
-    private readonly ConcurrentDictionary<STUNUri, SslStream> _tlsStreams = new ConcurrentDictionary<STUNUri, SslStream>();
-
-    // Per-URI write gate. SslStream.Write is NOT thread-safe and throws
-    // "another write operation is pending" if two threads (e.g. ICE
-    // connectivity checks + TURN permission refreshes + framed SCTP data)
-    // race. We also use this to make the lazy handshake atomic.
-    private readonly ConcurrentDictionary<STUNUri, SemaphoreSlim> _tlsWriteLocks = new ConcurrentDictionary<STUNUri, SemaphoreSlim>();
+    /// <summary>
+    /// How long, in seconds, a server is waited for to accept a connection and complete the TLS handshake.
+    /// </summary>
+    internal const int CONNECT_TIMEOUT_SECONDS = 10;
 
     // The application's check of a TURNS/STUNS server's certificate, or null for the default one,
     // IsIceServerCertificateValid.
@@ -69,13 +77,17 @@ internal sealed class IceServerConnections
     // Whether the channel has closed.
     private readonly Func<bool> _isClosed;
 
+    // The channel's clock.
+    private readonly Func<DateTime> _clock;
+
     private bool _receiversStarted;
 
     /// <summary>
-    /// The send side of each TCP or TLS connection to a TURN or STUN server, made on the first send.
-    /// Guarded by itself.
+    /// The connection made, being made, or that couldn't be made to each server, from the first send to
+    /// it. Guarded by itself, as is each connection's state. The lock is never held while connecting,
+    /// sending or calling the channel.
     /// </summary>
-    private readonly Dictionary<STUNUri, TurnTcpSendQueue> _tcpSendQueues = new Dictionary<STUNUri, TurnTcpSendQueue>();
+    private readonly Dictionary<STUNUri, Connection> _connections = new Dictionary<STUNUri, Connection>();
 
     /// <summary>
     /// The socket for each server reached over TCP or TLS.
@@ -110,6 +122,7 @@ internal sealed class IceServerConnections
     /// for the default one.</param>
     /// <param name="onPacketReceived">Given each message received.</param>
     /// <param name="isClosed">Whether the channel has closed, after which nothing is sent.</param>
+    /// <param name="clock">The channel's clock, UTC.</param>
     public IceServerConnections(
         List<RTCIceServer> iceServers,
         IPAddress bindAddress,
@@ -117,11 +130,13 @@ internal sealed class IceServerConnections
         PortRange portRange,
         RemoteCertificateValidationCallback certificateValidation,
         PacketReceivedDelegate onPacketReceived,
-        Func<bool> isClosed)
+        Func<bool> isClosed,
+        Func<DateTime> clock)
     {
         _certificateValidation = certificateValidation;
         _onPacketReceived = onPacketReceived;
         _isClosed = isClosed;
+        _clock = clock;
 
         if (iceServers == null)
         {
@@ -263,7 +278,7 @@ internal sealed class IceServerConnections
 
         foreach (var pair in Sockets)
         {
-            // TURNS/STUNS use an SslStream owned by Send/StartTlsReadLoop, so the plain TCP receiver
+            // TURNS/STUNS use an SslStream read by StartTlsReadLoop, so the plain TCP receiver
             // loop must not also try to read from the raw socket.
             if (IsTls(pair.Key))
             {
@@ -323,11 +338,11 @@ internal sealed class IceServerConnections
     /// </summary>
     private void CloseSendQueues()
     {
-        lock (_tcpSendQueues)
+        lock (_connections)
         {
-            foreach (var queue in _tcpSendQueues.Values)
+            foreach (var connection in _connections.Values)
             {
-                queue.Dispose();
+                connection.Queue.Dispose();
             }
         }
     }
@@ -347,23 +362,84 @@ internal sealed class IceServerConnections
 
     private long SumSendQueues(Func<TurnTcpSendQueue, long> count)
     {
-        lock (_tcpSendQueues)
+        lock (_connections)
         {
-            return _tcpSendQueues.Values.Sum(count);
+            return _connections.Values.Sum(x => count(x.Queue));
         }
     }
 
     /// <summary>
-    /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
-    /// if need be.
+    /// Whether the connection to a server is still being made.
+    /// </summary>
+    /// <param name="uri">The server's URI.</param>
+    /// <param name="timedOut">True if it has been for longer than <see cref="CONNECT_TIMEOUT_SECONDS"/>.
+    /// The attempt goes on, as it can only be ended by closing the socket, but isn't worth waiting for.</param>
+    public bool IsConnecting(STUNUri uri, out bool timedOut)
+    {
+        lock (_connections)
+        {
+            bool isConnecting = _connections.TryGetValue(uri, out var connection) && connection.State == ConnectionState.Connecting;
+            timedOut = isConnecting && (_clock() - connection.StartedAt).TotalSeconds > CONNECT_TIMEOUT_SECONDS;
+            return isConnecting;
+        }
+    }
+
+    /// <summary>
+    /// Takes the reason the connection to a server couldn't be made, if it couldn't. It's given once: the
+    /// next send tries again.
+    /// </summary>
+    /// <param name="uri">The server's URI.</param>
+    /// <param name="error">Why it couldn't be made.</param>
+    /// <returns>True if it couldn't be made.</returns>
+    public bool TryTakeFailure(STUNUri uri, out SocketError error)
+    {
+        lock (_connections)
+        {
+            if (_connections.TryGetValue(uri, out var connection) && connection.State == ConnectionState.Failed)
+            {
+                error = connection.Error;
+                _connections.Remove(uri);
+                return true;
+            }
+        }
+
+        error = SocketError.Success;
+        return false;
+    }
+
+    /// <summary>
+    /// Forgets the attempts to connect that failed, and gives those still going their time again, for an
+    /// ICE restart, which tries every server.
+    /// </summary>
+    public void Restart()
+    {
+        lock (_connections)
+        {
+            foreach (var pair in _connections.ToList())
+            {
+                if (pair.Value.State == ConnectionState.Failed)
+                {
+                    _connections.Remove(pair.Key);
+                }
+                else
+                {
+                    pair.Value.StartedAt = _clock();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it. Never waits for the
+    /// connection: the first message starts it being made, and messages are queued until it is.
     /// </summary>
     /// <param name="iceServer">The server.</param>
     /// <param name="buffer">The message, framed for the server.</param>
     /// <param name="isMedia">True for a message carrying RTP for the peer, which is dropped if the
     /// connection can't send it within <see cref="RtpIceChannel.TURN_TCP_MAX_MEDIA_DELAY"/>, as it would be lost
     /// over UDP. Anything else is sent however long it waits.</param>
-    /// <returns>The result of connecting and queueing the message. RTP the queue had no room for
-    /// still reports success, as a datagram the network drops would.</returns>
+    /// <returns>The result of queueing the message, or why the connection couldn't be made or has been lost.
+    /// RTP the queue had no room for still reports success, as a datagram the network drops would.</returns>
     public SocketError Send(IceServer iceServer, byte[] buffer, bool isMedia)
     {
         IPEndPoint dstEndPoint = iceServer?.ServerEndPoint;
@@ -384,224 +460,305 @@ internal sealed class IceServerConnections
             logger.LogWarning("The destination address for Send in RTPChannel cannot be {Address}.", dstEndPoint.Address);
             return SocketError.DestinationAddressRequired;
         }
-        else
+
+        var uri = iceServer._uri;
+
+        if (!Sockets.TryGetValue(uri, out var socket))
         {
-            try
+            return SocketError.Fault;
+        }
+
+        if (TryTakeFailure(uri, out var error))
+        {
+            return error;
+        }
+
+        Connection connection;
+        bool isOpen;
+
+        lock (_connections)
+        {
+            if (!_connections.TryGetValue(uri, out connection))
             {
-                //Connect to destination
-                Sockets.TryGetValue(iceServer._uri, out Socket sendSocket);
-                //LastRtpDestination = dstEndPoint;
-
-                if (sendSocket == null)
-                {
-                    return SocketError.Fault;
-                }
-
-                // The server's end point as the rest of the channel knows it, for the TLS read loop's
-                // packets. The connection itself goes through the NAT64 gateway on an IPv6-only network.
-                IPEndPoint serverEndPoint = dstEndPoint;
-                if (sendSocket.AddressFamily == AddressFamily.InterNetworkV6)
-                {
-                    dstEndPoint = Nat64.ToNetwork(dstEndPoint);
-                }
-
-                //Prevent Send to IPV4 while socket is IPV6 (Mono Error)
-                if (dstEndPoint.AddressFamily == AddressFamily.InterNetwork && sendSocket.AddressFamily != dstEndPoint.AddressFamily)
-                {
-                    dstEndPoint = new IPEndPoint(dstEndPoint.Address.MapToIPv6(), dstEndPoint.Port);
-                }
-
-                Func<IPEndPoint, IPEndPoint, bool> equals = (IPEndPoint e1, IPEndPoint e2) =>
-                {
-                    return e1.Port == e2.Port && e1.Address.Equals(e2.Address);
-                };
-
-                if (IsTls(iceServer._uri))
-                {
-                    // --- TLS PATH (TURNS / STUNS) ---
-                    // SslStream.Write is not thread-safe, and the lazy handshake/connect
-                    // must also be atomic so two threads don't both create a stream.
-                    var writeLock = _tlsWriteLocks.GetOrAdd(iceServer._uri, _ => new SemaphoreSlim(1, 1));
-                    writeLock.Wait();
-                    try
-                    {
-                        if (!_tlsStreams.TryGetValue(iceServer._uri, out SslStream sslStream))
-                        {
-                            // Connect the raw socket if needed
-                            if (!sendSocket.Connected)
-                            {
-                                sendSocket.Connect(dstEndPoint);
-                            }
-
-                            // The server has to prove it's the one in the URI: a client of STUN or TURN over
-                            // TLS must verify the server's identity (RFC 8489 Section 6.2.2). Unless the
-                            // application checks the certificate itself, it has to be valid for the URI's host
-                            // name, which AuthenticateAsClient is given, and chain to a trusted root.
-                            var uri = iceServer._uri;
-                            var certificateValidation = _certificateValidation ??
-                                ((sender, certificate, chain, errors) => IsIceServerCertificateValid(uri, certificate, errors));
-
-                            sslStream = new SslStream(new NetworkStream(sendSocket, false), false, certificateValidation, null);
-
-                            try
-                            {
-                                // Perform TLS handshake using the hostname from the URI for SNI/cert match.
-                                sslStream.AuthenticateAsClient(iceServer._uri.Host);
-
-                                _tlsStreams.TryAdd(iceServer._uri, sslStream);
-                                logger.LogDebug("TLS handshake successful for {Uri}", iceServer._uri);
-
-                                // Start a dedicated read loop for this SSL stream
-                                _ = StartTlsReadLoop(iceServer._uri, sslStream, serverEndPoint);
-                            }
-                            catch (Exception tlsEx)
-                            {
-                                logger.LogError(tlsEx, "TLS handshake failed for {Uri}: {Message}", iceServer._uri, tlsEx.Message);
-                                sslStream.Dispose();
-                                return SocketError.SocketError;
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        writeLock.Release();
-                    }
-
-                    // The queue's writer writes to the SSL stream, serialised by the same lock. Writing
-                    // here instead would block the caller, an audio or video sender, for as long as the
-                    // connection is stalled.
-                    var tlsQueue = GetTcpSendQueue(iceServer._uri, () => new TlsStreamTarget(this, iceServer._uri, sendSocket));
-                    if (!tlsQueue.Enqueue(buffer, isMedia) && tlsQueue.IsDisposed)
-                    {
-                        return SocketError.Disconnecting;
-                    }
-                    return SocketError.Success;
-                }
-                else
-                {
-                    Receivers.TryGetValue(iceServer._uri, out IceTcpReceiver rtpTcpReceiver);
-
-                    // Socket.Connected reports the state as of the last I/O operation and stays true
-                    // after the remote end closes the connection gracefully, so it cannot detect a half
-                    // closed connection on its own. The receiver can: a zero byte receive on a stream
-                    // socket is the end of stream.
-                    //
-                    // The connection cannot be recovered in place. A connected socket cannot be reused
-                    // once disconnected (Socket.Connect throws InvalidOperationException after
-                    // Socket.Disconnect regardless of the endpoint), and for a TURN server a new
-                    // connection is a new 5-tuple, so the allocation is gone with the old one and would
-                    // have to be re-established from scratch anyway. Reporting the failure is therefore
-                    // the correct outcome: the caller records it against the ICE server, which takes that
-                    // server out of the running and lets the checklist move to the next one. Without this
-                    // the send below is issued into a dead connection and the failure is only noticed
-                    // indirectly, once the retry and timeout heuristics happen to give up.
-                    if (rtpTcpReceiver != null && rtpTcpReceiver.IsEndOfStream)
-                    {
-                        logger.LogWarning("SendOverTCP the connection to ICE server {Uri} was closed by the remote party.", iceServer._uri);
-                        return SocketError.NotConnected;
-                    }
-
-                    if (!sendSocket.Connected || !(sendSocket.RemoteEndPoint is IPEndPoint) || !equals(sendSocket.RemoteEndPoint as IPEndPoint, dstEndPoint))
-                    {
-                        if (sendSocket.Connected)
-                        {
-                            logger.LogDebug("SendOverTCP request disconnect.");
-                            sendSocket.Disconnect(true);
-                        }
-                        sendSocket.Connect(dstEndPoint);
-
-                        logger.LogDebug("SendOverTCP status: {Status} endpoint: {EndPoint}", sendSocket.Connected, dstEndPoint);
-                    }
-
-                    //Fix ReceiveFrom logic if any previous exception happens
-                    if (rtpTcpReceiver != null && !rtpTcpReceiver.IsRunningReceive && !rtpTcpReceiver.IsClosed)
-                    {
-                        rtpTcpReceiver.BeginReceiveFrom();
-                    }
-
-                    // Not a BeginSendTo per message: nothing bounded those, so when the path stalled
-                    // seconds of RTP built up in pending sends and the kernel's buffer, and arrived in a
-                    // burst once it cleared.
-                    var queue = GetTcpSendQueue(iceServer._uri, () => new TurnTcpSocketTarget(sendSocket));
-                    if (!queue.Enqueue(buffer, isMedia) && queue.IsDisposed)
-                    {
-                        return SocketError.Disconnecting;
-                    }
-                    return SocketError.Success;
-                }
+                connection = new Connection(uri, socket, dstEndPoint, _clock());
+                var connecting = connection;
+                connection.Queue = new TurnTcpSendQueue(uri.ToString(), connection, RtpIceChannel.TURN_TCP_MAX_MEDIA_DELAY, TURN_TCP_MAX_MEDIA_BYTES,
+                    connect: () => Connect(connecting));
+                _connections.Add(uri, connection);
             }
-            catch (ObjectDisposedException) // Thrown when socket is closed. Can be safely ignored.
+
+            if (connection.State == ConnectionState.Lost)
             {
-                return SocketError.Disconnecting;
+                return SocketError.NotConnected;
             }
-            catch (SocketException sockExcp)
+
+            isOpen = connection.State == ConnectionState.Open;
+        }
+
+        if (!IsTls(uri))
+        {
+            // A server that has moved, as one that answers with an ALTERNATE-SERVER does, needs a
+            // connection of its own, and this one's socket can't be connected again.
+            if (!connection.ServerEndPoint.Equals(dstEndPoint))
             {
-                return sockExcp.SocketErrorCode;
-            }
-            catch (Exception excp)
-            {
-                logger.LogError(excp, "Exception RTPIceChannel.SendOverTCP. {ErrorMessage}", excp.Message);
+                logger.LogWarning("The connection to ICE server {Uri} is to {ConnectedEndPoint} and can't be used for {ServerEndPoint}.", uri, connection.ServerEndPoint, dstEndPoint);
                 return SocketError.Fault;
             }
+
+            if (isOpen && !CheckOpen(connection))
+            {
+                return SocketError.NotConnected;
+            }
         }
+
+        if (!connection.Queue.Enqueue(buffer, isMedia) && connection.Queue.IsDisposed)
+        {
+            return TryTakeFailure(uri, out error) ? error : SocketError.Disconnecting;
+        }
+
+        return SocketError.Success;
     }
 
     /// <summary>
-    /// Gets the send queue for the connection to a TURN or STUN server, making it on the first send.
+    /// Checks a TCP connection that has been made is still there, and receiving.
     /// </summary>
-    /// <param name="uri">The server's URI.</param>
-    /// <param name="createTarget">Makes what the queue writes to, if the queue is new.</param>
-    private TurnTcpSendQueue GetTcpSendQueue(STUNUri uri, Func<TurnTcpSendQueue.ITarget> createTarget)
+    /// <returns>False if it has been lost.</returns>
+    private bool CheckOpen(Connection connection)
     {
-        lock (_tcpSendQueues)
+        Receivers.TryGetValue(connection.Uri, out var receiver);
+
+        // Socket.Connected reports the state as of the last I/O operation and stays true after the
+        // remote end closes the connection gracefully, so it cannot detect a half closed connection on
+        // its own. The receiver can: a zero byte receive on a stream socket is the end of stream.
+        //
+        // The connection cannot be recovered in place, see the class remarks, so the caller records the
+        // failure against the ICE server, which takes that server out of the running and lets the
+        // checklist move to the next one. Without this the message would go into a dead connection and
+        // the failure only be noticed indirectly, once the retry and timeout heuristics gave up.
+        if ((receiver != null && receiver.IsEndOfStream) || !connection.Socket.Connected)
         {
-            if (!_tcpSendQueues.TryGetValue(uri, out var queue))
+            if (!_isClosed())
             {
-                queue = new TurnTcpSendQueue(uri.ToString(), createTarget(), RtpIceChannel.TURN_TCP_MAX_MEDIA_DELAY, TURN_TCP_MAX_MEDIA_BYTES);
-                _tcpSendQueues.Add(uri, queue);
+                logger.LogWarning("The connection to ICE server {Uri} was closed by the remote party.", connection.Uri);
             }
 
-            return queue;
+            Lost(connection);
+            return false;
+        }
+
+        // Receiving stops after a socket error, which needn't be the end of the connection.
+        if (receiver != null && !receiver.IsRunningReceive && !receiver.IsClosed)
+        {
+            receiver.BeginReceiveFrom();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records that a connection that was made has gone. Its queue stops.
+    /// </summary>
+    private void Lost(Connection connection)
+    {
+        lock (_connections)
+        {
+            connection.State = ConnectionState.Lost;
+        }
+
+        connection.Queue.Dispose();
+    }
+
+    /// <summary>
+    /// Connects to a server, with the TLS handshake if it's reached that way, and starts receiving. Run by
+    /// the connection's own thread before it writes anything. Closing the channel closes the socket, which
+    /// ends it.
+    /// </summary>
+    /// <returns>True if the connection was made.</returns>
+    private bool Connect(Connection connection)
+    {
+        var uri = connection.Uri;
+        var error = SocketError.Fault;
+
+        try
+        {
+            // It's connected already if an earlier attempt got as far as the TLS handshake.
+            if (!connection.Socket.Connected)
+            {
+                connection.Socket.Connect(GetConnectEndPoint(connection.Socket, connection.ServerEndPoint));
+            }
+
+            logger.LogDebug("Connected to ICE server {Uri} at {EndPoint}.", uri, connection.ServerEndPoint);
+
+            if (IsTls(uri))
+            {
+                error = SocketError.SocketError;
+                connection.Stream = Authenticate(uri, connection.Socket);
+            }
+            else if (Receivers.TryGetValue(uri, out var receiver))
+            {
+                receiver.BeginReceiveFrom();
+            }
+
+            lock (_connections)
+            {
+                connection.State = ConnectionState.Open;
+            }
+
+            if (connection.Stream != null)
+            {
+                // On a thread of its own, as this one goes on to write what's queued.
+                _ = Task.Run(async () =>
+                {
+                    await StartTlsReadLoop(uri, connection.Stream, connection.ServerEndPoint).ConfigureAwait(false);
+                    Lost(connection);
+                });
+            }
+
+            return true;
+        }
+        catch (ObjectDisposedException) // The channel has closed.
+        {
+            error = SocketError.Disconnecting;
+        }
+        catch (SocketException sockExcp)
+        {
+            error = sockExcp.SocketErrorCode;
+            LogConnectFailure(uri, sockExcp);
+        }
+        catch (Exception excp)
+        {
+            LogConnectFailure(uri, excp);
+        }
+
+        lock (_connections)
+        {
+            connection.Error = error;
+            connection.State = ConnectionState.Failed;
+        }
+
+        return false;
+    }
+
+    private void LogConnectFailure(STUNUri uri, Exception excp)
+    {
+        if (!_isClosed())
+        {
+            logger.LogWarning("Connecting to ICE server {Uri} failed. {ErrorMessage}", uri, excp.Message);
         }
     }
 
     /// <summary>
-    /// A TLS connection to a TURN or STUN server, written to through its SSL stream. The stream is
-    /// looked up on each write, as a new one is made if the connection is made again.
+    /// The end point to connect a socket to for a server's: through the NAT64 gateway on an IPv6-only
+    /// network, and mapped to IPv6 for a dual mode socket, which Mono needs.
     /// </summary>
-    private sealed class TlsStreamTarget : TurnTcpSendQueue.ITarget
+    private static IPEndPoint GetConnectEndPoint(Socket socket, IPEndPoint serverEndPoint)
     {
-        private readonly IceServerConnections _connections;
-        private readonly STUNUri _uri;
-        private readonly Socket _socket;
-
-        public TlsStreamTarget(IceServerConnections connections, STUNUri uri, Socket socket)
+        if (socket.AddressFamily != AddressFamily.InterNetworkV6)
         {
-            _connections = connections;
-            _uri = uri;
-            _socket = socket;
+            return serverEndPoint;
         }
 
-        public bool WaitWritable(int timeoutMilliseconds) => TurnTcpSocketTarget.WaitWritable(_socket, timeoutMilliseconds);
+        var endPoint = Nat64.ToNetwork(serverEndPoint);
+
+        return endPoint.AddressFamily == AddressFamily.InterNetwork ?
+            new IPEndPoint(endPoint.Address.MapToIPv6(), endPoint.Port) :
+            endPoint;
+    }
+
+    /// <summary>
+    /// Does the TLS handshake with a server.
+    /// </summary>
+    private SslStream Authenticate(STUNUri uri, Socket socket)
+    {
+        // The server has to prove it's the one in the URI: a client of STUN or TURN over TLS must verify
+        // the server's identity (RFC 8489 Section 6.2.2). Unless the application checks the certificate
+        // itself, it has to be valid for the URI's host name, which AuthenticateAsClient is given, and
+        // chain to a trusted root.
+        var certificateValidation = _certificateValidation ??
+            ((sender, certificate, chain, errors) => IsIceServerCertificateValid(uri, certificate, errors));
+
+        var sslStream = new SslStream(new NetworkStream(socket, false), false, certificateValidation, null);
+
+        try
+        {
+            // The host name from the URI is the one for SNI and to match the certificate to.
+            sslStream.AuthenticateAsClient(uri.Host);
+            logger.LogDebug("TLS handshake successful for {Uri}", uri);
+            return sslStream;
+        }
+        catch
+        {
+            sslStream.Dispose();
+            throw;
+        }
+    }
+
+    private enum ConnectionState
+    {
+        /// <summary>Being made. What's sent waits in the queue.</summary>
+        Connecting,
+
+        /// <summary>Made, and in use.</summary>
+        Open,
+
+        /// <summary>It couldn't be made. It can be tried again.</summary>
+        Failed,
+
+        /// <summary>It was made and has gone. It can't be made again.</summary>
+        Lost
+    }
+
+    /// <summary>
+    /// The connection to one server, and what its queue writes to.
+    /// </summary>
+    private sealed class Connection : TurnTcpSendQueue.ITarget
+    {
+        public readonly STUNUri Uri;
+        public readonly Socket Socket;
+
+        /// <summary>
+        /// The server's end point as the rest of the channel knows it, whatever the socket is connected to.
+        /// </summary>
+        public readonly IPEndPoint ServerEndPoint;
+
+        /// <summary>When the attempt to connect started.</summary>
+        public DateTime StartedAt;
+
+        public ConnectionState State;
+
+        /// <summary>Why it couldn't be made, if it couldn't.</summary>
+        public SocketError Error;
+
+        public TurnTcpSendQueue Queue;
+
+        /// <summary>
+        /// The TLS stream, or null for TCP. Set by the queue's thread before it writes. That thread is the
+        /// only one that writes, which SslStream needs.
+        /// </summary>
+        public SslStream Stream;
+
+        private readonly TurnTcpSocketTarget _tcp;
+
+        public Connection(STUNUri uri, Socket socket, IPEndPoint serverEndPoint, DateTime startedAt)
+        {
+            Uri = uri;
+            Socket = socket;
+            ServerEndPoint = serverEndPoint;
+            StartedAt = startedAt;
+            _tcp = new TurnTcpSocketTarget(socket);
+        }
+
+        public bool WaitWritable(int timeoutMilliseconds) => _tcp.WaitWritable(timeoutMilliseconds);
 
         public void Write(byte[] frame)
         {
-            if (!_connections._tlsStreams.TryGetValue(_uri, out var sslStream))
+            if (Stream != null)
             {
-                throw new SocketException((int)SocketError.NotConnected);
+                Stream.Write(frame, 0, frame.Length);
             }
-
-            // SslStream.Write isn't thread safe, and a new connection's handshake is made under the
-            // same lock.
-            var writeLock = _connections._tlsWriteLocks.GetOrAdd(_uri, _ => new SemaphoreSlim(1, 1));
-            writeLock.Wait();
-            try
+            else
             {
-                sslStream.Write(frame, 0, frame.Length);
-            }
-            finally
-            {
-                writeLock.Release();
+                _tcp.Write(frame);
             }
         }
     }
@@ -687,9 +844,8 @@ internal sealed class IceServerConnections
                         // The framing above has already consumed exactly this packet's bytes, so one
                         // that can't be processed can be dropped without losing the stream position.
                         // Letting it unwind instead ended this loop for good: the catch below is the
-                        // only handler, the finally drops the TLS stream, and nothing restarts a loop
-                        // that was started fire and forget, so every relayed packet after it was lost
-                        // and the media session went with it. Drop and continue, the way the other ICE
+                        // only handler, and the connection is lost when the loop ends, so every relayed
+                        // packet after it was lost and the media session went with it. Drop and continue, the way the other ICE
                         // receive loops do. See GHSA-6848-qmp4-652w.
                         try
                         {
@@ -714,11 +870,6 @@ internal sealed class IceServerConnections
             {
                 logger.LogError(ex, "TLS read loop exception for {Uri}: {Message}", uri, ex.Message);
             }
-        }
-        finally
-        {
-            _tlsStreams.TryRemove(uri, out _);
-            _tlsWriteLocks.TryRemove(uri, out _);
         }
     }
 }

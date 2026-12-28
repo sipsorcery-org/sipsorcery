@@ -12,7 +12,8 @@ code and not by running it, it says so.
 **Where it's got to** (28 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
-TCP and TLS connections into `IceServerConnections`. B3, in that class, is next, then step 3.
+TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Step 3
+is next. Running that fix on Linux found B7.
 
 ## Summary
 
@@ -174,7 +175,7 @@ permitted. Step 4 keeps permissions on the allocation, per address.
 
 ### 1.6 Bugs found by reading
 
-None of these has been reproduced.
+None of these had been reproduced when they were listed; B6 and B7 have been.
 
 | # | What | Where | Step |
 |---|---|---|---|
@@ -184,6 +185,7 @@ None of these has been reproduced.
 | B4 | `ProcessChecklist` runs can overlap: it's `async void`, started every 50 ms, and awaits an mDNS lookup for each relay pair of a remote candidate with a `.local` name. | 2183–2209 | 8 |
 | B5 | The DNS client for remote candidates with host names is a static field, replaced by every channel's constructor. | 137, 698–705 | 7 |
 | B6 | Once a server has answered anything, a request to it that isn't answered is sent every 50 ms for good: the 25-request timeout applies only to a server that has never answered (`CheckIceServer` tests `LastResponseReceivedAt == DateTime.MinValue`), and the 401 that asks for credentials is an answer. A TURN server that challenges and then goes quiet keeps gathering from completing until ICE connects or fails. Seen by running it (step 1). | `CheckIceServer` | in place, after step 1 |
+| B7 | A server reached over TCP or TLS that couldn't be connected to can't be tried again by an ICE restart except on Windows. The channel has one socket per server for its life, and elsewhere .NET refuses to connect a socket again after a failed attempt. A connection that was made and lost can't be made again on any platform. Seen by running it on Linux (the B3 fix). Each attempt needs a socket, and a receiver, of its own. | `IceServerConnections` | to be decided |
 
 Dead code, to go in the step that moves it: the Refresh branch in `ChecklistEntry.GotStunResponse`
 (493–506; a Refresh carries its server's transaction ID, so `IceServer` gets the response
@@ -390,9 +392,26 @@ receivers, the TCP and TLS halves of `SendOverTCP`, the send queues and `TlsStre
 went from 4,662 lines (it had grown since this plan) to 4,070, and the new class has 724. No
 transcript changed. The class has its own log category, so what it logs is no longer under
 `RtpIceChannel`'s. `StartTlsReadLoop`, `ConfigureTurnTcpSocket` and the certificate check moved
-with it, and the tests call them there; `IceServerConnectionsUnitTest` tests it alone. Then fix B3
-in the new class: connect and handshake once, off the caller's thread, queueing what's sent
-until then (behaviour: the first send no longer blocks; a PR of its own).
+with it, and the tests call them there; `IceServerConnectionsUnitTest` tests it alone.
+
+**B3, fixed in `IceServerConnections`**, a PR of its own. The first send to a server queues its
+message and returns; the connection's own thread, the send queue's writer, connects, does the TLS
+handshake, then writes what's queued. As only that thread writes to a TLS stream, the semaphore per
+stream is gone. Behaviour:
+
+- While a server is being connected to, `CheckIceServer` sends it nothing more. Its requests would
+  otherwise use up the 25 it has, at one every 50 ms (I6), so a connect of over 1.25 s would fail.
+- A server that hasn't accepted the connection and completed the handshake in 10 s
+  (`CONNECT_TIMEOUT_SECONDS`) is given up on. Before, a connect had the operating system's limit
+  and a handshake had none.
+- An attempt that fails is reported by the next check of the server, not by the send. An ICE restart
+  tries again.
+  That can only succeed on Windows, as before (B7).
+- A connection that was made and is lost is reported as `NotConnected` from then on. The code tried to
+  connect the socket again, or do a second handshake on it, which can't work: Windows and Linux both
+  refuse to connect a socket that has been connected, after a reset too.
+
+No transcript changed.
 
 **Step 3 – one sender.** `SendToServer(IceServer, STUNMessage)`: long-term credentials if
 there's a nonce, the RTP socket or the connection, the log, `OnStunMessageSent`. The five

@@ -697,7 +697,8 @@ namespace SIPSorcery.Net
                 rtpPortRange,
                 iceServerCertificateValidation,
                 OnRTPPacketReceived,
-                () => IsClosed);
+                () => IsClosed,
+                _readClock);
             m_rtpTcpReceiverByUri = _iceServerConnections.Receivers;
 
             if (_iceServerConnections.Sockets.Count > 0)
@@ -1183,6 +1184,7 @@ namespace SIPSorcery.Net
                 }
 
                 _iceServerResolver.InitialiseIceServers(_iceServers, _policy, turnServers);
+                _iceServerConnections.Restart();
 
                 foreach (var turnServer in turnServers)
                 {
@@ -1637,6 +1639,21 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("ICE server DNS resolution failed for {Uri}.", iceServer._uri);
                 iceServer.Error = SocketError.TimedOut;
+            }
+            // The connection to a server reached over TCP or TLS is still being made, with the first request
+            // waiting for it. More requests would only wait with it, and count towards the limit below.
+            else if (iceServer.Protocol == ProtocolType.Tcp && _iceServerConnections.IsConnecting(iceServer._uri, out bool timedOut))
+            {
+                if (timedOut)
+                {
+                    logger.LogWarning("Connecting to ICE server {Uri} timed out.", iceServer._uri);
+                    iceServer.Error = SocketError.TimedOut;
+                }
+            }
+            // The connection couldn't be made.
+            else if (iceServer.Protocol == ProtocolType.Tcp && _iceServerConnections.TryTakeFailure(iceServer._uri, out var connectError))
+            {
+                iceServer.Error = connectError;
             }
             // Maximum number of requests have been sent to the ICE server without a response: since its last
             // response, as a server that has answered, such as with a 401 asking for credentials, can still go
@@ -3498,13 +3515,14 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, connecting first
-        /// if need be. The message is queued, and sent as soon as the connection can take it: see
-        /// <see cref="TurnTcpSendQueue"/>. It's never dropped for want of time.
+        /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it. The message is
+        /// queued, and sent as soon as the connection has been made, which the first one starts, and can
+        /// take it: see <see cref="TurnTcpSendQueue"/>. It's never dropped for want of time.
         /// </summary>
         /// <param name="iceServer">The server.</param>
         /// <param name="buffer">The message, framed for the server.</param>
-        /// <returns>The result of connecting and queueing the message. Like a datagram's, it says nothing
+        /// <returns>The result of queueing the message, or why an earlier one couldn't be sent: the
+        /// connection couldn't be made, or has been lost. Like a datagram's, success says nothing
         /// about whether the message arrives.</returns>
         protected virtual SocketError SendOverTCP(IceServer iceServer, byte[] buffer)
         {
