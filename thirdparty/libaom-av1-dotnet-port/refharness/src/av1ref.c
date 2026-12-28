@@ -3,7 +3,7 @@
  *
  *   av1ref decode <dir> <out.tsv> [all]   per-frame MD5 of every *.ivf in dir; all: with
  *                                         AV1D_SET_OUTPUT_ALL_LAYERS
- *   av1ref damage <dir> <out.tsv>         the same with damaged frames: error, corrupted, MD5
+ *   av1ref damage <dir> <out.tsv> [threads] the same with damaged frames: error, corrupted, MD5
  *   av1ref dectime <in.ivf> [threads]     time a decoded frame
  *   av1ref yuv <in.ivf> <out.yuv>         decoded frames as raw planes (debug)
  *
@@ -224,7 +224,7 @@ static int damage(uint32_t *seed, uint8_t *buf, size_t *sz) {
   return 1;
 }
 
-static int damage_file(const char *dir, const char *name, uint32_t seed0, FILE *out) {
+static int damage_file(const char *dir, const char *name, uint32_t seed0, FILE *out, int threads) {
   char path[MAX_PATH];
   FILE *f;
   int w, h;
@@ -237,7 +237,7 @@ static int damage_file(const char *dir, const char *name, uint32_t seed0, FILE *
   snprintf(path, sizeof(path), "%s\\%s", dir, name);
   f = fopen(path, "rb");
   if (!f || !ivf_read_header(f, &w, &h, &fourcc)) return -1;
-  if (open_decoder(&codec, 1)) return -1;
+  if (open_decoder(&codec, threads)) return -1;
   for (; ivf_read_frame(f, &buf, &sz, &cap, &pts); ++packet) {
     aom_codec_iter_t iter = NULL;
     aom_image_t *img;
@@ -262,7 +262,7 @@ static int damage_file(const char *dir, const char *name, uint32_t seed0, FILE *
   return 0;
 }
 
-static int cmd_damage(const char *dir, const char *outpath) {
+static int cmd_damage(const char *dir, const char *outpath, int threads) {
   char **names;
   const int n = list_ivf(dir, &names);
   int i;
@@ -271,7 +271,7 @@ static int cmd_damage(const char *dir, const char *outpath) {
   if (!out) return 1;
   for (i = 0; i < n; ++i) {
     for (seed = 1; seed <= 3; ++seed) {
-      damage_file(dir, names[i], seed * 7919u, out);
+      damage_file(dir, names[i], seed * 7919u, out, threads);
       fflush(out);
     }
     free(names[i]);
@@ -320,7 +320,7 @@ static int cmd_dectime(const char *path, int threads) {
 
 int main(int argc, char **argv) {
   if (argc >= 4 && !strcmp(argv[1], "decode")) return cmd_decode(argv[2], argv[3], argc > 4);
-  if (argc == 4 && !strcmp(argv[1], "damage")) return cmd_damage(argv[2], argv[3]);
+  if (argc >= 4 && !strcmp(argv[1], "damage")) return cmd_damage(argv[2], argv[3], argc > 4 ? atoi(argv[4]) : 1);
   if (argc == 4 && !strcmp(argv[1], "yuv")) return cmd_yuv(argv[2], argv[3]);
   if (argc >= 3 && !strcmp(argv[1], "dectime")) return cmd_dectime(argv[2], argc > 3 ? atoi(argv[3]) : 1);
   fprintf(stderr, "usage: av1ref decode|damage|dectime|yuv ...\n");

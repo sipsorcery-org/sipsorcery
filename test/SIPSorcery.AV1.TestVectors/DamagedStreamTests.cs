@@ -142,7 +142,20 @@ public unsafe class DamagedStreamTests
 
     [Theory]
     [MemberData(nameof(DecoderTests.Streams), MemberType = typeof(DecoderTests))]
-    public void DamagedFramesMatchReference(string name)
+    public void DamagedFramesMatchReference(string name) => Decode(name, 1);
+
+    /// <summary>
+    /// Streams with a frame whose damage goes unnoticed and has it read pixels not decoded yet. With
+    /// threads what is there is chance: the C's pictures differ from run to run, so only errors compare.
+    /// </summary>
+    private static readonly HashSet<string> s_chance = new HashSet<string> { "allintra.ivf", "altref.ivf", "cut.ivf", "screen_intra.ivf" };
+
+    /// <summary>Errors met by worker threads are reported, and recovered from, as by one thread.</summary>
+    [Theory]
+    [MemberData(nameof(DecoderTests.Streams), MemberType = typeof(DecoderTests))]
+    public void DamagedFramesWithThreads(string name) => Decode(name, 4);
+
+    private static void Decode(string name, int threads)
     {
         long liveBefore = aom_mem.aom_mem_live_allocations;
         var expected = DecoderTests.Reference("damage.tsv", name);
@@ -152,7 +165,7 @@ public unsafe class DamagedStreamTests
         foreach (uint seed0 in new[] { 7919u, 2 * 7919u, 3 * 7919u })
         {
             uint seed = seed0;
-            aom_codec_ctx_t codec = DecoderTests.NewDecoder();
+            aom_codec_ctx_t codec = DecoderTests.NewDecoder(threads);
             try
             {
                 for (int i = 0; i < frames.Count; i++)
@@ -170,7 +183,10 @@ public unsafe class DamagedStreamTests
                     void* iter = null;
                     aom_image_t* img = aom_decoder.aom_codec_get_frame(&codec, &iter);
                     string actual = $"{seed0}\t{i}\t{err}\t{corrupted}\t{(img != null ? DecoderTests.ImageMd5(img) : "-")}";
-                    Assert.True(expected[row] == actual, $"{name} row {row}: expected {expected[row]}, got {actual}");
+                    bool same = threads > 1 && s_chance.Contains(name)
+                        ? expected[row].Substring(0, expected[row].LastIndexOf('\t')) == actual.Substring(0, actual.LastIndexOf('\t'))
+                        : expected[row] == actual;
+                    Assert.True(same, $"{name} row {row}: expected {expected[row]}, got {actual}");
                     row++;
                 }
             }

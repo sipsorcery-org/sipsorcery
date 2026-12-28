@@ -62,13 +62,26 @@ public unsafe class DecoderTests
 
     [Theory]
     [MemberData(nameof(Streams))]
-    public void FramesMatchReference(string name)
+    public void FramesMatchReference(string name) => Decode(name, 1, true);
+
+    /// <summary>Decoded by several threads, by rows within tiles and by tiles alone, the frames are the same.</summary>
+    [Theory]
+    [MemberData(nameof(Streams))]
+    public void ThreadsMatchReference(string name)
+    {
+        Decode(name, 2, true);
+        Decode(name, 4, false);
+        Decode(name, 8, true);
+    }
+
+    private static void Decode(string name, int threads, bool rows)
     {
         long liveBefore = aom_mem.aom_mem_live_allocations;
         var expected = Reference("decode.tsv", name);
         Assert.NotEmpty(expected);
         var frames = Ivf.Read(Path.Combine(VectorDir, name)).Frames;
-        aom_codec_ctx_t codec = NewDecoder();
+        aom_codec_ctx_t codec = NewDecoder(threads);
+        aom_codec.aom_codec_control(&codec, aomdx.AV1D_SET_ROW_MT, rows ? 1 : 0);
         int row = 0, shown = 0;
         try
         {
@@ -84,7 +97,7 @@ public unsafe class DecoderTests
                 while ((img = aom_decoder.aom_codec_get_frame(&codec, &iter)) != null)
                 {
                     string actual = $"{i}\t{shown++}\t{img->d_w}\t{img->d_h}\t{ImageMd5(img)}";
-                    Assert.True(expected[row] == actual, $"{name} row {row}: expected {expected[row]}, got {actual}");
+                    Assert.True(expected[row] == actual, $"{name} threads {threads} row {row}: expected {expected[row]}, got {actual}");
                     row++;
                 }
             }
