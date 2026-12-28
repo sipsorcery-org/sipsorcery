@@ -142,5 +142,14 @@ global using static SIPSorcery.AV1.decodeframe;
 global using static SIPSorcery.AV1.obu;
 global using static SIPSorcery.AV1.av1_dx_iface;
 
+// The SIMD kernels (simd/), which the port's rtcd headers point the rtcd entries at.
+global using static SIPSorcery.AV1.convolve_simd;
+global using static SIPSorcery.AV1.loopfilter_simd;
+global using static SIPSorcery.AV1.txfm_simd;
+global using static SIPSorcery.AV1.blend_simd;
+global using static SIPSorcery.AV1.restoration_simd;
+global using static SIPSorcery.AV1.warp_simd;
+global using static SIPSorcery.AV1.cdef_simd;
+
 // C leaves locals uninitialised.
 [module: SkipLocalsInit]

@@ -511,7 +511,7 @@ internal static unsafe partial class warped_motion
   int16_t beta = wm->beta;
   int16_t gamma = wm->gamma;
   int16_t delta = wm->delta;
-  av1_warp_affine_c(mat, @ref, width, height, stride, pred, p_col, p_row, p_width,
+  av1_warp_affine_simd(mat, @ref, width, height, stride, pred, p_col, p_row, p_width,
                   p_height, p_stride, subsampling_x, subsampling_y, conv_params,
                   alpha, beta, gamma, delta);
 }

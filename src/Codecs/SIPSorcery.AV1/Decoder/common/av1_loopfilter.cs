@@ -672,21 +672,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_4_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_6_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_vertical_8_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_8_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_vertical_14_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_14_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                  limits->hev_thr);
         break;
       // no filtering
@@ -696,24 +696,24 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_4_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_6_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_vertical_8_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_8_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                 limits->hev_thr, limits->mblim, limits->lim,
                                 limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_vertical_14_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_14_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                  limits->hev_thr, limits->mblim, limits->lim,
                                  limits->hev_thr);
         break;
@@ -725,21 +725,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_4_simd(dst, dst_stride, limits->mblim, limits->lim,
                            limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_6_simd(dst, dst_stride, limits->mblim, limits->lim,
                            limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_vertical_8_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_8_simd(dst, dst_stride, limits->mblim, limits->lim,
                            limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_vertical_14_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_vertical_14_simd(dst, dst_stride, limits->mblim, limits->lim,
                             limits->hev_thr);
         break;
       // no filtering
@@ -762,15 +762,15 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_quad_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_vertical_4_quad_simd(u_dst, dst_stride, u_limits->mblim,
                                 u_limits->lim, u_limits->hev_thr);
-        aom_lpf_vertical_4_quad_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_vertical_4_quad_simd(v_dst, dst_stride, v_limits->mblim,
                                 v_limits->lim, v_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_quad_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_vertical_6_quad_simd(u_dst, dst_stride, u_limits->mblim,
                                 u_limits->lim, u_limits->hev_thr);
-        aom_lpf_vertical_6_quad_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_vertical_6_quad_simd(v_dst, dst_stride, v_limits->mblim,
                                 v_limits->lim, v_limits->hev_thr);
         break;
       case 8:
@@ -782,21 +782,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_dual_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_vertical_4_dual_simd(u_dst, dst_stride, u_limits->mblim,
                                 u_limits->lim, u_limits->hev_thr,
                                 u_limits->mblim, u_limits->lim,
                                 u_limits->hev_thr);
-        aom_lpf_vertical_4_dual_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_vertical_4_dual_simd(v_dst, dst_stride, v_limits->mblim,
                                 v_limits->lim, v_limits->hev_thr,
                                 v_limits->mblim, v_limits->lim,
                                 v_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_dual_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_vertical_6_dual_simd(u_dst, dst_stride, u_limits->mblim,
                                 u_limits->lim, u_limits->hev_thr,
                                 u_limits->mblim, u_limits->lim,
                                 u_limits->hev_thr);
-        aom_lpf_vertical_6_dual_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_vertical_6_dual_simd(v_dst, dst_stride, v_limits->mblim,
                                 v_limits->lim, v_limits->hev_thr,
                                 v_limits->mblim, v_limits->lim,
                                 v_limits->hev_thr);
@@ -811,15 +811,15 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_vertical_4_c(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
+        aom_lpf_vertical_4_simd(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
                            u_limits->hev_thr);
-        aom_lpf_vertical_4_c(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
+        aom_lpf_vertical_4_simd(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
                            u_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_vertical_6_c(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
+        aom_lpf_vertical_6_simd(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
                            u_limits->hev_thr);
-        aom_lpf_vertical_6_c(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
+        aom_lpf_vertical_6_simd(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
                            v_limits->hev_thr);
         break;
       case 8:
@@ -1030,21 +1030,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_4_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_6_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_horizontal_8_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_8_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_horizontal_14_quad_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_14_quad_simd(dst, dst_stride, limits->mblim, limits->lim,
                                    limits->hev_thr);
         break;
       // no filtering
@@ -1054,24 +1054,24 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_4_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_6_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_horizontal_8_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_8_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                   limits->hev_thr, limits->mblim, limits->lim,
                                   limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_horizontal_14_dual_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_14_dual_simd(dst, dst_stride, limits->mblim, limits->lim,
                                    limits->hev_thr, limits->mblim, limits->lim,
                                    limits->hev_thr);
         break;
@@ -1083,21 +1083,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_4_simd(dst, dst_stride, limits->mblim, limits->lim,
                              limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_6_simd(dst, dst_stride, limits->mblim, limits->lim,
                              limits->hev_thr);
         break;
       // apply 8-tap filtering
       case 8:
-        aom_lpf_horizontal_8_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_8_simd(dst, dst_stride, limits->mblim, limits->lim,
                              limits->hev_thr);
         break;
       // apply 14-tap filtering
       case 14:
-        aom_lpf_horizontal_14_c(dst, dst_stride, limits->mblim, limits->lim,
+        aom_lpf_horizontal_14_simd(dst, dst_stride, limits->mblim, limits->lim,
                               limits->hev_thr);
         break;
       // no filtering
@@ -1120,15 +1120,15 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_quad_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_horizontal_4_quad_simd(u_dst, dst_stride, u_limits->mblim,
                                   u_limits->lim, u_limits->hev_thr);
-        aom_lpf_horizontal_4_quad_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_horizontal_4_quad_simd(v_dst, dst_stride, v_limits->mblim,
                                   v_limits->lim, v_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_quad_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_horizontal_6_quad_simd(u_dst, dst_stride, u_limits->mblim,
                                   u_limits->lim, u_limits->hev_thr);
-        aom_lpf_horizontal_6_quad_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_horizontal_6_quad_simd(v_dst, dst_stride, v_limits->mblim,
                                   v_limits->lim, v_limits->hev_thr);
         break;
       case 8:
@@ -1140,21 +1140,21 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_dual_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_horizontal_4_dual_simd(u_dst, dst_stride, u_limits->mblim,
                                   u_limits->lim, u_limits->hev_thr,
                                   u_limits->mblim, u_limits->lim,
                                   u_limits->hev_thr);
-        aom_lpf_horizontal_4_dual_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_horizontal_4_dual_simd(v_dst, dst_stride, v_limits->mblim,
                                   v_limits->lim, v_limits->hev_thr,
                                   v_limits->mblim, v_limits->lim,
                                   v_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_dual_c(u_dst, dst_stride, u_limits->mblim,
+        aom_lpf_horizontal_6_dual_simd(u_dst, dst_stride, u_limits->mblim,
                                   u_limits->lim, u_limits->hev_thr,
                                   u_limits->mblim, u_limits->lim,
                                   u_limits->hev_thr);
-        aom_lpf_horizontal_6_dual_c(v_dst, dst_stride, v_limits->mblim,
+        aom_lpf_horizontal_6_dual_simd(v_dst, dst_stride, v_limits->mblim,
                                   v_limits->lim, v_limits->hev_thr,
                                   v_limits->mblim, v_limits->lim,
                                   v_limits->hev_thr);
@@ -1169,15 +1169,15 @@ internal static unsafe partial class av1_loopfilter
     switch (@params->filter_length) {
       // apply 4-tap filtering
       case 4:
-        aom_lpf_horizontal_4_c(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
+        aom_lpf_horizontal_4_simd(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
                              u_limits->hev_thr);
-        aom_lpf_horizontal_4_c(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
+        aom_lpf_horizontal_4_simd(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
                              u_limits->hev_thr);
         break;
       case 6:  // apply 6-tap filter for chroma plane only
-        aom_lpf_horizontal_6_c(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
+        aom_lpf_horizontal_6_simd(u_dst, dst_stride, u_limits->mblim, u_limits->lim,
                              u_limits->hev_thr);
-        aom_lpf_horizontal_6_c(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
+        aom_lpf_horizontal_6_simd(v_dst, dst_stride, v_limits->mblim, v_limits->lim,
                              v_limits->hev_thr);
         break;
       case 8:

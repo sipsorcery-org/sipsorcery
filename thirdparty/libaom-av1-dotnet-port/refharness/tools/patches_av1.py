@@ -141,6 +141,9 @@ def c_source(pruned):
         s = rename_block(s, 'TileDataDec *tile_data = pbi->tile_data + row * tiles->cols + col;', 'tile_data', 'this_tile')
         return rename_block(s, 'TileDataDec *const tile_data = pbi->tile_data + i;', 'tile_data', 'this_tile')
     c('av1/decoder/decodeframe.c', frame)
+    # libaom's encoder filters neighbouring blocks with the same limits together (lpf_opt_level 1);
+    # its decoder does not. The picture is the same, and the SIMD kernels do 16 pixels in one go.
+    c('av1/decoder/decodeframe.c', lambda s: s.replace('pbi->num_workers, &pbi->lf_row_sync, 0);', 'pbi->num_workers, &pbi->lf_row_sync, 1);'))
     c('av1/decoder/obu.c', lambda s: s.replace('offsetof(SequenceHeader, op_params)', '(size_t)((const uint8_t *)&seq_params_old->op_params - (const uint8_t *)seq_params_old)'))
 
     def copy_fun(s):

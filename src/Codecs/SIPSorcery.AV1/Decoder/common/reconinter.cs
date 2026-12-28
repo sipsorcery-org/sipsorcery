@@ -14668,7 +14668,7 @@ internal static unsafe partial class reconinter
   int ssx = inter_pred_params->subsampling_x;
   uint8_t* mask = av1_get_compound_type_mask(comp_data, sb_type);
   int mask_stride = block_size_wide[sb_type];
-  aom_lowbd_blend_a64_d16_mask_c(dst, (uint)dst_stride, src0, (uint)src0_stride, src1,
+  aom_lowbd_blend_a64_d16_mask_simd(dst, (uint)dst_stride, src0, (uint)src0_stride, src1,
                                (uint)src1_stride, mask, (uint)mask_stride, w, h, ssx, ssy,
                                &inter_pred_params->conv_params);
 }
@@ -14698,7 +14698,7 @@ internal static unsafe partial class reconinter
 
   if (((inter_pred_params->conv_params.plane) == 0) &&
       comp_data->type == COMPOUND_DIFFWTD) {
-    av1_build_compound_diffwtd_mask_d16_c(
+    av1_build_compound_diffwtd_mask_d16_simd(
         comp_data->seg_mask, comp_data->mask_type, org_dst, org_dst_stride,
         tmp_buf16, tmp_buf_stride, inter_pred_params->block_height,
         inter_pred_params->block_width, &inter_pred_params->conv_params,
@@ -14901,7 +14901,7 @@ internal static unsafe partial class reconinter
     int tmp_stride = ctxt->adjacent_stride[plane];
     uint8_t* tmp = &ctxt->adjacent[plane][plane_col];
     uint8_t* mask = av1_get_obmc_mask(bh);
-    aom_blend_a64_vmask_c(dst, (uint)dst_stride, dst, (uint)dst_stride, tmp, (uint)tmp_stride, mask,
+    aom_blend_a64_vmask_simd(dst, (uint)dst_stride, dst, (uint)dst_stride, tmp, (uint)tmp_stride, mask,
                         bw, bh);
   }
 }
@@ -14930,7 +14930,7 @@ internal static unsafe partial class reconinter
     uint8_t* tmp = &ctxt->adjacent[plane][plane_row * tmp_stride];
     uint8_t* mask = av1_get_obmc_mask(bw);
 
-    aom_blend_a64_hmask_c(dst, (uint)dst_stride, dst, (uint)dst_stride, tmp, (uint)tmp_stride, mask,
+    aom_blend_a64_hmask_simd(dst, (uint)dst_stride, dst, (uint)dst_stride, tmp, (uint)tmp_stride, mask,
                         bw, bh);
   }
 }
@@ -15062,7 +15062,7 @@ internal static unsafe partial class reconinter
       uint8_t* wedge_mask = av1_get_contiguous_soft_mask(wedge_index, wedge_sign, bsize);
       int subw = ((2 * mi_size_wide[bsize] == bw) ? 1 : 0);
       int subh = ((2 * mi_size_high[bsize] == bh) ? 1 : 0);
-      aom_blend_a64_mask_c(comppred, (uint)compstride, intrapred, (uint)intrastride,
+      aom_blend_a64_mask_simd(comppred, (uint)compstride, intrapred, (uint)intrastride,
                          interpred, (uint)interstride, wedge_mask, block_size_wide[bsize],
                          bw, bh, subw, subh);
     }
@@ -15070,7 +15070,7 @@ internal static unsafe partial class reconinter
   }
 
   uint8_t* mask = (byte*)&smooth_interintra_mask_buf[mode][plane_bsize];
-  aom_blend_a64_mask_c(comppred, (uint)compstride, intrapred, (uint)intrastride, interpred,
+  aom_blend_a64_mask_simd(comppred, (uint)compstride, intrapred, (uint)intrastride, interpred,
                      (uint)interstride, mask, (uint)bw, bw, bh, 0, 0);
 }
 

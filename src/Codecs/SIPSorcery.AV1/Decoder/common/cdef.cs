@@ -138,7 +138,7 @@ internal static unsafe partial class cdef
     internal static void av1_cdef_copy_sb8_16_lowbd(uint16_t* dst, int dstride, uint8_t* src, int src_voffset, int src_hoffset, int sstride, int vsize, int hsize)
     {
   uint8_t* @base = &src[src_voffset * (ptrdiff_t)sstride + src_hoffset];
-  cdef_copy_rect8_8bit_to_16bit_c(dst, dstride, @base, sstride, hsize, vsize);
+  cdef_copy_rect8_8bit_to_16bit_simd(dst, dstride, @base, sstride, hsize, vsize);
 }
 
     internal static void av1_cdef_copy_sb8_16(AV1_COMMON* cm, uint16_t* dst, int dstride, uint8_t* src, int src_voffset, int src_hoffset, int sstride, int vsize, int hsize)

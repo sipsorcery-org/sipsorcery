@@ -5173,7 +5173,7 @@ internal static unsafe partial class decodeframe
     if (((cm->lf.filter_level[0]) != 0) || ((cm->lf.filter_level[1]) != 0)) {
       av1_loop_filter_frame_mt(&cm->cur_frame->buf, cm, &pbi->dcb.xd, 0,
                                num_planes, 0, pbi->tile_workers,
-                               pbi->num_workers, &pbi->lf_row_sync, 0);
+                               pbi->num_workers, &pbi->lf_row_sync, 1);
     }
 
     int do_cdef = ((((pbi->skip_loop_filter) == 0) && !cm->features.coded_lossless &&

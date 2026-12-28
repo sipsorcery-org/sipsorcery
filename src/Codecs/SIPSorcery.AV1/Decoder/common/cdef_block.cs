@@ -323,7 +323,7 @@ internal static unsafe partial class cdef_block
     int bx2 = dlist[bi + 1].bx;
     int pos1 = 8 * by * ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3) + 8 * bx;
     int pos2 = 8 * by2 * ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3) + 8 * bx2;
-    cdef_find_dir_dual_c(&@in[pos1], &@in[pos2], ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3), &var[by][bx],
+    cdef_find_dir_dual_simd(&@in[pos1], &@in[pos2], ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3), &var[by][bx],
                        &var[by2][bx2], coeff_shift, &dir[by][bx],
                        &dir[by2][bx2]);
   }
@@ -332,7 +332,7 @@ internal static unsafe partial class cdef_block
   if ((cdef_count % 2) != 0) {
     int by = dlist[bi].by;
     int bx = dlist[bi].bx;
-    dir[by][bx] = cdef_find_dir_c(&@in[8 * by * ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3) + 8 * bx],
+    dir[by][bx] = cdef_find_dir_simd(&@in[8 * by * ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3) + 8 * bx],
                                 ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3), &var[by][bx], coeff_shift);
   }
 }
@@ -390,7 +390,7 @@ internal static unsafe partial class cdef_block
      * strength_index == 2 : enable_primary = 0, enable_secondary = 1
      * strength_index == 3 : enable_primary = 0, enable_secondary = 0
      */
-    cdef_filter_block_func* cdef_filter_fn = stackalloc cdef_filter_block_func[4] { &cdef_filter_8_0_c, &cdef_filter_8_1_c, &cdef_filter_8_2_c, &cdef_filter_8_3_c };
+    cdef_filter_block_func* cdef_filter_fn = stackalloc cdef_filter_block_func[4] { &cdef_filter_8_0_simd, &cdef_filter_8_1_simd, &cdef_filter_8_2_simd, &cdef_filter_8_3_c };
 
     for (bi = 0; bi < cdef_count; bi++) {
       by = dlist[bi].by;

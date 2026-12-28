@@ -573,7 +573,7 @@ internal static unsafe partial class convolve
   if ((conv_params->is_compound) != 0) {
     Debug.Assert(conv_params->dst != null);
   }
-  av1_convolve_2d_scale_c(src, src_stride, dst, dst_stride, w, h, filter_params_x,
+  av1_convolve_2d_scale_simd(src, src_stride, dst, dst_stride, w, h, filter_params_x,
                         filter_params_y, subpel_x_qn, x_step_qn, subpel_y_qn,
                         y_step_qn, conv_params);
 }
@@ -583,17 +583,17 @@ internal static unsafe partial class convolve
   bool need_x = subpel_x_qn != 0;
   bool need_y = subpel_y_qn != 0;
   if (!need_x && !need_y) {
-    av1_dist_wtd_convolve_2d_copy_c(src, src_stride, dst, dst_stride, w, h,
+    av1_dist_wtd_convolve_2d_copy_simd(src, src_stride, dst, dst_stride, w, h,
                                   conv_params);
   } else if (need_x && !need_y) {
-    av1_dist_wtd_convolve_x_c(src, src_stride, dst, dst_stride, w, h,
+    av1_dist_wtd_convolve_x_simd(src, src_stride, dst, dst_stride, w, h,
                             filter_params_x, subpel_x_qn, conv_params);
   } else if (!need_x && need_y) {
-    av1_dist_wtd_convolve_y_c(src, src_stride, dst, dst_stride, w, h,
+    av1_dist_wtd_convolve_y_simd(src, src_stride, dst, dst_stride, w, h,
                             filter_params_y, subpel_y_qn, conv_params);
   } else {
     Debug.Assert(need_y && need_x);
-    av1_dist_wtd_convolve_2d_c(src, src_stride, dst, dst_stride, w, h,
+    av1_dist_wtd_convolve_2d_simd(src, src_stride, dst, dst_stride, w, h,
                              filter_params_x, filter_params_y, subpel_x_qn,
                              subpel_y_qn, conv_params);
   }
@@ -606,14 +606,14 @@ internal static unsafe partial class convolve
   if (!need_x && !need_y) {
     aom_convolve_copy_c(src, src_stride, dst, dst_stride, w, h);
   } else if (need_x && !need_y) {
-    av1_convolve_x_sr_c(src, src_stride, dst, dst_stride, w, h, filter_params_x,
+    av1_convolve_x_sr_simd(src, src_stride, dst, dst_stride, w, h, filter_params_x,
                       subpel_x_qn, conv_params);
   } else if (!need_x && need_y) {
-    av1_convolve_y_sr_c(src, src_stride, dst, dst_stride, w, h, filter_params_y,
+    av1_convolve_y_sr_simd(src, src_stride, dst, dst_stride, w, h, filter_params_y,
                       subpel_y_qn);
   } else {
     Debug.Assert(need_x && need_y);
-    av1_convolve_2d_sr_c(src, src_stride, dst, dst_stride, w, h, filter_params_x,
+    av1_convolve_2d_sr_simd(src, src_stride, dst, dst_stride, w, h, filter_params_x,
                        filter_params_y, subpel_x_qn, subpel_y_qn, conv_params);
   }
 }

@@ -71,7 +71,7 @@ internal static unsafe partial class idct
   if (UNLIKELY(txfm_param.is_hbd)) {
     av1_highbd_inv_txfm_add_c(dqcoeff, dst, stride, &txfm_param);
   } else {
-    av1_inv_txfm_add_c(dqcoeff, dst, stride, &txfm_param);
+    av1_inv_txfm_add_simd(dqcoeff, dst, stride, &txfm_param);
   }
 }
 

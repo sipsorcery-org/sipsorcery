@@ -550,7 +550,7 @@ internal static unsafe partial class restoration
     int w = AOMMIN(procunit_width, (stripe_width - j + 15) & ~15);
     uint8_t* src_p = src + j;
     uint8_t* dst_p = dst + j;
-    av1_wiener_convolve_add_src_c(
+    av1_wiener_convolve_add_src_simd(
         src_p, src_stride, dst_p, dst_stride, (short*)&(rui->wiener_info.hfilter), 16,
         (short*)&(rui->wiener_info.vfilter), 16, w, stripe_height, &conv_params);
   }
@@ -1035,7 +1035,7 @@ internal static unsafe partial class restoration
 
   for (int j = 0; j < stripe_width; j += procunit_width) {
     int w = AOMMIN(procunit_width, stripe_width - j);
-    if (av1_apply_selfguided_restoration_c(
+    if (av1_apply_selfguided_restoration_simd(
             src + j, w, stripe_height, src_stride, rui->sgrproj_info.ep,
             rui->sgrproj_info.xqd, dst + j, dst_stride, tmpbuf, bit_depth,
             0) != 0) {
