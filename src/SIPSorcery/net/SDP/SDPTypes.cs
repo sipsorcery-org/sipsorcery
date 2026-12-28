@@ -204,14 +204,26 @@ public class MediaStreamStatusType
     public static MediaStreamStatusEnum GetAnswerMediaStreamStatus(MediaStreamStatusEnum offered, MediaStreamStatusEnum local)
     {
         // We can send if we want to and they'll receive, and receive if we want to and they'll send.
-        bool send = IsSending(local) && IsReceiving(offered);
-        bool receive = IsReceiving(local) && IsSending(offered);
-
-        return send && receive ? MediaStreamStatusEnum.SendRecv :
-            send ? MediaStreamStatusEnum.SendOnly :
-            receive ? MediaStreamStatusEnum.RecvOnly :
-            MediaStreamStatusEnum.Inactive;
+        return FromSendReceive(IsSending(local) && IsReceiving(offered), IsReceiving(local) && IsSending(offered));
     }
+
+    /// <summary>
+    /// Gets the direction that only sends and only receives if both directions do, each seen from the same side.
+    /// </summary>
+    internal static MediaStreamStatusEnum Intersect(MediaStreamStatusEnum first, MediaStreamStatusEnum second) =>
+        FromSendReceive(IsSending(first) && IsSending(second), IsReceiving(first) && IsReceiving(second));
+
+    /// <summary>
+    /// Gets a direction as the other side sees it: our sendonly is its recvonly.
+    /// </summary>
+    internal static MediaStreamStatusEnum Reverse(MediaStreamStatusEnum status) =>
+        FromSendReceive(IsReceiving(status), IsSending(status));
+
+    private static MediaStreamStatusEnum FromSendReceive(bool send, bool receive) =>
+        send && receive ? MediaStreamStatusEnum.SendRecv :
+        send ? MediaStreamStatusEnum.SendOnly :
+        receive ? MediaStreamStatusEnum.RecvOnly :
+        MediaStreamStatusEnum.Inactive;
 
     private static bool IsSending(MediaStreamStatusEnum status) =>
         status == MediaStreamStatusEnum.SendRecv || status == MediaStreamStatusEnum.SendOnly;
