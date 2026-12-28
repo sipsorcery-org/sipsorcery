@@ -324,6 +324,16 @@ namespace SIPSorcery.Net
         public IPEndPoint TextControlDestinationEndPoint => TextStream?.ControlDestinationEndPoint;
 
         /// <summary>
+        /// The session's media streams of every kind, in the order they were added. That's the order their
+        /// m-lines have in an offer, unless a remote description has placed them.
+        /// </summary>
+        /// <remarks>
+        /// Any thread can go through the list while a stream is added: that gives the property a new list and
+        /// leaves this one as it is. Streams are never removed, so one can be here without a track.
+        /// </remarks>
+        public IReadOnlyList<MediaStream> MediaStreams => _mediaStreams.ReadOnly;
+
+        /// <summary>
         /// List of all Audio Streams for this session
         /// </summary>
         public List<AudioStream> AudioStreamList { get; private set; } = new List<AudioStream>();
@@ -1825,7 +1835,7 @@ namespace SIPSorcery.Net
         /// </summary>
         internal SdpNegotiationSnapshot TakeNegotiationSnapshot()
         {
-            var snapshot = SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, AudioStreamList, VideoStreamList, TextStreamList, _fecPayloadTypes);
+            var snapshot = SdpNegotiationSnapshot.Take(rtpSessionConfig, SrtpCryptoSuites, _mediaStreams.All, _fecPayloadTypes);
             snapshot.IsWebRtc = NegotiatesAsWebRtc;
             return snapshot;
         }

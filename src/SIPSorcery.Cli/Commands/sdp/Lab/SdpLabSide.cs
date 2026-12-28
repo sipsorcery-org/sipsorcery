@@ -71,8 +71,7 @@ internal sealed class SdpLabSide
         Session = session;
         Profile = profile;
         _note = note;
-        _tracks = session.AudioStreamList.Concat<MediaStream>(session.VideoStreamList).Concat(session.TextStreamList)
-            .Select(x => x.LocalTrack).OfType<MediaStreamTrack>().ToHashSet();
+        _tracks = session.MediaStreams.Select(x => x.LocalTrack).OfType<MediaStreamTrack>().ToHashSet();
     }
 
     public string Name { get; }
@@ -253,13 +252,7 @@ internal sealed class SdpLabSide
 
     private void RemoveTrack(SDPMediaTypesEnum kind, int? index)
     {
-        IEnumerable<MediaStream> streams = kind switch
-        {
-            SDPMediaTypesEnum.audio => Session.AudioStreamList,
-            SDPMediaTypesEnum.video => Session.VideoStreamList,
-            _ => Session.TextStreamList,
-        };
-        var stream = streams.LastOrDefault(x => x.LocalTrack != null && (index == null || x.Index == index))
+        var stream = Session.MediaStreams.LastOrDefault(x => x.MediaType == kind && x.LocalTrack != null && (index == null || x.Index == index))
             ?? throw new SdpLabException($"{Whose} side has no {kind} track to remove.");
 
         Session.removeTrack(stream.LocalTrack);
@@ -310,7 +303,7 @@ internal sealed class SdpLabSide
     private List<MediaStream> Streams(MediaSessionSnapshot snapshot)
     {
         var order = snapshot.Streams.Select(x => (x.Kind, x.Index)).ToList();
-        return Session.AudioStreamList.Concat<MediaStream>(Session.VideoStreamList).Concat(Session.TextStreamList)
+        return Session.MediaStreams
             .Where(x => order.Contains((x.MediaType, x.Index)) && (Session is RTCPeerConnection || !_removed.Contains(x)))
             .OrderBy(x => order.IndexOf((x.MediaType, x.Index)))
             .ToList();

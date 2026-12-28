@@ -4,12 +4,14 @@ How to move `RTPSession` from three lists of media streams (audio, video and tex
 written on 27 December 2026 from master at `a62480e0d`, and line numbers are as of that commit.
 Where something was found by reading the code and not by running it, it says so.
 
-**Where it's got to** (27 December 2026): step 0 done (PR #2192): B1 is fixed, and
+**Where it's got to** (28 December 2026): all five steps are done, and `RTPSession` has gone from
+4,192 lines to 3,742. Step by step: step 0 done (PR #2192): B1 is fixed, and
 `RTPSessionStreamOrderUnitTest` pins the search order. Step 1 done (PR #2193):
 `MediaStreamCollection` has every stream, and the SDP is built from it. Step 2 done (PR #2194): the
 plain loops go through the collection. Step 3 done (PR #2195): so does
-adding and removing tracks, which fixes B3. Step 4 done: so does the receive path, which fixes B2.
-Step 5 is next.
+adding and removing tracks, which fixes B3. Step 4 done (PR #2196): so
+does the receive path, which fixes B2. Step 5 done: `MediaStreams` is public, and the callers use it.
+The [open questions](#5-open-questions) are what's left.
 
 ## Summary
 
@@ -161,8 +163,8 @@ sort by `MediaInsertionOrder` now.
 - **The protected virtual methods** are still called, so overrides still work. An override of
   `GetOrCreateAudioStream` or `GetNextAudioStreamByLocalTrack` can only have added its stream to the
   public list, so the session adds the stream it gets back to the collection if it isn't there.
-- **New:** `public IReadOnlyList<MediaStream> MediaStreams`, returning `All`, for the callers that
-  join the three lists today.
+- **New:** `public IReadOnlyList<MediaStream> MediaStreams`, for the callers that joined the three
+  lists. It's `All` in a read-only wrapper, so an application can't change the session's own array.
 
 Package validation compares the API with the NuGet baseline on `dotnet pack`. Adding a property
 passes; removing or retyping the lists wouldn't.
@@ -208,12 +210,12 @@ Packets per second are the same or slightly up (300 ns a packet for one audio an
 before and after; 332 ns before and 317 after for eight audio and one video), with no more
 allocated per packet.
 
-**Step 5: the callers.** Add `MediaStreams`. `SdpNegotiationSnapshot.Take` takes one list and
-splits it by kind itself. `RTCPeerConnection`, `MediaSessionSnapshotBuilder`, the CLI and the
-softphone stop joining lists. The peer connection's places are for audio and video only and must
-keep leaving text out.
-
-I'd expect `RTPSession` to lose around 400 lines in all. That's an estimate, not a count.
+**Step 5: the callers.** *Done.* `MediaStreams` is public. `SdpNegotiationSnapshot.Take` takes one
+list and splits it by kind itself. `RTCPeerConnection`, `MediaSessionSnapshotBuilder`, the CLI and
+the softphone read `MediaStreams` instead of joining lists. The peer connection's three places leave
+text out through one property, `AudioAndVideoStreams`, and `RTCPeerConnectionStreamOrderUnitTest`
+covers that and the order. The SDP lab's lines on the packets of each stream are now in m-line order,
+where they had audio first.
 
 ### Not in this plan
 

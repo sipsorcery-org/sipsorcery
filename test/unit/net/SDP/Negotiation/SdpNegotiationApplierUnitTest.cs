@@ -54,7 +54,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 var remote = SDP.ParseSDPDescription(sdp);
                 var snapshot = SdpNegotiationSnapshot.Take(_config, new SDPSecurityDescription.CryptoSuites[0],
-                    OfKind(SDPMediaTypesEnum.audio), OfKind(SDPMediaTypesEnum.video), OfKind(SDPMediaTypesEnum.text), new RtpFecPayloadTypes());
+                    All, new RtpFecPayloadTypes());
                 snapshot.IsWebRtc = _isWebRtc;
 
                 var negotiation = SdpNegotiator.Negotiate(type, remote, snapshot);
