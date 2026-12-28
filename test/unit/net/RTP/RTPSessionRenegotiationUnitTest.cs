@@ -7,6 +7,7 @@
 //
 // History:
 // 16 Feb 2026	Contributors	Created.
+// 28 Dec 2026	Claude Code - Opus 5.6	A track added after the offer or answer was created.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -16,6 +17,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Net.UnitTests.Helpers;
 using SIPSorcery.SIP.App;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
@@ -189,6 +191,68 @@ a=sendrecv";
             rtpSession.Close("normal");
 
             logger.LogDebug("-----------------------------------------");
+        }
+
+        /// <summary>
+        /// A video track added after an audio offer was set isn't in the offer, so the answer having no video
+        /// m-line doesn't decline it (RFC 3264 section 6 has one for each of the offer's): it keeps its direction
+        /// and its RTCP session, and a renegotiation is still needed for it. The re-offer has it.
+        /// </summary>
+        [Fact]
+        public void TrackAddedAfterTheOfferIsNotDeclinedByTheAnswer()
+        {
+            using var alice = new RtpSessionBuilder().WithAudioTrack().Build();
+            using var bob = new RtpSessionBuilder().WithAudioTrack().Build();
+
+            var offer = alice.CreateOffer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, alice.SetLocalDescription(SdpType.offer, offer));
+            alice.addTrack(new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, 96)));
+            Answer(alice, bob, offer);
+
+            Assert.Equal(MediaStreamStatusEnum.SendRecv, alice.VideoStream.LocalTrack.StreamStatus);
+            Assert.False(alice.VideoStream.RtcpSession.IsClosed);
+            Assert.True(alice.RequireRenegotiation);
+
+            var next = alice.CreateOffer(IPAddress.Loopback);
+            Assert.Contains(next.Media, x => x.Media == SDPMediaTypesEnum.video && x.Port != 0);
+            Assert.Equal(SetDescriptionResultEnum.OK, alice.SetLocalDescription(SdpType.offer, next));
+            Answer(alice, bob, next);
+            Assert.False(alice.RequireRenegotiation);
+        }
+
+        /// <summary>
+        /// A video track added after an answer was created, which has the video m-line inactive, doesn't send once
+        /// that answer is set (RFC 3264 section 6.1). The next offer has the track's own direction.
+        /// </summary>
+        [Fact]
+        public void TrackAddedAfterTheAnswerKeepsToTheAnswer()
+        {
+            using var alice = new RtpSessionBuilder().WithAudioTrack().WithVideoTrack().Build();
+            using var bob = new RtpSessionBuilder().WithAudioTrack().Build();
+
+            var offer = alice.CreateOffer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, alice.SetLocalDescription(SdpType.offer, offer));
+            Assert.Equal(SetDescriptionResultEnum.OK, bob.SetRemoteDescription(SdpType.offer, offer));
+            var answer = bob.CreateAnswer(IPAddress.Loopback);
+            Assert.Equal(MediaStreamStatusEnum.Inactive, answer.Media.Single(x => x.Media == SDPMediaTypesEnum.video).MediaStreamStatus);
+
+            var track = new MediaStreamTrack(new VideoFormat(VideoCodecsEnum.VP8, 96));
+            bob.addTrack(track);
+            Assert.Equal(SetDescriptionResultEnum.OK, bob.SetLocalDescription(SdpType.answer, answer));
+
+            Assert.Same(track, bob.VideoStream.LocalTrack);
+            Assert.Equal(MediaStreamStatusEnum.Inactive, track.StreamStatus);
+            Assert.True(bob.RequireRenegotiation);
+            Assert.Equal(MediaStreamStatusEnum.SendRecv,
+                bob.CreateOffer(IPAddress.Loopback).Media.Single(x => x.Media == SDPMediaTypesEnum.video).MediaStreamStatus);
+        }
+
+        private static void Answer(RTPSession offerer, RTPSession answerer, SDP offer)
+        {
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, offer));
+            var answer = answerer.CreateAnswer(IPAddress.Loopback);
+            Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetLocalDescription(SdpType.answer, answer));
+            Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, answer));
         }
     }
 }

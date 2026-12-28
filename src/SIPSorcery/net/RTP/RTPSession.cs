@@ -187,7 +187,8 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Whether the session's media has changed since a remote description was last set, so it needs
         /// an offer/answer exchange: the W3C WebRTC API's negotiation-needed flag. It's set when a track is
-        /// added or removed, and cleared when <see cref="SetRemoteDescription(SdpType, SDP)"/> succeeds. A
+        /// added or removed, and cleared when <see cref="SetRemoteDescription(SdpType, SDP)"/> succeeds, unless
+        /// what's set is the answer to an offer created before the change, which doesn't have it. A
         /// new session is therefore true as soon as its first track is added: nothing has been negotiated
         /// yet. Creating an offer or answer doesn't change it, and nothing here reads it to decide which to
         /// make: <see cref="CreateOffer(IPAddress)"/> makes an offer and <see cref="CreateAnswer(IPAddress)"/>
@@ -1060,6 +1061,12 @@ namespace SIPSorcery.Net
         private bool _isLocalOfferSet;
 
         /// <summary>
+        /// The streams of the last offer of ours that was set, each with the local track it had in it, or null if
+        /// none has been. A track added since the offer was created isn't among them.
+        /// </summary>
+        private List<(MediaStream Stream, MediaStreamTrack Track)> _offeredTracks;
+
+        /// <summary>
         /// Set when a remote offer has been set and no offer or answer of ours since: see
         /// <see cref="IsRemoteOfferPending"/>.
         /// </summary>
@@ -1099,6 +1106,12 @@ namespace SIPSorcery.Net
             /// where they differ from the track's when the SDP was created.
             /// </summary>
             public readonly List<TrackDirection> Directions = new List<TrackDirection>();
+
+            /// <summary>An offer: every stream it has, with its local track in it.</summary>
+            public List<(MediaStream Stream, MediaStreamTrack Track)> OfferedTracks;
+
+            /// <summary>An answer: the direction each stream's m-line has in it.</summary>
+            public List<(MediaStream Stream, MediaStreamStatusEnum Status)> AnsweredDirections;
 
             /// <summary>An offer's video FEC payload types, or null for an answer.</summary>
             public RtpFecPayloadTypes.OfferDraft Fec;
@@ -1173,6 +1186,7 @@ namespace SIPSorcery.Net
             {
                 Type = SdpType.offer,
                 Fec = _fecPayloadTypes.DraftOffer(streams, rtpSessionConfig.IsMediaMultiplexed),
+                OfferedTracks = streams,
             };
             buildStreams = new List<SdpBuildStream>();
 
@@ -1258,7 +1272,7 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Makes the changes a created offer or answer keeps, once it's set as the session's own. A stream the
         /// application has since given a track, or a track whose direction it has since set, keeps the
-        /// application's: the next offer has it.
+        /// application's: the next offer has it. Until then the track does no more than an answer says.
         /// </summary>
         private protected virtual void ApplyCreatedDescription(CreatedDescription created)
         {
@@ -1285,6 +1299,16 @@ namespace SIPSorcery.Net
                 {
                     track.StreamStatus = direction.Status;
                     track.StreamStatusBeforeAnswer = direction.StatusBeforeAnswer;
+                }
+            }
+
+            if (created.AnsweredDirections != null)
+            {
+                // A track added, or a direction set, since the answer was created: what the answer doesn't have
+                // waits for the next exchange (RFC 3264 section 6.1, W3C WebRTC's [[CurrentDirection]]).
+                foreach (var (stream, answered) in created.AnsweredDirections)
+                {
+                    stream.LocalTrack?.NarrowStreamStatusForAnswer(MediaStreamStatusType.Intersect(stream.LocalTrack.StreamStatus, answered));
                 }
             }
 
@@ -1321,6 +1345,7 @@ namespace SIPSorcery.Net
             if (created.Type == SdpType.offer)
             {
                 _isLocalOfferSet = true;
+                _offeredTracks = created.OfferedTracks;
             }
 
             _isRemoteOfferPending = false;
@@ -1567,7 +1592,11 @@ namespace SIPSorcery.Net
                     offer.Connection?.ConnectionAddress != null ? IPAddress.Parse(offer.Connection.ConnectionAddress) : null);
 
                 var buildStreams = mediaStreams.Select(x => SdpBuildStream.TakeSnapshot(x, GetRtpPortForSessionDescription(x))).ToList();
-                var created = new CreatedDescription { Type = SdpType.answer };
+                var created = new CreatedDescription
+                {
+                    Type = SdpType.answer,
+                    AnsweredDirections = mediaStreams.Select((x, i) => (x, buildStreams[i].StreamStatus)).ToList(),
+                };
 
                 BuildSessionDescription(SdpType.answer, buildStreams, created, sdpConnectionAddress, offer);
 
@@ -1791,6 +1820,9 @@ namespace SIPSorcery.Net
                 return DescriptionFailed(negotiation.Result, negotiation.FailureReason);
             }
 
+            // An answer has no m-line for a stream added since our offer, which isn't declined for that.
+            negotiation.Omitted.RemoveAll(x => !IsInLocalOffer(x.Stream));
+
             _descriptionRecorder.SetNegotiation(negotiation);
 
             if (sdpType == SdpType.answer)
@@ -1829,6 +1861,22 @@ namespace SIPSorcery.Net
             _descriptionRecorder.SetFailureReason(reason);
             return result;
         }
+
+        /// <summary>
+        /// Whether a stream was in the last offer of ours that was set. True if none has been, as for a session
+        /// that's given an answer without its offer being set.
+        /// </summary>
+        private bool IsInLocalOffer(MediaStream stream)
+            => _offeredTracks == null || _offeredTracks.Any(x => ReferenceEquals(x.Stream, stream));
+
+        /// <summary>
+        /// Whether applying a remote description leaves something to negotiate: a local track added, replaced or
+        /// removed since the offer it answers was created. A remote offer has our answer still to come. A
+        /// WebRTC peer connection works it out once the exchange completes.
+        /// </summary>
+        private protected virtual bool IsRenegotiationRequiredAfter(SdpType remoteType)
+            => remoteType == SdpType.answer && _offeredTracks != null && _mediaStreams.All.Any(stream =>
+                !ReferenceEquals(stream.LocalTrack, _offeredTracks.FirstOrDefault(x => ReferenceEquals(x.Stream, stream)).Track));
 
         /// <summary>
         /// Our side of a negotiation: what <see cref="SdpNegotiator"/> decides from.
@@ -1960,7 +2008,7 @@ namespace SIPSorcery.Net
 
             // The remote description, then the events. A declined stream agreed no formats, so it doesn't
             // report any.
-            RequireRenegotiation = false;
+            RequireRenegotiation = IsRenegotiationRequiredAfter(sdpType);
             RemoteDescription = sessionDescription;
             _isRemoteOfferPending = sdpType == SdpType.offer;
 

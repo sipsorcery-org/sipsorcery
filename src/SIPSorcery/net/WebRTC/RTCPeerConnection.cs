@@ -466,7 +466,8 @@ namespace SIPSorcery.Net
         /// <summary>
         /// As <see cref="RTPSession.RequireRenegotiation"/>. Set in the stable signalling state, it raises
         /// <see cref="onnegotiationneeded"/> a moment later, so tracks added one after another need only one
-        /// exchange.
+        /// exchange. It's worked out again each time an exchange completes, so a track added during one, too late
+        /// for its offer or answer, raises the event then (W3C WebRTC section 4.7.3).
         /// </summary>
         public override bool RequireRenegotiation
         {
@@ -1042,7 +1043,7 @@ namespace SIPSorcery.Net
 
             if (signalingState == RTCSignalingState.stable)
             {
-                UpdateDataChannelsForCompletedExchange();
+                UpdateForCompletedExchange();
             }
 
             return SetDescriptionResultEnum.OK;
@@ -1115,9 +1116,9 @@ namespace SIPSorcery.Net
                 {
                     onsignalingstatechange?.Invoke();
 
-                    // Back to the last exchange's descriptions, and data channels the withdrawn offer had
-                    // need another (W3C WebRTC section 4.7.3). Not for a remote offer, which follows at once.
-                    UpdateDataChannelsForCompletedExchange();
+                    // Back to the last exchange's descriptions, and what the withdrawn offer had needs
+                    // another (W3C WebRTC section 4.7.3). Not for a remote offer, which follows at once.
+                    UpdateForCompletedExchange();
                 }
                 return SetDescriptionResultEnum.OK;
             }
@@ -1549,7 +1550,7 @@ namespace SIPSorcery.Net
                     // nothing, nor does one from a track event handler skip this.
                     if (signalingState == RTCSignalingState.stable)
                     {
-                        UpdateDataChannelsForCompletedExchange();
+                        UpdateForCompletedExchange();
                     }
                 }
             }
@@ -2045,7 +2046,11 @@ namespace SIPSorcery.Net
             }
             else
             {
-                var created = new CreatedDescription { Type = SdpType.answer };
+                var created = new CreatedDescription
+                {
+                    Type = SdpType.answer,
+                    AnsweredDirections = new List<(MediaStream, MediaStreamStatusEnum)>(),
+                };
                 var buildStreams = new List<SdpBuildStream>();
 
                 foreach (var (stream, track) in GetMediaStreamsForSdp())
@@ -2061,6 +2066,7 @@ namespace SIPSorcery.Net
                     if (stream.RejectedInAnswer)
                     {
                         // A stream whose m-line the answer rejects stays inactive.
+                        created.AnsweredDirections.Add((stream, MediaStreamStatusEnum.Inactive));
                         continue;
                     }
 
@@ -2098,6 +2104,10 @@ namespace SIPSorcery.Net
 
                     buildStream.StreamStatus = status;
                     AddDirection(created, stream, track, status, statusBeforeAnswer);
+                    if (stream.RemoteTrack != null)
+                    {
+                        created.AnsweredDirections.Add((stream, status));
+                    }
 
                     // Codec preferences set since the remote offer choose the answer's codecs from what it
                     // agreed (W3C WebRTC section 4.4.2).
@@ -2938,26 +2948,81 @@ namespace SIPSorcery.Net
             => _currentLocalDescription?.sdp?.Media.Any(x => x.Media == SDPMediaTypesEnum.application) == true;
 
         /// <summary>
-        /// For the data channels once an offer/answer exchange completes, and the signalling state is stable
-        /// again. With a data channel m-line, the SCTP association starts for those waiting on one. Without, they
-        /// need another exchange (W3C WebRTC section 4.7.3: the negotiation-needed flag is updated on the return
-        /// to stable), as when the remote peer offered first and couldn't know of them.
+        /// Once an offer/answer exchange completes, or our offer is rolled back, and the signalling state is
+        /// stable again: the negotiation-needed flag is updated (W3C WebRTC section 4.7.3), and with a data
+        /// channel m-line, the SCTP association starts for the data channels waiting on one.
         /// </summary>
-        private void UpdateDataChannelsForCompletedExchange()
+        private void UpdateForCompletedExchange()
         {
-            if (DataChannels.Count == 0)
-            {
-                return;
-            }
+            RequireRenegotiation = IsNegotiationNeeded();
 
-            if (!IsDataChannelNegotiated())
-            {
-                RequireRenegotiation = true;
-            }
-            else
+            if (DataChannels.Count > 0 && IsDataChannelNegotiated())
             {
                 StartSctpAssociationForPendingChannels();
             }
+        }
+
+        /// <summary>
+        /// Nothing until the exchange completes, when <see cref="UpdateForCompletedExchange"/> works it out.
+        /// </summary>
+        private protected override bool IsRenegotiationRequiredAfter(SdpType remoteType) => false;
+
+        /// <summary>
+        /// Whether the last completed exchange lacks something the application has added or changed (W3C WebRTC
+        /// section 4.7.3, "check if negotiation is needed"): a data channel or a stream with no m-line in it, as
+        /// when a track is added after the offer was created or the remote peer offered first and couldn't know
+        /// of it, or a stream whose direction isn't the one that was offered or answered. An m-line either side
+        /// rejected isn't offered again for that.
+        /// </summary>
+        private bool IsNegotiationNeeded()
+        {
+            if (DataChannels.Count > 0 && !IsDataChannelNegotiated())
+            {
+                return true;
+            }
+
+            var local = _currentLocalDescription?.sdp;
+            var remote = _currentRemoteDescription?.sdp;
+
+            foreach (var kind in new[] { SDPMediaTypesEnum.audio, SDPMediaTypesEnum.video, SDPMediaTypesEnum.text })
+            {
+                // A stream's m-line is the one of its kind at its index, as the negotiator matches them.
+                var localLines = local?.Media.Where(x => x.Media == kind).ToList();
+                var remoteLines = remote?.Media.Where(x => x.Media == kind).ToList();
+                var streams = MediaStreams.Where(x => x.MediaType == kind).ToList();
+
+                for (int i = 0; i < streams.Count; i++)
+                {
+                    if (streams[i].LocalTrack == null && streams[i].RemoteTrack == null)
+                    {
+                        continue;
+                    }
+
+                    if (localLines == null || remoteLines == null || i >= localLines.Count || i >= remoteLines.Count)
+                    {
+                        return true;
+                    }
+
+                    if (SdpNegotiator.IsDeclined(localLines[i], local, true) || SdpNegotiator.IsDeclined(remoteLines[i], remote, true))
+                    {
+                        continue;
+                    }
+
+                    var wanted = streams[i].LocalTrack?.OfferStreamStatus ?? streams[i].StatusWithoutLocalTrack;
+                    var ours = localLines[i].MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv;
+                    var theirs = remoteLines[i].MediaStreamStatus ?? MediaStreamStatusEnum.SendRecv;
+                    bool agreed = _currentLocalDescription.type == RTCSdpType.offer
+                        ? wanted == ours || wanted == MediaStreamStatusType.Reverse(theirs)
+                        : MediaStreamStatusType.GetAnswerMediaStreamStatus(theirs, wanted) == ours;
+
+                    if (!agreed)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
