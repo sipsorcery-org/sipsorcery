@@ -18,6 +18,9 @@ namespace SIPSorceryMedia.Abstractions
     /// colour space that VP8, H264 and browsers use for standard definition and WebRTC video:
     /// Y spans 16 to 235 and Cb/Cr span 16 to 240, centred on 128. The arithmetic is 16.16 fixed
     /// point, which matches the floating point BT.601 equations to within one code value.
+    ///
+    /// When the width or height is odd the last column or row still has chroma of its own, so the chroma
+    /// planes are (width + 1) / 2 samples across and (height + 1) / 2 down.
     /// </remarks>
     public class PixelConverter
     {
@@ -286,7 +289,7 @@ namespace SIPSorceryMedia.Abstractions
 
                     buffer[col + row * width] = RgbToY(r, g, b);
 
-                    var uvposn = col / 2 + row / 2 * width / 2;
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
 
                     buffer[uOffset + uvposn] = RgbToU(r, g, b);
                     buffer[vOffset + uvposn] = RgbToV(r, g, b);
@@ -378,7 +381,7 @@ namespace SIPSorceryMedia.Abstractions
 
                     buffer[col + row * width] = RgbToY(r, g, b);
 
-                    var uvposn = col / 2 + row / 2 * width / 2;
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
 
                     buffer[uOffset + uvposn] = RgbToU(r, g, b);
                     buffer[vOffset + uvposn] = RgbToV(r, g, b);
@@ -470,7 +473,7 @@ namespace SIPSorceryMedia.Abstractions
 
                     buffer[col + row * width] = RgbToY(r, g, b);
 
-                    var uvposn = col / 2 + row / 2 * width / 2;
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
 
                     buffer[uOffset + uvposn] = RgbToU(r, g, b);
                     buffer[vOffset + uvposn] = RgbToV(r, g, b);
@@ -555,7 +558,7 @@ namespace SIPSorceryMedia.Abstractions
 
                     buffer[col + row * width] = RgbToY(r, g, b);
 
-                    var uvposn = (col / 2) + (row / 2) * (width / 2);
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
                     buffer[uOffset + uvposn] = RgbToU(r, g, b);
                     buffer[vOffset + uvposn] = RgbToV(r, g, b);
                 }
@@ -629,7 +632,7 @@ namespace SIPSorceryMedia.Abstractions
             }
 
             uOffset = ySize;
-            vOffset = ySize + ySize / 4;
+            vOffset = ySize + uvSize / 2;
             lclStride = stride = (width * 3 + 3) / 4 * 4;
             outputSize = height * stride;
         }
@@ -642,7 +645,7 @@ namespace SIPSorceryMedia.Abstractions
                 var col = 0;
 
 #if NET8_0_OR_GREATER
-                var uvRow = row / 2 * width / 2;
+                var uvRow = row / 2 * ((width + 1) / 2);
                 col = I420RowToPackedRgbSimd(
                     rgb.Slice(row * lclStride, width * 3),
                     data.Slice(row * width, width),
@@ -653,7 +656,7 @@ namespace SIPSorceryMedia.Abstractions
 
                 for (; col < width; col++)
                 {
-                    var uvposn = col / 2 + row / 2 * width / 2;
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
 
                     YuvToRgb(data[col + row * width], data[uOffset + uvposn], data[vOffset + uvposn], out var r, out var g, out var b);
 
@@ -744,7 +747,7 @@ namespace SIPSorceryMedia.Abstractions
                 var col = 0;
 
 #if NET8_0_OR_GREATER
-                var uvRow = row / 2 * width / 2;
+                var uvRow = row / 2 * ((width + 1) / 2);
                 col = I420RowToPackedRgbSimd(
                     bgr.Slice(row * lclStride, width * 3),
                     data.Slice(row * width, width),
@@ -755,7 +758,7 @@ namespace SIPSorceryMedia.Abstractions
 
                 for (; col < width; col++)
                 {
-                    var uvposn = col / 2 + row / 2 * width / 2;
+                    var uvposn = col / 2 + row / 2 * ((width + 1) / 2);
 
                     YuvToRgb(data[col + row * width], data[uOffset + uvposn], data[vOffset + uvposn], out var r, out var g, out var b);
 
@@ -991,7 +994,7 @@ namespace SIPSorceryMedia.Abstractions
             {
                 for (var col = 0; col < width; col++)
                 {
-                    var uvposn = row / 2 * width + col / 2 * 2;
+                    var uvposn = row / 2 * ((width + 1) / 2 * 2) + col / 2 * 2;
 
                     YuvToRgb(data[col + row * width], data[uvOffset + uvposn], data[uvOffset + uvposn + 1], out var r, out var g, out var b);
 
