@@ -974,6 +974,19 @@ a=sendrecv";
         }
 
         /// <summary>
+        /// Waits for a condition that is reached on another thread. The limit is only hit when the condition is never
+        /// going to be met, it's well above what a busy CI machine needs. The caller asserts the outcome.
+        /// </summary>
+        private static async Task WaitForAsync(Func<bool> condition, int timeoutMilliseconds = 10000)
+        {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (!condition() && waited.ElapsedMilliseconds < timeoutMilliseconds)
+            {
+                await Task.Delay(20);
+            }
+        }
+
+        /// <summary>
         /// Checks that an incoming call can be cancelled after it has been accepted (set to ringing)
         /// by the receiver.
         /// </summary>
@@ -996,15 +1009,16 @@ a=sendrecv";
 
             var callTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());
 
-            await Task.Delay(500);
+            // Alice's user agent sends the ringing response before AcceptCall returns, so wait for both.
+            await WaitForAsync(() => (bob.IsRinging && uas != null) || callTask.IsCompleted);
 
-            Assert.True(bob.IsRinging);
+            Assert.True(bob.IsRinging, "Bob's call didn't get to ringing.");
             Assert.NotNull(uas);
             Assert.False(uas.IsCancelled);
 
             bob.Cancel();
 
-            await Task.Delay(500);
+            await WaitForAsync(() => uas.IsCancelled);
 
             Assert.False(alice.IsCallActive);
             Assert.False(bob.IsCallActive);
@@ -1058,9 +1072,10 @@ a=sendrecv";
                 // Bob calls Alice and cancels before she answers.
                 var bobCallTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());
 
-                await Task.Delay(500);
+                // Alice's user agent sends the ringing response before AcceptCall returns, so wait for both.
+                await WaitForAsync(() => (bob.IsRinging && aliceUas != null) || bobCallTask.IsCompleted);
 
-                Assert.True(bob.IsRinging);
+                Assert.True(bob.IsRinging, "Bob's call didn't get to ringing.");
                 Assert.NotNull(aliceUas);
 
                 bob.Cancel();
@@ -1069,10 +1084,7 @@ a=sendrecv";
                 Assert.True(bobCallTask.IsCompleted, "Bob's cancelled call attempt did not complete.");
                 Assert.False(await bobCallTask);
 
-                for (int i = 0; i < 50 && !aliceUas.IsCancelled; i++)
-                {
-                    await Task.Delay(100);
-                }
+                await WaitForAsync(() => aliceUas.IsCancelled);
                 Assert.True(aliceUas.IsCancelled);
                 Assert.False(bobHungup.Task.IsCompleted, "Cancelling a call attempt isn't the call being hungup.");
 
@@ -1116,7 +1128,7 @@ a=sendrecv";
                 string bobNextCallError = null;
                 bob.ClientCallFailed += (uac, error, resp) => bobNextCallError ??= error;
                 var bobNextCallTask = bob.Call(alice.ContactURI.ToString(), null, null, CreateMediaSession());
-                await Task.Delay(500);
+                await WaitForAsync(() => bob.IsRinging || bobNextCallTask.IsCompleted);
                 bool bobNextCallRinging = bob.IsRinging;
                 string bobNextCallRefusal = bobNextCallError;
                 logger.LogDebug("Bob's next call ringing {BobRinging}, error {BobNextCallError}.", bobNextCallRinging, bobNextCallRefusal);
