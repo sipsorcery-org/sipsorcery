@@ -18,6 +18,7 @@
     <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.VP9\SIPSorcery.VP9.csproj" />
     <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.H264\SIPSorcery.H264.csproj" />
     <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\..\..\src\Codecs\SIPSorcery.AV1.Encoder\SIPSorcery.AV1.Encoder.csproj" />
     <ProjectReference Include="..\..\..\src\SIPSorceryMedia.FFmpeg\SIPSorceryMedia.FFmpeg.csproj" />
   </ItemGroup>
 

@@ -183,6 +183,7 @@
   </Folder>
   <Folder Name="/src/Codecs/">
     <Project Path="src/Codecs/SIPSorcery.AV1/SIPSorcery.AV1.csproj" />
+    <Project Path="src/Codecs/SIPSorcery.AV1.Encoder/SIPSorcery.AV1.Encoder.csproj" />
     <Project Path="src/Codecs/SIPSorcery.H264/SIPSorcery.H264.csproj" />
     <Project Path="src/Codecs/SIPSorcery.VP8/SIPSorcery.VP8.csproj" />
     <Project Path="src/Codecs/SIPSorcery.VP9/SIPSorcery.VP9.csproj" />

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- av1rt (https://github.com/BorgGames/av1rt), copied in: a managed port of libaom's realtime
+       encoder. See README.md. Its own assembly because it and the decoder in SIPSorcery.AV1 both
+       bring libaom's names in with global usings. It ships inside the SIPSorcery.AV1 package. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <!-- The port under Aom/ follows libaom's nullable-oblivious C; the API in Api/ opts in. -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>Av1rt</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The port keeps libaom's C names, so naming and missing doc warnings are noise. -->
+    <NoWarn>$(NoWarn);CS1591;CS8981;CS0649;CS0169;CS0414;CS0162;CS0219;CS1587;CS1570;CS1572;CS1573;IDE1006;CA1857</NoWarn>
+    <IsPackable>false</IsPackable>
+    <DebugType>embedded</DebugType>
+    <Version>10.0.19-pre</Version>
+    <AssemblyVersion>10.0.19</AssemblyVersion>
+    <FileVersion>10.0.19</FileVersion>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SIPSorcery.AV1.UnitTest" />
+  </ItemGroup>
+
+</Project>
