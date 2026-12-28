@@ -33,8 +33,8 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="sdpType">Whether the remote description is an offer or an answer.</param>
         /// <param name="remote">The remote description.</param>
-        /// <param name="ours">Our side. Its <see cref="SdpNegotiationSnapshot.Fec"/> copy gets the
-        /// FEC bindings this description agrees.</param>
+        /// <param name="ours">Our side. The FEC bindings this description agrees are recorded in a copy, which
+        /// the result has.</param>
         public static SdpNegotiationResult Negotiate(SdpType sdpType, SDP remote, SdpNegotiationSnapshot ours)
         {
             if (remote == null)
@@ -96,7 +96,7 @@ namespace SIPSorcery.Net
                 }
             }
 
-            var fec = ours.Fec;
+            var fec = ours.CopyFec();
             fec.SetNegotiationScope(remote.Media, ours.IsMediaMultiplexed);
 
             var result = new SdpNegotiationResult { Fec = fec };
@@ -365,8 +365,8 @@ namespace SIPSorcery.Net
                 // A remote offer is negotiated against what the track supports, a remote answer against
                 // what we offered (section 2.3 of the refactor plan): the track's formats, or the ones codec
                 // preferences chose for the offer.
-                var offered = sdpType == SdpType.offer ? null : stream.OfferedFormats ?? local.Capabilities;
-                var localFormats = sdpType == SdpType.offer ? local.SupportedCapabilities : offered;
+                var offered = sdpType == SdpType.offer ? null : (stream.OfferedFormats ?? local.Capabilities)?.ToList();
+                var localFormats = sdpType == SdpType.offer ? local.SupportedCapabilities?.ToList() : offered;
                 if (announcement.Media == SDPMediaTypesEnum.video)
                 {
                     localFormats = fec.GetNegotiationCapabilities(stream.Stream, localFormats, remoteFormats, sdpType == SdpType.offer);
@@ -402,7 +402,7 @@ namespace SIPSorcery.Net
                 var agreedBeforePreferences = agreed;
                 if (sdpType == SdpType.offer && stream.CodecPreferences != null)
                 {
-                    agreed = SdpCodecPreferences.Apply(agreed, stream.CodecPreferences);
+                    agreed = SdpCodecPreferences.Apply(agreed, stream.CodecPreferences.ToList());
 
                     if (!agreed.Any(SdpCodecPreferences.IsChosenByPreferences))
                     {
@@ -447,7 +447,7 @@ namespace SIPSorcery.Net
                         Agreed = agreedBeforePreferences,
                         OurFormats = localFormats,
                         LocalTrack = local,
-                        CodecPreferences = stream.CodecPreferences,
+                        CodecPreferences = stream.CodecPreferences?.ToList(),
                     };
                 }
 
@@ -638,7 +638,7 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            media.LocalFormats = local.Capabilities;
+            media.LocalFormats = local.Capabilities?.ToList();
 
             var status = local.StreamStatus;
             var before = local.StreamStatusBeforeAnswer;
@@ -792,7 +792,7 @@ namespace SIPSorcery.Net
         {
             // If we made the offer, the answerer sends its RTP events to us on the payload ID we offered (RFC 3264).
             var offeredEventFormat = sdpType == SdpType.answer
-                ? SDPAudioVideoMediaFormat.GetFormatForName(local.Capabilities, SDP.TELEPHONE_EVENT_ATTRIBUTE)
+                ? SDPAudioVideoMediaFormat.GetFormatForName(local.Capabilities?.ToList(), SDP.TELEPHONE_EVENT_ATTRIBUTE)
                 : SDPAudioVideoMediaFormat.Empty;
 
             SDPAudioVideoMediaFormat? keptEventFormat = null;
@@ -1150,7 +1150,7 @@ namespace SIPSorcery.Net
 
                 var agreed = local == null
                     ? remoteFormats.Where(format => format.CheckCompatible()).ToList()
-                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, sdpType == SdpType.offer ? local.SupportedCapabilities : stream.OfferedFormats ?? local.Capabilities);
+                    : SDPAudioVideoMediaFormat.GetCompatibleFormats(remoteFormats, (sdpType == SdpType.offer ? local.SupportedCapabilities : stream.OfferedFormats ?? local.Capabilities)?.ToList());
 
                 var result = CheckAgreedFormats(announcement.Media, agreed);
                 if (result != SetDescriptionResultEnum.OK)

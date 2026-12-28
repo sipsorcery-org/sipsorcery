@@ -45,7 +45,7 @@ namespace SIPSorcery.Net
         /// <param name="remoteDescription">The last remote description, or null.</param>
         /// <param name="streams">The streams, copied.</param>
         /// <param name="headerExtensionIds">The header extension IDs used so far, or null.</param>
-        public static SdpBuildInput Take(
+        public static SdpBuildInput TakeSnapshot(
             string sessionId,
             SDP remoteDescription,
             List<SdpBuildStream> streams,
@@ -119,13 +119,13 @@ namespace SIPSorcery.Net
         /// m-line, or 0.</summary>
         public int RemoteTransportWideCCHeaderExtensionId { get; set; }
 
-        public static SdpBuildStream Take(MediaStream stream, int rtpPort) => Take(stream, stream.LocalTrack, rtpPort);
+        public static SdpBuildStream TakeSnapshot(MediaStream stream, int rtpPort) => TakeSnapshot(stream, stream.LocalTrack, rtpPort);
 
         /// <summary>
         /// Copies a stream with the local track it has in the SDP, which can be one that isn't the stream's
         /// yet.
         /// </summary>
-        public static SdpBuildStream Take(MediaStream stream, MediaStreamTrack track, int rtpPort)
+        public static SdpBuildStream TakeSnapshot(MediaStream stream, MediaStreamTrack track, int rtpPort)
         {
             var handler = stream.CurrentSrtpHandler;
 

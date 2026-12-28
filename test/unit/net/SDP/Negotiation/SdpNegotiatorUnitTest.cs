@@ -66,10 +66,9 @@ namespace SIPSorcery.Net.UnitTests
             IEnumerable<MediaStream> audio, IEnumerable<MediaStream> video = null, IEnumerable<MediaStream> text = null,
             IEnumerable<SDPSecurityDescription.CryptoSuites> suites = null, bool webRtc = false)
         {
-            var snapshot = SdpNegotiationSnapshot.Take(config,
+            var snapshot = SdpNegotiationSnapshot.TakeSnapshot(config,
                 suites ?? new[] { SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_80 },
-                audio.Concat(video ?? new MediaStream[0]).Concat(text ?? new MediaStream[0]), new RtpFecPayloadTypes());
-            snapshot.IsWebRtc = webRtc;
+                audio.Concat(video ?? new MediaStream[0]).Concat(text ?? new MediaStream[0]), new RtpFecPayloadTypes(), webRtc);
 
             return SdpNegotiator.Negotiate(type, SDP.ParseSDPDescription(sdp), snapshot);
         }
@@ -796,6 +795,36 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(result.Succeeded);
             Assert.Equal(declined, result.Media[1].Declined);
             Assert.False(result.Media[1].Rejected);
+        }
+
+        /// <summary>
+        /// A snapshot stays as it was taken: neither a later change to the stream nor a negotiation, which
+        /// records FEC payload types, changes it.
+        /// </summary>
+        [Fact]
+        public void SnapshotDoesNotChange()
+        {
+            var config = Config();
+            var audio = Audio(config);
+            audio.OfferedFormats = audio.LocalTrack.Capabilities.ToList();
+            var snapshot = SdpNegotiationSnapshot.TakeSnapshot(config, null, new[] { audio }, new RtpFecPayloadTypes(), isWebRtc: false);
+            var stream = Assert.Single(snapshot.AudioStreams);
+            var offered = Ids(stream.OfferedFormats);
+            Assert.NotEmpty(offered);
+
+            audio.OfferedFormats.Clear();
+            audio.LocalTrack.StreamStatus = MediaStreamStatusEnum.Inactive;
+
+            Assert.Equal(offered, Ids(stream.OfferedFormats));
+            Assert.Equal(MediaStreamStatusEnum.SendRecv, stream.LocalTrack.StreamStatus);
+
+            var remote = SDP.ParseSDPDescription(AudioOffer());
+            var first = SdpNegotiator.Negotiate(SdpType.offer, remote, snapshot);
+            var second = SdpNegotiator.Negotiate(SdpType.offer, remote, snapshot);
+
+            Assert.True(first.Succeeded, first.FailureReason);
+            Assert.True(second.Succeeded, second.FailureReason);
+            Assert.NotSame(first.Fec, second.Fec);
         }
     }
 }
