@@ -35,7 +35,13 @@ namespace SIPSorcery.Net.IntegrationTests
     {
         private const int MESSAGE_COUNT = 200;
         private const int DROP_EVERY = 10;
-        private const int OUTAGE_MESSAGE_COUNT = 5;
+
+        /// <summary>
+        /// Few enough to go out in one SCTP burst, and to all be sent during the outage even if the
+        /// sender stalls and they go one per retransmission timeout, which doubles each time.
+        /// </summary>
+        private const int OUTAGE_MESSAGE_COUNT = 3;
+
         private static readonly TimeSpan QuietPeriod = TimeSpan.FromSeconds(4);
         private static readonly TimeSpan Outage = TimeSpan.FromSeconds(5);
 
@@ -43,6 +49,12 @@ namespace SIPSorcery.Net.IntegrationTests
         /// Long enough after an outage for a retransmission with a backed off RTO to arrive.
         /// </summary>
         private static readonly TimeSpan OutageQuietPeriod = TimeSpan.FromSeconds(8);
+
+        /// <summary>
+        /// Limit on the waits for a message to arrive or be put on the wire. Short enough that an
+        /// outage extended by it still ends before ICE gives up on the connection.
+        /// </summary>
+        private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(5);
 
         private readonly ILogger logger;
 
@@ -124,7 +136,7 @@ namespace SIPSorcery.Net.IntegrationTests
         /// datagram Alice relays, and returns the numbers Bob received, in order.
         /// </summary>
         private Task<List<int>> SendAcrossLossyPathAsync(RTCDataChannelInit init) =>
-            SendAcrossProxyAsync(init, QuietPeriod, async (dc, proxy) =>
+            SendAcrossProxyAsync(init, QuietPeriod, async (dc, proxy, _) =>
             {
                 proxy.StartDropping(DROP_EVERY);
 
@@ -145,27 +157,36 @@ namespace SIPSorcery.Net.IntegrationTests
         /// data both ways for the Outage period, then one more once the path is back, and returns
         /// the numbers Bob received, in order.
         /// </summary>
+        /// <remarks>
+        /// maxRetransmits limits how often a message is resent, not how long it can wait to be sent
+        /// the first time. Once the SCTP retransmission timer (1s at least) expires, new messages
+        /// wait in the send queue, and any still there when the path comes back are rightly
+        /// delivered. So the outage messages go back to back, well inside the timer, and the outage
+        /// period only starts once they have all left the queue.
+        /// </remarks>
         private Task<List<int>> SendAcrossOutageAsync(RTCDataChannelInit init) =>
-            SendAcrossProxyAsync(init, OutageQuietPeriod, async (dc, proxy) =>
+            SendAcrossProxyAsync(init, OutageQuietPeriod, async (dc, proxy, received) =>
             {
                 int n = 0;
                 dc.send(BitConverter.GetBytes(++n));
+                Assert.True(await WaitForAsync(() => !received.IsEmpty), "The message sent before the outage did not arrive.");
+
+                // Time for its acknowledgement to get back to Alice.
                 await Task.Delay(500);
 
                 proxy.StartOutage();
-                var outageEnds = DateTime.UtcNow + Outage;
 
                 for (int i = 0; i < OUTAGE_MESSAGE_COUNT; i++)
                 {
                     dc.send(BitConverter.GetBytes(++n));
-                    await Task.Delay(400);
                 }
 
-                var remaining = outageEnds - DateTime.UtcNow;
-                if (remaining > TimeSpan.Zero)
+                if (!await WaitForAsync(() => dc.bufferedAmount == 0))
                 {
-                    await Task.Delay(remaining);
+                    logger.LogWarning("{Buffered} bytes were still waiting to be sent for the first time during the outage.", dc.bufferedAmount);
                 }
+
+                await Task.Delay(Outage);
 
                 proxy.EndOutage();
                 logger.LogDebug("Outage ended, {Dropped} relayed datagrams dropped.", proxy.Dropped);
@@ -175,16 +196,36 @@ namespace SIPSorcery.Net.IntegrationTests
             });
 
         /// <summary>
+        /// Waits for a condition, for no longer than SendTimeout. Returns whether it was met.
+        /// </summary>
+        private static async Task<bool> WaitForAsync(Func<bool> condition)
+        {
+            var waitEnds = DateTime.UtcNow + SendTimeout;
+            while (!condition())
+            {
+                if (DateTime.UtcNow >= waitEnds)
+                {
+                    return false;
+                }
+
+                await Task.Delay(20);
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Opens a channel with the given settings from Alice to Bob, through a TURN server with
         /// a proxy in front of it for Alice, then runs the sends. Returns the numbers Bob received,
         /// in order, once all the messages sent have arrived or nothing has for the quiet period.
         /// </summary>
         /// <param name="sendAsync">Sends numbered messages on the open channel, using the proxy to
-        /// drop datagrams, and returns how many it sent.</param>
+        /// drop datagrams and the queue of numbers Bob has received so far, and returns how many it
+        /// sent.</param>
         private async Task<List<int>> SendAcrossProxyAsync(
             RTCDataChannelInit init,
             TimeSpan quietPeriod,
-            Func<RTCDataChannel, DroppingUdpProxy, Task<int>> sendAsync)
+            Func<RTCDataChannel, DroppingUdpProxy, ConcurrentQueue<int>, Task<int>> sendAsync)
         {
             int turnPort = GetFreeUdpPort();
             using var turn = new TurnServer(new TurnServerConfig
@@ -235,7 +276,7 @@ namespace SIPSorcery.Net.IntegrationTests
 
                 // Bob's side has spoken once the channel is open on both ends (RFC8832 6), so
                 // Alice's messages now go out with the channel's own settings.
-                int sent = await sendAsync(dc, proxy);
+                int sent = await sendAsync(dc, proxy, received);
 
                 lastArrival = DateTime.UtcNow;
                 while (received.Count < sent && DateTime.UtcNow - lastArrival < quietPeriod)
