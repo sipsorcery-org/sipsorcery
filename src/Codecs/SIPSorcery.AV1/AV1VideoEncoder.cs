@@ -1,8 +1,9 @@
 ﻿//-----------------------------------------------------------------------------
 // Filename: AV1VideoEncoder.cs
 //
-// Description: A realtime AV1 video encoder for SIPSorcery, built on av1rt, a
-// managed port of libaom's realtime encoder.
+// Description: A realtime AV1 video encoder and decoder for SIPSorcery. The encoder
+// is built on av1rt, a managed port of libaom's realtime encoder, and the decoder is
+// a managed port of libaom's own.
 //
 // Author(s):
 // SIPSorcery contributors
@@ -15,20 +16,25 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Av1rt;
 using SIPSorceryMedia.Abstractions;
 
 namespace SIPSorcery.AV1;
 
 /// <summary>
-/// A realtime AV1 encoder for SIPSorcery, built on av1rt. Each encoded frame is one AV1 temporal
-/// unit in the low overhead bitstream format, ready for SIPSorcery's AV1 RTP packetiser.
+/// A realtime AV1 encoder and decoder for SIPSorcery, managed ports of libaom's. Each encoded frame
+/// is one AV1 temporal unit in the low overhead bitstream format, ready for SIPSorcery's AV1 RTP
+/// packetiser, and the decoder takes the same, as the depacketiser gives them.
 /// </summary>
 /// <remarks>
-/// <para>Encode only: the decode methods throw <see cref="NotSupportedException"/>.</para>
+/// <para>
+/// The decoder handles 8-bit streams of any profile. One instance can encode one stream and decode
+/// another at the same time, from different threads.
+/// </para>
 /// <para>
 /// The encoder is created on the first frame and re-created, starting with a key frame, whenever the
-/// frame size changes. Calls are serialised internally.
+/// frame size changes. Calls to encode are serialised internally, as are calls to decode.
 /// </para>
 /// <para>
 /// RGB input is converted with the matrix coefficients and range the stream signals. When the options
@@ -61,6 +67,11 @@ public sealed class AV1VideoEncoder : IVideoEncoder
     private bool _forceKeyFrame;
     private int _targetBitrateKbps;
     private bool _disposed;
+
+    private readonly object _decoderLock = new();
+    private readonly AV1FrameDecoder _decoder = new();
+    private IntPtr _decoded;
+    private int _decodedSize;
 
     /// <summary>
     /// Creates an encoder. <paramref name="options"/> supplies everything except the frame size,
@@ -209,17 +220,120 @@ public sealed class AV1VideoEncoder : IVideoEncoder
     {
         if (codec != VideoCodecsEnum.AV1)
         {
-            throw new NotSupportedException($"This encoder only produces AV1, not {codec}.");
+            throw new NotSupportedException($"This codec only handles AV1, not {codec}.");
         }
     }
 
-    /// <summary>Not supported: this is an encoder only.</summary>
-    public IEnumerable<VideoSample> DecodeVideo(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
-        throw new NotSupportedException("SIPSorcery.AV1 only encodes; use another component to decode AV1.");
+    // ---- decoding ----
 
-    /// <summary>Not supported: this is an encoder only.</summary>
-    public IEnumerable<RawImage> DecodeVideoFaster(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec) =>
-        throw new NotSupportedException("SIPSorcery.AV1 only encodes; use another component to decode AV1.");
+    /// <summary>
+    /// The decoder's threads, or 0, the default, to choose them by the frame size: 1 up to 640x360, 2
+    /// below 1280x720 and 4 from there, no more than the processors. A change applies from the next key frame.
+    /// </summary>
+    public int DecoderThreads
+    {
+        get => _decoder.Threads;
+        set
+        {
+            if (value < 0 || value > AV1FrameDecoder.MAX_THREADS)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), $"0 to choose, or 1 to {AV1FrameDecoder.MAX_THREADS}.");
+            }
+            _decoder.Threads = value;
+        }
+    }
+
+    /// <summary>
+    /// True if the last temporal unit given to <see cref="DecodeVideo"/> or <see cref="DecodeVideoFaster"/>
+    /// did not decode, or follows one that didn't. The decoder shows nothing until the next key frame, so
+    /// a WebRTC receiver asks the sender for one (an RTCP PLI). A stream the decoder can't decode at all,
+    /// such as a 10-bit one, leaves it false and logs why.
+    /// </summary>
+    public bool KeyFrameRequired => _decoder.KeyFrameRequired;
+
+    /// <summary>Decodes one AV1 temporal unit.</summary>
+    /// <param name="encodedSample">The temporal unit, as SIPSorcery's AV1 depacketiser assembles it.</param>
+    /// <param name="pixelFormat">
+    /// <see cref="VideoPixelFormatsEnum.I420"/>, <see cref="VideoPixelFormatsEnum.Rgb"/> or
+    /// <see cref="VideoPixelFormatsEnum.Bgr"/>. Any other format gets BGR; each sample's
+    /// <see cref="VideoSample.PixelFormat"/> says which it is.
+    /// </param>
+    /// <param name="codec">Must be <see cref="VideoCodecsEnum.AV1"/>.</param>
+    /// <returns>
+    /// The picture, or nothing if the unit shows none or could not be decoded. Of a stream with spatial
+    /// layers it is the highest layer's. I420 samples are the Y plane followed by the U and V planes, each
+    /// row packed (4:4:4 and 4:2:2 streams have their chroma point sampled down). BGR and RGB samples are 3
+    /// bytes a pixel, each row padded to a multiple of 4 bytes, converted with the matrix and range the
+    /// stream signals, or BT.601 if it signals none.
+    /// </returns>
+    public unsafe IEnumerable<VideoSample> DecodeVideo(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec)
+    {
+        lock (_decoderLock)
+        {
+            if (!Decode(encodedSample, codec))
+            {
+                return Array.Empty<VideoSample>();
+            }
+            VideoPixelFormatsEnum format = OutputFormat(pixelFormat);
+            byte[] sample = GC.AllocateUninitializedArray<byte>(_decoder.Size(format, out _));
+            fixed (byte* p = sample)
+            {
+                _decoder.Write(p, format);
+            }
+            return new[] { new VideoSample { Width = (uint)_decoder.Width, Height = (uint)_decoder.Height, Sample = sample, PixelFormat = format } };
+        }
+    }
+
+    /// <summary>Decodes one AV1 temporal unit into a buffer the codec re-uses.</summary>
+    /// <param name="encodedSample">The temporal unit, as SIPSorcery's AV1 depacketiser assembles it.</param>
+    /// <param name="pixelFormat">As for <see cref="DecodeVideo"/>.</param>
+    /// <param name="codec">Must be <see cref="VideoCodecsEnum.AV1"/>.</param>
+    /// <returns>
+    /// The picture, laid out as <see cref="DecodeVideo"/> describes, or nothing. Its
+    /// <see cref="RawImage.Sample"/> points at memory the codec re-uses: it is only valid until the next
+    /// decode call, or until the codec is disposed.
+    /// </returns>
+    public unsafe IEnumerable<RawImage> DecodeVideoFaster(byte[] encodedSample, VideoPixelFormatsEnum pixelFormat, VideoCodecsEnum codec)
+    {
+        lock (_decoderLock)
+        {
+            if (!Decode(encodedSample, codec))
+            {
+                return Array.Empty<RawImage>();
+            }
+            VideoPixelFormatsEnum format = OutputFormat(pixelFormat);
+            int size = _decoder.Size(format, out int stride);
+            if (size > _decodedSize)
+            {
+                FreeDecoded();
+                _decoded = (IntPtr)NativeMemory.Alloc((nuint)size);
+                _decodedSize = size;
+            }
+            _decoder.Write((byte*)_decoded, format);
+            return new[] { new RawImage { Width = _decoder.Width, Height = _decoder.Height, Stride = stride, Sample = _decoded, PixelFormat = format } };
+        }
+    }
+
+    private bool Decode(byte[] encodedSample, VideoCodecsEnum codec)
+    {
+        ArgumentNullException.ThrowIfNull(encodedSample);
+        CheckCodec(codec);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _decoder.Decode(encodedSample);
+    }
+
+    private static VideoPixelFormatsEnum OutputFormat(VideoPixelFormatsEnum requested) =>
+        requested is VideoPixelFormatsEnum.I420 or VideoPixelFormatsEnum.Rgb ? requested : VideoPixelFormatsEnum.Bgr;
+
+    private unsafe void FreeDecoded()
+    {
+        NativeMemory.Free((void*)_decoded);
+        _decoded = IntPtr.Zero;
+        _decodedSize = 0;
+    }
+
+    /// <summary>Frees the decoder's output buffer if the codec was not disposed.</summary>
+    ~AV1VideoEncoder() => FreeDecoded();
 
     /// <inheritdoc/>
     public void Dispose()
@@ -234,6 +348,12 @@ public sealed class AV1VideoEncoder : IVideoEncoder
             _encoder?.Dispose();
             _encoder = null;
         }
+        lock (_decoderLock)
+        {
+            _decoder.Dispose();
+            FreeDecoded();
+        }
+        GC.SuppressFinalize(this);
     }
 
     private Av1Encoder EnsureEncoder(int width, int height, VideoPixelFormatsEnum pixelFormat)

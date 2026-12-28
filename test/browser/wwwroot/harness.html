@@ -151,7 +151,10 @@ const h = (() => {
   function addTrack(kind, codecs, options) {
     const p = requirePc();
     const media = kind === 'audio' ? audioTrack() : videoTrack(options);
-    const sender = p.addTrack(media.track, new MediaStream([media.track]));
+    // A scalability mode, such as L1T3 for three temporal layers, is set when the transceiver is made.
+    const sender = options && options.scalabilityMode
+      ? p.addTransceiver(media.track, { streams: [new MediaStream([media.track])], sendEncodings: [{ scalabilityMode: options.scalabilityMode }] }).sender
+      : p.addTrack(media.track, new MediaStream([media.track]));
     const id = nextTrackId++;
     tracks.set(id, { track: media.track, sender, stop: media.stop });
     if (codecs && codecs.length > 0) {

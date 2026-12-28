@@ -14,7 +14,7 @@
 
   <PropertyGroup>
     <Authors>SIPSorcery contributors</Authors>
-    <Description>A realtime AV1 video encoder for the SIPSorcery real-time communications library, built on av1rt, a managed port of libaom's realtime encoder.</Description>
+    <Description>An AV1 video decoder and realtime encoder for the SIPSorcery real-time communications library: managed ports of libaom's, with no native dependencies. The encoder is av1rt.</Description>
     <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
@@ -22,7 +22,7 @@
     <RepositoryUrl>https://github.com/sipsorcery-org/sipsorcery</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <RepositoryBranch>master</RepositoryBranch>
-    <PackageTags>SIPSorcery WebRTC Video-Encoding AV1</PackageTags>
+    <PackageTags>SIPSorcery WebRTC Video-Encoding Video-Decoding AV1</PackageTags>
     <PackageReleaseNotes>-v10.0.19-pre: Initial release.</PackageReleaseNotes>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <Version>10.0.19-pre</Version>

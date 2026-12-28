@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1\SIPSorcery.AV1.csproj" />
+    <ProjectReference Include="..\..\src\Codecs\SIPSorcery.AV1.Encoder\SIPSorcery.AV1.Encoder.csproj" />
   </ItemGroup>
 
   <ItemGroup>
