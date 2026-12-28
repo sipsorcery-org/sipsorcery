@@ -199,7 +199,8 @@ and Firefox were also decoded with dav1d, and the frames were the same.
 
 ### Not done
 
-- The Arm paths have not run on Arm hardware, and Safari has not been tried.
+- Safari has not been tried. (The Arm paths have now run on Arm hardware: the AV1 tests pass on CI's
+  `ubuntu-24.04-arm` runner.)
 - libaom's published test vectors were not used: they are a download.
 - The package is not published: `nuget.yml` still leaves it out. It is 1.4 MB.
 - av1rt's author has not been told.
