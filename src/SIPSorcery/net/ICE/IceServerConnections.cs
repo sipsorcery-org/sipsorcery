@@ -406,17 +406,6 @@ internal sealed class IceServerConnections
     }
 
     /// <summary>
-    /// The URI of the server a TCP receiver is connected to, or null if it's none of them.
-    /// </summary>
-    public STUNUri GetServerUri(UdpReceiver receiver)
-    {
-        lock (_connections)
-        {
-            return Receivers.FirstOrDefault(x => x.Value == receiver).Key;
-        }
-    }
-
-    /// <summary>
     /// Whether a receiver is the one for the TCP connection to a server.
     /// </summary>
     public bool IsReceiverFor(STUNUri uri, UdpReceiver receiver) => receiver != null && GetReceiver(uri) == receiver;

@@ -389,6 +389,47 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A TURN data indication has to say which peer its data is from (RFC 8656 Section 11.4). One without
+        /// an XOR-PEER-ADDRESS used to be passed on with no remote end point.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void RtpChannelDataIndicationNeedsAPeerAddress(bool hasPeerAddress)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var peer = new IPEndPoint(IPAddress.Parse("203.0.113.5"), 5000);
+            var data = new byte[20];
+            data[0] = 0x80;
+
+            var dataIndication = new STUNMessage(STUNMessageTypesEnum.DataIndication);
+            dataIndication.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, data));
+            if (hasPeerAddress)
+            {
+                dataIndication.AddXORPeerAddressAttribute(peer.Address, peer.Port);
+            }
+
+            var channel = new TestableRTPChannel();
+
+            try
+            {
+                IPEndPoint from = null;
+                int count = 0;
+                channel.OnRTPDataReceived += (lep, rep, pkt) => { from = rep; count++; };
+
+                channel.Receive(dataIndication.ToByteBuffer(null, false));
+
+                Assert.Equal(hasPeerAddress ? 1 : 0, count);
+                Assert.Equal(hasPeerAddress ? peer : null, from);
+            }
+            finally
+            {
+                channel.Close("normal");
+            }
+        }
+
+        /// <summary>
         /// A packet received directly that is long enough for the channel's guard but too short to hold a
         /// STUN header must be dropped rather than dispatched. Handlers read the header, so passing on a
         /// message that could not be parsed would move the null reference rather than remove it.

@@ -14,7 +14,8 @@ Step 1 (PR #2125) added the golden transcripts and the clock, and the transcript
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
 that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
-servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 is next.
+servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made one receive path
+for relayed packets. Step 6 is next.
 
 ## Summary
 
@@ -319,7 +320,7 @@ of `RtpIceChannel`'s lines after the step.
 | 2 | `IceServerConnections` | M | no | 3,900 |
 | 3 | One sender for requests to STUN/TURN servers | S | no | 3,750 |
 | 4 | `TurnClientAllocation` and the relay seam | L | yes: permissions per address, their retransmissions (2.2) | 3,150 |
-| 5 | One receive path for relayed packets | S | no | 3,100 |
+| 5 | One receive path for relayed packets | S | yes: Data indications only from a TURN server | 3,100 |
 | 6 | `IceGatherer` | M | no | 2,650 |
 | 7 | `IceRemoteCandidates` | S | B5 | 2,300 |
 | 8 | `IceChecklist` and `IceConnectivityChecks` | L | B4: one checklist run at a time | 1,000 |
@@ -489,6 +490,21 @@ allocation, and calls `ProcessStunMessage` with it. `t_relayingServer`, `FindRel
 place in the channel and the constructor's subscription to `OnStunMessageReceived` go (2.5 keeps
 the event raised). `RTPChannel`'s own Data indication unwrap stays for `TurnClient` until
 step 9.
+
+Done. `RtpIceChannel` is 3,632 lines. ChannelData and Data indications both find their server,
+are unwrapped, and go to the base class's dispatch with it; the dispatch calls an internal virtual,
+`GotStunMessage`, which `RtpIceChannel` overrides to process the message for ICE before the event is
+raised. `t_relayingServer` and the constructor's subscription are gone. The parsing is one method,
+`RTPChannel.TryUnwrapDataIndication`, for both classes. `FindRelayingServer` stays in the channel, which
+has the sockets, and ChannelData uses the same check of where it came from. Two things changed:
+
+- A Data indication that isn't from a TURN server of the channel's is dropped, as ChannelData already
+  was. It names the peer its data is from, so anybody who could reach the RTP socket could pass data
+  off as a relayed peer's (the data still had to get past DTLS and SRTP, or ICE's credentials).
+- One without an XOR-PEER-ADDRESS is dropped (RFC 8656 §11.4), in `RTPChannel` too. It was passed on
+  with no remote end point.
+
+No transcript changed.
 
 **Step 6 – `IceGatherer`.** Host candidates, the server state machine (`CheckIceServers`,
 `CheckIceServer`, `AddCandidatesForIceServer`, `CompleteGatheringIfDone`), `RestartIceServers`,

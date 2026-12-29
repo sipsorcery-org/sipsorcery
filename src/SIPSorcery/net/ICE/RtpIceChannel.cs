@@ -358,15 +358,6 @@ namespace SIPSorcery.Net
         private readonly object _serverCandidatesLock = new object();
 
         /// <summary>
-        /// The TURN server that relayed the packet this thread is passing on, set around the dispatch of
-        /// a TURN Data indication (see <see cref="OnRTPPacketReceived"/>) so that a STUN binding request in
-        /// it can be answered through, and paired with the relay candidate of, the server it came by. The
-        /// dispatch to the STUN handler is synchronous, so the thread is the packet's.
-        /// </summary>
-        [ThreadStatic]
-        private static IceServer t_relayingServer;
-
-        /// <summary>
         /// When a check on a relayed pair first succeeded while this agent was controlling and a better
         /// relayed pair was still being checked, for <see cref="WaitForBetterRelayedPair"/>.
         /// </summary>
@@ -636,12 +627,6 @@ namespace SIPSorcery.Net
 
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
             LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
-
-            base.OnStunMessageReceived += (stunMessage, remoteEndPoint, wasRelayed) =>
-            {
-                // Raised from OnRTPPacketReceived on this thread, so the relaying server is the packet's.
-                _ = ProcessStunMessage(stunMessage, remoteEndPoint, wasRelayed, wasRelayed ? t_relayingServer : null);
-            };
 
             _localChecklistCandidate = new RTCIceCandidate(new RTCIceCandidateInit
             {
@@ -1183,7 +1168,7 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// The TURN server a relayed STUN message came through. It's known for one received on this
-        /// channel's sockets (see <see cref="t_relayingServer"/>); for one handed to
+        /// channel's sockets (see <see cref="OnRTPPacketReceived"/>); for one handed to
         /// <see cref="ProcessStunMessage(STUNMessage, IPEndPoint, bool)"/> it's taken to be the first with
         /// a relay candidate or, during an ICE restart before the restart's relay candidates are gathered,
         /// with an allocation, as when only one TURN server is used.
@@ -1195,30 +1180,47 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// The TURN server a packet came from, by the socket it came on and where from, or null if it's
-        /// none of them.
+        /// none of them. The pair in use can be on a server that a restart has replaced.
         /// </summary>
+        /// <remarks>
+        /// TURN servers reached over UDP and over TCP can share an address and port (Cloudflare's do), so
+        /// the socket says which: a datagram on the RTP socket is from a UDP server, a message on a TCP
+        /// connection from the server the connection is to, and one from a TLS connection's read loop
+        /// (which passes no receiver) from a TLS server.
+        /// </remarks>
         private IceServer FindRelayingServer(UdpReceiver receiver, IPEndPoint from)
         {
+            foreach (var server in _iceServerResolver.IceServers.Values)
+            {
+                if (IsFromServer(server, receiver, from))
+                {
+                    return server;
+                }
+            }
+
+            var serverInUse = NominatedEntry?.LocalCandidate?.IceServer;
+            return serverInUse != null && IsFromServer(serverInUse, receiver, from) ? serverInUse : null;
+        }
+
+        /// <summary>
+        /// Whether a packet came from a TURN server, by the socket it came on and where from.
+        /// </summary>
+        private bool IsFromServer(IceServer server, UdpReceiver receiver, IPEndPoint from)
+        {
+            if (!server.IsTurn)
+            {
+                return false;
+            }
+
             if (receiver is IceTcpReceiver)
             {
-                var uri = _iceServerConnections.GetServerUri(receiver);
-                return uri != null && _iceServerResolver.IceServers.TryGetValue(uri, out var tcpServer) ? tcpServer : null;
+                // A TCP connection's receive doesn't give the far end's address, but it is the server's
+                // connection.
+                return _iceServerConnections.IsReceiverFor(server._uri, receiver);
             }
 
-            if (from == null)
-            {
-                return null;
-            }
-
-            var address = from.Address.IsIPv4MappedToIPv6 ? from.Address.MapToIPv4() : from.Address;
-            bool tls = receiver == null;
-
-            return _iceServerResolver.IceServers.Values.FirstOrDefault(x =>
-                x.IsTurn &&
-                (tls ? x.Uri.Scheme == STUNSchemesEnum.turns : x.IsUdp) &&
-                x.ServerEndPoint != null &&
-                x.ServerEndPoint.Port == from.Port &&
-                (x.ServerEndPoint.Address.IsIPv4MappedToIPv6 ? x.ServerEndPoint.Address.MapToIPv4() : x.ServerEndPoint.Address).Equals(address));
+            return (receiver == null ? server.Uri.Scheme == STUNSchemesEnum.turns : server.IsUdp) &&
+                IsSameEndPoint(from, server.ServerEndPoint);
         }
 
         /// <summary>
@@ -3412,42 +3414,53 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Takes TURN ChannelData off the RTP socket, or a TCP or TLS connection to a TURN server, before
-        /// the RTP channel sees it: the data in it goes on as if it had come from the peer the channel is
-        /// bound to, the way data in a Data indication does. For a TURN Data indication, which the RTP
-        /// channel unwraps, notes which TURN server relayed it while it's passed on, so that a binding
-        /// request in it is answered through, and paired with the relay candidate of, that server (see
-        /// <see cref="t_relayingServer"/>).
+        /// Takes what a TURN server relays, in ChannelData or a Data indication, off the RTP socket or a TCP
+        /// or TLS connection to the server, and passes on the data in it as if it had come from the peer,
+        /// with the server it came through: a binding request is answered through that server, and paired
+        /// with its relay candidate.
         /// </summary>
-        /// <remarks>
-        /// TURN servers reached over UDP and over TCP can share an address and port (Cloudflare's do), so
-        /// the socket says which: a datagram on the RTP socket is from a UDP server, a message on a TCP
-        /// connection from the server the connection is to, and one from a TLS connection's read loop
-        /// (which passes no receiver) from a TLS server.
-        /// </remarks>
         protected override void OnRTPPacketReceived(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
         {
             if (packet != null && packet.Length >= TurnChannelData.HEADER_LENGTH && TurnChannelData.IsChannelData(packet[0]))
             {
                 GotChannelData(receiver, localPort, remoteEndPoint, packet);
             }
-            else if (packet != null && packet.Length >= 2 && packet[0] == 0x00 && packet[1] == 0x17)
+            else if (packet != null && packet.Length >= RTPHeader.MIN_HEADER_LEN && packet[0] == 0x00 && packet[1] == 0x17)
             {
-                var previous = t_relayingServer;
-                t_relayingServer = FindRelayingServer(receiver, remoteEndPoint);
-
-                try
-                {
-                    base.OnRTPPacketReceived(receiver, localPort, remoteEndPoint, packet);
-                }
-                finally
-                {
-                    t_relayingServer = previous;
-                }
+                GotDataIndication(receiver, localPort, remoteEndPoint, packet);
             }
             else
             {
                 base.OnRTPPacketReceived(receiver, localPort, remoteEndPoint, packet);
+            }
+        }
+
+        /// <summary>
+        /// Processes a STUN message for ICE, then raises the event for it.
+        /// </summary>
+        internal override void GotStunMessage(STUNMessage stunMessage, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayedBy)
+        {
+            _ = ProcessStunMessage(stunMessage, remoteEndPoint, wasRelayed, relayedBy);
+            base.GotStunMessage(stunMessage, remoteEndPoint, wasRelayed, relayedBy);
+        }
+
+        /// <summary>
+        /// Unwraps a TURN Data indication (RFC 8656 Section 11.4). Only one from a TURN server is accepted:
+        /// it names the peer its data came from, so a peer sending one straight to the RTP socket could
+        /// otherwise pass its data off as another's.
+        /// </summary>
+        private void GotDataIndication(UdpReceiver receiver, int localPort, IPEndPoint remoteEndPoint, byte[] packet)
+        {
+            var server = FindRelayingServer(receiver, remoteEndPoint);
+            if (server == null)
+            {
+                logger.LogDebug("ICE RTP channel dropped a TURN Data indication from {RemoteEndPoint}, which isn't a TURN server.", remoteEndPoint);
+                return;
+            }
+
+            if (TryUnwrapDataIndication(ref remoteEndPoint, ref packet))
+            {
+                DispatchReceivedPacket(localPort, remoteEndPoint, packet, true, server);
             }
         }
 
@@ -3472,21 +3485,7 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            bool fromServer;
-            if (receiver is IceTcpReceiver)
-            {
-                // A TCP connection's receive doesn't give the far end's address, but it is the server's
-                // connection.
-                fromServer = _iceServerConnections.IsReceiverFor(allocation.Server._uri, receiver);
-            }
-            else
-            {
-                // A datagram on the RTP socket, or a message on a TLS connection, whose read loop gives the
-                // server's address.
-                fromServer = IsSameEndPoint(remoteEndPoint, allocation.Server.ServerEndPoint);
-            }
-
-            if (!fromServer)
+            if (!IsFromServer(allocation.Server, receiver, remoteEndPoint))
             {
                 logger.LogDebug("ICE RTP channel dropped TURN ChannelData for channel 0x{ChannelNumber:X4} from {RemoteEndPoint}, which isn't its TURN server.", (int)channelNumber, remoteEndPoint);
                 return;
@@ -3500,18 +3499,7 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            // The channel is on one TURN server, which relayed it.
-            var previous = t_relayingServer;
-            t_relayingServer = allocation.Server;
-
-            try
-            {
-                DispatchReceivedPacket(localPort, peer, data, true);
-            }
-            finally
-            {
-                t_relayingServer = previous;
-            }
+            DispatchReceivedPacket(localPort, peer, data, true, allocation.Server);
         }
 
         private static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b)
@@ -3521,9 +3509,7 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            var addressA = a.Address.IsIPv4MappedToIPv6 ? a.Address.MapToIPv4() : a.Address;
-            var addressB = b.Address.IsIPv4MappedToIPv6 ? b.Address.MapToIPv4() : b.Address;
-            return addressA.Equals(addressB);
+            return TurnClientAllocation.Normalise(a.Address).Equals(TurnClientAllocation.Normalise(b.Address));
         }
 
         /// <summary>
