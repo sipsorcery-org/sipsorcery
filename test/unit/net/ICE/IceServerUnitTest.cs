@@ -635,6 +635,43 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(1, server.ErrorResponseCount);
         }
 
+        // ---- GetAuthenticatedStunRequest ----
+
+        /// <summary>
+        /// A request goes without credentials until the server has asked for them, then with the server's
+        /// nonce and realm, the username, and a MESSAGE-INTEGRITY made with the long-term key (RFC 8489
+        /// Section 9.2.2).
+        /// </summary>
+        [Fact]
+        public void GetAuthenticatedStunRequest_AddsCredentialsOnceChallenged()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var server = CreateTurnServer();
+
+            var before = STUNMessage.ParseSTUNMessage(Request(), Request().Length);
+            Assert.Empty(before.Attributes);
+
+            server.Nonce = Encoding.UTF8.GetBytes("nonce");
+            server.Realm = Encoding.UTF8.GetBytes("realm");
+
+            var bytes = Request();
+            var after = STUNMessage.ParseSTUNMessage(bytes, bytes.Length);
+            Assert.Equal("nonce", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Nonce).Value));
+            Assert.Equal("realm", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Realm).Value));
+            Assert.Equal("user", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Username).Value));
+
+            using var md5 = System.Security.Cryptography.MD5.Create();
+            Assert.True(after.CheckIntegrity(md5.ComputeHash(Encoding.UTF8.GetBytes("user:realm:pass"))));
+
+            byte[] Request()
+            {
+                var request = new STUNMessage(STUNMessageTypesEnum.Refresh);
+                request.Header.TransactionId = Encoding.ASCII.GetBytes(server.TransactionID);
+                return server.GetAuthenticatedStunRequest(request);
+            }
+        }
+
         // ---- GetCandidate ----
 
         [Fact]
