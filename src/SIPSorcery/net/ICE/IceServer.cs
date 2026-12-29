@@ -21,6 +21,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Org.BouncyCastle.Crypto.Digests;
 using SIPSorcery.Sys;
 using System.Buffers.Binary;
 
@@ -678,9 +679,9 @@ namespace SIPSorcery.Net
         /// <param name="stunResponse">The STUN authentication required error response.</param>
         internal void HandleAuthenticationChallenge(STUNMessage stunResponse)
         {
-            // A request only carries credentials once a Nonce has been obtained (see the
-            // SendTurn*/SendStun* request builders), so a non-null Nonce here means this error came
-            // back despite credentials being sent.
+            // A request only carries credentials once a Nonce has been obtained (see
+            // GetAuthenticatedStunRequest), so a non-null Nonce here means this error came back despite
+            // credentials being sent.
             bool credentialsAlreadySent = Nonce != null;
 
             SetAuthenticationFields(stunResponse);
@@ -690,6 +691,34 @@ namespace SIPSorcery.Net
             {
                 ErrorResponseCount = 1;
             }
+        }
+
+        /// <summary>
+        /// Serialises a request to this server, adding the long-term credentials (RFC 8489 Section 9.2) if
+        /// the server has asked for them, which gives the realm and nonce, and there are any.
+        /// </summary>
+        /// <param name="request">The request. The credentials' attributes are added to it.</param>
+        /// <returns>The request's bytes.</returns>
+        internal byte[] GetAuthenticatedStunRequest(STUNMessage request)
+        {
+            if (Nonce == null || Realm == null || _username == null || _password == null)
+            {
+                return request.ToByteBuffer(null, false);
+            }
+
+            request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Nonce, Nonce));
+            request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Realm, Realm));
+            request.AddUsernameAttribute(_username);
+
+            // The long-term credential's key, RFC 8489 Section 9.2.2.
+            var key = Encoding.UTF8.GetBytes($"{_username}:{Encoding.UTF8.GetString(Realm)}:{_password}");
+            var md5Digest = new MD5Digest();
+            var hash = new byte[md5Digest.GetDigestSize()];
+
+            md5Digest.BlockUpdate(key, 0, key.Length);
+            md5Digest.DoFinal(hash, 0);
+
+            return request.ToByteBuffer(hash, true);
         }
 
         /// <summary>

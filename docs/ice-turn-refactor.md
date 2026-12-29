@@ -9,11 +9,12 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (28 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
+**Where it's got to** (29 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
-that fix on Linux found B7, since fixed. Step 3 is next.
+that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
+servers. Step 4 is next.
 
 ## Summary
 
@@ -294,7 +295,7 @@ waiting. Each new class takes the channel's clock.
 | Member | After |
 |---|---|
 | `RtpIceChannel`: everything public now, including `ProcessStunMessage`, `OnStunMessageSent`, `TurnTcpMediaPacketsDropped`, `TurnTcpMediaBytesDropped`, `RtpTcpSocketByUri`, and the static settings (`TURN_TCP_*`, `REFRESH_PERMISSION_PERIOD`, `ALLOCATION_TIME_TO_EXPIRY_VALUE`, the timeouts) | Unchanged; forward where the work moved |
-| `RtpIceChannel` protected: `m_rtpTcpReceiverByUri`, `StartTcpRtpReceiver`, both `CloseTcp`, `SendOverTCP` (virtual), `EndSendToTCP` (virtual), the `OnRTPPacketReceived` override | Kept. The field holds the dictionary `IceServerConnections` uses. The virtual `SendOverTCP(IceServer, byte[])` is called today for the Binding, Allocate, Refresh and CreatePermission requests, not for ChannelBind or relayed data; after step 3 the one sender calls it for every request to a server over TCP or TLS, ChannelBind included, and relayed data still doesn't go through it |
+| `RtpIceChannel` protected: `m_rtpTcpReceiverByUri`, `StartTcpRtpReceiver`, both `CloseTcp`, `SendOverTCP` (virtual), `EndSendToTCP` (virtual), the `OnRTPPacketReceived` override | Kept. The field holds the dictionary `IceServerConnections` uses. The virtual `SendOverTCP(IceServer, byte[])` was called for the Binding, Allocate, Refresh and CreatePermission requests, not for ChannelBind or relayed data; since step 3 the one sender calls it for every request to a server over TCP or TLS, ChannelBind included, and relayed data still doesn't go through it |
 | `IceServer`, `IceServerResolver` (public classes) | Members unchanged; `TurnTimeToExpiry` forwards |
 | `ChecklistEntry` (public class): `TurnPermissionsRequestSent`, `TurnPermissionsResponseAt`, `TurnPermissionError` | Kept, set from the allocation |
 | `IceCandidatePairStats`, `RTCIceCandidate.IceServer` | Unchanged |
@@ -434,6 +435,16 @@ No transcript changed.
 there's a nonce, the RTP socket or the connection, the log, `OnStunMessageSent`. The five
 builders keep only what makes their message different. `GetAuthenticatedStunRequest` moves to
 `IceServer`, and `TurnClient` uses it.
+
+Done, as `RtpIceChannel.SendToServer` and `IceServer.GetAuthenticatedStunRequest`. `TurnClient` has a
+small `SendToServer` of its own, as it sends from another channel and raises its own event, until
+step 9 rebuilds it. `RtpIceChannel` is 3,988 lines. Two things differ from before:
+
+- An override of `SendOverTCP` is given ChannelBind requests too (2.5).
+- A request that can't be sent is logged with one wording, which names the request's type, and
+  without the count of unanswered requests.
+
+No transcript changed.
 
 **Step 4 – `TurnClientAllocation`.** The issue's ask. Moves `IceServer`'s Allocate and Refresh
 handling and allocation state, `ChecklistEntry`'s CreatePermission handling, the channel

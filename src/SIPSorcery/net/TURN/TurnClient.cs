@@ -23,7 +23,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Buffers.Binary;
 using Microsoft.Extensions.Logging;
-using Org.BouncyCastle.Crypto.Digests;
 using SIPSorcery.Sys;
 
 namespace SIPSorcery.Net;
@@ -423,30 +422,7 @@ public class TurnClient
             iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
             STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
 
-        byte[] allocateReqBytes = null;
-
-        if (iceServer.Nonce != null && iceServer.Realm != null && iceServer._username != null && iceServer._password != null)
-        {
-            allocateReqBytes = GetAuthenticatedStunRequest(allocateRequest, iceServer._username, iceServer.Realm, iceServer._password, iceServer.Nonce);
-        }
-        else
-        {
-            allocateReqBytes = allocateRequest.ToByteBuffer(null, false);
-        }
-
-        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, allocateReqBytes);
-
-        if (sendResult != SocketError.Success)
-        {
-            logger.LogWarning("Error sending TURN Allocate request {OutstandingRequestsSent} for {Uri} to {ServerEndPoint}. {SendResult}.",
-                iceServer.OutstandingRequestsSent, iceServer._uri, iceServer.ServerEndPoint, sendResult);
-        }
-        else
-        {
-            OnStunMessageSent?.Invoke(allocateRequest, iceServer.ServerEndPoint, false);
-        }
-
-        return sendResult;
+        return SendToServer(iceServer, allocateRequest);
     }
 
     /// <summary>
@@ -473,30 +449,7 @@ public class TurnClient
         permissionsRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
         permissionsRequest.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, peerEndPoint.Port, peerEndPoint.Address, permissionsRequest.Header.TransactionId));
 
-        byte[] createPermissionReqBytes = null;
-
-        if (iceServer.Nonce != null && iceServer.Realm != null && iceServer._username != null && iceServer._password != null)
-        {
-            createPermissionReqBytes = GetAuthenticatedStunRequest(permissionsRequest, iceServer._username, iceServer.Realm, iceServer._password, iceServer.Nonce);
-        }
-        else
-        {
-            createPermissionReqBytes = permissionsRequest.ToByteBuffer(null, false);
-        }
-
-        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, createPermissionReqBytes);
-
-        if (sendResult != SocketError.Success)
-        {
-            logger.LogWarning("Error sending TURN Create Permissions request {OutstandingRequestsSent} for {Uri} to {ServerEndPoint}. {SendResult}.",
-                iceServer.OutstandingRequestsSent, iceServer._uri, iceServer.ServerEndPoint, sendResult);
-        }
-        else
-        {
-            OnStunMessageSent?.Invoke(permissionsRequest, iceServer.ServerEndPoint, false);
-        }
-
-        return sendResult;
+        return SendToServer(iceServer, permissionsRequest);
     }
 
     /// <summary>
@@ -513,61 +466,39 @@ public class TurnClient
         iceServer.OutstandingRequestsSent += 1;
         iceServer.LastRequestSentAt = DateTime.UtcNow;
 
-        STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
-        allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-        allocateRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, ALLOCATION_TIME_TO_EXPIRY_SECONDS));
+        STUNMessage refreshRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
+        refreshRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
+        refreshRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, ALLOCATION_TIME_TO_EXPIRY_SECONDS));
 
-        allocateRequest.Attributes.Add(
+        refreshRequest.Attributes.Add(
             new STUNAttribute(STUNAttributeTypesEnum.RequestedAddressFamily,
             iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
             STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
 
-        byte[] allocateReqBytes = null;
-
-        if (iceServer.Nonce != null && iceServer.Realm != null && iceServer._username != null && iceServer._password != null)
-        {
-            allocateReqBytes = GetAuthenticatedStunRequest(allocateRequest, iceServer._username, iceServer.Realm, iceServer._password, iceServer.Nonce);
-        }
-        else
-        {
-            allocateReqBytes = allocateRequest.ToByteBuffer(null, false);
-        }
-
-        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, allocateReqBytes);
-
-        if (sendResult != SocketError.Success)
-        {
-            logger.LogWarning("Error sending TURN Refresh request {OutstandingRequestsSent} for {Uri} to {ServerEndPoint}. {SendResult}.",
-                iceServer.OutstandingRequestsSent, iceServer._uri, iceServer.ServerEndPoint, sendResult);
-        }
-        else
-        {
-            OnStunMessageSent?.Invoke(allocateRequest, iceServer.ServerEndPoint, false);
-        }
-
-        return sendResult;
+        return SendToServer(iceServer, refreshRequest);
     }
 
     /// <summary>
-    /// Adds the authentication fields to a STUN request.
+    /// Sends a request to the TURN server, with credentials if the server has asked for them.
     /// </summary>
-    /// <returns>The serialised STUN request.</returns>
-    private byte[] GetAuthenticatedStunRequest(STUNMessage stunRequest, string username, byte[] realm, string password, byte[] nonce)
+    /// <param name="iceServer">The TURN server.</param>
+    /// <param name="request">The request, without credentials, which are added to it.</param>
+    /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
+    private SocketError SendToServer(IceServer iceServer, STUNMessage request)
     {
-        stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Nonce, nonce));
-        stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Realm, realm));
-        stunRequest.AddUsernameAttribute(username);
+        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, iceServer.GetAuthenticatedStunRequest(request));
 
-        // See https://tools.ietf.org/html/rfc5389#section-15.4
-        string key = $"{username}:{Encoding.UTF8.GetString(realm)}:{password}";
-        var buffer = Encoding.UTF8.GetBytes(key);
-        var md5Digest = new MD5Digest();
-        var hash = new byte[md5Digest.GetDigestSize()];
+        if (sendResult != SocketError.Success)
+        {
+            logger.LogWarning("Error sending {MessageType} request to TURN server {Uri} at {ServerEndPoint}. {SendResult}.",
+                request.Header.MessageType, iceServer._uri, iceServer.ServerEndPoint, sendResult);
+        }
+        else
+        {
+            OnStunMessageSent?.Invoke(request, iceServer.ServerEndPoint, false);
+        }
 
-        md5Digest.BlockUpdate(buffer, 0, buffer.Length);
-        md5Digest.DoFinal(hash, 0);
-
-        return stunRequest.ToByteBuffer(hash, true);
+        return sendResult;
     }
 
     private void OnClosed(string closeReason)
