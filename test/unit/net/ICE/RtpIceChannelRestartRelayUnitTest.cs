@@ -8,7 +8,8 @@
 // or allocated again if the server no longer has it (RFC 8656 Section 8.3). An
 // Allocate still to be answered at the restart is carried on with.
 // Media goes on through the allocation while the restart runs, and the restart
-// connects on its own relay candidate.
+// connects on its own relay candidate. A TURN server whose TCP or TLS connection has
+// been lost, or couldn't be made, gets a new one, and a new allocation.
 //
 // The TURN server is SIPSorcery's own, on loopback, and the remote peer's sockets
 // are FakeIcePeers.
@@ -26,9 +27,12 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -247,6 +251,117 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The connection to a TURN server reached over TCP or TLS is lost, and with it the allocation, which
+        /// belongs to that connection's 5-tuple (RFC 8656 Section 3.2). A restart makes a new connection,
+        /// allocates on it, and connects through it, with the media following. The channel had one socket
+        /// for each server, which couldn't be connected again, so the relay was lost for good.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RestartConnectsAgainAfterTheConnectionWasLost(bool tls)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (server, port) = StartTurnServer(tcp: true);
+            var proxy = Track(new DroppingProxy(port, tls));
+            proxy.Start();
+            var channel = NewChannel(proxy.Url, RTCIceTransportPolicy.relay, controlling: true);
+            var first = Track(new FakeIcePeer(channel, BEFORE_USER, BEFORE_PASSWORD));
+            var second = Track(new FakeIcePeer(channel, AFTER_USER, AFTER_PASSWORD));
+
+            var received = new ConcurrentQueue<(IPEndPoint From, byte[] Data)>();
+            channel.OnRTPDataReceived += (localPort, from, data) => received.Enqueue((from, data));
+
+            channel.AddRemoteCandidate(first.Candidate());
+            await WaitFor(() => IsConnectedThroughRelayTo(channel, first), "connected to the first socket through the relay");
+
+            var before = channel.NominatedEntry;
+            var relayBefore = RelayEndPoint(channel);
+            var socketBefore = Assert.Single(channel.RtpTcpSocketByUri).Value;
+
+            proxy.Drop();
+            await WaitFor(() => channel.Send(RTPChannelSocketsEnum.RTP, EndPoint(first), Media(1)) == SocketError.NotConnected, "the connection found to be lost");
+
+            channel.Restart();
+            await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered over a new connection");
+
+            var relay = RelayEndPoint(channel);
+            Assert.NotEqual(relayBefore, relay);
+            Assert.Equal(2, proxy.Accepted);
+            Assert.NotSame(socketBefore, Assert.Single(channel.RtpTcpSocketByUri).Value);
+
+            // The pair from before the restart was relayed by the allocation that's gone, so what's sent on
+            // it doesn't go to the new connection, whose allocation knows nothing of it.
+            Assert.Same(before, channel.NominatedEntry);
+            Assert.Equal(SocketError.NotConnected, channel.Send(RTPChannelSocketsEnum.RTP, EndPoint(first), Media(2)));
+
+            channel.SetRemoteCredentials(AFTER_USER, AFTER_PASSWORD);
+            channel.AddRemoteCandidate(second.Candidate());
+            await WaitFor(() => IsConnectedThroughRelayTo(channel, second), "connected to the second socket through the new connection");
+            Assert.All(second.CheckSources, x => Assert.Equal(relay, x));
+
+            channel.Send(RTPChannelSocketsEnum.RTP, EndPoint(second), Media(3));
+            await WaitFor(() => second.Datagrams.Any(x => x.Data[1] == 3 && x.From.Equals(relay)), "media relayed to the second socket");
+
+            second.Send(Media(4), relay);
+            await WaitFor(() => received.Any(x => x.Data[1] == 4 && x.From.Equals(EndPoint(second))), "media relayed from the second socket");
+
+            Assert.Equal(2, proxy.Accepted);
+        }
+
+        /// <summary>
+        /// A TURN server reached over TCP or TLS that refuses the connection is tried again by a restart, on
+        /// every platform. Except on Windows .NET won't connect a socket again after a failed attempt.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RestartConnectsToAServerThatRefusedBefore(bool tls)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (server, port) = StartTurnServer(tcp: true);
+            var proxy = Track(new DroppingProxy(port, tls));
+            var channel = NewChannel(proxy.Url, RTCIceTransportPolicy.relay, controlling: false);
+
+            await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering completed without the server");
+            Assert.Null(Candidate(channel, RTCIceCandidateType.relay));
+
+            proxy.Start();
+            channel.Restart();
+
+            await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered after the restart");
+            Assert.Equal(server.Allocations.Values.Single().RelayEndPoint.Port, RelayEndPoint(channel).Port);
+        }
+
+        /// <summary>
+        /// A restart keeps the connection, as it does the allocation made on it, of a TURN server that's
+        /// still there.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RestartKeepsAConnectionThatIsStillThere(bool tls)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (server, port) = StartTurnServer(tcp: true);
+            var proxy = Track(new DroppingProxy(port, tls));
+            proxy.Start();
+            var channel = NewChannel(proxy.Url, RTCIceTransportPolicy.relay, controlling: false);
+
+            await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered");
+            var allocation = server.Allocations.Values.Single();
+
+            channel.Restart();
+
+            await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered again after the restart");
+            Assert.Same(allocation, server.Allocations.Values.Single());
+            Assert.Equal(1, proxy.Accepted);
+        }
+
+        /// <summary>
         /// A check relayed by the allocation a restart keeps that comes before the restart's relay candidate
         /// is gathered has no local candidate to be paired with. It's answered through the relay, and not
         /// paired. It used to be paired with a null local candidate, which threw, so it went unanswered.
@@ -291,7 +406,9 @@ namespace SIPSorcery.Net.UnitTests
                 new RTCIceServer { urls = iceServerUrl, username = TURN_USERNAME, credential = TURN_PASSWORD }
             };
 
-            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, iceServers, policy);
+            // The proxy's TLS certificate is made for the test, so nothing would trust it.
+            var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, iceServers, policy,
+                false, 0, null, (sender, certificate, chain, errors) => true);
             _disposables.Add(new Closer(channel));
             channel.IsController = controlling;
             channel.SetRemoteCredentials(BEFORE_USER, BEFORE_PASSWORD);
@@ -348,19 +465,24 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
-        private (TurnServer server, int port) StartTurnServer()
+        private (TurnServer server, int port) StartTurnServer(bool tcp = false)
         {
             for (int attempt = 1; ; attempt++)
             {
                 int port;
-                using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                // Found with a TCP socket if the server needs one: Windows reserves blocks of ports for TCP
+                // that it still hands out for UDP.
+                using (var probe = tcp ?
+                    new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) :
+                    new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
                 {
-                    port = ((IPEndPoint)probe.Client.LocalEndPoint).Port;
+                    probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    port = ((IPEndPoint)probe.LocalEndPoint).Port;
                 }
 
                 try
                 {
-                    return (StartTurnServer(port), port);
+                    return (StartTurnServer(port, tcp), port);
                 }
                 catch (SocketException) when (attempt < PORT_BIND_ATTEMPTS)
                 {
@@ -388,13 +510,13 @@ namespace SIPSorcery.Net.UnitTests
             }
         }
 
-        private TurnServer StartTurnServer(int port)
+        private TurnServer StartTurnServer(int port, bool tcp = false)
         {
             var server = new TurnServer(new TurnServerConfig
             {
                 ListenAddress = IPAddress.Loopback,
                 Port = port,
-                EnableTcp = false,
+                EnableTcp = tcp,
                 EnableUdp = true,
                 Username = TURN_USERNAME,
                 Password = TURN_PASSWORD,
@@ -532,6 +654,102 @@ namespace SIPSorcery.Net.UnitTests
             {
                 _channel.Close();
                 _channel.Close("normal");
+            }
+        }
+
+        /// <summary>
+        /// Stands between the channel and a TURN server, on a TCP or TLS connection of its own, which it can
+        /// drop. Its port is taken from the start, and refuses connections until <see cref="Start"/>.
+        /// </summary>
+        private sealed class DroppingProxy : IDisposable
+        {
+            private readonly Socket _listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            private readonly X509Certificate2 _certificate;
+            private readonly int _serverPort;
+            private readonly ConcurrentBag<Socket> _sockets = new ConcurrentBag<Socket>();
+            private int _accepted;
+
+            public DroppingProxy(int serverPort, bool tls)
+            {
+                _serverPort = serverPort;
+                _listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                int port = ((IPEndPoint)_listener.LocalEndPoint).Port;
+                Url = tls ? $"turns:127.0.0.1:{port}" : $"turn:127.0.0.1:{port}?transport=tcp";
+
+                if (tls)
+                {
+                    _certificate = RtpIceChannelTlsCertificateUnitTest.CreateCertificate(dnsName: null, ipAddress: IPAddress.Loopback);
+                }
+            }
+
+            /// <summary>The proxy's URL for the channel.</summary>
+            public string Url { get; }
+
+            /// <summary>The connections accepted.</summary>
+            public int Accepted => Volatile.Read(ref _accepted);
+
+            public void Start()
+            {
+                _listener.Listen(5);
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        while (true)
+                        {
+                            var client = _listener.Accept();
+                            Interlocked.Increment(ref _accepted);
+                            _ = Task.Run(() => Relay(client));
+                        }
+                    }
+                    catch (SocketException) { }
+                    catch (ObjectDisposedException) { }
+                });
+            }
+
+            private async Task Relay(Socket client)
+            {
+                var server = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                _sockets.Add(client);
+                _sockets.Add(server);
+
+                try
+                {
+                    Stream near = new NetworkStream(client, true);
+                    if (_certificate != null)
+                    {
+                        var tls = new SslStream(near, false);
+                        await tls.AuthenticateAsServerAsync(_certificate);
+                        near = tls;
+                    }
+
+                    server.Connect(new IPEndPoint(IPAddress.Loopback, _serverPort));
+                    var far = new NetworkStream(server, true);
+                    await Task.WhenAny(near.CopyToAsync(far), far.CopyToAsync(near));
+                }
+                catch (Exception excp) when (excp is IOException || excp is SocketException || excp is ObjectDisposedException)
+                { }
+                finally
+                {
+                    client.Dispose();
+                    server.Dispose();
+                }
+            }
+
+            /// <summary>Closes the connections there are. New ones are still accepted.</summary>
+            public void Drop()
+            {
+                while (_sockets.TryTake(out var socket))
+                {
+                    socket.Dispose();
+                }
+            }
+
+            public void Dispose()
+            {
+                _listener.Dispose();
+                Drop();
+                _certificate?.Dispose();
             }
         }
     }

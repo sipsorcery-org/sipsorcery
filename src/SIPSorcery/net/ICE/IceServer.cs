@@ -179,6 +179,13 @@ namespace SIPSorcery.Net
         internal bool ConfirmingAllocation { get; private set; }
 
         /// <summary>
+        /// Set when an ICE restart starts afresh with another instance for this server, which has the
+        /// connection to it, over TCP or TLS, from then on. The pair in use before the restart can still
+        /// be relayed by this one, whose allocation, if the connection was lost, went with it.
+        /// </summary>
+        internal bool IsReplaced { get; set; }
+
+        /// <summary>
         /// True once the server's candidates have been added (its server reflexive one and, for a TURN
         /// server, its relay one), so that it's done with until an ICE restart. Every ICE server is used at
         /// once, and gathering completes when each one has given its candidates or failed.
