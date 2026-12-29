@@ -19,6 +19,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -85,9 +86,14 @@ public class STUNClient
 
             using (UdpClient udpClient = new UdpClient(stunServer, port))
             {
-                STUNMessage initMessage = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
-                byte[] stunMessageBytes = initMessage.ToByteBuffer(null, false);
-                udpClient.Send(stunMessageBytes, stunMessageBytes.Length);
+                var initMessage = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
+
+                // The request is written to a pooled buffer, which is returned once the send has completed.
+                using (var stunMessageWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity))
+                {
+                    initMessage.WriteTo(stunMessageWriter, null, false);
+                    udpClient.Send(stunMessageWriter.WrittenSpan);
+                }
 
                 IPEndPoint publicEndPoint = null;
                 ManualResetEvent gotResponseMRE = new ManualResetEvent(initialState: false);
@@ -214,8 +220,11 @@ public class STUNClient
             logger.LogDebug("STUNClient sending BindingRequest for RTP channel {LocalEndPoint} to {StunServer}.", rtpChannel.RTPLocalEndPoint, stunServer);
 
             var initMessage = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
-            var bytes = initMessage.ToByteBuffer(null, false);
-            rtpChannel.Send(RTPChannelSocketsEnum.RTP, stunServer, bytes);
+
+            // The request is written to a pooled buffer, whose ownership is transferred to the send.
+            var initMessageWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            initMessage.WriteTo(initMessageWriter, null, false);
+            rtpChannel.Send(RTPChannelSocketsEnum.RTP, stunServer, initMessageWriter.WrittenMemory, initMessageWriter);
 
             // Race the response against a timeout.
             var delayTask = Task.Delay(TimeSpan.FromSeconds(STUN_SERVER_RESPONSE_TIMEOUT));

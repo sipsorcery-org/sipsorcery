@@ -37,8 +37,10 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -125,24 +127,30 @@ namespace SIPSorcery.Net
         private static readonly ILogger logger = LogFactory.CreateLogger<STUNAttribute>();
 
         public STUNAttributeTypesEnum AttributeType = STUNAttributeTypesEnum.Unknown;
-        public byte[] Value;
+        /// <summary>
+        /// The attribute value. Its backing memory must remain valid while the attribute is used.
+        /// </summary>
+        public ReadOnlyMemory<byte> Value;
 
         public virtual UInt16 PaddedLength
         {
             get
             {
-                if (Value != null)
-                {
-                    return Convert.ToUInt16((Value.Length % 4 == 0) ? Value.Length : Value.Length + (4 - (Value.Length % 4)));
-                }
-                else
-                {
-                    return 0;
-                }
+                return Convert.ToUInt16((Value.Length % 4 == 0) ? Value.Length : Value.Length + (4 - (Value.Length % 4)));
             }
         }
 
         public STUNAttribute(STUNAttributeTypesEnum attributeType, byte[] value)
+            : this(attributeType, value.AsMemory())
+        {
+        }
+
+        /// <summary>
+        /// Creates an attribute backed by the supplied memory without copying it.
+        /// </summary>
+        /// <param name="attributeType">The STUN attribute type.</param>
+        /// <param name="value">The value, which must remain valid while the attribute is used.</param>
+        public STUNAttribute(STUNAttributeTypesEnum attributeType, ReadOnlyMemory<byte> value)
         {
             AttributeType = attributeType;
             Value = value;
@@ -292,26 +300,53 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Writes the attribute, its header and padded value, to a buffer.
+        /// </summary>
+        /// <param name="buffer">The buffer to write to.</param>
+        /// <param name="startIndex">The index in the buffer to write the attribute at.</param>
+        /// <returns>The number of bytes the attribute takes, its header and padded value.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is past the end of
+        /// <paramref name="buffer"/>.</exception>
+        /// <exception cref="ArgumentException">The buffer has no room for the attribute at
+        /// <paramref name="startIndex"/>.</exception>
         public virtual int ToByteBuffer(byte[] buffer, int startIndex)
         {
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex), (ushort)AttributeType);
+            return WriteTo(new MemoryBufferWriter<byte>(buffer.AsMemory(startIndex)));
+        }
 
-            if (Value != null && Value.Length > 0)
-            {
-                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex + 2), Convert.ToUInt16(Value.Length));
-            }
-            else
-            {
-                buffer[startIndex + 2] = 0x00;
-                buffer[startIndex + 3] = 0x00;
-            }
+        /// <summary>
+        /// Writes the attribute, its header and padded value, to a buffer writer.
+        /// </summary>
+        /// <remarks>
+        /// The attribute is written to a single span, asked for at its full length with one
+        /// <see cref="IBufferWriter{T}.GetSpan(int)"/> before anything is written, and committed with one
+        /// <see cref="IBufferWriter{T}.Advance(int)"/>.
+        /// </remarks>
+        /// <param name="writer">The writer to write the attribute to. Its memory may hold stale data, so the
+        /// padding is zeroed.</param>
+        /// <returns>The number of bytes the attribute takes, its header and padded value.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="OverflowException">The value is too long for the attribute length field.</exception>
+        public virtual int WriteTo(IBufferWriter<byte> writer)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
 
-            if (Value != null && Value.Length > 0)
-            {
-                Buffer.BlockCopy(Value, 0, buffer, startIndex + 4, Value.Length);
-            }
+            // A derived attribute may report a fixed padded length shorter than its value, such as a change request
+            // parsed from a malformed message. Only as much of the value as fits in that length is written, and the
+            // header states that length, so the attribute doesn't claim bytes that the next one occupies.
+            var paddedLength = PaddedLength;
+            var valueLength = Math.Min(Value.Length, paddedLength);
+            var length = STUNATTRIBUTE_HEADER_LENGTH + paddedLength;
+            var attribute = writer.GetSpan(length).Slice(0, length);
 
-            return STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + PaddedLength;
+            BinaryPrimitives.WriteUInt16BigEndian(attribute, (ushort)AttributeType);
+            BinaryPrimitives.WriteUInt16BigEndian(attribute.Slice(2), (ushort)valueLength);
+            Value.Span.Slice(0, valueLength).CopyTo(attribute.Slice(STUNATTRIBUTE_HEADER_LENGTH));
+            attribute.Slice(STUNATTRIBUTE_HEADER_LENGTH + valueLength).Clear();
+
+            writer.Advance(length);
+            return length;
         }
 
         public new virtual string ToString()

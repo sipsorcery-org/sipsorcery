@@ -14,6 +14,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -532,7 +533,7 @@ namespace SIPSorcery.Net
         internal void HandleAuthenticationChallenge(STUNMessage stunResponse)
         {
             // A request only carries credentials once a Nonce has been obtained (see
-            // GetAuthenticatedStunRequest), so a non-null Nonce here means this error came back despite
+            // WriteAuthenticatedStunRequest), so a non-null Nonce here means this error came back despite
             // credentials being sent.
             bool credentialsAlreadySent = Nonce != null;
 
@@ -546,31 +547,68 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Serialises a request to this server, adding the long-term credentials (RFC 8489 Section 9.2) if
-        /// the server has asked for them, which gives the realm and nonce, and there are any.
+        /// Serialises a request to this server to a buffer writer, adding the long-term credentials (RFC 8489
+        /// Section 9.2) if the server has asked for them, which gives the realm and nonce, and there are any.
         /// </summary>
+        /// <param name="writer">The writer to serialise the request to.</param>
         /// <param name="request">The request. The credentials' attributes are added to it.</param>
-        /// <returns>The request's bytes.</returns>
-        internal byte[] GetAuthenticatedStunRequest(STUNMessage request)
+        /// <returns>The number of bytes written.</returns>
+        internal int WriteAuthenticatedStunRequest(IBufferWriter<byte> writer, STUNMessage request)
         {
             if (Nonce == null || Realm == null || _username == null || _password == null)
             {
-                return request.ToByteBuffer(null, false);
+                return request.WriteTo(writer, null, false);
             }
 
             request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Nonce, Nonce));
             request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Realm, Realm));
             request.AddUsernameAttribute(_username);
 
-            // The long-term credential's key, RFC 8489 Section 9.2.2.
-            var key = Encoding.UTF8.GetBytes($"{_username}:{Encoding.UTF8.GetString(Realm)}:{_password}");
+            // The long-term credential's key, RFC 8489 Section 9.2.2, is MD5(username ":" realm ":" password), with each
+            // part UTF-8. It's built in a pooled array, and the realm, already UTF-8, is copied as it is rather than
+            // decoded to a string and encoded again.
+            var keyLength = Encoding.UTF8.GetByteCount(_username) + 1 + Realm.Length + 1 + Encoding.UTF8.GetByteCount(_password);
+            var buffer = ArrayPool<byte>.Shared.Rent(keyLength);
             var md5Digest = new MD5Digest();
+#if NET6_0_OR_GREATER
+            Span<byte> hash = stackalloc byte[16]; // MD5 digests are 16 bytes.
+#else
+            // HMACSHA1 only takes its key as an array on these frameworks, so the hash is computed straight into one.
             var hash = new byte[md5Digest.GetDigestSize()];
+#endif
 
-            md5Digest.BlockUpdate(key, 0, key.Length);
-            md5Digest.DoFinal(hash, 0);
+            try
+            {
+                var index = Encoding.UTF8.GetBytes(_username, 0, _username.Length, buffer, 0);
+                buffer[index++] = (byte)':';
+                Realm.CopyTo(buffer, index);
+                index += Realm.Length;
+                buffer[index++] = (byte)':';
+                Encoding.UTF8.GetBytes(_password, 0, _password.Length, buffer, index);
 
-            return request.ToByteBuffer(hash, true);
+                md5Digest.BlockUpdate(buffer, 0, keyLength);
+#if NET6_0_OR_GREATER
+                md5Digest.DoFinal(hash);
+#else
+                md5Digest.DoFinal(hash, 0);
+#endif
+            }
+            finally
+            {
+                // The key holds the password, so it's cleared before the array goes back to the pool.
+                buffer.AsSpan(0, keyLength).Clear();
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            try
+            {
+                return request.WriteTo(writer, hash, true);
+            }
+            finally
+            {
+                // The hash is the long-term key itself, which signs requests as this user, so it's cleared too.
+                ((Span<byte>)hash).Clear();
+            }
         }
 
         /// <summary>
@@ -585,15 +623,15 @@ namespace SIPSorcery.Net
         {
             // Set the authentication properties authenticate.
             var nonceAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Nonce);
-            if (nonceAttribute != null)
+            if (nonceAttribute is not null)
             {
-                Nonce = nonceAttribute.Value;
+                Nonce = BufferUtils.GetArrayForLegacyApi(nonceAttribute.Value);
             }
 
             var realmAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Realm);
-            if (realmAttribute != null)
+            if (realmAttribute is not null)
             {
-                Realm = realmAttribute.Value;
+                Realm = BufferUtils.GetArrayForLegacyApi(realmAttribute.Value);
             }
         }
     }

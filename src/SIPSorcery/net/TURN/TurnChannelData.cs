@@ -16,6 +16,9 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace SIPSorcery.Net;
 
@@ -66,22 +69,73 @@ internal static class TurnChannelData
     /// <returns>The message.</returns>
     public static byte[] Build(ushort channelNumber, byte[] data, bool pad)
     {
-        if (data == null)
-        {
-            throw new ArgumentNullException(nameof(data));
-        }
-        else if (data.Length > ushort.MaxValue)
+        ArgumentNullException.ThrowIfNull(data);
+        return Build(channelNumber, data.AsSpan(), pad);
+    }
+
+    /// <summary>Builds a ChannelData message from a span.</summary>
+    /// <param name="channelNumber">The channel bound to the peer.</param>
+    /// <param name="data">The data for the peer.</param>
+    /// <param name="pad">Whether to pad the message for TCP or TLS.</param>
+    /// <returns>The message.</returns>
+    /// <exception cref="ArgumentException"><paramref name="data"/> is longer than 65535 bytes.</exception>
+    public static byte[] Build(ushort channelNumber, ReadOnlySpan<byte> data, bool pad)
+    {
+        // The array is allocated at the exact message length, so the writer never has to grow it.
+        var message = new byte[GetMessageLength(data, pad)];
+        Build(new MemoryBufferWriter<byte>(message), channelNumber, data, pad);
+        return message;
+    }
+
+    /// <summary>
+    /// Builds a ChannelData message into a buffer writer.
+    /// </summary>
+    /// <remarks>
+    /// The whole message is written to a single span, asked for at its full length with one
+    /// <see cref="IBufferWriter{T}.GetSpan(int)"/> before anything is written so the writer never has to grow,
+    /// and committed with one <see cref="IBufferWriter{T}.Advance(int)"/>.
+    /// </remarks>
+    /// <param name="writer">The writer to build the message into.</param>
+    /// <param name="channelNumber">The channel bound to the peer.</param>
+    /// <param name="data">The data for the peer.</param>
+    /// <param name="pad">True to pad the message to a multiple of four bytes, which TCP and TLS
+    /// require and UDP doesn't.</param>
+    /// <returns>The number of bytes written.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="data"/> is longer than 65535 bytes.</exception>
+    public static int Build(IBufferWriter<byte> writer, ushort channelNumber, ReadOnlySpan<byte> data, bool pad)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
+        var messageLength = GetMessageLength(data, pad);
+        var message = writer.GetSpan(messageLength).Slice(0, messageLength);
+
+        BinaryPrimitives.WriteUInt16BigEndian(message, channelNumber);
+        BinaryPrimitives.WriteUInt16BigEndian(message.Slice(2), (ushort)data.Length);
+        data.CopyTo(message.Slice(HEADER_LENGTH));
+
+        // The writer's memory may hold stale data, so the padding is cleared.
+        message.Slice(HEADER_LENGTH + data.Length).Clear();
+
+        writer.Advance(messageLength);
+        return messageLength;
+    }
+
+    /// <summary>
+    /// Gets the length of a ChannelData message carrying this data.
+    /// </summary>
+    /// <param name="data">The data for the peer.</param>
+    /// <param name="pad">Whether the message is padded to a multiple of four bytes.</param>
+    /// <returns>The length of the message, header and padding included.</returns>
+    /// <exception cref="ArgumentException"><paramref name="data"/> is longer than 65535 bytes.</exception>
+    private static int GetMessageLength(ReadOnlySpan<byte> data, bool pad)
+    {
+        if (data.Length > ushort.MaxValue)
         {
             throw new ArgumentException("ChannelData can carry at most 65535 bytes.", nameof(data));
         }
 
-        var message = new byte[HEADER_LENGTH + data.Length + (pad ? GetPadding(data.Length) : 0)];
-        message[0] = (byte)(channelNumber >> 8);
-        message[1] = (byte)channelNumber;
-        message[2] = (byte)(data.Length >> 8);
-        message[3] = (byte)data.Length;
-        Buffer.BlockCopy(data, 0, message, HEADER_LENGTH, data.Length);
-        return message;
+        return HEADER_LENGTH + data.Length + (pad ? GetPadding(data.Length) : 0);
     }
 
     /// <summary>

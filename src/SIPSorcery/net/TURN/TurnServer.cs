@@ -16,6 +16,8 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -27,6 +29,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -653,7 +656,7 @@ namespace SIPSorcery.Net
                         try
                         {
                             ProcessMessage(stunMsg, clientId, clientEndPoint,
-                                (responseBytes) => SendTcpResponseAsync(stream, responseBytes),
+                                (responseWriter) => SendTcpResponseAsync(stream, responseWriter),
                                 ref allocation,
                                 stream, null, null);
                         }
@@ -682,9 +685,20 @@ namespace SIPSorcery.Net
             }
         }
 
-        private static async Task SendTcpResponseAsync(NetworkStream stream, byte[] data)
+        /// <summary>
+        /// Writes and flushes a TURN response to a TCP client.
+        /// </summary>
+        /// <param name="stream">The client stream.</param>
+        /// <param name="responseWriter">The writer holding the response bytes. Its ownership is transferred
+        /// to this method, which disposes of it once the response has been written.</param>
+        /// <returns>A task that completes after the response is flushed.</returns>
+        private static async Task SendTcpResponseAsync(NetworkStream stream, ArrayPoolBufferWriter<byte> responseWriter)
         {
-            await stream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
+            using (responseWriter)
+            {
+                await stream.WriteAsync(responseWriter.WrittenMemory).ConfigureAwait(false);
+            }
+
             await stream.FlushAsync().ConfigureAwait(false);
         }
 
@@ -779,16 +793,26 @@ namespace SIPSorcery.Net
             _allocations.TryGetValue(clientId, out var udpAllocation);
 
             ProcessMessage(stunMsg, clientId, remoteEndPoint,
-                (responseBytes) => SendUdpResponseAsync(remoteEndPoint, responseBytes),
+                (responseWriter) => SendUdpResponseAsync(remoteEndPoint, responseWriter),
                 ref udpAllocation,
                 null, remoteEndPoint, _udpSocket);
         }
 
-        private async Task SendUdpResponseAsync(IPEndPoint remoteEndPoint, byte[] data)
+        /// <summary>
+        /// Sends a TURN response to a UDP client.
+        /// </summary>
+        /// <param name="remoteEndPoint">The client's endpoint.</param>
+        /// <param name="responseWriter">The writer holding the response bytes. Its ownership is transferred
+        /// to this method, which disposes of it once the response has been sent.</param>
+        /// <returns>A task that completes after the send attempt.</returns>
+        private async Task SendUdpResponseAsync(IPEndPoint remoteEndPoint, ArrayPoolBufferWriter<byte> responseWriter)
         {
             try
             {
-                await _udpSocket.SendAsync(data, data.Length, remoteEndPoint).ConfigureAwait(false);
+                using (responseWriter)
+                {
+                    await _udpSocket.SendAsync(responseWriter.WrittenMemory, remoteEndPoint).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -804,7 +828,7 @@ namespace SIPSorcery.Net
             STUNMessage msg,
             string clientId,
             IPEndPoint clientEndPoint,
-            Func<byte[], Task> sendResponse,
+            Func<ArrayPoolBufferWriter<byte>, Task> sendResponse,
             ref TurnAllocation allocation,
             NetworkStream tcpStream,
             IPEndPoint udpClientEndPoint,
@@ -813,13 +837,15 @@ namespace SIPSorcery.Net
             var msgType = msg.Header.MessageType;
             logger.LogDebug("TURN {Type} from {Client}.", msgType, clientId);
 
+            // Each response is written to a pooled buffer, whose ownership is transferred to sendResponse.
             switch (msgType)
             {
                 case STUNMessageTypesEnum.BindingRequest:
                     {
                         var response = HandleBindingRequest(msg, clientEndPoint);
-                        var bytes = response.ToByteBuffer(null, false);
-                        _ = sendResponse(bytes);
+                        var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        response.WriteTo(responseWriter, null, false);
+                        _ = sendResponse(responseWriter);
                     }
                     break;
 
@@ -828,34 +854,36 @@ namespace SIPSorcery.Net
                         var (response, signingKey) = HandleAllocate(msg, clientId, clientEndPoint,
                             tcpStream, udpClientEndPoint, udpControlSocket,
                             ref allocation);
-                        var bytes = signingKey != null
-                            ? response.ToByteBuffer(signingKey, true)
-                            : response.ToByteBuffer(null, false);
-                        _ = sendResponse(bytes);
+                        var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        response.WriteTo(responseWriter, signingKey, signingKey is not null);
+                        _ = sendResponse(responseWriter);
                     }
                     break;
 
                 case STUNMessageTypesEnum.Refresh:
                     {
                         var response = HandleRefresh(msg, clientId, ref allocation);
-                        var bytes = SignResponse(response, allocation);
-                        _ = sendResponse(bytes);
+                        var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        SignResponse(responseWriter, response, allocation);
+                        _ = sendResponse(responseWriter);
                     }
                     break;
 
                 case STUNMessageTypesEnum.CreatePermission:
                     {
                         var response = HandleCreatePermission(msg, allocation);
-                        var bytes = SignResponse(response, allocation);
-                        _ = sendResponse(bytes);
+                        var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        SignResponse(responseWriter, response, allocation);
+                        _ = sendResponse(responseWriter);
                     }
                     break;
 
                 case STUNMessageTypesEnum.ChannelBind:
                     {
                         var response = HandleChannelBind(msg, allocation);
-                        var bytes = SignResponse(response, allocation);
-                        _ = sendResponse(bytes);
+                        var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        SignResponse(responseWriter, response, allocation);
+                        _ = sendResponse(responseWriter);
                     }
                     break;
 
@@ -888,12 +916,14 @@ namespace SIPSorcery.Net
         /// mode without a known allocation the response goes out unsigned — the client will
         /// retry with fresh credentials anyway.
         /// </summary>
-        private byte[] SignResponse(STUNMessage response, TurnAllocation allocation)
+        /// <param name="writer">The writer to serialise the response to.</param>
+        /// <param name="response">The response to serialise.</param>
+        /// <param name="allocation">The client's allocation, or null if it has none.</param>
+        /// <returns>The number of bytes written.</returns>
+        private int SignResponse(IBufferWriter<byte> writer, STUNMessage response, TurnAllocation allocation)
         {
             var key = allocation?.HmacKey ?? _hmacKey;
-            return key != null
-                ? response.ToByteBuffer(key, true)
-                : response.ToByteBuffer(null, false);
+            return response.WriteTo(writer, key, key is not null);
         }
 
         /// <summary>
@@ -907,13 +937,13 @@ namespace SIPSorcery.Net
             rejectReason = null;
 
             var usernameAttr = request.GetFirstAttribute(STUNAttributeTypesEnum.Username);
-            if (usernameAttr?.Value == null || usernameAttr.Value.Length == 0)
+            if (usernameAttr is null || usernameAttr.Value.IsEmpty)
             {
                 rejectReason = "missing USERNAME";
                 return false;
             }
 
-            var username = Encoding.UTF8.GetString(usernameAttr.Value);
+            var username = Encoding.UTF8.GetString(usernameAttr.Value.Span);
             var colonIdx = username.IndexOf(':');
             if (colonIdx <= 0)
             {
@@ -1125,10 +1155,9 @@ namespace SIPSorcery.Net
             // Extract requested lifetime
             var lifetimeAttr = request.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime);
             uint lifetime = (uint)_config.DefaultLifetimeSeconds;
-            if (lifetimeAttr?.Value != null && lifetimeAttr.Value.Length >= 4)
+            if (lifetimeAttr is not null && lifetimeAttr.Value.Length >= 4)
             {
-                lifetime = (uint)((lifetimeAttr.Value[0] << 24) | (lifetimeAttr.Value[1] << 16) |
-                                  (lifetimeAttr.Value[2] << 8) | lifetimeAttr.Value[3]);
+                lifetime = BinaryPrimitives.ReadUInt32BigEndian(lifetimeAttr.Value.Span);
             }
 
             if (lifetime == 0)
@@ -1192,7 +1221,7 @@ namespace SIPSorcery.Net
             }
 
             var channelAttr = request.GetFirstAttribute(STUNAttributeTypesEnum.ChannelNumber);
-            if (channelAttr?.Value == null || channelAttr.Value.Length < 2)
+            if (channelAttr is null || channelAttr.Value.Length < 2)
             {
                 var errResponse = new STUNMessage(STUNMessageTypesEnum.ChannelBindErrorResponse);
                 errResponse.Header.TransactionId = request.Header.TransactionId;
@@ -1200,10 +1229,10 @@ namespace SIPSorcery.Net
                 return errResponse;
             }
 
-            var channelNumber = (ushort)((channelAttr.Value[0] << 8) | channelAttr.Value[1]);
+            var channelNumber = BinaryPrimitives.ReadUInt16BigEndian(channelAttr.Value.Span);
 
             var peerAttr = request.GetFirstAttribute(STUNAttributeTypesEnum.XORPeerAddress);
-            if (peerAttr?.Value == null)
+            if (peerAttr is null || peerAttr.Value.Equals(default(ReadOnlyMemory<byte>)))
             {
                 var errResponse = new STUNMessage(STUNMessageTypesEnum.ChannelBindErrorResponse);
                 errResponse.Header.TransactionId = request.Header.TransactionId;
@@ -1233,7 +1262,8 @@ namespace SIPSorcery.Net
             var peerAttr = msg.GetFirstAttribute(STUNAttributeTypesEnum.XORPeerAddress);
             var dataAttr = msg.GetFirstAttribute(STUNAttributeTypesEnum.Data);
 
-            if (peerAttr?.Value == null || dataAttr?.Value == null) return;
+            if (peerAttr is null || peerAttr.Value.Equals(default(ReadOnlyMemory<byte>)) ||
+                dataAttr is null || dataAttr.Value.Equals(default(ReadOnlyMemory<byte>))) return;
 
             var peerAddr = new STUNXORAddressAttribute(
                 STUNAttributeTypesEnum.XORPeerAddress,
@@ -1249,7 +1279,7 @@ namespace SIPSorcery.Net
 
             try
             {
-                allocation.RelaySocket.Send(dataAttr.Value, dataAttr.Value.Length, peerEndpoint);
+                allocation.RelaySocket.Send(dataAttr.Value.Span, peerEndpoint);
             }
             catch (Exception ex)
             {
@@ -1257,6 +1287,14 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Relays channel data to the peer bound to the channel.
+        /// </summary>
+        /// <param name="allocation">The client's TURN allocation.</param>
+        /// <param name="channelNumber">The bound channel number.</param>
+        /// <param name="data">The channel payload to relay.</param>
+        /// <param name="offset">The position of the payload in the array.</param>
+        /// <param name="length">The number of payload bytes.</param>
         private void HandleChannelData(
             TurnAllocation allocation,
             ushort channelNumber,
@@ -1264,13 +1302,13 @@ namespace SIPSorcery.Net
             int offset,
             int length)
         {
-            if (allocation == null) return;
+            if (allocation is null) return;
 
             if (allocation.ChannelBindings.TryGetValue(channelNumber, out var peer))
             {
                 try
                 {
-                    if (offset == 0 && length == data.Length)
+                    if (offset is 0 && length == data.Length)
                     {
                         allocation.RelaySocket.Send(data, length, peer);
                     }
@@ -1324,8 +1362,10 @@ namespace SIPSorcery.Net
                     // Try to send as ChannelData if there's a binding
                     if (allocation.ReverseChannelBindings.TryGetValue(senderKey, out var channelNum))
                     {
-                        var channelData = BuildChannelData(channelNum, result.Buffer);
-                        await SendToClientAsync(allocation, channelData).ConfigureAwait(false);
+                        // The ChannelData is written to a pooled buffer, whose ownership is transferred to the send.
+                        var channelDataWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        BuildChannelData(channelDataWriter, channelNum, result.Buffer);
+                        await SendToClientAsync(allocation, channelDataWriter.WrittenMemory, channelDataWriter).ConfigureAwait(false);
                     }
                     else
                     {
@@ -1335,8 +1375,11 @@ namespace SIPSorcery.Net
                             result.RemoteEndPoint.Address, result.RemoteEndPoint.Port);
                         indication.Attributes.Add(new STUNAttribute(
                             STUNAttributeTypesEnum.Data, result.Buffer));
-                        var bytes = indication.ToByteBuffer(null, false);
-                        await SendToClientAsync(allocation, bytes).ConfigureAwait(false);
+
+                        // The indication is written to a pooled buffer, whose ownership is transferred to the send.
+                        var indicationWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                        indication.WriteTo(indicationWriter, null, false);
+                        await SendToClientAsync(allocation, indicationWriter.WrittenMemory, indicationWriter).ConfigureAwait(false);
                     }
                 }
             }
@@ -1347,18 +1390,28 @@ namespace SIPSorcery.Net
             }
         }
 
-        private static async Task SendToClientAsync(TurnAllocation allocation, byte[] data)
+        /// <summary>
+        /// Sends relayed data over the allocation's client transport.
+        /// </summary>
+        /// <param name="allocation">The client's TURN allocation.</param>
+        /// <param name="data">The data to send to the client.</param>
+        /// <param name="memoryOwner">The optional owner of the data's memory, transferred to this method, which
+        /// disposes of it once the send has completed or failed.</param>
+        /// <returns>A task that completes after the send attempt.</returns>
+        private static async Task SendToClientAsync(TurnAllocation allocation, ReadOnlyMemory<byte> data, IDisposable memoryOwner)
         {
             try
             {
-                if (allocation.TcpStream != null)
+                using (memoryOwner)
                 {
-                    await allocation.TcpStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
-                }
-                else if (allocation.UdpControlSocket != null && allocation.UdpClientEndPoint != null)
-                {
-                    await allocation.UdpControlSocket.SendAsync(
-                        data, data.Length, allocation.UdpClientEndPoint).ConfigureAwait(false);
+                    if (allocation.TcpStream is not null)
+                    {
+                        await allocation.TcpStream.WriteAsync(data).ConfigureAwait(false);
+                    }
+                    else if (allocation.UdpControlSocket is not null && allocation.UdpClientEndPoint is not null)
+                    {
+                        await allocation.UdpControlSocket.SendAsync(data, allocation.UdpClientEndPoint).ConfigureAwait(false);
+                    }
                 }
             }
             catch { }
@@ -1400,17 +1453,16 @@ namespace SIPSorcery.Net
             return false;
         }
 
-        private static byte[] BuildChannelData(ushort channelNumber, byte[] data)
+        /// <summary>
+        /// Writes a ChannelData message, padded to a multiple of four bytes, to a buffer writer.
+        /// </summary>
+        /// <param name="writer">The writer to write the message to.</param>
+        /// <param name="channelNumber">The channel number bound to the peer.</param>
+        /// <param name="data">The data relayed from the peer.</param>
+        /// <returns>The number of bytes written.</returns>
+        private static int BuildChannelData(IBufferWriter<byte> writer, ushort channelNumber, ReadOnlySpan<byte> data)
         {
-            var dataLen = data.Length;
-            var padding = (4 - (dataLen % 4)) % 4;
-            var buf = new byte[4 + dataLen + padding];
-            buf[0] = (byte)(channelNumber >> 8);
-            buf[1] = (byte)(channelNumber & 0xFF);
-            buf[2] = (byte)(dataLen >> 8);
-            buf[3] = (byte)(dataLen & 0xFF);
-            Buffer.BlockCopy(data, 0, buf, 4, dataLen);
-            return buf;
+            return TurnChannelData.Build(writer, channelNumber, data, true);
         }
 
         private static string GenerateNonce()

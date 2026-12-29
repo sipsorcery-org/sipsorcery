@@ -25,6 +25,7 @@ using System;
 using System.Buffers.Binary;
 using System.Net;
 using System.Text;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
 using Xunit;
@@ -635,7 +636,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(1, server.ErrorResponseCount);
         }
 
-        // ---- GetAuthenticatedStunRequest ----
+        // ---- WriteAuthenticatedStunRequest ----
 
         /// <summary>
         /// A request goes without credentials until the server has asked for them, then with the server's
@@ -643,7 +644,7 @@ namespace SIPSorcery.Net.UnitTests
         /// Section 9.2.2).
         /// </summary>
         [Fact]
-        public void GetAuthenticatedStunRequest_AddsCredentialsOnceChallenged()
+        public void WriteAuthenticatedStunRequest_AddsCredentialsOnceChallenged()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -657,9 +658,9 @@ namespace SIPSorcery.Net.UnitTests
 
             var bytes = Request();
             var after = STUNMessage.ParseSTUNMessage(bytes, bytes.Length);
-            Assert.Equal("nonce", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Nonce).Value));
-            Assert.Equal("realm", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Realm).Value));
-            Assert.Equal("user", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Username).Value));
+            Assert.Equal("nonce", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Nonce).Value.ToArray()));
+            Assert.Equal("realm", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Realm).Value.ToArray()));
+            Assert.Equal("user", Encoding.UTF8.GetString(after.GetFirstAttribute(STUNAttributeTypesEnum.Username).Value.ToArray()));
 
             using var md5 = System.Security.Cryptography.MD5.Create();
             Assert.True(after.CheckIntegrity(md5.ComputeHash(Encoding.UTF8.GetBytes("user:realm:pass"))));
@@ -668,7 +669,9 @@ namespace SIPSorcery.Net.UnitTests
             {
                 var request = new STUNMessage(STUNMessageTypesEnum.Refresh);
                 request.Header.TransactionId = Encoding.ASCII.GetBytes(server.TransactionID);
-                return server.GetAuthenticatedStunRequest(request);
+                using var writer = new ArrayPoolBufferWriter<byte>();
+                server.WriteAuthenticatedStunRequest(writer, request);
+                return writer.WrittenSpan.ToArray();
             }
         }
 

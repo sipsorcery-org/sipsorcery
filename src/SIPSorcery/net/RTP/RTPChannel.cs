@@ -24,6 +24,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -77,7 +78,7 @@ public class RTPChannel : IDisposable
     public static int ReceiveThreads { get; set; }
 
     /// <summary>
-    /// Whether this is a channel with no <see cref="Send"/> of its own. A derived class may keep the arrays it is
+    /// Whether this is a channel with no <see cref="Send(RTPChannelSocketsEnum, IPEndPoint, ReadOnlyMemory{byte}, IDisposable)"/> of its own. A derived class may keep the arrays it is
     /// asked to send, so it never gets a rented one.
     /// </summary>
     private bool CanSendRented => GetType() == typeof(RTPChannel);
@@ -336,8 +337,31 @@ public class RTPChannel : IDisposable
     /// <returns>The result of initiating the send. This result does not reflect anything about
     /// whether the remote party received the packet or not.</returns>
     public virtual SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer)
+        => Send(sendOn, dstEndPoint, buffer.AsMemory(), null);
+
+    /// <summary>
+    /// Initiates a send and disposes <paramref name="memoryOwner"/> when the buffer is no longer in use.
+    /// Ownership transfers to the channel even when the send fails.
+    /// </summary>
+    /// <param name="sendOn">The RTP or control socket to use.</param>
+    /// <param name="dstEndPoint">The destination endpoint.</param>
+    /// <param name="buffer">The data to send.</param>
+    /// <param name="memoryOwner">The optional owner of the buffer, transferred to this method.</param>
+    /// <returns>The result of initiating the send.</returns>
+    public virtual SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlyMemory<byte> buffer, IDisposable memoryOwner)
+        => SendDatagram(sendOn, dstEndPoint, buffer, null, memoryOwner);
+
+    /// <summary>
+    /// Copies and sends data from the specified RTP channel socket.
+    /// </summary>
+    /// <param name="sendOn">The RTP or control socket to use.</param>
+    /// <param name="dstEndPoint">The destination endpoint.</param>
+    /// <param name="buffer">The data to copy and send.</param>
+    /// <returns>The result of initiating the send.</returns>
+    public SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlySpan<byte> buffer)
     {
-        return SendDatagram(sendOn, dstEndPoint, buffer, buffer?.Length ?? 0, false, out _);
+        var (memory, owner) = BufferUtils.RentCopy(buffer);
+        return Send(sendOn, dstEndPoint, memory, owner);
     }
 
     /// <summary>
@@ -347,7 +371,7 @@ public class RTPChannel : IDisposable
     /// <param name="dstEndPoint">The destination end point to send to.</param>
     /// <param name="rented">The rented array, with the data to send at its start.</param>
     /// <param name="length">The number of bytes to send.</param>
-    /// <returns>As for <see cref="Send"/>.</returns>
+    /// <returns>As for <see cref="Send(RTPChannelSocketsEnum, IPEndPoint, ReadOnlyMemory{byte}, IDisposable)"/>.</returns>
     internal SocketError SendRented(IPEndPoint dstEndPoint, byte[] rented, int length)
     {
         if (!CanSendRented)
@@ -357,47 +381,48 @@ public class RTPChannel : IDisposable
             return Send(RTPChannelSocketsEnum.RTP, dstEndPoint, buffer);
         }
 
-        var result = SendDatagram(RTPChannelSocketsEnum.RTP, dstEndPoint, rented, length, true, out bool isPending);
-        if (!isPending)
-        {
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-
-        return result;
+        return SendDatagram(RTPChannelSocketsEnum.RTP, dstEndPoint, rented.AsMemory(0, length), rented, null);
     }
 
-    /// <param name="returnToPool">Whether to return the buffer to the pool when a send that is still pending ends.</param>
-    /// <param name="isPending">Set to true if the socket still needs the buffer after this method returns.</param>
-    private SocketError SendDatagram(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer, int length, bool returnToPool, out bool isPending)
+    /// <summary>
+    /// Sends a datagram, releasing its buffer once the socket no longer needs it. Ownership of
+    /// <paramref name="rented"/> and <paramref name="memoryOwner"/> transfers to this method even when the send fails.
+    /// </summary>
+    /// <param name="rented">An array rented from the shared <see cref="ArrayPool{T}"/> to return when done, or null.</param>
+    /// <param name="memoryOwner">The owner of the buffer to dispose of when done, or null.</param>
+    private SocketError SendDatagram(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlyMemory<byte> buffer, byte[] rented, IDisposable memoryOwner)
     {
-        isPending = false;
+        // Set once a pending send has taken over releasing the buffer.
+        bool isPending = false;
 
-        if (m_isClosed)
+        try
         {
-            return SocketError.Disconnecting;
-        }
-        else if (dstEndPoint == null)
-        {
-            throw new ArgumentException("dstEndPoint", "An empty destination was specified to Send in RTPChannel.");
-        }
-        else if (buffer == null || length == 0)
-        {
-            throw new ArgumentException("buffer", "The buffer must be set and non empty for Send in RTPChannel.");
-        }
-        else if (IPAddress.Any.Equals(dstEndPoint.Address) || IPAddress.IPv6Any.Equals(dstEndPoint.Address))
-        {
-            logger.LogWarning("The destination address for Send in RTPChannel cannot be {Address}.", dstEndPoint.Address);
-            return SocketError.DestinationAddressRequired;
-        }
-        else
-        {
+            if (m_isClosed)
+            {
+                return SocketError.Disconnecting;
+            }
+
+            if (dstEndPoint is null)
+            {
+                throw new ArgumentException(nameof(dstEndPoint), "An empty destination was specified to Send in RTPChannel.");
+            }
+            if (buffer.IsEmpty)
+            {
+                throw new ArgumentException(nameof(buffer), "The buffer must be set and non empty for Send in RTPChannel.");
+            }
+            if (IPAddress.Any.Equals(dstEndPoint.Address) || IPAddress.IPv6Any.Equals(dstEndPoint.Address))
+            {
+                logger.LogWarning("The destination address for Send in RTPChannel cannot be {Address}.", dstEndPoint.Address);
+                return SocketError.DestinationAddressRequired;
+            }
+
             try
             {
-                Socket sendSocket = RtpSocket;
-                if (sendOn == RTPChannelSocketsEnum.Control)
+                var sendSocket = RtpSocket;
+                if (sendOn is RTPChannelSocketsEnum.Control)
                 {
                     LastControlDestination = dstEndPoint;
-                    if (m_controlSocket == null)
+                    if (m_controlSocket is null)
                     {
                         throw new ApplicationException("RTPChannel was asked to send on the control socket but none exists.");
                     }
@@ -412,16 +437,16 @@ public class RTPChannel : IDisposable
                 }
 
                 // On an IPv6-only network an IPv4 destination is reached through its NAT64 gateway.
-                IPEndPoint networkEndPoint = sendSocket.AddressFamily == AddressFamily.InterNetworkV6 ? Nat64.ToNetwork(dstEndPoint) : dstEndPoint;
+                var networkEndPoint = sendSocket.AddressFamily == AddressFamily.InterNetworkV6 ? Nat64.ToNetwork(dstEndPoint) : dstEndPoint;
 
                 //Prevent Send to IPV4 while socket is IPV6 (Mono Error)
-                if (networkEndPoint.AddressFamily == AddressFamily.InterNetwork && sendSocket.AddressFamily != networkEndPoint.AddressFamily)
+                if (networkEndPoint.AddressFamily is AddressFamily.InterNetwork && sendSocket.AddressFamily != networkEndPoint.AddressFamily)
                 {
                     networkEndPoint = m_mapToIPv6.Map(networkEndPoint);
                 }
 
                 //Fix ReceiveFrom logic if any previous exception happens
-                if (!m_rtpReceiver.IsRunningReceive && !m_rtpReceiver.IsClosed)
+                if (m_rtpReceiver.IsRunningReceive is false && m_rtpReceiver.IsClosed is false)
                 {
                     m_rtpReceiver.BeginReceiveFrom();
                 }
@@ -431,7 +456,7 @@ public class RTPChannel : IDisposable
                 // from then on. So with a receive loop it's only for when the send buffer is full, and for the
                 // packets after that until those queued have gone.
                 if (m_receiveLoop != null && Volatile.Read(ref m_queuedSends) == 0 &&
-                    TrySendNow(sendSocket, buffer, length, (sendOn == RTPChannelSocketsEnum.Control ? m_controlSocketAddress : m_rtpSocketAddress).Map(networkEndPoint)))
+                    TrySendNow(sendSocket, buffer.Span, (sendOn == RTPChannelSocketsEnum.Control ? m_controlSocketAddress : m_rtpSocketAddress).Map(networkEndPoint)))
                 {
                     return SocketError.Success;
                 }
@@ -441,7 +466,7 @@ public class RTPChannel : IDisposable
                 // here, and only the socket address the runtime makes of the end point was allocated for it. The
                 // overload that takes a SocketAddress would spare that, but from .NET 8.0.7 on it can clear the address
                 // of another send on the same socket at the same time, which then fails (dotnet/runtime#138334).
-                var send = sendSocket.SendToAsync(new ReadOnlyMemory<byte>(buffer, 0, length), SocketFlags.None, networkEndPoint);
+                var send = sendSocket.SendToAsync(buffer, SocketFlags.None, networkEndPoint);
                 if (send.IsCompletedSuccessfully)
                 {
                     send.GetAwaiter().GetResult();
@@ -458,11 +483,12 @@ public class RTPChannel : IDisposable
 #else
                     const bool isQueued = false;
 #endif
-                    _ = EndSendToAsync(send, sendOn, networkEndPoint, returnToPool ? buffer : null, isQueued);
+                    _ = EndSendToAsync(send, sendOn, networkEndPoint, rented, memoryOwner, isQueued);
                 }
 #else
-                sendSocket.BeginSendTo(buffer, 0, length, SocketFlags.None, networkEndPoint, EndSendTo,
-                    new SendState(sendSocket, sendOn, networkEndPoint, returnToPool ? buffer : null));
+                // The extension disposes of the owner itself once the send ends or fails to start.
+                var sendState = new SendState(sendSocket, sendOn, networkEndPoint, rented);
+                sendSocket.BeginSendTo(buffer, Interlocked.Exchange(ref memoryOwner, null), SocketFlags.None, networkEndPoint, EndSendTo, sendState);
                 isPending = true;
 #endif
                 return SocketError.Success;
@@ -482,6 +508,13 @@ public class RTPChannel : IDisposable
                 return SocketError.Fault;
             }
         }
+        finally
+        {
+            if (!isPending)
+            {
+                Release(rented, memoryOwner);
+            }
+        }
     }
 
     /// <summary>
@@ -491,20 +524,70 @@ public class RTPChannel : IDisposable
     /// <param name="buffer">The data to send to the peer.</param>
     /// <param name="relayEndPoint">The TURN server end point to send the relayed request to.</param>
     public SocketError SendRelay(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint)
+        => SendRelay(sendOn, dstEndPoint, buffer.AsMemory(), relayEndPoint, null);
+
+    /// <summary>
+    /// Sends data via a TURN relay and disposes its owner after the data has been copied.
+    /// Ownership transfers to the channel even when the send fails.
+    /// </summary>
+    /// <param name="sendOn">The RTP or control socket to use.</param>
+    /// <param name="dstEndPoint">The peer destination endpoint.</param>
+    /// <param name="buffer">The data to send.</param>
+    /// <param name="relayEndPoint">The TURN server endpoint.</param>
+    /// <param name="memoryOwner">The optional owner of the buffer, transferred to this method.</param>
+    /// <returns>The result of initiating the relay send.</returns>
+    public SocketError SendRelay(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlyMemory<byte> buffer, IPEndPoint relayEndPoint, IDisposable memoryOwner)
     {
-        STUNMessage sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
+        using var owner = memoryOwner;
+        var sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
         sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
         sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
 
-        var request = sendReq.ToByteBuffer(null, false);
-        var sendResult = Send(sendOn, relayEndPoint, request);
+        // The request is written to a pooled buffer, whose ownership is transferred to the send.
+        var requestWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+        sendReq.WriteTo(requestWriter, null, false);
+        var sendResult = Send(sendOn, relayEndPoint, requestWriter.WrittenMemory, requestWriter);
 
-        if (sendResult != SocketError.Success)
+        if (sendResult is not SocketError.Success)
         {
             logger.LogWarning("{caller} error sending TURN relay request to TURN server at {RelayEndPoint}. {SendResult}.", nameof(RTPChannel), relayEndPoint, sendResult);
         }
 
         return sendResult;
+    }
+
+    /// <summary>
+    /// Copies and sends data through a TURN relay.
+    /// </summary>
+    /// <param name="sendOn">The RTP or control socket to use.</param>
+    /// <param name="dstEndPoint">The peer destination endpoint.</param>
+    /// <param name="buffer">The data to copy and send.</param>
+    /// <param name="relayEndPoint">The TURN server endpoint.</param>
+    /// <returns>The result of initiating the relay send.</returns>
+    public SocketError SendRelay(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlySpan<byte> buffer, IPEndPoint relayEndPoint)
+    {
+        var (memory, owner) = BufferUtils.RentCopy(buffer);
+        return SendRelay(sendOn, dstEndPoint, memory, relayEndPoint, owner);
+    }
+
+    /// <summary>
+    /// Releases the buffer of a send once the socket no longer needs it.
+    /// </summary>
+    /// <param name="rented">An array rented from the shared <see cref="ArrayPool{T}"/> to return, or null.</param>
+    /// <param name="memoryOwner">The owner of the buffer to dispose of, or null.</param>
+    private static void Release(byte[] rented, IDisposable memoryOwner)
+    {
+        try
+        {
+            if (rented != null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+        finally
+        {
+            memoryOwner?.Dispose();
+        }
     }
 
 #if NET6_0_OR_GREATER
@@ -513,11 +596,11 @@ public class RTPChannel : IDisposable
     /// Sends a datagram on a non-blocking socket at once, if its send buffer has room for it.
     /// </summary>
     /// <returns>False if the buffer is full, which the socket reports as WouldBlock: the caller queues it instead.</returns>
-    private static bool TrySendNow(Socket socket, byte[] buffer, int length, SocketAddress socketAddress)
+    private static bool TrySendNow(Socket socket, ReadOnlySpan<byte> buffer, SocketAddress socketAddress)
     {
         try
         {
-            socket.SendTo(new ReadOnlySpan<byte>(buffer, 0, length), SocketFlags.None, socketAddress);
+            socket.SendTo(buffer, SocketFlags.None, socketAddress);
             return true;
         }
         catch (SocketException sockExcp) when (sockExcp.SocketErrorCode == SocketError.WouldBlock)
@@ -530,8 +613,10 @@ public class RTPChannel : IDisposable
     /// <summary>
     /// Ends a send on one of the channel's sockets that failed or could not complete at once.
     /// </summary>
+    /// <param name="rented">An array rented from the shared <see cref="ArrayPool{T}"/> to return when done, or null.</param>
+    /// <param name="memoryOwner">The owner of the buffer to dispose of when done, or null.</param>
     /// <param name="isQueued">Whether it was counted among the sends queued by a channel with a receive loop.</param>
-    private async Task EndSendToAsync(ValueTask<int> send, RTPChannelSocketsEnum sendOn, IPEndPoint destinationEndPoint, byte[] rented, bool isQueued)
+    private async Task EndSendToAsync(ValueTask<int> send, RTPChannelSocketsEnum sendOn, IPEndPoint destinationEndPoint, byte[] rented, IDisposable memoryOwner, bool isQueued)
     {
         try
         {
@@ -549,10 +634,7 @@ public class RTPChannel : IDisposable
                 Interlocked.Decrement(ref m_queuedSends);
             }
 #endif
-            if (rented != null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            Release(rented, memoryOwner);
         }
     }
 #else
@@ -563,10 +645,9 @@ public class RTPChannel : IDisposable
     private void EndSendTo(IAsyncResult ar)
     {
         var sendState = (SendState)ar.AsyncState;
-
         try
         {
-            sendState.Socket.EndSendTo(ar);
+            sendState.Socket.EndSendToFromMemory(ar);
         }
         catch (Exception excp)
         {
@@ -574,10 +655,7 @@ public class RTPChannel : IDisposable
         }
         finally
         {
-            if (sendState.Rented != null)
-            {
-                ArrayPool<byte>.Shared.Return(sendState.Rented);
-            }
+            Release(sendState.Rented, null);
         }
     }
 
@@ -591,6 +669,13 @@ public class RTPChannel : IDisposable
         public IPEndPoint DestinationEndPoint { get; }
         public byte[] Rented { get; }
 
+        /// <summary>
+        /// Creates the state for a pending send.
+        /// </summary>
+        /// <param name="socket">The sending socket.</param>
+        /// <param name="sendOn">The channel socket used for the send.</param>
+        /// <param name="destinationEndPoint">The destination endpoint.</param>
+        /// <param name="rented">An array rented from the shared <see cref="ArrayPool{T}"/> to return when done, or null.</param>
         public SendState(Socket socket, RTPChannelSocketsEnum sendOn, IPEndPoint destinationEndPoint, byte[] rented)
         {
             Socket = socket;
@@ -660,7 +745,7 @@ public class RTPChannel : IDisposable
                 }
 
                 var dataAttribute = dataIndication.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.Data).FirstOrDefault();
-                packet = dataAttribute?.Value;
+                packet = dataAttribute is null ? null : BufferUtils.GetArrayForLegacyApi(dataAttribute.Value);
 
                 var peerAddrAttribute = dataIndication.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.XORPeerAddress).FirstOrDefault();
                 remoteEndPoint = (peerAddrAttribute as STUNXORAddressAttribute)?.GetIPEndPoint();
@@ -669,8 +754,8 @@ public class RTPChannel : IDisposable
                 // payload extracted from it, so it is re-applied here. The payload is multiplexed exactly
                 // like a packet arriving directly, so the same reasoning bounds it: anything shorter cannot
                 // be a valid packet of any of the types below. A data indication with no DATA attribute, or
-                // with a zero length one (STUNAttribute.ParseMessageAttributes leaves Value null in that
-                // case), leaves the payload null and the discriminator byte reads below would throw.
+                // with a zero length one (STUNAttribute.ParseMessageAttributes leaves Value as default
+                // memory in that case), leaves the payload null and the discriminator byte reads below would throw.
                 //
                 // Checking only for null or empty let a 1 to 19 byte payload through to a STUN re-parse it
                 // was too short for, which threw on the null header that came back. A relayed payload is

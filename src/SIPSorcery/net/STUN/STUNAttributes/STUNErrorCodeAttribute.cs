@@ -33,11 +33,21 @@ namespace SIPSorcery.Net
         }
 
         public STUNErrorCodeAttribute(byte[] attributeValue)
+            : this(attributeValue.AsMemory())
+        {
+        }
+
+        /// <summary>
+        /// Parses an error code attribute from memory.
+        /// </summary>
+        /// <param name="attributeValue">The raw value, which must remain valid while the attribute is used.</param>
+        public STUNErrorCodeAttribute(ReadOnlyMemory<byte> attributeValue)
             : base(STUNAttributeTypesEnum.ErrorCode, attributeValue)
         {
-            ErrorClass = attributeValue[2];
-            ErrorNumber = attributeValue[3];
-            ReasonPhrase = Encoding.UTF8.GetString(attributeValue, 4, attributeValue.Length - 4);
+            var value = attributeValue.Span;
+            ErrorClass = value[2];
+            ErrorNumber = value[3];
+            ReasonPhrase = Encoding.UTF8.GetString(value.Slice(4));
         }
 
         public STUNErrorCodeAttribute(int errorCode, string reasonPhrase)

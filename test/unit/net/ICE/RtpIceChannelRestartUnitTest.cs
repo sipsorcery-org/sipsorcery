@@ -770,7 +770,7 @@ namespace SIPSorcery.Net.UnitTests
 
                     var username = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
                     bool valid = username != null &&
-                        Encoding.UTF8.GetString(username.Value) == $"{_credentials.User}:{_channel.LocalIceUser}" &&
+                        Encoding.UTF8.GetString(username.Value.ToArray()) == $"{_credentials.User}:{_channel.LocalIceUser}" &&
                         message.CheckIntegrity(Encoding.UTF8.GetBytes(_credentials.Password));
 
                     if (!valid)

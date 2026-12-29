@@ -34,10 +34,27 @@ namespace SIPSorcery.Sys
             hash = seed;
         }
 
+        /// <summary>
+        /// Adds a block of data to the CRC being computed.
+        /// </summary>
+        /// <param name="buffer">The array holding the data.</param>
+        /// <param name="start">The index in the array the data starts at.</param>
+        /// <param name="length">The number of bytes of data.</param>
         protected override void HashCore(byte[] buffer, int start, int length)
         {
-            hash = CalculateHash(table, hash, buffer, start, length);
+            hash = CalculateHash(table, hash, buffer.AsSpan(start, length));
         }
+
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP2_1_OR_GREATER
+        /// <summary>
+        /// Adds a block of data to the CRC being computed.
+        /// </summary>
+        /// <param name="source">The data.</param>
+        protected override void HashCore(ReadOnlySpan<byte> source)
+        {
+            hash = CalculateHash(table, hash, source);
+        }
+#endif
 
         protected override byte[] HashFinal()
         {
@@ -51,19 +68,76 @@ namespace SIPSorcery.Sys
             get { return 32; }
         }
 
-        public static UInt32 Compute(byte[] buffer)
+        /// <summary>
+        /// Computes the CRC32 of an array with the default polynomial and seed.
+        /// </summary>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="buffer"/> is null.</exception>
+        public static uint Compute(byte[] buffer)
         {
-            return ~CalculateHash(InitializeTable(DefaultPolynomial), DefaultSeed, buffer, 0, buffer.Length);
+            return Compute(DefaultPolynomial, DefaultSeed, buffer);
         }
 
-        public static UInt32 Compute(UInt32 seed, byte[] buffer)
+        /// <summary>
+        /// Computes the CRC32 of an array with the default polynomial.
+        /// </summary>
+        /// <param name="seed">The initial CRC value.</param>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="buffer"/> is null.</exception>
+        public static uint Compute(uint seed, byte[] buffer)
         {
-            return ~CalculateHash(InitializeTable(DefaultPolynomial), seed, buffer, 0, buffer.Length);
+            return Compute(DefaultPolynomial, seed, buffer);
         }
 
-        public static UInt32 Compute(UInt32 polynomial, UInt32 seed, byte[] buffer)
+        /// <summary>
+        /// Computes the CRC32 of an array.
+        /// </summary>
+        /// <param name="polynomial">The CRC polynomial, in reversed bit order.</param>
+        /// <param name="seed">The initial CRC value.</param>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="buffer"/> is null.</exception>
+        public static uint Compute(uint polynomial, uint seed, byte[] buffer)
         {
-            return ~CalculateHash(InitializeTable(polynomial), seed, buffer, 0, buffer.Length);
+            // A null array would otherwise become an empty span and silently give the CRC of no data.
+            ArgumentNullException.ThrowIfNull(buffer);
+
+            return Compute(polynomial, seed, buffer.AsSpan());
+        }
+
+        /// <summary>
+        /// Computes the CRC32 of a span with the default polynomial and seed.
+        /// </summary>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        public static uint Compute(ReadOnlySpan<byte> buffer)
+        {
+            return Compute(DefaultPolynomial, DefaultSeed, buffer);
+        }
+
+        /// <summary>
+        /// Computes the CRC32 of a span with the default polynomial.
+        /// </summary>
+        /// <param name="seed">The initial CRC value.</param>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        public static uint Compute(uint seed, ReadOnlySpan<byte> buffer)
+        {
+            return Compute(DefaultPolynomial, seed, buffer);
+        }
+
+        /// <summary>
+        /// Computes the CRC32 of a span.
+        /// </summary>
+        /// <param name="polynomial">The CRC polynomial, in reversed bit order.</param>
+        /// <param name="seed">The initial CRC value.</param>
+        /// <param name="buffer">The data to compute the CRC of.</param>
+        /// <returns>The CRC32 of the data.</returns>
+        public static uint Compute(uint polynomial, uint seed, ReadOnlySpan<byte> buffer)
+        {
+            return ~CalculateHash(InitializeTable(polynomial), seed, buffer);
         }
 
         private static UInt32[] InitializeTable(UInt32 polynomial)
@@ -99,14 +173,21 @@ namespace SIPSorcery.Sys
             return createTable;
         }
 
-        private static UInt32 CalculateHash(UInt32[] table, UInt32 seed, byte[] buffer, int start, int size)
+        /// <summary>
+        /// Adds data to a CRC, without the final inversion.
+        /// </summary>
+        /// <param name="table">The lookup table for the CRC polynomial.</param>
+        /// <param name="seed">The CRC so far.</param>
+        /// <param name="buffer">The data to add.</param>
+        /// <returns>The CRC with the data added, not yet inverted.</returns>
+        private static uint CalculateHash(uint[] table, uint seed, ReadOnlySpan<byte> buffer)
         {
-            UInt32 crc = seed;
-            for (int i = start; i < size; i++)
+            var crc = seed;
+            foreach (var b in buffer)
             {
                 unchecked
                 {
-                    crc = (crc >> 8) ^ table[buffer[i] ^ crc & 0xff];
+                    crc = (crc >> 8) ^ table[b ^ crc & 0xff];
                 }
             }
             return crc;

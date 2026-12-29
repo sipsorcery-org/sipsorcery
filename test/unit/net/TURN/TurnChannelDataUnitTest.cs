@@ -15,6 +15,7 @@
 
 using System;
 using System.Linq;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.UnitTests;
 using Xunit;
@@ -61,6 +62,26 @@ namespace SIPSorcery.Net.UnitTests
             Assert.True(TurnChannelData.TryParse(message, out var channelNumber, out var parsed));
             Assert.Equal(0x4001, channelNumber);
             Assert.Equal(data, parsed);
+        }
+
+        /// <summary>
+        /// ChannelData built into a buffer writer whose memory holds earlier data has its padding zeroed, rather than
+        /// sending what the memory held, and is the same as ChannelData built into a new array.
+        /// </summary>
+        [Fact]
+        public void PaddedChannelDataInBufferWriter_ZeroesPadding()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var data = Data(5);
+            var memory = Enumerable.Repeat((byte)0xAA, 16).ToArray();
+            var writer = new MemoryBufferWriter<byte>(memory);
+
+            var length = TurnChannelData.Build(writer, 0x4001, data, true);
+
+            Assert.Equal(12, length);
+            Assert.Equal(new byte[] { 0x40, 0x01, 0x00, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05, 0x00, 0x00, 0x00 }, writer.WrittenSpan.ToArray());
+            Assert.Equal(TurnChannelData.Build(0x4001, data, true), writer.WrittenSpan.ToArray());
         }
 
         /// <summary>

@@ -437,7 +437,7 @@ there's a nonce, the RTP socket or the connection, the log, `OnStunMessageSent`.
 builders keep only what makes their message different. `GetAuthenticatedStunRequest` moves to
 `IceServer`, and `TurnClient` uses it.
 
-Done, as `RtpIceChannel.SendToServer` and `IceServer.GetAuthenticatedStunRequest`. `TurnClient` has a
+Done, as `RtpIceChannel.SendToServer` and `IceServer.WriteAuthenticatedStunRequest`. `TurnClient` has a
 small `SendToServer` of its own, as it sends from another channel and raises its own event, until
 step 9 rebuilds it. `RtpIceChannel` is 3,988 lines. Two things differ from before:
 

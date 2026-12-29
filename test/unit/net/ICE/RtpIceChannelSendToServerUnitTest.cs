@@ -135,10 +135,12 @@ namespace SIPSorcery.Net.UnitTests
                     RTCIceTransportPolicy.relay)
             { }
 
-            protected override SocketError SendOverTCP(IceServer iceServer, byte[] buffer)
+            // Every request goes through the overload that takes the buffer's owner. The bytes are copied, as the
+            // buffer goes back to the pool once they've been sent.
+            protected override SocketError SendOverTCP(IceServer iceServer, ReadOnlyMemory<byte> buffer, IDisposable memoryOwner)
             {
-                Sent.Enqueue(buffer);
-                return base.SendOverTCP(iceServer, buffer);
+                Sent.Enqueue(buffer.ToArray());
+                return base.SendOverTCP(iceServer, buffer, memoryOwner);
             }
         }
     }

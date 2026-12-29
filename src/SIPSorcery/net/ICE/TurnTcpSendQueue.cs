@@ -63,7 +63,7 @@ internal sealed class TurnTcpSendQueue : IDisposable
         /// <summary>
         /// Writes a whole frame, returning once the connection has taken it.
         /// </summary>
-        void Write(byte[] frame);
+        void Write(ReadOnlyMemory<byte> frame);
     }
 
     /// <summary>
@@ -81,13 +81,15 @@ internal sealed class TurnTcpSendQueue : IDisposable
 
     private sealed class Entry
     {
-        public readonly byte[] Frame;
+        public readonly ReadOnlyMemory<byte> Frame;
+        public readonly IDisposable Owner;
         public readonly bool IsMedia;
         public readonly long QueuedAt;
 
-        public Entry(byte[] frame, bool isMedia, long queuedAt)
+        public Entry(ReadOnlyMemory<byte> frame, IDisposable owner, bool isMedia, long queuedAt)
         {
             Frame = frame;
+            Owner = owner;
             IsMedia = isMedia;
             QueuedAt = queuedAt;
         }
@@ -199,50 +201,64 @@ internal sealed class TurnTcpSendQueue : IDisposable
     /// <returns>False if the frame won't be sent: the queue has gone, or it's RTP and more RTP than
     /// the queue holds.</returns>
     public bool Enqueue(byte[] frame, bool isMedia)
-    {
-        if (frame == null || frame.Length == 0)
-        {
-            return false;
-        }
+        => Enqueue(frame.AsMemory(), null, isMedia);
 
-        lock (_lock)
+    /// <summary>
+    /// Queues a frame and takes ownership of its buffer owner.
+    /// </summary>
+    public bool Enqueue(ReadOnlyMemory<byte> frame, IDisposable memoryOwner, bool isMedia)
+    {
+        try
         {
-            if (_disposed)
+            if (frame.IsEmpty)
             {
                 return false;
             }
 
-            long now = _nowMilliseconds();
-            DropStaleMedia(now);
-
-            if (isMedia)
+            lock (_lock)
             {
-                if (frame.Length > _maxMediaBytes)
+                if (_disposed)
                 {
-                    // It would never fit, so there's no making room for it.
-                    CountDrop(frame.Length, now);
                     return false;
                 }
 
-                // Make room by dropping the oldest RTP, the least use to the far end.
-                var node = _queue.First;
-                while (node != null && _queuedMediaBytes + frame.Length > _maxMediaBytes)
+                var now = _nowMilliseconds();
+                DropStaleMedia(now);
+
+                if (isMedia)
                 {
-                    var next = node.Next;
-                    if (node.Value.IsMedia)
+                    if (frame.Length > _maxMediaBytes)
                     {
-                        Drop(node, now);
+                        // It would never fit, so there's no making room for it.
+                        CountDrop(frame.Length, now);
+                        return false;
                     }
-                    node = next;
+
+                    // Make room by dropping the oldest RTP, the least use to the far end.
+                    var node = _queue.First;
+                    while (node is not null && _queuedMediaBytes + frame.Length > _maxMediaBytes)
+                    {
+                        var next = node.Next;
+                        if (node.Value.IsMedia)
+                        {
+                            Drop(node, now);
+                        }
+                        node = next;
+                    }
+
+                    _queuedMediaBytes += frame.Length;
                 }
 
-                _queuedMediaBytes += frame.Length;
+                _queue.AddLast(new Entry(frame, memoryOwner, isMedia, now));
+                memoryOwner = null;
+                _queuedBytes += frame.Length;
+                Monitor.Pulse(_lock);
+                return true;
             }
-
-            _queue.AddLast(new Entry(frame, isMedia, now));
-            _queuedBytes += frame.Length;
-            Monitor.Pulse(_lock);
-            return true;
+        }
+        finally
+        {
+            memoryOwner?.Dispose();
         }
     }
 
@@ -316,6 +332,10 @@ internal sealed class TurnTcpSendQueue : IDisposable
                 logger.LogWarning("TURN TCP send to {Name} failed. {ErrorMessage}", _name, excp.Message);
             }
         }
+        finally
+        {
+            entry.Owner?.Dispose();
+        }
 
         return true;
     }
@@ -333,6 +353,10 @@ internal sealed class TurnTcpSendQueue : IDisposable
             }
 
             _disposed = true;
+            foreach (var entry in _queue)
+            {
+                entry.Owner?.Dispose();
+            }
             _queue.Clear();
             _queuedBytes = 0;
             _queuedMediaBytes = 0;
@@ -421,6 +445,7 @@ internal sealed class TurnTcpSendQueue : IDisposable
     {
         int length = node.Value.Frame.Length;
         _queue.Remove(node);
+        node.Value.Owner?.Dispose();
         _queuedBytes -= length;
         _queuedMediaBytes -= length;
         CountDrop(length, now);
@@ -490,7 +515,30 @@ internal sealed class TurnTcpSocketTarget : TurnTcpSendQueue.ITarget
     public bool WaitWritable(int timeoutMilliseconds) => WaitWritable(_socket, timeoutMilliseconds);
 
     /// <inheritdoc/>
-    public void Write(byte[] frame) => _socket.Send(frame);
+    public void Write(ReadOnlyMemory<byte> frame)
+    {
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP3_1_OR_GREATER
+        _socket.Send(frame.Span, SocketFlags.None);
+#else
+        if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(frame, out var segment))
+        {
+            _socket.Send(segment.Array, segment.Offset, segment.Count, SocketFlags.None);
+        }
+        else
+        {
+            var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(frame.Length);
+            try
+            {
+                frame.Span.CopyTo(rented);
+                _socket.Send(rented, 0, frame.Length, SocketFlags.None);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
+        }
+#endif
+    }
 
     /// <summary>
     /// Waits for a socket to be able to take more data. Polling for it, unlike a send, honours

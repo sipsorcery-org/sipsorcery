@@ -79,8 +79,10 @@ namespace SIPSorcery.Net
         /// </summary>
         /// <param name="peer">The peer.</param>
         /// <param name="data">The data.</param>
+        /// <param name="memoryOwner">The optional owner of the data's buffer. Its ownership is transferred to this
+        /// method, which disposes of it once the data has been framed for the relay, even when it fails.</param>
         /// <param name="isMedia">True for RTP, which can be dropped if it can't be sent in time.</param>
-        SocketError SendTo(IPEndPoint peer, byte[] data, bool isMedia);
+        SocketError SendTo(IPEndPoint peer, ReadOnlyMemory<byte> data, IDisposable memoryOwner, bool isMedia);
 
         /// <summary>
         /// Refreshes whatever is due to be for the peer in use. Called every couple of seconds.

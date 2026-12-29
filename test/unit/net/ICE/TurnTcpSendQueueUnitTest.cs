@@ -60,11 +60,11 @@ namespace SIPSorcery.Net.UnitTests
 
             public bool WaitWritable(int timeoutMilliseconds) => Writable;
 
-            public void Write(byte[] frame)
+            public void Write(ReadOnlyMemory<byte> frame)
             {
                 lock (Written)
                 {
-                    Written.Add(frame);
+                    Written.Add(frame.ToArray());
                 }
             }
         }
@@ -502,7 +502,7 @@ namespace SIPSorcery.Net.UnitTests
 
             public bool WaitWritable(int timeoutMilliseconds) => _inner.WaitWritable(timeoutMilliseconds);
 
-            public void Write(byte[] frame)
+            public void Write(ReadOnlyMemory<byte> frame)
             {
                 _inner.Write(frame);
                 Interlocked.Add(ref _bytesWritten, frame.Length);

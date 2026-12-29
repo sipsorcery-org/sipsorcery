@@ -10,9 +10,12 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Linq;
 using System.Net;
 using System.Text;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 using SIPSorcery.UnitTests;
@@ -107,7 +110,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 if (attribute.AttributeType == STUNAttributeTypesEnum.Username)
                 {
-                    logger.LogDebug(" {AttributeType} {AttributeValue}.", attribute.AttributeType, Encoding.UTF8.GetString(attribute.Value));
+                    logger.LogDebug(" {AttributeType} {AttributeValue}.", attribute.AttributeType, Encoding.UTF8.GetString(attribute.Value.ToArray()));
                 }
                 else
                 {
@@ -412,10 +415,10 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.NotNull(stunReq);
             Assert.Equal(1853882367U,
-                NetConvert.ParseUInt32(stunReq.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.Priority).Value, 0));
+                NetConvert.ParseUInt32(stunReq.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.Priority).Value.ToArray(), 0));
             Assert.Equal(8, stunReq.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.IceControlled).PaddedLength);
             Assert.Equal(0x27ff2a171b888ffeU,
-                NetConvert.ParseUInt64(stunReq.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.IceControlled).Value, 0));
+                NetConvert.ParseUInt64(stunReq.Attributes.Single(x => x.AttributeType == STUNAttributeTypesEnum.IceControlled).Value.ToArray(), 0));
         }
 
         /// <summary>
@@ -648,5 +651,269 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(STUNMessageTypesEnum.BindingRequest, stunMessage.Header.MessageType);
         }
 
+        /// <summary>
+        /// Tests that serialising a STUN message with a padded value, a MAPPED-ADDRESS and an IPv6 XOR-MAPPED-ADDRESS
+        /// attribute zeroes the padding and reserved bytes, and parses back with a valid integrity and fingerprint.
+        /// </summary>
+        [Fact]
+        public void ToByteBufferWithPaddedAndAddressAttributesRoundTrips()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var key = Encoding.UTF8.GetBytes("integrity-key");
+            var message = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
+            message.AddUsernameAttribute("abcde");
+            message.Attributes.Add(new STUNAddressAttribute(STUNAttributeTypesEnum.MappedAddress, 3478, IPAddress.Parse("192.168.0.1")));
+            message.AddXORMappedAddressAttribute(IPAddress.Parse("2001:db8::1"), 49608);
+
+            var buffer = message.ToByteBuffer(key, true);
+
+            Assert.Equal(new byte[3], buffer.AsSpan(STUNHeader.STUN_HEADER_LENGTH + 4 + 5, 3).ToArray());
+            Assert.Equal(0x00, buffer[STUNHeader.STUN_HEADER_LENGTH + 12 + 4]);
+
+            var parsed = STUNMessage.ParseSTUNMessage(buffer, buffer.Length);
+
+            Assert.True(parsed.isFingerprintValid);
+            Assert.True(parsed.CheckIntegrity(key));
+            Assert.Equal("abcde", Encoding.UTF8.GetString(parsed.GetFirstAttribute(STUNAttributeTypesEnum.Username).Value.ToArray()));
+            var mappedAddress = new STUNAddressAttribute(parsed.GetFirstAttribute(STUNAttributeTypesEnum.MappedAddress).Value);
+            Assert.Equal(3478, mappedAddress.Port);
+            Assert.Equal(IPAddress.Parse("192.168.0.1"), mappedAddress.Address);
+            var xorMappedAddress = Assert.IsType<STUNXORAddressAttribute>(parsed.GetFirstAttribute(STUNAttributeTypesEnum.XORMappedAddress));
+            Assert.Equal(49608, xorMappedAddress.Port);
+            Assert.Equal(IPAddress.Parse("2001:db8::1"), xorMappedAddress.Address);
+        }
+
+        /// <summary>
+        /// Tests that serialising a STUN message with an attribute that writes fewer bytes than its header and padded
+        /// length is refused, rather than misplacing the fingerprint and leaving the end of the message unwritten.
+        /// </summary>
+        [Fact]
+        public void ToByteBufferWithAttributeWritingWrongLengthThrows()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var message = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
+            message.Attributes.Add(new HeaderOnlyAttribute());
+
+            Assert.Throws<InvalidOperationException>(() => message.ToByteBuffer(null, true));
+        }
+
+        /// <summary>
+        /// Tests that serialising a STUN message to a buffer writer gives the same bytes as serialising it to a byte
+        /// array, whether the key is passed as an array or a span, and that a null or empty key leaves out the
+        /// MESSAGE-INTEGRITY attribute.
+        /// </summary>
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("integrity-key")]
+        public void WriteToMatchesToByteBuffer(string keyText)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var key = keyText is null ? null : Encoding.UTF8.GetBytes(keyText);
+            var message = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
+            message.AddUsernameAttribute("abcde");
+            using var arrayKeyWriter = new ArrayPoolBufferWriter<byte>();
+            using var spanKeyWriter = new ArrayPoolBufferWriter<byte>();
+
+            var buffer = message.ToByteBuffer(key, true);
+            var arrayKeyLength = message.WriteTo(arrayKeyWriter, key, true);
+            var spanKeyLength = message.WriteTo(spanKeyWriter, (ReadOnlySpan<byte>)key, true);
+
+            Assert.Equal(buffer, arrayKeyWriter.WrittenSpan.ToArray());
+            Assert.Equal(buffer.Length, arrayKeyLength);
+            Assert.Equal(buffer, spanKeyWriter.WrittenSpan.ToArray());
+            Assert.Equal(buffer.Length, spanKeyLength);
+            var parsed = STUNMessage.ParseSTUNMessage(buffer, buffer.Length);
+            Assert.Equal(key is { Length: > 0 }, parsed.GetFirstAttribute(STUNAttributeTypesEnum.MessageIntegrity) is not null);
+            Assert.True(key is not { Length: > 0 } || parsed.CheckIntegrity(key));
+        }
+
+        /// <summary>
+        /// Tests that serialising a STUN message to a buffer writer with a string key gives the same bytes as serialising
+        /// it to a byte array, whether the key is passed as a string or as a slice of a longer one. The keys are one short
+        /// enough to be encoded on the stack, one only too long for it once encoded, and a blank one of control characters.
+        /// </summary>
+        [Theory]
+        [InlineData('k', 22)]
+        [InlineData('\u00e9', 200)]
+        [InlineData('\u0001', 2)]
+        public void WriteToStringKeyMatchesToByteBufferStringKey(char keyChar, int keyLength)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var key = new string(keyChar, keyLength);
+            var message = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
+            message.AddUsernameAttribute("abcde");
+            using var stringKeyWriter = new ArrayPoolBufferWriter<byte>();
+            using var spanKeyWriter = new ArrayPoolBufferWriter<byte>();
+
+            var buffer = message.ToByteBufferStringKey(key, true);
+            var stringKeyLength = message.WriteToStringKey(stringKeyWriter, key, true);
+            var spanKeyLength = message.WriteToStringKey(spanKeyWriter, $"[{key}]".AsSpan(1, keyLength), true);
+
+            Assert.Equal(buffer, stringKeyWriter.WrittenSpan.ToArray());
+            Assert.Equal(buffer.Length, stringKeyLength);
+            Assert.Equal(buffer, spanKeyWriter.WrittenSpan.ToArray());
+            Assert.Equal(buffer.Length, spanKeyLength);
+        }
+
+        /// <summary>
+        /// Tests that serialising a STUN message whose attributes are too long for the header's 16 bit length field
+        /// is refused rather than producing a message with a wrapped length.
+        /// </summary>
+        [Fact]
+        public void ToByteBufferWithAttributesTooLongThrows()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var message = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
+            message.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, new byte[ushort.MaxValue - 3]));
+
+            Assert.Throws<InvalidOperationException>(() => message.ToByteBuffer(null, false));
+        }
+
+        /// <summary>
+        /// Tests that putting an attribute to a byte buffer at an index past its start writes only from that index,
+        /// with the value padded to a 32 bit boundary with zeros.
+        /// </summary>
+        [Fact]
+        public void PutAttributeToBufferAtIndexPadsValue()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var attribute = new STUNAttribute(STUNAttributeTypesEnum.Username, Encoding.ASCII.GetBytes("abcde"));
+            var buffer = Enumerable.Repeat((byte)0xAA, 2 + 12).ToArray();
+
+            var length = attribute.ToByteBuffer(buffer, 2);
+
+            Assert.Equal(12, length);
+            Assert.Equal(new byte[] { 0xAA, 0xAA, 0x00, 0x06, 0x00, 0x05, 0x61, 0x62, 0x63, 0x64, 0x65, 0x00, 0x00, 0x00 }, buffer);
+        }
+
+        /// <summary>
+        /// Tests that putting an attribute whose value is longer than its fixed padded length to a byte buffer writes
+        /// only the padded length of the value, with a header that states that length, rather than claiming and
+        /// writing over the bytes that follow it.
+        /// </summary>
+        [Fact]
+        public void PutAttributeWithValueLongerThanPaddedLengthWritesOnlyPaddedLength()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var attribute = new STUNChangeRequestAttribute(new byte[] { 0x00, 0x00, 0x00, 0x06, 0x11, 0x22, 0x33, 0x44 });
+            var buffer = Enumerable.Repeat((byte)0xAA, 12).ToArray();
+
+            var length = attribute.ToByteBuffer(buffer, 0);
+
+            Assert.Equal(8, length);
+            Assert.Equal(new byte[] { 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x06, 0xAA, 0xAA, 0xAA, 0xAA }, buffer);
+        }
+
+        /// <summary>
+        /// Tests that putting a MAPPED-ADDRESS attribute to a byte buffer works correctly, zeroing the reserved byte
+        /// rather than leaving what the buffer held.
+        /// </summary>
+        [Fact]
+        public void PutMappedAddressAttributeToBufferTestMethod()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var addressAttribute = new STUNAddressAttribute(STUNAttributeTypesEnum.MappedAddress, 3478, IPAddress.Parse("192.168.0.1"));
+            var buffer = Enumerable.Repeat((byte)0xAA, 12).ToArray();
+
+            var length = addressAttribute.ToByteBuffer(buffer, 0);
+
+            Assert.Equal(12, length);
+            Assert.Equal(new byte[] { 0x00, 0x01, 0x00, 0x08, 0x00, 0x01, 0x0d, 0x96, 0xc0, 0xa8, 0x00, 0x01 }, buffer);
+        }
+
+        /// <summary>
+        /// Tests that putting an IPv4 XOR-MAPPED-ADDRESS attribute to a byte buffer XORs the port and address with the
+        /// magic cookie, and zeroes the reserved byte rather than leaving what the buffer held.
+        /// </summary>
+        [Fact]
+        public void PutXorMappedAddressAttributeToBufferZeroesReservedByte()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var xorAddressAttribute = new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORMappedAddress, 49608, IPAddress.Parse("192.168.33.125"), null);
+            var buffer = Enumerable.Repeat((byte)0xAA, 12).ToArray();
+
+            var length = xorAddressAttribute.ToByteBuffer(buffer, 0);
+
+            Assert.Equal(12, length);
+            Assert.Equal(new byte[] { 0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xe0, 0xda, 0xe1, 0xba, 0x85, 0x3f }, buffer);
+        }
+
+        /// <summary>
+        /// Tests that putting an IPv6 XOR-MAPPED-ADDRESS attribute without a transaction ID to a byte buffer zeroes the
+        /// reserved byte and the last 12 bytes of the address, which can't be XOR'ed, rather than leaving what the
+        /// buffer held.
+        /// </summary>
+        [Fact]
+        public void PutIPv6XorMappedAddressAttributeWithoutTransactionIdToBufferZeroesAddressRemainder()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var xorAddressAttribute = new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORMappedAddress, 49608, IPAddress.Parse("2001:db8::1"), null);
+            var buffer = Enumerable.Repeat((byte)0xAA, 24).ToArray();
+
+            var length = xorAddressAttribute.ToByteBuffer(buffer, 0);
+
+            Assert.Equal(24, length);
+            Assert.Equal(0x00, buffer[4]);
+            Assert.Equal(new byte[12], buffer.AsSpan(12, 12).ToArray());
+        }
+
+        /// <summary>
+        /// Tests that putting an attribute to a byte buffer without room for it is refused.
+        /// </summary>
+        [Fact]
+        public void PutAttributeToBufferTooShortThrows()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var attribute = new STUNAttribute(STUNAttributeTypesEnum.Username, Encoding.ASCII.GetBytes("abcde"));
+            var addressAttribute = new STUNAddressAttribute(STUNAttributeTypesEnum.MappedAddress, 3478, IPAddress.Parse("192.168.0.1"));
+            var xorAddressAttribute = new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORMappedAddress, 49608, IPAddress.Parse("192.168.33.125"), null);
+
+            Assert.ThrowsAny<ArgumentException>(() => attribute.ToByteBuffer(new byte[11], 0));
+            Assert.ThrowsAny<ArgumentException>(() => addressAttribute.ToByteBuffer(new byte[12], 1));
+            Assert.ThrowsAny<ArgumentException>(() => xorAddressAttribute.ToByteBuffer(new byte[11], 0));
+        }
+
+        /// <summary>
+        /// An attribute whose padded length counts a 4 byte value, but that writes only its header.
+        /// </summary>
+        private sealed class HeaderOnlyAttribute : STUNAttribute
+        {
+            public HeaderOnlyAttribute()
+                : base(STUNAttributeTypesEnum.Software, new byte[4])
+            {
+            }
+
+            public override int WriteTo(IBufferWriter<byte> writer)
+            {
+                var header = writer.GetSpan(STUNATTRIBUTE_HEADER_LENGTH);
+                BinaryPrimitives.WriteUInt16BigEndian(header, (ushort)AttributeType);
+                BinaryPrimitives.WriteUInt16BigEndian(header.Slice(2), 4);
+                writer.Advance(STUNATTRIBUTE_HEADER_LENGTH);
+                return STUNATTRIBUTE_HEADER_LENGTH;
+            }
+        }
     }
 }

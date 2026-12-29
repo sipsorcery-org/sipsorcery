@@ -283,6 +283,44 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Data in a buffer whose owner is released once the data has been framed is copied into a Send
+        /// indication that's reported, as whoever it's reported to may keep it. One that isn't reported isn't
+        /// passed on, so the data isn't copied for it. Either way, the owner is released.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SendIndicationOfOwnedDataIsReportedOnlyWithACopy(bool reports)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            // Arrange
+
+            var allocation = NewAllocation();
+            _host.ReportsSentIndications = reports;
+            var data = new byte[] { 1, 2, 3, 4 };
+            var owner = new DisposalCounter();
+
+            // Act
+
+            allocation.SendTo(_peer, data, owner, true);
+            data[0] = 0xFF;
+
+            // Assert
+
+            Assert.Equal(1, owner.Disposals);
+            var indication = _host.Relayed.Last().Indication;
+            if (reports)
+            {
+                Assert.Equal(new byte[] { 1, 2, 3, 4 }, indication.GetFirstAttribute(STUNAttributeTypesEnum.Data).Value.ToArray());
+            }
+            else
+            {
+                Assert.Null(indication);
+            }
+        }
+
+        /// <summary>
         /// Over TCP an unanswered ChannelBind isn't sent again, and is given up on when the last over UDP
         /// would have been: data goes on in Send indications.
         /// </summary>
@@ -390,15 +428,19 @@ namespace SIPSorcery.Net.UnitTests
             public List<(IPAddress Peer, RelayPeerState State)> StateChanges { get; } = new List<(IPAddress, RelayPeerState)>();
             public SocketError SendResult { get; set; } = SocketError.Success;
 
+            public bool ReportsSentIndications { get; set; } = true;
+
             public SocketError SendToServer(IceServer server, STUNMessage request)
             {
                 Requests.Add(request);
                 return SendResult;
             }
 
-            public SocketError SendRelayed(IceServer server, byte[] message, bool isMedia, STUNMessage indication)
+            // The message is copied, as its buffer goes back to the pool once it has been sent.
+            public SocketError SendRelayed(IceServer server, ReadOnlyMemory<byte> message, IDisposable memoryOwner, bool isMedia, STUNMessage indication)
             {
-                Relayed.Add((message, indication));
+                using var owner = memoryOwner;
+                Relayed.Add((message.ToArray(), indication));
                 return SendResult;
             }
 
@@ -410,6 +452,14 @@ namespace SIPSorcery.Net.UnitTests
 
             public void RelayPeerStateChanged(TurnClientAllocation allocation, IPAddress peer, RelayPeerStatus status) =>
                 StateChanges.Add((peer, status.State));
+        }
+
+        /// <summary>Counts how many times it's disposed of.</summary>
+        private sealed class DisposalCounter : IDisposable
+        {
+            public int Disposals { get; private set; }
+
+            public void Dispose() => Disposals++;
         }
     }
 }
