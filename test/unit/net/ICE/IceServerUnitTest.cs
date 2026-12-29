@@ -558,9 +558,9 @@ namespace SIPSorcery.Net.UnitTests
             var relay = server.RelayEndPoint;
             var txID = server.TransactionID;
 
-            server.StartConfirmingAllocation();
+            server.Allocation.StartConfirming();
 
-            Assert.True(server.ConfirmingAllocation);
+            Assert.True(server.Allocation.Confirming);
             Assert.NotEqual(txID, server.TransactionID);
             Assert.Equal(DateTime.MinValue, server.LastResponseReceivedAt);
 
@@ -568,7 +568,7 @@ namespace SIPSorcery.Net.UnitTests
             resp.Attributes.Add(Lifetime(600));
 
             Assert.True(server.GotStunResponse(resp, server.ServerEndPoint));
-            Assert.False(server.ConfirmingAllocation);
+            Assert.False(server.Allocation.Confirming);
             Assert.Equal(relay, server.RelayEndPoint);
 
             var later = ResponseFor(server, STUNMessageTypesEnum.RefreshSuccessResponse);
@@ -587,12 +587,12 @@ namespace SIPSorcery.Net.UnitTests
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var server = CreateAllocatedTurnServer();
-            server.StartConfirmingAllocation();
+            server.Allocation.StartConfirming();
             var txID = server.TransactionID;
 
             Assert.False(server.GotStunResponse(BuildRefresh437(server), server.ServerEndPoint));
 
-            Assert.False(server.ConfirmingAllocation);
+            Assert.False(server.Allocation.Confirming);
             Assert.Null(server.RelayEndPoint);
             Assert.Null(server.ServerReflexiveEndPoint);
             Assert.Equal(DateTime.MinValue, server.TurnTimeToExpiry);

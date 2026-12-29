@@ -10,13 +10,12 @@ turn-udp
   -> Allocate t2 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
   <- AllocateSuccessResponse t2 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
   -> CreatePermission t3 XOR-PEER-ADDRESS=peer credentials
-  -> CreatePermission t4 XOR-PEER-ADDRESS=peer credentials
-  <- CreatePermissionSuccessResponse t4
-  -> ChannelBind t5 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
-  <- ChannelBindSuccessResponse t5
+  <- CreatePermissionSuccessResponse t3
+  -> ChannelBind t4 CHANNEL-NUMBER=0x4000 XOR-PEER-ADDRESS=peer credentials
+  <- ChannelBindSuccessResponse t4
 
 peer via turn-udp
-  -> BindingRequest t6 ICE-CONTROLLING [SendIndication]
+  -> BindingRequest t5 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t5 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t6 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
   <- BindingSuccessResponse t6 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
-  -> BindingRequest t7 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
-  <- BindingSuccessResponse t7 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]

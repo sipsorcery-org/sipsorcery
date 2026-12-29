@@ -114,7 +114,7 @@ namespace SIPSorcery.Net
     ///   action needs to be taken to update the status of the ICE server or checklist entry
     ///   check.
     /// </remarks>
-    public class RtpIceChannel : RTPChannel
+    public class RtpIceChannel : RTPChannel, ITurnAllocationHost
     {
         /// <summary>
         /// The letters of a local username fragment and password. Each letter carries log2(26), about 4.7, bits, so
@@ -205,29 +205,6 @@ namespace SIPSorcery.Net
         /// </summary>
         public static int TURN_TCP_SEND_BUFFER_SIZE = 8192;
 
-        /// <summary>
-        /// How long after a TURN channel binding is made or refreshed it's refreshed again. A binding
-        /// lasts 10 minutes (RFC 8656 Section 12).
-        /// </summary>
-        private const int TURN_CHANNEL_REFRESH_SECONDS = 300;
-
-        /// <summary>
-        /// How long a TURN channel binding is used for after it was last made or refreshed: its 10
-        /// minutes, less a margin for a refresh's response to arrive.
-        /// </summary>
-        private const int TURN_CHANNEL_USE_SECONDS = 570;
-
-        /// <summary>
-        /// How long to wait for a response to a ChannelBind request before sending it again.
-        /// </summary>
-        private const int TURN_CHANNEL_RETRY_SECONDS = 2;
-
-        /// <summary>
-        /// How many ChannelBind requests are sent without a response before the channel is given up on
-        /// and relayed data goes on in Send indications.
-        /// </summary>
-        private const int TURN_CHANNEL_MAX_REQUESTS = 5;
-
         private IPAddress _bindAddress;
         private List<RTCIceServer> _iceServers;
         private RTCIceTransportPolicy _policy;
@@ -255,17 +232,12 @@ namespace SIPSorcery.Net
         internal readonly IceServerConnections _iceServerConnections;
 
         /// <summary>
-        /// The TURN channels bound, or being bound, to peers, by channel number (RFC 8656 Section 12).
+        /// The TURN allocation each channel number was taken by. A number is used once on this channel, so
+        /// that data in ChannelData is known to be from the peer it was bound to, and by which server.
         /// </summary>
-        private readonly ConcurrentDictionary<ushort, TurnChannelBinding> _channelBindings = new ConcurrentDictionary<ushort, TurnChannelBinding>();
+        private readonly ConcurrentDictionary<ushort, TurnClientAllocation> _turnChannels = new ConcurrentDictionary<ushort, TurnClientAllocation>();
 
-        /// <summary>
-        /// The channel binding for the peer the nominated relay pair sends to, once there is one.
-        /// Checked on every relayed send, so kept to hand.
-        /// </summary>
-        private volatile TurnChannelBinding _mediaChannelBinding;
-
-        private int _nextChannelNumber = TurnChannelData.MIN_CHANNEL_NUMBER;
+        private int _lastChannelNumber = TurnChannelData.MIN_CHANNEL_NUMBER - 1;
 
         public RTCIceComponent Component { get; private set; }
 
@@ -438,14 +410,7 @@ namespace SIPSorcery.Net
         /// The TURN channel relayed data to the nominated peer goes in, or null while it goes in Send
         /// indications: before the channel is bound, or if it couldn't be.
         /// </summary>
-        internal ushort? MediaChannelNumber
-        {
-            get
-            {
-                var binding = _mediaChannelBinding;
-                return binding != null && binding.IsUsable(UtcNow) ? binding.ChannelNumber : null;
-            }
-        }
+        internal ushort? MediaChannelNumber => (NominatedEntry?.Relay as TurnClientAllocation)?.MediaChannelNumber;
 
         /// <summary>
         /// The clock the channel measures time with, UTC: <see cref="DateTime.UtcNow"/> unless a test sets
@@ -666,6 +631,7 @@ namespace SIPSorcery.Net
             _includeAllInterfaceAddresses = includeAllInterfaceAddresses;
             _readClock = () => _clock();
             _iceServerResolver.Clock = _readClock;
+            _iceServerResolver.TurnHost = this;
             _iceTiebreaker = (long)Crypto.GetRandomULong();
 
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
@@ -1203,7 +1169,7 @@ namespace SIPSorcery.Net
 
                     if (turnServer.RelayEndPoint != null)
                     {
-                        turnServer.StartConfirmingAllocation();
+                        turnServer.Allocation.StartConfirming();
                     }
                 }
             }
@@ -1497,41 +1463,14 @@ namespace SIPSorcery.Net
                 // The allocation the pair in use is relayed by. The others are left to expire: an ICE
                 // restart confirms any it keeps, and allocates again for one that has. A pair that isn't
                 // relayed by one of ours has nothing to refresh, though the remote peer may nominate one
-                // that is later, so the timer goes on.
+                // that is later, so the timer goes on. The pair is read once, as a renomination while this
+                // runs moves NominatedEntry.
                 var nominatedEntry = NominatedEntry;
-                var relayServer = nominatedEntry?.LocalCandidate?.type == RTCIceCandidateType.relay ? nominatedEntry.LocalCandidate.IceServer : null;
-                if (relayServer == null)
+                var relay = nominatedEntry?.Relay;
+                if (relay != null)
                 {
-                    return;
+                    nominatedEntry.SetRelayPeerStatus(relay.KeepAlive(nominatedEntry.RemoteCandidate.DestinationEndPoint));
                 }
-                if (relayServer.TurnTimeToExpiry.Subtract(UtcNow) <= TimeSpan.FromMinutes(1))
-                {
-                    logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", relayServer._uri);
-                    relayServer.Error = SendTurnRefreshRequest(relayServer);
-                }
-
-                // The pair is read once: a renomination while this runs moves NominatedEntry, and
-                // the permission and channel are refreshed for the pair the allocation was found for.
-                if (nominatedEntry.TurnPermissionsRequestSent >= IceServer.MAX_REQUESTS)
-                {
-                    logger.LogWarning("ICE RTP channel failed to get a Create Permissions response from {IceServerUri} after {TurnPermissionsRequestSent} attempts.", relayServer._uri, nominatedEntry.TurnPermissionsRequestSent);
-                }
-                else if (nominatedEntry.TurnPermissionsRequestSent != 1 || nominatedEntry.TurnPermissionsResponseAt == DateTime.MinValue || UtcNow.Subtract(nominatedEntry.TurnPermissionsResponseAt).TotalSeconds >
-                         REFRESH_PERMISSION_PERIOD)
-                {
-                    // Send Create Permissions request to TURN server for remote candidate. It's a new
-                    // transaction, so it has a transaction ID of its own (RFC 8489 Section 5), not the ID
-                    // of a connectivity check on the pair. The pair keeps the ID with its recent ones, so
-                    // that the server's answer is matched to the pair, which records the permission.
-                    var transactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
-                    nominatedEntry.RequestTransactionID = transactionID;
-                    nominatedEntry.TurnPermissionsRequestSent++;
-                    logger.LogDebug("ICE RTP channel sending TURN permissions request {TurnPermissionsRequestSent} to server {IceServerUri} for peer {RemoteCandidate} (TxID: {RequestTransactionID}).",
-                        nominatedEntry.TurnPermissionsRequestSent, relayServer._uri, nominatedEntry.RemoteCandidate.DestinationEndPoint, transactionID);
-                    SendTurnCreatePermissionsRequest(transactionID, relayServer, nominatedEntry.RemoteCandidate.DestinationEndPoint);
-                }
-
-                MaintainChannelBinding(nominatedEntry);
             }
             catch (Exception excp)
             {
@@ -1633,7 +1572,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private void CheckIceServer(IceServer iceServer)
         {
-            if (!iceServer.ConfirmingAllocation &&
+            if (!iceServer.Allocation.Confirming &&
                 ((iceServer.IsTurn && iceServer.RelayEndPoint != null) ||
                 (!iceServer.IsTurn && iceServer.ServerReflexiveEndPoint != null)))
             {
@@ -1681,10 +1620,10 @@ namespace SIPSorcery.Net
                 iceServer.Error = SocketError.AccessDenied;
             }
             // Confirm the TURN allocation an ICE restart keeps.
-            else if (iceServer.ConfirmingAllocation)
+            else if (iceServer.Allocation.Confirming)
             {
                 logger.LogDebug("Sending TURN refresh request to ICE server {Uri} to confirm its allocation for an ICE restart.", iceServer._uri);
-                iceServer.Error = SendTurnRefreshRequest(iceServer);
+                iceServer.Error = iceServer.Allocation.SendRefresh();
             }
             // Send STUN binding request.
             else if (iceServer.ServerReflexiveEndPoint == null && !iceServer.IsTurn)
@@ -1696,7 +1635,7 @@ namespace SIPSorcery.Net
             else if (iceServer.ServerReflexiveEndPoint == null && iceServer.IsTurn)
             {
                 logger.LogDebug("Sending TURN allocate request to ICE server {Uri} with address {EndPoint}.", iceServer._uri, iceServer.ServerEndPoint);
-                iceServer.Error = SendTurnAllocateRequest(iceServer);
+                iceServer.Error = iceServer.Allocation.SendAllocate();
             }
             else
             {
@@ -2096,6 +2035,11 @@ namespace SIPSorcery.Net
                     }
                 }
 
+                foreach (var iceServer in _iceServerResolver.IceServers.Values)
+                {
+                    iceServer.Allocation.SendDueRequests();
+                }
+
                 // The connection state will be set to checking when the remote ICE user and password are available.
                 // Until that happens there is no work to do.
                 if (IceConnectionState == RTCIceConnectionState.checking)
@@ -2390,39 +2334,28 @@ namespace SIPSorcery.Net
             candidatePair.ChecksSent++;
             candidatePair.RequestTransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
 
-            bool isRelayCheck = candidatePair.LocalCandidate.type == RTCIceCandidateType.relay;
-            //bool isTcpProtocol = candidatePair.LocalCandidate.IceServer?.Protocol == ProtocolType.Tcp;
-
-            if (isRelayCheck && candidatePair.TurnPermissionsResponseAt == DateTime.MinValue)
+            if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
             {
-                if (candidatePair.TurnPermissionsRequestSent >= IceServer.MAX_REQUESTS)
-                {
-                    logger.LogWarning("ICE RTP channel failed to get a Create Permissions response from {IceServerUri} after {TurnPermissionsRequestSent} attempts.", candidatePair.LocalCandidate.IceServer._uri, candidatePair.TurnPermissionsRequestSent);
-                    candidatePair.State = ChecklistEntryState.Failed;
-                }
-                else
-                {
-                    // Send Create Permissions request to TURN server for remote candidate.
-                    candidatePair.TurnPermissionsRequestSent++;
+                var status = candidatePair.Relay.Reach(candidatePair.RemoteCandidate.DestinationEndPoint);
+                candidatePair.SetRelayPeerStatus(status);
 
-                    logger.LogDebug("ICE RTP channel sending TURN permissions request {TurnPermissionsRequestSent} to server {IceServerUri} for peer {RemoteCandidate} (TxID: {RequestTransactionID}).", candidatePair.TurnPermissionsRequestSent, candidatePair.LocalCandidate.IceServer._uri, candidatePair.RemoteCandidate.DestinationEndPoint, candidatePair.RequestTransactionID);
-                    SendTurnCreatePermissionsRequest(candidatePair.RequestTransactionID, candidatePair.LocalCandidate.IceServer, candidatePair.RemoteCandidate.DestinationEndPoint);
+                if (status.State != RelayPeerState.Ready)
+                {
+                    // Refused, so the pair has failed, or the TURN server has still to answer, and the pair
+                    // is checked once it has (see RelayPeerStateChanged) or times out.
+                    return;
                 }
+
+                IPEndPoint relayServerEP = candidatePair.LocalCandidate.IceServer.ServerEndPoint;
+                logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to relay at {RelayServerEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, relayServerEP, setUseCandidate);
             }
             else
             {
-                if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
-                {
-                    IPEndPoint relayServerEP = candidatePair.LocalCandidate.IceServer.ServerEndPoint;
-                    logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to relay at {RelayServerEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, relayServerEP, setUseCandidate);
-                }
-                else
-                {
-                    IPEndPoint remoteEndPoint = candidatePair.RemoteCandidate.DestinationEndPoint;
-                    logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to {RemoteEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, remoteEndPoint, setUseCandidate);
-                }
-                SendSTUNBindingRequest(candidatePair, setUseCandidate);
+                IPEndPoint remoteEndPoint = candidatePair.RemoteCandidate.DestinationEndPoint;
+                logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to {RemoteEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, remoteEndPoint, setUseCandidate);
             }
+
+            SendSTUNBindingRequest(candidatePair, setUseCandidate);
         }
 
         /// <summary>
@@ -2464,9 +2397,7 @@ namespace SIPSorcery.Net
 
             if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
             {
-                IPEndPoint relayServerEP = candidatePair.LocalCandidate.IceServer.ServerEndPoint;
-                var protocol = candidatePair.LocalCandidate.IceServer.Protocol;
-                SendRelay(protocol, candidatePair.RemoteCandidate.DestinationEndPoint, stunReqBytes, relayServerEP, candidatePair.LocalCandidate.IceServer);
+                candidatePair.Relay.SendTo(candidatePair.RemoteCandidate.DestinationEndPoint, stunReqBytes, false);
             }
             else
             {
@@ -2578,6 +2509,15 @@ namespace SIPSorcery.Net
             ProcessStunMessage(stunMessage, remoteEndPoint, wasRelayed, null);
 
         /// <summary>
+        /// Whether a STUN message is a TURN server's response to a request about a peer.
+        /// </summary>
+        private static bool IsTurnPeerResponse(STUNMessageTypesEnum type) =>
+            type == STUNMessageTypesEnum.CreatePermissionSuccessResponse ||
+            type == STUNMessageTypesEnum.CreatePermissionErrorResponse ||
+            type == STUNMessageTypesEnum.ChannelBindSuccessResponse ||
+            type == STUNMessageTypesEnum.ChannelBindErrorResponse;
+
+        /// <summary>
         /// Processes a received STUN request or response, with the TURN server that relayed it if that's
         /// known.
         /// </summary>
@@ -2590,8 +2530,16 @@ namespace SIPSorcery.Net
 
             remoteEndPoint = (!remoteEndPoint.Address.IsIPv4MappedToIPv6) ? remoteEndPoint : new IPEndPoint(remoteEndPoint.Address.MapToIPv4(), remoteEndPoint.Port);
 
-            if (GotChannelBindResponse(stunMessage, wasRelayed))
+            if (IsTurnPeerResponse(stunMessage.Header.MessageType))
             {
+                // Matched to the request awaiting it. No response to a request of ours comes from a peer
+                // through a relay. The pair in use can be on a server that a restart has replaced.
+                if (wasRelayed || !(
+                    _iceServerResolver.IceServers.Values.Any(x => x.Allocation.GotPeerResponse(stunMessage, remoteEndPoint)) ||
+                    NominatedEntry?.LocalCandidate?.IceServer?.Allocation.GotPeerResponse(stunMessage, remoteEndPoint) == true))
+                {
+                    logger.LogDebug("ICE RTP channel received a TURN {MessageType} that didn't match a request.", stunMessage.Header.MessageType);
+                }
                 return;
             }
 
@@ -2876,7 +2824,7 @@ namespace SIPSorcery.Net
         {
             if (wasRelayed && relayServer != null)
             {
-                SendRelay(relayServer.Protocol, remoteEndPoint, responseBytes, relayServer.ServerEndPoint, relayServer);
+                relayServer.Allocation.SendTo(remoteEndPoint, responseBytes, false);
                 OnStunMessageSent?.Invoke(response, remoteEndPoint, true);
             }
             else
@@ -3095,6 +3043,13 @@ namespace SIPSorcery.Net
                 {
                     ChecklistEntry matchingChecklistEntry = null;
 
+                    if (wasRelayed)
+                    {
+                        // It came through the relay, so the TURN server has a permission for the peer: a pair
+                        // made for it below, or waiting on the server's answer, can be checked.
+                        relayChecklistCandidate.IceServer.Allocation.GotDataFrom(remoteEndPoint);
+                    }
+
                     // Apply the source translator if one is set. This reconciles hairpin
                     // scenarios where a peer reaches us through a TURN relay running on the
                     // same machine: the observed source IP is a local interface address but
@@ -3136,13 +3091,6 @@ namespace SIPSorcery.Net
                             peerRflxCandidate, IsController) { Clock = _readClock };
                         entry.State = ChecklistEntryState.Waiting;
 
-                        if (wasRelayed)
-                        {
-                            // No need to send a TURN permissions request given this request was already successfully relayed.
-                            entry.TurnPermissionsRequestSent = 1;
-                            entry.TurnPermissionsResponseAt = UtcNow;
-                        }
-
                         AddChecklistEntry(entry);
 
                         matchingChecklistEntry = entry;
@@ -3165,11 +3113,6 @@ namespace SIPSorcery.Net
                                 entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
                                     canonicalCandidate, IsController) { Clock = _readClock };
                                 entry.State = ChecklistEntryState.Waiting;
-                                if (wasRelayed)
-                                {
-                                    entry.TurnPermissionsRequestSent = 1;
-                                    entry.TurnPermissionsResponseAt = UtcNow;
-                                }
                                 AddChecklistEntry(entry);
                             }
                         }
@@ -3365,69 +3308,10 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
-        /// Sends an allocate request to a TURN server.
-        /// </summary>
-        /// <param name="iceServer">The TURN server to send the request to.</param>
-        /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-        private SocketError SendTurnAllocateRequest(IceServer iceServer)
-        {
-            iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = UtcNow;
-
-            STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Allocate);
-            allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-            allocateRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.RequestedTransport, STUNAttributeConstants.UdpTransportType));
-            allocateRequest.Attributes.Add(
-                new STUNAttribute(STUNAttributeTypesEnum.RequestedAddressFamily,
-                iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
-                STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
-
-            return SendToServer(iceServer, allocateRequest);
-        }
-
-        /// <summary>
-        /// Sends a refresh request for an allocation to a TURN server.
-        /// </summary>
-        /// <param name="iceServer">The TURN server to send the request to.</param>
-        /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-        private SocketError SendTurnRefreshRequest(IceServer iceServer)
-        {
-            iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = UtcNow;
-
-            STUNMessage refreshRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
-            refreshRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-            refreshRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, ALLOCATION_TIME_TO_EXPIRY_VALUE));
-
-            refreshRequest.Attributes.Add(
-                new STUNAttribute(STUNAttributeTypesEnum.RequestedAddressFamily,
-                iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
-                STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
-
-            return SendToServer(iceServer, refreshRequest);
-        }
-
-        /// <summary>
-        /// Sends a create permissions request to a TURN server for a peer end point.
-        /// </summary>
-        /// <param name="transactionID">The transaction ID to set on the request. This
-        /// gets used to match responses back to the sender.</param>
-        /// <param name="iceServer">The ICE server to send the request to.</param>
-        /// <param name="peerEndPoint">The peer end point to request the channel bind for.</param>
-        /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-        private SocketError SendTurnCreatePermissionsRequest(string transactionID, IceServer iceServer, IPEndPoint peerEndPoint)
-        {
-            STUNMessage permissionsRequest = new STUNMessage(STUNMessageTypesEnum.CreatePermission);
-            permissionsRequest.Header.TransactionId = Encoding.ASCII.GetBytes(transactionID);
-            permissionsRequest.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, peerEndPoint.Port, peerEndPoint.Address, permissionsRequest.Header.TransactionId));
-
-            return SendToServer(iceServer, permissionsRequest);
-        }
-
-        /// <summary>
         /// Sends a request to a STUN or TURN server, with credentials if the server has asked for them, from
         /// the RTP socket or over the TCP or TLS connection to it. Every request to a server goes through
-        /// here; data for a peer goes through <see cref="SendRelay"/>.
+        /// here; data for a peer goes through
+        /// <see cref="TurnClientAllocation.SendTo"/>.
         /// </summary>
         /// <param name="iceServer">The server.</param>
         /// <param name="request">The request, without credentials, which are added to it.</param>
@@ -3468,242 +3352,63 @@ namespace SIPSorcery.Net
             return _iceServerConnections.Send(iceServer, buffer, false);
         }
 
-        /// <summary>
-        /// A TURN channel bound, or being bound, to a peer (RFC 8656 Section 12). Once bound, data to and
-        /// from the peer goes in ChannelData, with a 4 byte header, instead of Send and Data indications,
-        /// with 36 bytes. Changed under its own lock, by the TURN refresh timer and by responses.
-        /// </summary>
-        internal sealed class TurnChannelBinding
+        SocketError ITurnAllocationHost.SendToServer(IceServer server, STUNMessage request) => SendToServer(server, request);
+
+        SocketError ITurnAllocationHost.SendRelayed(IceServer server, byte[] message, bool isMedia, STUNMessage indication)
         {
-            public TurnChannelBinding(IceServer iceServer, IPEndPoint peer, ushort channelNumber)
+            var relayEndPoint = server.ServerEndPoint;
+
+            var sendResult = server.Protocol == ProtocolType.Tcp ?
+                _iceServerConnections.Send(server, message, isMedia) :
+                base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, message);
+
+            if (sendResult != SocketError.Success)
             {
-                IceServer = iceServer;
-                Peer = peer;
-                ChannelNumber = channelNumber;
+                logger.LogWarning("Error sending TURN relay request to TURN server at {RelayEndPoint}. {SendResult}.", relayEndPoint, sendResult);
+            }
+            else if (indication != null)
+            {
+                OnStunMessageSent?.Invoke(indication, relayEndPoint, true);
             }
 
-            /// <summary>The TURN server the channel is on.</summary>
-            public IceServer IceServer { get; }
+            return sendResult;
+        }
 
-            /// <summary>The peer the channel is bound to.</summary>
-            public IPEndPoint Peer { get; }
-
-            /// <summary>The channel number, 0x4000 to 0x4FFF.</summary>
-            public ushort ChannelNumber { get; }
-
-            /// <summary>The transaction ID of the ChannelBind request awaiting a response, if any.</summary>
-            public string TransactionID { get; set; }
-
-            /// <summary>The ChannelBind requests sent since the last response.</summary>
-            public int RequestsSent { get; set; }
-
-            /// <summary>When the last ChannelBind request was sent, UTC.</summary>
-            public DateTime RequestSentAt { get; set; } = DateTime.MinValue;
-
-            /// <summary>When the channel was last bound or refreshed, UTC, or MinValue if it never was.</summary>
-            public DateTime BoundAt { get; set; } = DateTime.MinValue;
-
-            /// <summary>Set if the server refused the channel or never answered: data to the peer goes on in
-            /// Send indications.</summary>
-            public bool Failed { get; set; }
-
-            /// <summary>
-            /// Whether data to the peer can go in ChannelData now: the channel was bound and hasn't
-            /// expired.
-            /// </summary>
-            public bool IsUsable(DateTime utcNow) =>
-                !Failed && BoundAt != DateTime.MinValue && (utcNow - BoundAt).TotalSeconds < TURN_CHANNEL_USE_SECONDS;
+        bool ITurnAllocationHost.TryTakeChannelNumber(TurnClientAllocation allocation, out ushort channelNumber)
+        {
+            int number = Interlocked.Increment(ref _lastChannelNumber);
+            channelNumber = (ushort)number;
+            return number <= TurnChannelData.MAX_CHANNEL_NUMBER && _turnChannels.TryAdd(channelNumber, allocation);
         }
 
         /// <summary>
-        /// The channel to send data to a peer in, if one is bound to it on that TURN server.
+        /// Every pair to the peer's address through the relay is told: those waiting for the TURN server's
+        /// answer can be checked, or have failed.
         /// </summary>
-        private TurnChannelBinding GetUsableChannelBinding(IceServer iceServer, IPEndPoint peer)
+        void ITurnAllocationHost.RelayPeerStateChanged(TurnClientAllocation allocation, IPAddress peer, RelayPeerStatus status)
         {
-            var binding = _mediaChannelBinding;
-            return binding != null && binding.IceServer == iceServer && binding.Peer.Equals(peer) && binding.IsUsable(UtcNow) ?
-                binding : null;
-        }
-
-        /// <summary>
-        /// Binds a TURN channel to the peer the nominated relay pair sends to, and refreshes it before it
-        /// expires, so that relayed data goes in ChannelData (RFC 8656 Section 12). Until it's bound, or if
-        /// the server refuses it, data goes in Send indications. Called by the TURN refresh timer.
-        /// </summary>
-        /// <param name="entry">The nominated checklist entry.</param>
-        private void MaintainChannelBinding(ChecklistEntry entry)
-        {
-            var iceServer = entry?.LocalCandidate?.IceServer;
-            var peer = entry?.RemoteCandidate?.DestinationEndPoint;
-
-            // The binding also installs a permission for the peer, but the permission is made first, as
-            // it is for the connectivity checks, so a server that refuses the peer is known about.
-            if (entry == null || entry.LocalCandidate.type != RTCIceCandidateType.relay || iceServer == null || peer == null ||
-                entry.TurnPermissionsResponseAt == DateTime.MinValue || entry.State == ChecklistEntryState.Failed)
+            lock (_checklistLock)
             {
-                return;
-            }
-
-            var binding = _mediaChannelBinding;
-            if (binding == null || binding.IceServer != iceServer || !binding.Peer.Equals(peer))
-            {
-                // The timer's callbacks can overlap, if a send is slow to connect.
-                lock (_channelBindings)
+                foreach (var entry in _checklist)
                 {
-                    binding = _channelBindings.Values.FirstOrDefault(x => x.IceServer == iceServer && x.Peer.Equals(peer));
-
-                    if (binding == null)
+                    if (IsFor(entry))
                     {
-                        if (_nextChannelNumber > TurnChannelData.MAX_CHANNEL_NUMBER)
-                        {
-                            // A channel can't be bound to another peer, or rebound, within its lifetime (RFC
-                            // 8656 Section 12), so a channel number is never reused. 4096 of them won't run out.
-                            return;
-                        }
-
-                        binding = new TurnChannelBinding(iceServer, peer, (ushort)_nextChannelNumber++);
-                        _channelBindings.TryAdd(binding.ChannelNumber, binding);
+                        entry.RelayPeerStateChanged(status);
                     }
+                }
 
-                    _mediaChannelBinding = binding;
+                // The pair in use can be from before an ICE restart, and not on its checklist.
+                var nominatedEntry = NominatedEntry;
+                if (nominatedEntry != null && IsFor(nominatedEntry) && !_checklist.Contains(nominatedEntry))
+                {
+                    nominatedEntry.RelayPeerStateChanged(status);
                 }
             }
 
-            lock (binding)
-            {
-                if (binding.Failed)
-                {
-                    return;
-                }
-
-                var now = UtcNow;
-
-                if (binding.RequestsSent > 0)
-                {
-                    if ((now - binding.RequestSentAt).TotalSeconds < TURN_CHANNEL_RETRY_SECONDS)
-                    {
-                        return;
-                    }
-                    else if (binding.RequestsSent >= TURN_CHANNEL_MAX_REQUESTS)
-                    {
-                        binding.Failed = true;
-                        logger.LogWarning("ICE RTP channel TURN server {Uri} didn't answer {Requests} ChannelBind requests for channel 0x{ChannelNumber:X4} to peer {Peer}: relayed data goes on in Send indications.",
-                            iceServer._uri, binding.RequestsSent, (int)binding.ChannelNumber, peer);
-                        return;
-                    }
-
-                    // A retransmission, with the same transaction ID (RFC 8489 Section 6.2.1).
-                    SendTurnChannelBindRequest(binding, false);
-                }
-                else if (binding.BoundAt == DateTime.MinValue || (now - binding.BoundAt).TotalSeconds >= TURN_CHANNEL_REFRESH_SECONDS)
-                {
-                    SendTurnChannelBindRequest(binding, true);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Sends a ChannelBind request, to bind a channel to a peer or to refresh it. Must be called with
-        /// the binding's lock held.
-        /// </summary>
-        /// <param name="binding">The channel.</param>
-        /// <param name="newTransaction">True for a new request, false to send the last one again.</param>
-        private SocketError SendTurnChannelBindRequest(TurnChannelBinding binding, bool newTransaction)
-        {
-            var iceServer = binding.IceServer;
-
-            if (newTransaction || binding.TransactionID == null)
-            {
-                binding.TransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
-            }
-
-            binding.RequestsSent++;
-            binding.RequestSentAt = UtcNow;
-
-            var request = new STUNMessage(STUNMessageTypesEnum.ChannelBind);
-            request.Header.TransactionId = Encoding.ASCII.GetBytes(binding.TransactionID);
-            // The channel number, then two bytes reserved for future use (RFC 8656 Section 18.1).
-            request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.ChannelNumber, (uint)binding.ChannelNumber << 16));
-            request.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, binding.Peer.Port, binding.Peer.Address, request.Header.TransactionId));
-
-            logger.LogDebug("ICE RTP channel sending TURN ChannelBind request {Requests} for channel 0x{ChannelNumber:X4} to peer {Peer} to server {Uri}.",
-                binding.RequestsSent, (int)binding.ChannelNumber, binding.Peer, iceServer._uri);
-
-            return SendToServer(iceServer, request);
-        }
-
-        /// <summary>
-        /// Acts on a response to a ChannelBind request: the channel is bound, or refreshed, or the
-        /// request is made again with the server's new nonce, or, if the server refuses it, relayed data
-        /// goes on in Send indications.
-        /// </summary>
-        /// <param name="response">The STUN message received.</param>
-        /// <param name="wasRelayed">True if it came through the relay from a peer, which no
-        /// response to a request of ours does.</param>
-        /// <returns>True if the message was a ChannelBind response, whether or not it matched a request.</returns>
-        private bool GotChannelBindResponse(STUNMessage response, bool wasRelayed)
-        {
-            var messageType = response.Header.MessageType;
-            if (messageType != STUNMessageTypesEnum.ChannelBindSuccessResponse && messageType != STUNMessageTypesEnum.ChannelBindErrorResponse)
-            {
-                return false;
-            }
-
-            string txID = Encoding.ASCII.GetString(response.Header.TransactionId);
-            var binding = wasRelayed ? null : _channelBindings.Values.FirstOrDefault(x => x.TransactionID == txID);
-
-            if (binding == null)
-            {
-                logger.LogDebug("ICE RTP channel received a TURN {MessageType} that didn't match a request.", messageType);
-                return true;
-            }
-
-            lock (binding)
-            {
-                if (binding.TransactionID != txID)
-                {
-                    return true;
-                }
-
-                binding.TransactionID = null;
-
-                if (messageType == STUNMessageTypesEnum.ChannelBindSuccessResponse)
-                {
-                    bool isNew = binding.BoundAt == DateTime.MinValue;
-                    binding.BoundAt = UtcNow;
-                    binding.RequestsSent = 0;
-
-                    if (isNew)
-                    {
-                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} bound to peer {Peer} on {Uri}: relayed data now goes in ChannelData.",
-                            (int)binding.ChannelNumber, binding.Peer, binding.IceServer._uri);
-                    }
-                    else
-                    {
-                        logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} to peer {Peer} refreshed.", (int)binding.ChannelNumber, binding.Peer);
-                    }
-                }
-                else
-                {
-                    var error = response.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-
-                    if (error != null && (error.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE || error.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE) &&
-                        binding.RequestsSent < TURN_CHANNEL_MAX_REQUESTS)
-                    {
-                        // A challenge, or a nonce that has gone stale: the request is made again with the new one.
-                        binding.IceServer.SetAuthenticationFields(response);
-                        SendTurnChannelBindRequest(binding, true);
-                    }
-                    else
-                    {
-                        binding.Failed = true;
-                        logger.LogWarning("ICE RTP channel TURN server {Uri} refused channel 0x{ChannelNumber:X4} for peer {Peer} ({ErrorCode} {Reason}): relayed data goes on in Send indications.",
-                            binding.IceServer._uri, (int)binding.ChannelNumber, binding.Peer, error?.ErrorCode, error?.ReasonPhrase);
-                    }
-                }
-            }
-
-            return true;
+            bool IsFor(ChecklistEntry entry) =>
+                entry.Relay == allocation &&
+                entry.RemoteCandidate.DestinationEndPoint != null &&
+                TurnClientAllocation.Normalise(entry.RemoteCandidate.DestinationEndPoint.Address).Equals(peer);
         }
 
         /// <summary>
@@ -3760,7 +3465,8 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            if (!_channelBindings.TryGetValue(channelNumber, out var binding))
+            var peer = _turnChannels.TryGetValue(channelNumber, out var allocation) ? allocation.GetChannelPeer(channelNumber) : null;
+            if (peer == null)
             {
                 // A channel that was never bound: silently discarded (RFC 8656 Section 12.6).
                 return;
@@ -3771,13 +3477,13 @@ namespace SIPSorcery.Net
             {
                 // A TCP connection's receive doesn't give the far end's address, but it is the server's
                 // connection.
-                fromServer = _iceServerConnections.IsReceiverFor(binding.IceServer._uri, receiver);
+                fromServer = _iceServerConnections.IsReceiverFor(allocation.Server._uri, receiver);
             }
             else
             {
                 // A datagram on the RTP socket, or a message on a TLS connection, whose read loop gives the
                 // server's address.
-                fromServer = IsSameEndPoint(remoteEndPoint, binding.IceServer.ServerEndPoint);
+                fromServer = IsSameEndPoint(remoteEndPoint, allocation.Server.ServerEndPoint);
             }
 
             if (!fromServer)
@@ -3796,11 +3502,11 @@ namespace SIPSorcery.Net
 
             // The channel is on one TURN server, which relayed it.
             var previous = t_relayingServer;
-            t_relayingServer = binding.IceServer;
+            t_relayingServer = allocation.Server;
 
             try
             {
-                DispatchReceivedPacket(localPort, binding.Peer, data, true);
+                DispatchReceivedPacket(localPort, peer, data, true);
             }
             finally
             {
@@ -3849,53 +3555,6 @@ namespace SIPSorcery.Net
             {
                 logger.LogError(excp, "Exception RTPIceChannel EndSendToTCP. {ErrorMessage}", excp.Message);
             }
-        }
-
-        /// <summary>
-        /// Sends a packet via a TURN relay server: in ChannelData once a channel is bound to the peer,
-        /// which adds 4 bytes, otherwise in a Send indication, which adds 36 (RFC 8656 Sections 11 and 12).
-        /// </summary>
-        /// <param name="dstEndPoint">The peer destination end point.</param>
-        /// <param name="buffer">The data to send to the peer.</param>
-        /// <param name="relayEndPoint">The TURN server end point to send the relayed request to.</param>
-        /// <param name="isMedia">True for RTP, which over TCP or TLS is dropped if it can't be sent in
-        /// time. See <see cref="TURN_TCP_MAX_MEDIA_DELAY"/>.</param>
-        /// <returns>The result of the send.</returns>
-        private SocketError SendRelay(ProtocolType protocol, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint, IceServer iceServer, bool isMedia = false)
-        {
-            bool isTcp = protocol == ProtocolType.Tcp;
-            STUNMessage sendReq = null;
-            byte[] request;
-
-            var channel = GetUsableChannelBinding(iceServer, dstEndPoint);
-            if (channel != null)
-            {
-                // Padded over TCP and TLS, which needs it to frame the next message; UDP doesn't
-                // (RFC 8656 Section 12.5).
-                request = TurnChannelData.Build(channel.ChannelNumber, buffer, isTcp);
-            }
-            else
-            {
-                sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
-                sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
-                sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
-                request = sendReq.ToByteBuffer(null, false);
-            }
-
-            var sendResult = isTcp ?
-                _iceServerConnections.Send(iceServer, request, isMedia) :
-                base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, request);
-
-            if (sendResult != SocketError.Success)
-            {
-                logger.LogWarning("Error sending TURN relay request to TURN server at {RelayEndPoint}. {SendResult}.", relayEndPoint, sendResult);
-            }
-            else if (sendReq != null)
-            {
-                OnStunMessageSent?.Invoke(sendReq, relayEndPoint, true);
-            }
-
-            return sendResult;
         }
 
         /// <summary>
@@ -3968,16 +3627,15 @@ namespace SIPSorcery.Net
             // thread, and a second read could give a pair that isn't relayed (with no ICE server) or is
             // relayed by another server.
             var nominatedEntry = NominatedEntry;
-            var localCandidate = nominatedEntry?.LocalCandidate;
-            var relayServer = localCandidate?.type == RTCIceCandidateType.relay ? localCandidate.IceServer : null;
+            var relay = nominatedEntry?.Relay;
             var remoteEndPoint = nominatedEntry?.RemoteCandidate?.DestinationEndPoint;
 
-            if (relayServer != null && remoteEndPoint != null &&
+            if (relay != null && remoteEndPoint != null &&
                 remoteEndPoint.Address.Equals(dstEndPoint.Address) &&
                 remoteEndPoint.Port == dstEndPoint.Port)
             {
                 // A TURN relay channel is being used to communicate with the remote peer.
-                return SendRelay(relayServer.Protocol, dstEndPoint, buffer, relayServer.ServerEndPoint, relayServer, IsRtp(buffer));
+                return relay.SendTo(dstEndPoint, buffer, IsRtp(buffer));
             }
             else
             {

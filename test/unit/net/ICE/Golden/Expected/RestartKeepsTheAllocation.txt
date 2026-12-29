@@ -25,13 +25,11 @@ peer via turn-udp
 turn-udp
   -> Refresh t7 LIFETIME=600 REQUESTED-ADDRESS-FAMILY=IPv4 credentials
   <- RefreshSuccessResponse t7 LIFETIME=600
-  -> CreatePermission t8 XOR-PEER-ADDRESS=peer2 credentials
-  <- CreatePermissionSuccessResponse t8
-  -> ChannelBind t9 CHANNEL-NUMBER=0x4001 XOR-PEER-ADDRESS=peer2 credentials
-  <- ChannelBindSuccessResponse t9
+  -> ChannelBind t8 CHANNEL-NUMBER=0x4001 XOR-PEER-ADDRESS=peer2 credentials
+  <- ChannelBindSuccessResponse t8
 
 peer2 via turn-udp
-  -> BindingRequest t10 ICE-CONTROLLING [SendIndication]
+  -> BindingRequest t9 ICE-CONTROLLING [SendIndication]
+  <- BindingSuccessResponse t9 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
+  -> BindingRequest t10 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
   <- BindingSuccessResponse t10 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]
-  -> BindingRequest t11 ICE-CONTROLLING USE-CANDIDATE [SendIndication]
-  <- BindingSuccessResponse t11 XOR-MAPPED-ADDRESS=turn-udp.relay [DataIndication]

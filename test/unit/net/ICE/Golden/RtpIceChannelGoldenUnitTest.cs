@@ -384,8 +384,8 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// The server never gets the first CreatePermission for the pair. Once the check's retransmission
-        /// time is past, the channel asks again.
+        /// The server never gets the first CreatePermission for the peer. Once the retransmission time is
+        /// past, the channel sends it again, with the same transaction ID (RFC 8489 Section 6.2.1).
         /// </summary>
         [Fact]
         public async Task PermissionRequestLost()
@@ -396,6 +396,7 @@ namespace SIPSorcery.Net.UnitTests
             var turn = NewProxy(transcript, "turn-udp", RecordingTurnProxy.Transport.Udp, StartTurnServer());
             int permissions = 0;
             turn.Drop = x => x.Header.MessageType == STUNMessageTypesEnum.CreatePermission && Interlocked.Increment(ref permissions) == 1;
+            turn.DropRetransmissions = false;
             var channel = NewChannel(transcript, RTCIceTransportPolicy.relay, controlling: true, $"turn:127.0.0.1:{turn.Port}");
             var peer = NewPeer(transcript, channel, "peer");
 
@@ -404,7 +405,7 @@ namespace SIPSorcery.Net.UnitTests
             channel.AddRemoteCandidate(peer.Candidate());
             await WaitFor(() => turn.Dropped.IsCompleted, "the first CreatePermission lost");
 
-            // Past the retransmission time of a check, at least 500 ms (RFC 8445 Section 14.3).
+            // Past the first retransmission time, 500 ms.
             _clock.Advance(TimeSpan.FromSeconds(1));
             await WaitFor(() => IsConnectedThroughRelay(channel) && channel.MediaChannelNumber != null, "connected through the relay with a channel bound");
             transcript.Stop();
