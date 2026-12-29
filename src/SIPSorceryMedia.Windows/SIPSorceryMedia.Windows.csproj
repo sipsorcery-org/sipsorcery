@@ -19,6 +19,10 @@
     <PackageId>SIPSorceryMedia.Windows</PackageId>
     <TargetFrameworks>net10.0-windows10.0.17763.0</TargetFrameworks>
 	<TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <!-- Pinned so the package references WinRT.Runtime 2.2 whichever SDK builds it. The .NET 11 SDK
+         defaults to a projection that needs 2.3.1, which apps built with a .NET 10 SDK may not ship,
+         and then no video frames are delivered. See issue 2212. -->
+    <WindowsSdkPackageVersion>10.0.17763.57</WindowsSdkPackageVersion>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Authors>Aaron Clauson</Authors>
     <Copyright>Copyright © 2020-2026 Aaron Clauson</Copyright>
