@@ -342,124 +342,48 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A TURN Create Permission success response records that permission was granted and, if the entry was
-        /// InProgress, moves it back to Waiting and clears the first-check timestamp so the binding check is
-        /// re-sent now that the relay permission exists.
+        /// A pair waiting for its relay to let the peer through goes back to Waiting once it does, with its
+        /// timeout started afresh, for its first check to be sent. One already checked isn't put back, as
+        /// when the permission is only refreshed.
         /// </summary>
-        [Fact]
-        public void GotStunResponse_CreatePermissionSuccess_InProgress_MovesToWaiting()
+        [Theory]
+        [InlineData(true, ChecklistEntryState.Waiting)]
+        [InlineData(false, ChecklistEntryState.InProgress)]
+        public void RelayPeerReady_PutsAPairThatWasPendingBackToWaiting(bool pending, ChecklistEntryState expected)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var entry = Entry();
             entry.State = ChecklistEntryState.InProgress;
             entry.FirstCheckSentAt = DateTime.UtcNow;
+            entry.SetRelayPeerStatus(pending ?
+                new RelayPeerStatus(RelayPeerState.Pending, 3, DateTime.MinValue, null) :
+                new RelayPeerStatus(RelayPeerState.Ready, 1, DateTime.UtcNow, null));
 
-            entry.GotStunResponse(Response(STUNMessageTypesEnum.CreatePermissionSuccessResponse), RemoteEp());
+            entry.RelayPeerStateChanged(new RelayPeerStatus(RelayPeerState.Ready, 1, DateTime.UtcNow, null));
 
             Assert.Equal(1, entry.TurnPermissionsRequestSent);
             Assert.True(entry.TurnPermissionsResponseAt > DateTime.MinValue);
-            Assert.Equal(ChecklistEntryState.Waiting, entry.State);
-            Assert.Equal(DateTime.MinValue, entry.FirstCheckSentAt);
+            Assert.Equal(expected, entry.State);
+            Assert.Equal(pending, entry.FirstCheckSentAt == DateTime.MinValue);
         }
 
         /// <summary>
-        /// A TURN Create Permission error response (with no auth error code triggering a retry) marks the pair
-        /// Failed.
+        /// A pair whose relay refuses the peer fails without a check, and keeps the reason.
         /// </summary>
         [Fact]
-        public void GotStunResponse_CreatePermissionError_SetsFailed()
+        public void RelayPeerRefused_FailsThePair()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var entry = Entry();
             entry.State = ChecklistEntryState.InProgress;
 
-            entry.GotStunResponse(Response(STUNMessageTypesEnum.CreatePermissionErrorResponse), RemoteEp());
+            entry.RelayPeerStateChanged(new RelayPeerStatus(RelayPeerState.Refused, 1, DateTime.UtcNow, "403 Forbidden"));
 
             Assert.Equal(ChecklistEntryState.Failed, entry.State);
-        }
-
-        /// <summary>
-        /// A public TURN server's 403 for a permission to a private peer (Cloudflare refuses them) fails the pair,
-        /// as any non-auth refusal does; it's only logged at debug. So does one without an ERROR-CODE.
-        /// </summary>
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public void GotStunResponse_CreatePermissionErrorForPrivatePeerOfPublicRelay_SetsFailed(bool withErrorCode)
-        {
-            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
-
-            var remote = Candidate(200);
-            remote.SetDestinationEndPoint(new IPEndPoint(IPAddress.Parse("192.168.1.123"), 63878));
-            var entry = new ChecklistEntry(Candidate(100), remote, isLocalController: true);
-            entry.State = ChecklistEntryState.InProgress;
-
-            var response = Response(STUNMessageTypesEnum.CreatePermissionErrorResponse);
-            if (withErrorCode)
-            {
-                response.Attributes.Add(new STUNErrorCodeAttribute(403, "Forbidden"));
-            }
-
-            entry.GotStunResponse(response, new IPEndPoint(IPAddress.Parse("141.101.90.1"), 443));
-
-            Assert.Equal(ChecklistEntryState.Failed, entry.State);
-            // The refusal is kept for diagnostics, and no check went out on the pair.
-            Assert.StartsWith(withErrorCode ? "403 Forbidden" : "with no ERROR-CODE", entry.TurnPermissionError);
+            Assert.Equal("403 Forbidden", entry.TurnPermissionError);
             Assert.Equal(0, entry.BindingChecksSent);
-        }
-
-        /// <summary>
-        /// Which refusals are expected: a TURN server at a public address can't reach a peer at a private, shared,
-        /// loopback, link-local or IPv6 unique-local address. A TURN server on the same private network can, and a
-        /// public peer is reachable from anywhere, so a refusal for either is worth a warning.
-        /// </summary>
-        [Theory]
-        [InlineData("141.101.90.1", "192.168.1.123", true)]
-        [InlineData("141.101.90.1", "10.1.2.3", true)]
-        [InlineData("141.101.90.1", "172.20.0.1", true)]
-        [InlineData("141.101.90.1", "169.254.10.1", true)]
-        [InlineData("141.101.90.1", "100.64.0.1", true)]
-        [InlineData("141.101.90.1", "127.0.0.1", true)]
-        [InlineData("::ffff:141.101.90.1", "192.168.1.123", true)]
-        [InlineData("2606:4700::6810:1", "fdec:d98b:83d0:4340::1", true)]
-        [InlineData("2606:4700::6810:1", "fe80::1", true)]
-        [InlineData("141.101.90.1", "203.0.113.5", false)]
-        [InlineData("141.101.90.1", "172.32.0.1", false)]
-        [InlineData("2606:4700::6810:1", "2001:db8::1", false)]
-        [InlineData("192.168.1.10", "192.168.1.123", false)]
-        [InlineData("10.0.0.5", "10.0.0.9", false)]
-        public void PrivatePeerOfPublicRelay(string relay, string peer, bool expected)
-        {
-            Assert.Equal(expected, ChecklistEntry.IsPrivatePeerOfPublicRelay(IPAddress.Parse(relay), IPAddress.Parse(peer)));
-        }
-
-        /// <summary>
-        /// A TURN Refresh success response carrying a LIFETIME attribute extends the relay's time-to-expiry on
-        /// the associated ICE server by the advertised lifetime.
-        /// </summary>
-        [Fact]
-        public void GotStunResponse_RefreshSuccess_WithLifetime_SetsTurnExpiry()
-        {
-            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
-
-            STUNUri.TryParse("turn:turn.example.com:3478", out var uri);
-            var iceServer = new IceServer(uri, 1, "user", "pass");
-            var localCandidate = new RTCIceCandidate(new RTCIceCandidateInit()) { priority = 100, IceServer = iceServer };
-            var entry = new ChecklistEntry(localCandidate, Candidate(200), isLocalController: true);
-
-            var resp = Response(STUNMessageTypesEnum.RefreshSuccessResponse);
-            byte[] lifetime = new byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(lifetime, 600);
-            resp.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, lifetime));
-
-            var before = DateTime.UtcNow;
-            entry.GotStunResponse(resp, RemoteEp());
-
-            // Expiry should be roughly now + 600s.
-            Assert.True(iceServer.TurnTimeToExpiry > before.AddSeconds(590));
-            Assert.True(iceServer.TurnTimeToExpiry < before.AddSeconds(610));
         }
 
         /// <summary>

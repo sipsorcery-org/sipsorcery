@@ -14,7 +14,7 @@ Step 1 (PR #2125) added the golden transcripts and the clock, and the transcript
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
 that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
-servers. Step 4 is next.
+servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 is next.
 
 ## Summary
 
@@ -166,7 +166,7 @@ The clauses were checked against the RFC text, except where marked.
 | I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
 | I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (merged) |
 | I5 | The allocation's Refresh goes out with the transaction ID of the Allocate that made it, and every later Refresh with it too: an ICE server's ID is renewed after an error or an alternate server, not after a success (`IceServer.GotStunResponse`). Found by step 1's `AllocationRefreshed` transcript. | RFC 8489 §5, as I1. | in place, after step 1 |
-| I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | 4 (Allocate, Refresh), 6 (Binding) |
+| I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | open question 6 |
 
 Not a conflict, but the model the standard has and the code doesn't: RFC 8656 keeps a
 permission per allocation and peer IP address, "(but not the port)" (§2, *Permission*), lasting
@@ -176,7 +176,7 @@ permitted. Step 4 keeps permissions on the allocation, per address.
 
 ### 1.6 Bugs found by reading
 
-None of these had been reproduced when they were listed; B6 and B7 have been.
+None of these had been reproduced when they were listed; B6, B7 and B8 have been.
 
 | # | What | Where | Step |
 |---|---|---|---|
@@ -187,7 +187,7 @@ None of these had been reproduced when they were listed; B6 and B7 have been.
 | B5 | The DNS client for remote candidates with host names is a static field, replaced by every channel's constructor. | 137, 698–705 | 7 |
 | B6 | Once a server has answered anything, a request to it that isn't answered is sent every 50 ms for good: the 25-request timeout applies only to a server that has never answered (`CheckIceServer` tests `LastResponseReceivedAt == DateTime.MinValue`), and the 401 that asks for credentials is an answer. A TURN server that challenges and then goes quiet keeps gathering from completing until ICE connects or fails. Seen by running it (step 1). | `CheckIceServer` | in place, after step 1 |
 | B7 | A server reached over TCP or TLS that couldn't be connected to can't be tried again by an ICE restart except on Windows. The channel has one socket per server for its life, and elsewhere .NET refuses to connect a socket again after a failed attempt. A connection that was made and lost can't be made again on any platform. Seen by running it on Linux (the B3 fix). Each attempt needs a socket, and a receiver, of its own. | `IceServerConnections` | fixed in place, after B3 |
-| B8 | A restart that finds a server has lost the allocation (a 437) allocates again, but keeps the channels bound on the old one. If the new pair has the same peer, its data goes in ChannelData on a channel the new allocation doesn't have, which the server discards, until the channel is next refreshed. Found by reading; not reproduced. | `IceServer.ForgetAllocation`, `GetUsableChannelBinding` | to be decided |
+| B8 | A restart that finds a server has lost the allocation (a 437) allocates again, but keeps the channels bound on the old one. If the new pair has the same peer, its data goes in ChannelData on a channel the new allocation doesn't have, which the server discards, until the channel is next refreshed. Reproduced in step 4: the pair in use before the restart, which goes on being used until another is nominated, loses its media the same way. | `IceServer.ForgetAllocation`, `GetUsableChannelBinding` | 4 |
 
 Dead code, to go in the step that moves it: the Refresh branch in `ChecklistEntry.GotStunResponse`
 (493–506; a Refresh carries its server's transaction ID, so `IceServer` gets the response
@@ -267,7 +267,7 @@ How today's behaviour maps onto it:
 | A relayed binding request marks the peer reflexive pair's permission granted | Relayed data from an address is proof the server holds a permission for it: the allocation marks it Ready |
 | `RefreshTurn` (allocation, permission, channel) for `NominatedEntry` | `KeepAlive(peer)` on the nominated pair's relay, from the same timer |
 | `SendRelay` and the `Send` override | `SendTo` on the nominated pair's relay, read once |
-| CreatePermission and ChannelBind responses matched by a random ID | Every request to a server carries its transaction ID prefix (`ICE_SERVER_TXID_PREFIX` and the server's id), as Allocate and Refresh do now, so a response is routed by its prefix to the server, then to the allocation's transaction |
+| CreatePermission and ChannelBind responses matched by a random ID | Still matched by a random ID, to the allocation's outstanding request. This was to be by the server's prefix, as for Allocate and Refresh, but RFC 8489 §5 has a transaction ID "uniformly and randomly chosen", and the message type already says that the response is an allocation's |
 
 `ChecklistEntry`'s public permission properties stay, set from the allocation's state for the
 pair's address, so `IceCandidatePairStats` and the diagnostics read the same values.
@@ -276,9 +276,10 @@ pair's address, so `IceCandidatePairStats` and the diagnostics read the same val
 
 Today (1.2 item 4): ChannelBind, then ICE server, then checklist. After:
 
-1. A response whose transaction ID has a server's prefix goes to that server: a Binding response
-   to the gatherer, any TURN response to the server's allocation.
-2. A binding request (from a peer, directly or through a relay) or a response to a check goes to
+1. A CreatePermission or ChannelBind response goes to the allocation whose request it answers.
+2. A response whose transaction ID has a server's prefix goes to that server: a Binding response
+   to the gatherer, an Allocate or Refresh response to the server's allocation.
+3. A binding request (from a peer, directly or through a relay) or a response to a check goes to
    `IceConnectivityChecks`.
 
 ### 2.4 Clocks
@@ -456,6 +457,33 @@ CreatePermission per peer address per allocation, retransmitted with the same ID
 not at all over TCP or TLS; step 1's transcripts show exactly what changes, and the PR reviews
 each changed line of them.
 
+Done, as `TurnClientAllocation` (1,053 lines) and `IIceRelay`. `RtpIceChannel` is 3,646 lines, not
+the 3,150 estimated; `IceServer` is 600 and `ChecklistEntry`'s file 551. What came out differently:
+
+- The allocation reaches the channel through an interface, `ITurnAllocationHost`, instead of
+  raising an event. `IIceRelay` has no `Candidate`; it has `GotDataFrom`, for relayed data as proof
+  of a permission. `Reach` never returns Unknown, as it asks.
+- `ProcessStunMessage` routes CreatePermission and ChannelBind responses by type and transaction,
+  not by prefix (2.2).
+- `GotChannelData` stays in the channel, which checks where the data came from. The allocation gives
+  the peer. Step 5 takes the rest.
+- I6 for Allocate and Refresh isn't fixed (open question 6).
+
+What changed for a relayed pair:
+
+- A peer address is asked for once per allocation, and every pair to it moves on together.
+- A CreatePermission is sent again after 500 ms, then twice as long each time, 7 times in all, with
+  the same transaction ID. Over TCP and TLS it's sent once. An unanswered one is logged as a warning
+  after 39.5 s, and a new one is sent if the peer is still wanted.
+- A 401 or 438 is answered at once with a new request, and the third in a row refuses the peer.
+- A permission that has run out (5 minutes, RFC 8656 §9) has to be granted again before a check.
+- A restart that keeps the allocation keeps its permissions, and asks again for refused peers.
+- A 437 forgets the permissions and channels with the allocation, which fixes B8.
+
+Two transcripts changed. `PermissionRequestLost`: the second CreatePermission has the first's
+transaction ID. `RestartKeepsTheAllocation`: no CreatePermission for peer2, which is at the address
+already permitted. The rest of both diffs is later transactions renumbered.
+
 **Step 5 – one receive path.** `OnRTPPacketReceived` unwraps Data indications too, through the
 allocation, and calls `ProcessStunMessage` with it. `t_relayingServer`, `FindRelayingServer`'s
 place in the channel and the constructor's subscription to `OnStunMessageReceived` go (2.5 keeps
@@ -551,6 +579,11 @@ internal members of the new class, and changes the tests with them, not the othe
    change.
 5. **`EndSendToTCP`.** Unused since PR #2025 and kept for subclasses. Mark it obsolete now, to
    remove at the next major version? Suggest yes.
+6. **Retransmitting requests to servers (I6).** RFC 8489's timing for Binding, Allocate and Refresh
+   would take 39.5 s to give up on a dead server, where it's 1.25 s now, and gathering isn't complete
+   until then. Suggest a PR of its own, before step 6: the RFC's 500 ms doubling with the same ID, and
+   a shorter limit on gathering than on the transaction. The fixed prefix of these requests' IDs
+   (`ICE_SERVER_TXID_PREFIX`) isn't the random ID §5 asks for either, and could go with it.
 
 ## Appendix: behaviours to keep
 

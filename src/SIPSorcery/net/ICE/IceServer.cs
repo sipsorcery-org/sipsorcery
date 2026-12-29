@@ -23,7 +23,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Crypto.Digests;
 using SIPSorcery.Sys;
-using System.Buffers.Binary;
 
 [assembly: InternalsVisibleToAttribute("SIPSorcery.UnitTests")]
 
@@ -153,7 +152,11 @@ namespace SIPSorcery.Net
         /// <summary>
         /// This field records the time when allocation expires, in UTC.
         /// </summary>
-        public DateTime TurnTimeToExpiry { get; set; } = DateTime.MinValue;
+        public DateTime TurnTimeToExpiry
+        {
+            get => Allocation.TimeToExpiry;
+            set => Allocation.TimeToExpiry = value;
+        }
 
         /// <summary>
         /// Records the failure message if there was an error configuring or contacting
@@ -171,13 +174,17 @@ namespace SIPSorcery.Net
         /// If the ICE server being checked is a TURN one and the Allocate request is successful this
         /// will hold the relay transport address.
         /// </summary>
-        internal IPEndPoint RelayEndPoint { get; set; }
+        internal IPEndPoint RelayEndPoint
+        {
+            get => Allocation.RelayEndPoint;
+            set => Allocation.RelayEndPoint = value;
+        }
 
         /// <summary>
-        /// Set by <see cref="StartConfirmingAllocation"/> for an ICE restart that keeps this server's
-        /// TURN allocation, until a Refresh confirms the server still has it or a 437 says it hasn't.
+        /// The allocation on the server, if it's a TURN one: whether it has been made, the permissions and
+        /// channels on it, and the data relayed through it.
         /// </summary>
-        internal bool ConfirmingAllocation { get; private set; }
+        internal TurnClientAllocation Allocation { get; }
 
         /// <summary>
         /// Set when an ICE restart starts afresh with another instance for this server, which has the
@@ -244,6 +251,7 @@ namespace SIPSorcery.Net
             _id = id;
             _username = username;
             _password = password;
+            Allocation = new TurnClientAllocation(this);
             GenerateNewTransactionID();
         }
 
@@ -445,84 +453,12 @@ namespace SIPSorcery.Net
                 LastResponseReceivedAt = Clock();
                 OutstandingRequestsSent = 0;
 
-                if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse)
+                if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse ||
+                    stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateErrorResponse ||
+                    stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshSuccessResponse ||
+                    stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshErrorResponse)
                 {
-                    ErrorResponseCount = 0;
-
-                    // If the relay end point is set then this connection check has already been completed.
-                    if (RelayEndPoint == null)
-                    {
-                        logger.LogDebug("TURN allocate success response received for ICE server check to {Uri}.", _uri);
-
-                        var mappedAddrAttr = stunResponse.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.XORMappedAddress).FirstOrDefault();
-
-                        if (mappedAddrAttr != null)
-                        {
-                            ServerReflexiveEndPoint = (mappedAddrAttr as STUNXORAddressAttribute).GetIPEndPoint();
-                        }
-
-                        var mappedRelayAddrAttr = stunResponse.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.XORRelayedAddress).FirstOrDefault();
-
-                        if (mappedRelayAddrAttr != null)
-                        {
-                            RelayEndPoint = (mappedRelayAddrAttr as STUNXORAddressAttribute).GetIPEndPoint();
-                        }
-
-                        var lifetime = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Lifetime);
-
-                        if (lifetime != null)
-                        {
-                            TurnTimeToExpiry = Clock() +
-                                               TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
-                        }
-                        else
-                        {
-                            TurnTimeToExpiry = Clock() +
-                                               TimeSpan.FromSeconds(3600);
-                        }
-
-                        candidatesAvailable = true;
-                    }
-                }
-                else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateErrorResponse)
-                {
-                    ErrorResponseCount++;
-
-                    if (stunResponse.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode))
-                    {
-                        STUNErrorCodeAttribute errCodeAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-                        STUNAddressAttribute alternateServerAttribute = alternateServerAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.AlternateServer) as STUNAddressAttribute;
-
-                        if (errCodeAttribute.ErrorCode == STUN_UNAUTHORISED_ERROR_CODE || errCodeAttribute.ErrorCode == STUN_STALE_NONCE_ERROR_CODE)
-                        {
-                            HandleAuthenticationChallenge(stunResponse);
-
-                            if(ErrorResponseCount > 1)
-                            {
-                                // Only log a warning if this is not the first challenge response, as the first one is expected to trigger authentication and may be discounted from the error budget.
-                                logger.LogWarning("ICE session received an error response for an Allocate request to {Uri} from {remoteEP}.", _uri, remoteEndPoint);
-                            }
-                        }
-                        else if (alternateServerAttribute != null)
-                        {
-                            ServerEndPoint = new IPEndPoint(alternateServerAttribute.Address, alternateServerAttribute.Port);
-
-                            logger.LogWarning("ICE session received an alternate respose for an Allocate request to {Uri}, changed server url to {ServerEndPoint}.", _uri, ServerEndPoint);
-
-                            // Set a new transaction ID.
-                            GenerateNewTransactionID();
-
-                            ErrorResponseCount = 1;
-                        }
-                        else
-                        {
-                            logger.LogWarning("ICE session received an error response for an Allocate request to {Uri}, error {ErrorCode} {ReasonPhrase}.", _uri, errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase);
-                        }
-                    }
-                    else
-                    {
-                        logger.LogWarning("ICE session received an error response for an Allocate request to {Uri}.", _uri);
-                    }
+                    candidatesAvailable = Allocation.GotAllocationResponse(stunResponse, remoteEndPoint);
                 }
                 else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
                 {
@@ -565,60 +501,6 @@ namespace SIPSorcery.Net
                         Error = SocketError.ConnectionRefused;
                     }
                 }
-                else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshSuccessResponse)
-                {
-                    ErrorResponseCount = 0;
-
-                    logger.LogDebug("STUN binding success response received for ICE server check to {Uri}.", _uri);
-
-                    var lifetime = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Lifetime);
-
-                    if (lifetime != null)
-                    {
-                        TurnTimeToExpiry = Clock() +
-                                           TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
-                    }
-
-                    if (ConfirmingAllocation)
-                    {
-                        // The server still has the allocation an ICE restart keeps, so its relay and server
-                        // reflexive addresses are the restart's candidates too.
-                        logger.LogDebug("TURN refresh success response confirmed the allocation on {Uri} for an ICE restart.", _uri);
-                        ConfirmingAllocation = false;
-                        candidatesAvailable = true;
-                    }
-                }
-                else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshErrorResponse)
-                {
-                    ErrorResponseCount++;
-
-                    if (stunResponse.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode))
-                    {
-                        var errCodeAttribute = stunResponse.Attributes.First(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-
-                        if (errCodeAttribute.ErrorCode == STUN_UNAUTHORISED_ERROR_CODE || errCodeAttribute.ErrorCode == STUN_STALE_NONCE_ERROR_CODE)
-                        {
-                            HandleAuthenticationChallenge(stunResponse);
-                        }
-                        else if (ConfirmingAllocation && errCodeAttribute.ErrorCode == TURN_ALLOCATION_MISMATCH_ERROR_CODE)
-                        {
-                            // RFC 8656 Section 8.3: the server no longer has the allocation, as when it has
-                            // expired, the server has restarted, or this end's address has changed.
-                            logger.LogDebug("TURN refresh to {Uri} for an ICE restart was answered with a 437, the allocation is gone, allocating again.", _uri);
-                            ForgetAllocation();
-                        }
-                        else
-                        {
-                            logger.LogWarning("ICE session received an error response for a Refresh request to {Uri}, error {ErrorCode} {ReasonPhrase}.", _uri, errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase);
-                        }
-                    }
-                    else
-                    {
-                        logger.LogWarning("STUN binding error response received for ICE server check to {Uri}.", _uri);
-                        // The STUN response is for a check sent to an ICE server.
-                        Error = SocketError.ConnectionRefused;
-                    }
-                }
                 else
                 {
                     logger.LogWarning("An unrecognised STUN {MessageType} response for an ICE server check was received from {RemoteEndPoint}.", stunResponse.Header.MessageType, remoteEndPoint);
@@ -636,36 +518,6 @@ namespace SIPSorcery.Net
             }
 
             return candidatesAvailable;
-        }
-
-        /// <summary>
-        /// Readies the TURN allocation an ICE restart keeps to be confirmed with a Refresh before the
-        /// restart's candidates are taken from it. It can't be replaced by another: the server refuses an
-        /// Allocate from the 5-tuple of an allocation it has with a 437 (RFC 8656 Section 7.2).
-        /// </summary>
-        internal void StartConfirmingAllocation()
-        {
-            ConfirmingAllocation = true;
-            ErrorResponseCount = 0;
-            OutstandingRequestsSent = 0;
-            LastResponseReceivedAt = DateTime.MinValue;
-            GenerateNewTransactionID();
-        }
-
-        /// <summary>
-        /// Forgets a TURN allocation the server no longer has (RFC 8656 Section 8.3), so that an Allocate
-        /// is sent for a new one.
-        /// </summary>
-        private void ForgetAllocation()
-        {
-            RelayEndPoint = null;
-            ServerReflexiveEndPoint = null;
-            TurnTimeToExpiry = DateTime.MinValue;
-            ConfirmingAllocation = false;
-            ErrorResponseCount = 0;
-            OutstandingRequestsSent = 0;
-            LastResponseReceivedAt = DateTime.MinValue;
-            GenerateNewTransactionID();
         }
 
         /// <summary>

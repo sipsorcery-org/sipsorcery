@@ -236,7 +236,7 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// On a relay pair, ChecksSent counts the TURN Create Permission requests sent before the first check;
+        /// On a relay pair, ChecksSent counts the times it waited for a TURN permission before the first check;
         /// BindingChecksSent counts only the checks, and the permission's state is copied: so a pair whose
         /// permission was refused reads as never checked, and why.
         /// </summary>
@@ -248,15 +248,13 @@ namespace SIPSorcery.Net.UnitTests
             var local = new RTCIceCandidate(new RTCIceCandidateInit()) { priority = 200 };
             var remote = new RTCIceCandidate(new RTCIceCandidateInit()) { priority = 100 };
             var refused = new ChecklistEntry(local, remote, isLocalController: true);
-            // Two permission requests (SendConnectivityCheck marks each as a check), then a 403.
+            // Two permission requests (SendConnectivityCheck marks each wait as a check), then a 403.
             for (int i = 0; i < 2; i++)
             {
                 refused.MarkCheckSent();
                 refused.TurnPermissionsRequestSent++;
             }
-            var response = new STUNMessage(STUNMessageTypesEnum.CreatePermissionErrorResponse);
-            response.Attributes.Add(new STUNErrorCodeAttribute(403, "Forbidden"));
-            refused.GotStunResponse(response, new System.Net.IPEndPoint(System.Net.IPAddress.Parse("141.101.90.1"), 3478));
+            refused.RelayPeerStateChanged(new RelayPeerStatus(RelayPeerState.Refused, 2, System.DateTime.UtcNow, "403 Forbidden"));
 
             var r = new IceCandidatePairStats(refused, false);
             Assert.Equal(2, r.ChecksSent);
@@ -268,7 +266,7 @@ namespace SIPSorcery.Net.UnitTests
             var granted = new ChecklistEntry(local, remote, isLocalController: true);
             granted.MarkCheckSent();
             granted.TurnPermissionsRequestSent++;
-            granted.GotStunResponse(new STUNMessage(STUNMessageTypesEnum.CreatePermissionSuccessResponse), new System.Net.IPEndPoint(System.Net.IPAddress.Parse("141.101.90.1"), 3478));
+            granted.RelayPeerStateChanged(new RelayPeerStatus(RelayPeerState.Ready, 1, System.DateTime.UtcNow, null));
             granted.MarkCheckSent();
             granted.MarkBindingCheckSent();
 

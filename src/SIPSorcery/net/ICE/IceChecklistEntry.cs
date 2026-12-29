@@ -239,7 +239,8 @@ namespace SIPSorcery.Net
         /// Before a remote peer will be able to use the relay it's IP address needs
         /// to be authorised by sending a Create Permissions request to the TURN server.
         /// This field records the number of Create Permissions requests that have been
-        /// sent for this entry.
+        /// sent for the peer's address without an answer, or 1 once the server has granted it. Every
+        /// entry with the relay and the address shares them.
         /// </summary>
         public int TurnPermissionsRequestSent { get; set; } = 0;
 
@@ -295,8 +296,8 @@ namespace SIPSorcery.Net
 
         /// <summary>
         /// The connectivity checks (STUN binding requests) sent on this entry. On an entry with a
-        /// relay candidate, <see cref="TotalChecksSent"/> also counts the TURN Create Permission
-        /// requests sent before its first check; this counts only the checks, so an entry whose
+        /// relay candidate, <see cref="TotalChecksSent"/> also counts the times the entry was to be checked
+        /// but had to wait for a TURN permission; this counts only the checks, so an entry whose
         /// permission was refused or never answered shows none. For diagnostics.
         /// </summary>
         public int BindingChecksSent { get; private set; }
@@ -356,6 +357,46 @@ namespace SIPSorcery.Net
             ChecksSent = 0;
             // As after a TURN permission: the next check starts the entry's timeout afresh.
             FirstCheckSentAt = DateTime.MinValue;
+        }
+
+        /// <summary>
+        /// The relay the pair's checks and data go through, or null if its local candidate isn't a relay one.
+        /// </summary>
+        internal IIceRelay Relay =>
+            LocalCandidate?.type == RTCIceCandidateType.relay ? LocalCandidate.IceServer?.Allocation : null;
+
+        /// <summary>
+        /// Notes whether the relay lets the pair's peer through, for the diagnostics, and fails the pair if
+        /// it won't.
+        /// </summary>
+        internal void SetRelayPeerStatus(RelayPeerStatus status)
+        {
+            TurnPermissionsRequestSent = status.RequestsSent;
+            TurnPermissionsResponseAt = status.AnsweredAt;
+            TurnPermissionError = status.Error;
+
+            if (status.State == RelayPeerState.Refused)
+            {
+                State = ChecklistEntryState.Failed;
+            }
+        }
+
+        /// <summary>
+        /// Acts on the relay letting the pair's peer through or refusing it. A pair that was waiting for that
+        /// is put back to Waiting, for its first check to be sent.
+        /// </summary>
+        internal void RelayPeerStateChanged(RelayPeerStatus status)
+        {
+            bool wasPending = TurnPermissionsResponseAt == DateTime.MinValue;
+
+            SetRelayPeerStatus(status);
+
+            if (wasPending && status.State == RelayPeerState.Ready && State == ChecklistEntryState.InProgress)
+            {
+                State = ChecklistEntryState.Waiting;
+                // The pair's timeout starts afresh with its first check.
+                FirstCheckSentAt = DateTime.MinValue;
+            }
         }
 
         /// <summary>
@@ -455,90 +496,9 @@ namespace SIPSorcery.Net
             }
         }
 
-        /// <summary>
-        /// Whether a TURN server is at a public address and the peer it's asked to relay to is at an address it
-        /// can't reach: private (RFC 1918), shared (RFC 6598), loopback, link-local, or IPv6 unique-local or
-        /// site-local. A public relay refusing a permission for such a peer is expected.
-        /// </summary>
-        internal static bool IsPrivatePeerOfPublicRelay(IPAddress relay, IPAddress peer) =>
-            relay != null && peer != null && !IsNonPublicAddress(relay) && IsNonPublicAddress(peer);
-
-        private static bool IsNonPublicAddress(IPAddress address)
-        {
-            if (address.IsIPv4MappedToIPv6)
-            {
-                address = address.MapToIPv4();
-            }
-
-            if (IPAddress.IsLoopback(address))
-            {
-                return true;
-            }
-
-            var b = address.GetAddressBytes();
-
-            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-            {
-                return b[0] == 10 ||
-                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                    (b[0] == 192 && b[1] == 168) ||
-                    (b[0] == 169 && b[1] == 254) ||
-                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
-            }
-
-            return address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || (b[0] & 0xFE) == 0xFC;
-        }
-
-        /// <summary>The attributes a STUN message carried, with their value lengths, or "none".</summary>
-        private static string DescribeAttributes(STUNMessage message) =>
-            message.Attributes == null || message.Attributes.Count == 0
-                ? "none"
-                : string.Join(", ", message.Attributes.Select(x => $"{x.AttributeType} {x.Value?.Length ?? 0} bytes"));
-
         internal void GotStunResponse(STUNMessage stunResponse, IPEndPoint remoteEndPoint)
         {
-            bool retry = false;
-            var msgType = stunResponse.Header.MessageClass;
-            if (msgType == STUNClassTypesEnum.ErrorResponse)
-            {
-                if (stunResponse.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode))
-                {
-                    var errCodeAttribute =
-                        stunResponse.Attributes.First(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as
-                            STUNErrorCodeAttribute;
-                    if (errCodeAttribute.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE ||
-                        errCodeAttribute.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE)
-                    {
-                        if (LocalCandidate.IceServer == null)
-                        {
-                            logger.LogWarning("A STUN error response was received on an ICE candidate without a corresponding ICE server, ignoring.");
-                        }
-                        else
-                        {
-                            LocalCandidate.IceServer.SetAuthenticationFields(stunResponse);
-                            LocalCandidate.IceServer.GenerateNewTransactionID();
-                            retry = true;
-                        }
-                    }
-                }
-
-            }
-
-            if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshSuccessResponse)
-            {
-                var lifetime = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Lifetime);
-
-                if (lifetime != null)
-                {
-                    LocalCandidate.IceServer.TurnTimeToExpiry = Clock() +
-                                                               TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
-                }
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshErrorResponse)
-            {
-                logger.LogError("Cannot refresh TURN allocation");
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
+            if (stunResponse.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
             {
                 LastResponseAt = Clock();
                 ResponsesReceived++;
@@ -579,68 +539,6 @@ namespace SIPSorcery.Net
                     logger.LogWarning("ICE RTP channel a STUN binding error response {ErrorCode} {ReasonPhrase} was received from {RemoteEndPoint}.",
                         errCodeAttribute?.ErrorCode, errCodeAttribute?.ReasonPhrase, remoteEndPoint);
                     logger.LogWarning("ICE RTP channel check list entry set to failed: {RemoteCandidate}.", RemoteCandidate);
-                    State = ChecklistEntryState.Failed;
-                }
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionSuccessResponse)
-            {
-                logger.LogDebug("A TURN Create Permission success response was received from {RemoteEndPoint} (TxID: {TransactionId}).", remoteEndPoint, Encoding.ASCII.GetString(stunResponse.Header.TransactionId));
-                TurnPermissionsRequestSent = 1;
-                TurnPermissionsResponseAt = Clock();
-
-                //After creating permission we need to return InProgressState to Waiting to send request again
-                if (State == ChecklistEntryState.InProgress)
-                {
-                    State = ChecklistEntryState.Waiting;
-                    //Clear CheckSentAt Time to force send it again
-                    FirstCheckSentAt = DateTime.MinValue;
-                }
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionErrorResponse)
-            {
-                var errCodeAttribute = stunResponse.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-
-                if (retry)
-                {
-                    // A 401 Unauthorized / 438 Stale Nonce challenge: the authentication fields were
-                    // refreshed above. Leave TurnPermissionsResponseAt unset and the State unchanged
-                    // so the permission is re-sent with the new nonce (a fresh transaction ID is
-                    // generated on the re-send). The re-send is bounded by MAX_REQUESTS, see
-                    // RtpIceChannel, so it cannot loop forever.
-                    logger.LogDebug("ICE RTP channel re-sending TURN Create Permission after auth challenge {ErrorCode} from {RemoteEndPoint} for peer {Peer}.",
-                        errCodeAttribute?.ErrorCode, remoteEndPoint, RemoteCandidate?.DestinationEndPoint);
-                }
-                else
-                {
-                    // A non-auth error is terminal for this candidate pair. When a TURN server at a public
-                    // address refuses a peer at a private, loopback or link-local address, that's expected:
-                    // a public relay can't reach such a peer (Cloudflare refuses them), so the pair could never
-                    // have worked, and ICE goes on with the others. Every ICE agent that pairs its relay
-                    // candidate with the other end's host candidates gets this, so it's only noted at debug.
-                    // Any other refusal is a warning.
-                    var peer = RemoteCandidate?.DestinationEndPoint;
-                    string error = errCodeAttribute != null
-                        ? $"{errCodeAttribute.ErrorCode} {errCodeAttribute.ReasonPhrase}"
-                        : $"with no ERROR-CODE (attributes: {DescribeAttributes(stunResponse)})";
-
-                    if (IsPrivatePeerOfPublicRelay(remoteEndPoint?.Address, peer?.Address))
-                    {
-                        logger.LogDebug("ICE RTP channel TURN server {RemoteEndPoint} refused a permission for private peer {Peer} ({Error}): a public relay can't reach it, so the candidate pair is failed.",
-                            remoteEndPoint, peer, error);
-                    }
-                    else if (errCodeAttribute != null)
-                    {
-                        logger.LogWarning("ICE RTP channel TURN Create Permission error response {ErrorCode} {ReasonPhrase} was received from {RemoteEndPoint} for peer {Peer}.",
-                            errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase, remoteEndPoint, peer);
-                    }
-                    else
-                    {
-                        // RFC 8489 section 6.3.4: an error response carries an ERROR-CODE. Say what it did carry.
-                        logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
-                            error, remoteEndPoint, peer);
-                    }
-                    TurnPermissionsResponseAt = Clock();
-                    TurnPermissionError = error;
                     State = ChecklistEntryState.Failed;
                 }
             }

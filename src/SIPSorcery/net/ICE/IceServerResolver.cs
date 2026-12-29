@@ -41,6 +41,12 @@ public class IceServerResolver
     /// </summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
+    /// <summary>
+    /// What sends for the TURN allocations on the servers made from here on: the RtpIceChannel. Null for a
+    /// TurnClient, which sends its own requests.
+    /// </summary>
+    internal ITurnAllocationHost TurnHost { get; set; }
+
     public IceServerResolver()
     {  }
 
@@ -111,6 +117,7 @@ public class IceServerResolver
                 else
                 {
                     var server = new IceServer(stunUri, iceServerID++, cfg.username, cfg.credential) { Clock = Clock };
+                    server.Allocation.Host = TurnHost;
 
                     // immediate bind if it’s already an IP
                     if (IPAddress.TryParse(stunUri.Host, out var ip))

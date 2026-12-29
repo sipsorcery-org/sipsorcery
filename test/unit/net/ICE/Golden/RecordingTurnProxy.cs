@@ -84,6 +84,12 @@ namespace SIPSorcery.Net.UnitTests.Golden
         /// </summary>
         public Func<STUNMessage, bool> Drop { get; set; } = _ => false;
 
+        /// <summary>
+        /// Whether a request sent again with the transaction ID of one that <see cref="Drop"/> lost is lost
+        /// too, as for a server that never answers.
+        /// </summary>
+        public bool DropRetransmissions { get; set; } = true;
+
         /// <summary>Answers from the server to hold back until <see cref="Release"/>, unrecorded until then.</summary>
         public Func<STUNMessage, bool> Hold { get; set; } = _ => false;
 
@@ -340,7 +346,10 @@ namespace SIPSorcery.Net.UnitTests.Golden
 
             if (_firstSeen.TryAdd(transactionId, true) && Drop(message))
             {
-                _lost.TryAdd(transactionId, true);
+                if (DropRetransmissions)
+                {
+                    _lost.TryAdd(transactionId, true);
+                }
                 _dropped.TrySetResult(true);
                 return false;
             }

@@ -167,12 +167,14 @@ namespace SIPSorcery.Net.UnitTests
                 }
             };
 
-            // The permission as it is when it's due for a refresh.
+            // The TURN server's clock is moved on to when the permission is due for a refresh; the channel's
+            // isn't, so that the pair in use isn't out of consent.
             var entry = channel.NominatedEntry;
-            entry.TurnPermissionsResponseAt = DateTime.UtcNow.AddSeconds(-(RtpIceChannel.REFRESH_PERMISSION_PERIOD + 1));
+            var grantedAt = entry.TurnPermissionsResponseAt;
+            entry.LocalCandidate.IceServer.Clock = () => DateTime.UtcNow.AddSeconds(RtpIceChannel.REFRESH_PERMISSION_PERIOD + 1);
 
             await WaitFor(() => !refreshes.IsEmpty, "the permission refreshed");
-            await WaitFor(() => DateTime.UtcNow.Subtract(entry.TurnPermissionsResponseAt).TotalSeconds < 10, "the refresh answered");
+            await WaitFor(() => entry.TurnPermissionsResponseAt > grantedAt, "the refresh answered");
 
             int before = peer.Checks.Count;
             channel.SendCheckOnConnectedPair(entry, channel._connectivityChecksTimer);
@@ -205,6 +207,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 ServerEndPoint = (IPEndPoint)turnServer.Client.LocalEndPoint
             };
+            iceServer.Allocation.Host = channel;
             var relayCandidate = new RTCIceCandidate(RTCIceProtocol.udp, IPAddress.Loopback, 50000, RTCIceCandidateType.relay) { IceServer = iceServer };
             var hostCandidate = new RTCIceCandidate(RTCIceProtocol.udp, IPAddress.Loopback, 50001, RTCIceCandidateType.host);
             var remoteCandidate = new RTCIceCandidate(RTCIceProtocol.udp, IPAddress.Loopback, (ushort)remoteEndPoint.Port, RTCIceCandidateType.host);

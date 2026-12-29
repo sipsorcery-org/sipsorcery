@@ -150,6 +150,35 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The TURN server lost the allocation, and the restart made another. The pair in use before the
+        /// restart goes on being used until the restart nominates one, and reaches the peer through the new
+        /// allocation: a permission is asked for on it, and nothing goes in ChannelData on the channel bound
+        /// on the old one, which the server would discard.
+        /// </summary>
+        [Fact]
+        public async Task MediaGoesOnThroughANewAllocationAfterTheServerLostTheOldOne()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var (first, port) = StartTurnServer();
+            var channel = NewChannel($"turn:127.0.0.1:{port}", RTCIceTransportPolicy.relay, controlling: true);
+            var peer = Track(new FakeIcePeer(channel, BEFORE_USER, BEFORE_PASSWORD));
+            channel.AddRemoteCandidate(peer.Candidate());
+            await WaitFor(() => IsConnectedThroughRelayTo(channel, peer) && channel.MediaChannelNumber != null, "connected through the relay with a channel bound");
+
+            first.Dispose();
+            await StartTurnServerOnPort(port);
+            channel.Restart();
+            await WaitFor(() => IsGathered(channel, RTCIceCandidateType.relay), "the relay candidate gathered from a new allocation");
+
+            await WaitFor(() =>
+            {
+                channel.Send(RTPChannelSocketsEnum.RTP, EndPoint(peer), Media(1));
+                return peer.Datagrams.Any(x => x.Data[1] == 1 && x.From.Equals(RelayEndPoint(channel)));
+            }, "media relayed to the peer through the new allocation");
+        }
+
+        /// <summary>
         /// A restart comes while the Allocate is still to be answered. The TURN server has made the
         /// allocation, so it would refuse another Allocate with a 437 (RFC 8656 Section 7.2); the channel
         /// goes on with the one it sent, and gathers the restart's relay candidate from its answer.
