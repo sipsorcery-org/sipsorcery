@@ -16,6 +16,7 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -79,7 +80,6 @@ namespace SIPSorcery.Net
                 FireSTUNPrimaryRequestInTraceEvent(localEndPoint, receivedEndPoint, stunRequest);
 
                 STUNMessage stunResponse = GetResponse(receivedEndPoint, stunRequest, true);
-                byte[] stunResponseBuffer = stunResponse.ToByteBuffer(null, false);
 
                 bool changeAddress = false;
                 bool changePort = false;
@@ -94,11 +94,17 @@ namespace SIPSorcery.Net
                     }
                 }
 
+                // The response is written to a pooled buffer. The send delegates, which take an exact-length array they
+                // may keep, are given a copy of it.
+                using var stunResponseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                stunResponse.WriteTo(stunResponseWriter, null, false);
+
                 if (!changeAddress)
                 {
                     if (!changePort)
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_primaryEndPoint));
+                        var stunResponseBuffer = stunResponseWriter.WrittenSpan.ToArray();
                         m_primarySend(receivedEndPoint, stunResponseBuffer);
 
                         FireSTUNPrimaryResponseOutTraceEvent(m_primaryEndPoint, receivedEndPoint, stunResponse);
@@ -106,7 +112,7 @@ namespace SIPSorcery.Net
                     else
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_primaryDiffPortEndPoint));
-                        m_primaryDiffPortSocket.Send(stunResponseBuffer, stunResponseBuffer.Length, receivedEndPoint);
+                        m_primaryDiffPortSocket.Send(stunResponseWriter.WrittenSpan, receivedEndPoint);
 
                         FireSTUNPrimaryResponseOutTraceEvent(m_primaryDiffPortEndPoint, receivedEndPoint, stunResponse);
                     }
@@ -116,6 +122,7 @@ namespace SIPSorcery.Net
                     if (!changePort)
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_secondaryEndPoint));
+                        var stunResponseBuffer = stunResponseWriter.WrittenSpan.ToArray();
                         m_secondarySend(receivedEndPoint, stunResponseBuffer);
 
                         FireSTUNSecondaryResponseOutTraceEvent(m_secondaryEndPoint, receivedEndPoint, stunResponse);
@@ -123,7 +130,7 @@ namespace SIPSorcery.Net
                     else
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_secondaryDiffPortEndPoint));
-                        m_secondaryDiffPortSocket.Send(stunResponseBuffer, stunResponseBuffer.Length, receivedEndPoint);
+                        m_secondaryDiffPortSocket.Send(stunResponseWriter.WrittenSpan, receivedEndPoint);
 
                         FireSTUNSecondaryResponseOutTraceEvent(m_secondaryDiffPortEndPoint, receivedEndPoint, stunResponse);
                     }
@@ -148,7 +155,6 @@ namespace SIPSorcery.Net
                 FireSTUNSecondaryRequestInTraceEvent(localEndPoint, receivedEndPoint, stunRequest);
 
                 STUNMessage stunResponse = GetResponse(receivedEndPoint, stunRequest, true);
-                byte[] stunResponseBuffer = stunResponse.ToByteBuffer(null, false);
 
                 bool changeAddress = false;
                 bool changePort = false;
@@ -163,11 +169,17 @@ namespace SIPSorcery.Net
                     }
                 }
 
+                // The response is written to a pooled buffer. The send delegates, which take an exact-length array they
+                // may keep, are given a copy of it.
+                using var stunResponseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+                stunResponse.WriteTo(stunResponseWriter, null, false);
+
                 if (!changeAddress)
                 {
                     if (!changePort)
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_secondaryEndPoint));
+                        var stunResponseBuffer = stunResponseWriter.WrittenSpan.ToArray();
                         m_secondarySend(receivedEndPoint, stunResponseBuffer);
 
                         FireSTUNSecondaryResponseOutTraceEvent(m_secondaryEndPoint, receivedEndPoint, stunResponse);
@@ -175,7 +187,7 @@ namespace SIPSorcery.Net
                     else
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_secondaryDiffPortEndPoint));
-                        m_secondaryDiffPortSocket.Send(stunResponseBuffer, stunResponseBuffer.Length, receivedEndPoint);
+                        m_secondaryDiffPortSocket.Send(stunResponseWriter.WrittenSpan, receivedEndPoint);
 
                         FireSTUNSecondaryResponseOutTraceEvent(m_secondaryDiffPortEndPoint, receivedEndPoint, stunResponse);
                     }
@@ -185,6 +197,7 @@ namespace SIPSorcery.Net
                     if (!changePort)
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_primaryEndPoint));
+                        var stunResponseBuffer = stunResponseWriter.WrittenSpan.ToArray();
                         m_primarySend(receivedEndPoint, stunResponseBuffer);
 
                         FireSTUNPrimaryResponseOutTraceEvent(m_primaryEndPoint, receivedEndPoint, stunResponse);
@@ -192,7 +205,7 @@ namespace SIPSorcery.Net
                     else
                     {
                         //Console.WriteLine("<= sending to " + IPSocketAddress.GetSocketString(receivedEndPoint) + " from " + IPSocketAddress.GetSocketString(m_primaryDiffPortEndPoint));
-                        m_primaryDiffPortSocket.Send(stunResponseBuffer, stunResponseBuffer.Length, receivedEndPoint);
+                        m_primaryDiffPortSocket.Send(stunResponseWriter.WrittenSpan, receivedEndPoint);
 
                         FireSTUNPrimaryResponseOutTraceEvent(m_primaryDiffPortEndPoint, receivedEndPoint, stunResponse);
                     }

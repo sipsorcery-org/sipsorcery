@@ -21,6 +21,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
@@ -587,6 +588,39 @@ internal sealed class IceServerConnections
     /// <returns>The result of queueing the message, or why the connection couldn't be made or has been lost.
     /// RTP the queue had no room for still reports success, as a datagram the network drops would.</returns>
     public SocketError Send(IceServer iceServer, byte[] buffer, bool isMedia)
+        => Send(iceServer, buffer.AsMemory(), null, isMedia);
+
+    /// <summary>
+    /// Sends a message to a TURN or STUN server over the TCP or TLS connection to it, taking ownership of the
+    /// message's buffer. Never waits for the connection: the first message starts it being made, and messages are
+    /// queued until it is.
+    /// </summary>
+    /// <param name="iceServer">The server.</param>
+    /// <param name="buffer">The message, framed for the server.</param>
+    /// <param name="memoryOwner">The optional owner of the buffer. Its ownership is transferred to this method, which
+    /// disposes of it once the message has been written, or straight away if it won't be, even when it throws.</param>
+    /// <param name="isMedia">True for a message carrying RTP for the peer, which is dropped if the
+    /// connection can't send it within <see cref="RtpIceChannel.TURN_TCP_MAX_MEDIA_DELAY"/>, as it would be lost
+    /// over UDP. Anything else is sent however long it waits.</param>
+    /// <returns>The result of queueing the message, or why the connection couldn't be made or has been lost.
+    /// RTP the queue had no room for still reports success, as a datagram the network drops would.</returns>
+    public SocketError Send(IceServer iceServer, ReadOnlyMemory<byte> buffer, IDisposable memoryOwner, bool isMedia)
+    {
+        try
+        {
+            return SendCore(iceServer, buffer, ref memoryOwner, isMedia);
+        }
+        finally
+        {
+            memoryOwner?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Sends a message, as <see cref="Send(IceServer, ReadOnlyMemory{byte}, IDisposable, bool)"/> does. The owner is
+    /// set to null once the queue has taken it, so the caller disposes of it only if it hasn't.
+    /// </summary>
+    private SocketError SendCore(IceServer iceServer, ReadOnlyMemory<byte> buffer, ref IDisposable memoryOwner, bool isMedia)
     {
         IPEndPoint dstEndPoint = iceServer?.ServerEndPoint;
         if (_isClosed())
@@ -597,7 +631,7 @@ internal sealed class IceServerConnections
         {
             throw new ArgumentException("dstEndPoint", "An empty destination was specified to Send in RTPChannel.");
         }
-        else if (buffer == null || buffer.Length == 0)
+        else if (buffer.IsEmpty)
         {
             throw new ArgumentException("buffer", "The buffer must be set and non empty for Send in RTPChannel.");
         }
@@ -672,7 +706,10 @@ internal sealed class IceServerConnections
             }
         }
 
-        if (!connection.Queue.Enqueue(buffer, isMedia) && connection.Queue.IsDisposed)
+        // The queue takes the owner, and disposes of it, whether or not it queues the message.
+        var owner = memoryOwner;
+        memoryOwner = null;
+        if (!connection.Queue.Enqueue(buffer, owner, isMedia) && connection.Queue.IsDisposed)
         {
             return TryTakeFailure(uri, out error) ? error : SocketError.Disconnecting;
         }
@@ -957,11 +994,20 @@ internal sealed class IceServerConnections
 
         public bool WaitWritable(int timeoutMilliseconds) => _tcp.WaitWritable(timeoutMilliseconds);
 
-        public void Write(byte[] frame)
+        public void Write(ReadOnlyMemory<byte> frame)
         {
             if (Stream != null)
             {
-                Stream.Write(frame, 0, frame.Length);
+                // Written from its array when it has one, as frames from pooled buffers do, because on the older
+                // frameworks writing a span copies it to a rented array first.
+                if (MemoryMarshal.TryGetArray(frame, out var segment))
+                {
+                    Stream.Write(segment.Array, segment.Offset, segment.Count);
+                }
+                else
+                {
+                    Stream.Write(frame.Span);
+                }
             }
             else
             {

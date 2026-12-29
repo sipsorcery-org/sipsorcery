@@ -37,5 +37,15 @@ namespace SIPSorcery.Net
             : base(attributeType, value)
         {
         }
+
+        /// <summary>
+        /// Creates an address attribute backed by the supplied memory.
+        /// </summary>
+        /// <param name="attributeType">The STUN attribute type.</param>
+        /// <param name="value">The value, which must remain valid while the attribute is used.</param>
+        public STUNAddressAttributeBase(STUNAttributeTypesEnum attributeType, ReadOnlyMemory<byte> value)
+            : base(attributeType, value)
+        {
+        }
     }
 }

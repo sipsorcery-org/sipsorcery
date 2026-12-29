@@ -23,6 +23,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -38,13 +39,22 @@ namespace SIPSorcery.Net
         SocketError SendToServer(IceServer server, STUNMessage request);
 
         /// <summary>
+        /// Whether the Send indications passed to <see cref="SendRelayed"/> are reported to subscribers, who may
+        /// keep them after the send. Their data mustn't then refer to a buffer that's released once it's sent.
+        /// </summary>
+        bool ReportsSentIndications { get; }
+
+        /// <summary>
         /// Sends data, framed for a peer, to the server.
         /// </summary>
         /// <param name="server">The TURN server.</param>
         /// <param name="message">The Send indication or ChannelData.</param>
+        /// <param name="memoryOwner">The optional owner of the message's buffer. Its ownership is transferred to
+        /// this method, which disposes of it once the message has been sent, or straight away if it won't be.</param>
         /// <param name="isMedia">True for RTP, which can be dropped if it can't be sent in time.</param>
-        /// <param name="indication">The Send indication, or null for ChannelData.</param>
-        SocketError SendRelayed(IceServer server, byte[] message, bool isMedia, STUNMessage indication);
+        /// <param name="indication">The Send indication, to report, or null for ChannelData, or for an
+        /// indication whose data is in a buffer that's released once it's sent.</param>
+        SocketError SendRelayed(IceServer server, ReadOnlyMemory<byte> message, IDisposable memoryOwner, bool isMedia, STUNMessage indication);
 
         /// <summary>
         /// Takes a channel number that hasn't been used, for ChannelData on it to be passed to the
@@ -862,21 +872,43 @@ namespace SIPSorcery.Net
         /// Sends data to a peer: in ChannelData once a channel is bound to it, which adds 4 bytes, otherwise in
         /// a Send indication, which adds 36 (RFC 8656 Sections 11 and 12).
         /// </summary>
-        public SocketError SendTo(IPEndPoint peer, byte[] data, bool isMedia)
+        public SocketError SendTo(IPEndPoint peer, byte[] data, bool isMedia) => SendTo(peer, data.AsMemory(), null, isMedia);
+
+        /// <inheritdoc />
+        public SocketError SendTo(IPEndPoint peer, ReadOnlyMemory<byte> data, IDisposable memoryOwner, bool isMedia)
         {
+            // The caller's buffer is released once the data has been framed: the frame is written to a pooled
+            // buffer, whose ownership is transferred to the send.
+            using var owner = memoryOwner;
+            var writer = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            STUNMessage indication = null;
+
             var channel = _mediaChannel;
 
             if (channel != null && channel.Peer.Equals(peer) && channel.IsUsable(UtcNow))
             {
                 // Padded over TCP and TLS, which needs it to frame the next message; UDP doesn't (RFC 8656
                 // Section 12.5).
-                return Host.SendRelayed(Server, TurnChannelData.Build(channel.Number, data, IsReliable), isMedia, null);
+                TurnChannelData.Build(writer, channel.Number, data.Span, IsReliable);
+            }
+            else
+            {
+                // An indication reported to subscribers may be kept after the caller's buffer has been released,
+                // so its data is copied for them. One that isn't reported points into the caller's buffer.
+                var reportable = memoryOwner is null || Host.ReportsSentIndications;
+
+                indication = new STUNMessage(STUNMessageTypesEnum.SendIndication);
+                indication.AddXORPeerAddressAttribute(peer.Address, peer.Port);
+                indication.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, memoryOwner is not null && reportable ? data.ToArray() : data));
+                indication.WriteTo(writer, null, false);
+
+                if (!reportable)
+                {
+                    indication = null;
+                }
             }
 
-            var indication = new STUNMessage(STUNMessageTypesEnum.SendIndication);
-            indication.AddXORPeerAddressAttribute(peer.Address, peer.Port);
-            indication.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, data));
-            return Host.SendRelayed(Server, indication.ToByteBuffer(null, false), isMedia, indication);
+            return Host.SendRelayed(Server, writer.WrittenMemory, writer, isMedia, indication);
         }
 
         /// <summary>
@@ -932,14 +964,14 @@ namespace SIPSorcery.Net
         private static TimeSpan? GetLifetime(STUNMessage response)
         {
             var lifetime = response.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime);
-            return lifetime == null ? null : TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
+            return lifetime == null ? null : TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value.Span));
         }
 
         /// <summary>The attributes a STUN message carried, with their value lengths, or "none".</summary>
         private static string DescribeAttributes(STUNMessage message) =>
             message.Attributes == null || message.Attributes.Count == 0
                 ? "none"
-                : string.Join(", ", message.Attributes.Select(x => $"{x.AttributeType} {x.Value?.Length ?? 0} bytes"));
+                : string.Join(", ", message.Attributes.Select(x => $"{x.AttributeType} {x.Value.Length} bytes"));
 
         /// <summary>
         /// A permission for a peer's address, asked for, granted or refused. Guarded by the allocation's lock.

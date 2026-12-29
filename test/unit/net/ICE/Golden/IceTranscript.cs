@@ -345,27 +345,27 @@ namespace SIPSorcery.Net.UnitTests.Golden
             }
 
             var lifetime = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Lifetime);
-            if (lifetime?.Value?.Length >= 4)
+            if (lifetime?.Value.Length >= 4)
             {
-                builder.Append(" LIFETIME=").Append(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value));
+                builder.Append(" LIFETIME=").Append(BinaryPrimitives.ReadUInt32BigEndian(lifetime.Value.Span));
             }
 
             var transport = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.RequestedTransport);
-            if (transport?.Value?.Length >= 1)
+            if (transport?.Value.Length >= 1)
             {
-                builder.Append(" REQUESTED-TRANSPORT=").Append(transport.Value[0] == 17 ? "UDP" : transport.Value[0] == 6 ? "TCP" : transport.Value[0].ToString());
+                builder.Append(" REQUESTED-TRANSPORT=").Append(transport.Value.Span[0] == 17 ? "UDP" : transport.Value.Span[0] == 6 ? "TCP" : transport.Value.Span[0].ToString());
             }
 
             var family = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.RequestedAddressFamily);
-            if (family?.Value?.Length >= 1)
+            if (family?.Value.Length >= 1)
             {
-                builder.Append(" REQUESTED-ADDRESS-FAMILY=").Append(family.Value[0] == 1 ? "IPv4" : family.Value[0] == 2 ? "IPv6" : family.Value[0].ToString());
+                builder.Append(" REQUESTED-ADDRESS-FAMILY=").Append(family.Value.Span[0] == 1 ? "IPv4" : family.Value.Span[0] == 2 ? "IPv6" : family.Value.Span[0].ToString());
             }
 
             var channel = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ChannelNumber);
-            if (channel?.Value?.Length >= 2)
+            if (channel?.Value.Length >= 2)
             {
-                builder.Append(" CHANNEL-NUMBER=0x").Append(BinaryPrimitives.ReadUInt16BigEndian(channel.Value).ToString("X4"));
+                builder.Append(" CHANNEL-NUMBER=0x").Append(BinaryPrimitives.ReadUInt16BigEndian(channel.Value.Span).ToString("X4"));
             }
 
             AppendAddress(builder, message, STUNAttributeTypesEnum.XORPeerAddress, "XOR-PEER-ADDRESS");

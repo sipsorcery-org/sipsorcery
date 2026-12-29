@@ -14,9 +14,10 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
-using System.Linq;
 using System.Net;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace SIPSorcery.Net
 {
@@ -48,31 +49,46 @@ namespace SIPSorcery.Net
         /// <param name="attributeValue">the raw bytes</param>
         /// <param name="transactionId">the <see cref="STUNHeader.TransactionId"/></param>
         public STUNXORAddressAttribute(STUNAttributeTypesEnum attributeType, byte[] attributeValue, byte[] transactionId)
+            : this(attributeType, attributeValue.AsMemory(), transactionId)
+        {
+        }
+
+        /// <summary>
+        /// Parses an XOR-d (encoded) address attribute from memory with IPv4/IPv6 support.
+        /// </summary>
+        /// <param name="attributeType">The XOR address attribute type.</param>
+        /// <param name="attributeValue">The raw value, which must remain valid while the attribute is used.</param>
+        /// <param name="transactionId">The STUN transaction ID.</param>
+        public STUNXORAddressAttribute(STUNAttributeTypesEnum attributeType, ReadOnlyMemory<byte> attributeValue, byte[] transactionId)
             : base(attributeType, attributeValue)
         {
-            if (attributeValue == null || attributeValue.Length < ADDRESS_ATTRIBUTE_IPV4_LENGTH)
+            if (attributeValue.Length < ADDRESS_ATTRIBUTE_IPV4_LENGTH)
             {
                 throw new ArgumentException($"A STUN XOR address attribute value must be at least {ADDRESS_ATTRIBUTE_IPV4_LENGTH} bytes.", nameof(attributeValue));
             }
 
-            Family = attributeValue[1];
+            var value = attributeValue.Span;
+            Family = value[1];
             AddressAttributeLength = Family == 1 ? ADDRESS_ATTRIBUTE_IPV4_LENGTH : ADDRESS_ATTRIBUTE_IPV6_LENGTH;
             TransactionId = transactionId;
 
             byte[] address;
 
-            Port = BinaryPrimitives.ReadUInt16BigEndian(attributeValue.AsSpan(2)) ^ (UInt16)(STUNHeader.MAGIC_COOKIE >> 16);
-            uint xorAddrBE = BinaryPrimitives.ReadUInt32BigEndian(attributeValue.AsSpan(4)) ^ STUNHeader.MAGIC_COOKIE;
+            Port = BinaryPrimitives.ReadUInt16BigEndian(value.Slice(2)) ^ (UInt16)(STUNHeader.MAGIC_COOKIE >> 16);
+            uint xorAddrBE = BinaryPrimitives.ReadUInt32BigEndian(value.Slice(4)) ^ STUNHeader.MAGIC_COOKIE;
             address = new byte[4];
             BinaryPrimitives.WriteUInt32BigEndian(address, xorAddrBE);
 
             if (Family == STUNAttributeConstants.IPv6AddressFamily[0] && TransactionId != null
                 && attributeValue.Length >= ADDRESS_ATTRIBUTE_IPV6_LENGTH && TransactionId.Length >= 12)
             {
-                address = address.Concat(BitConverter.GetBytes(BitConverter.ToUInt32(attributeValue, 08) ^ BitConverter.ToUInt32(TransactionId, 0)))
-                                 .Concat(BitConverter.GetBytes(BitConverter.ToUInt32(attributeValue, 12) ^ BitConverter.ToUInt32(TransactionId, 4)))
-                                 .Concat(BitConverter.GetBytes(BitConverter.ToUInt32(attributeValue, 16) ^ BitConverter.ToUInt32(TransactionId, 8)))
-                                 .ToArray();
+                var ipv6Address = new byte[16];
+                address.CopyTo(ipv6Address, 0);
+                for (var i = 0; i < STUNHeader.TRANSACTION_ID_LENGTH; i++)
+                {
+                    ipv6Address[4 + i] = (byte)(value[8 + i] ^ TransactionId[i]);
+                }
+                address = ipv6Address;
             }
 
             Address = new IPAddress(address);
@@ -109,32 +125,77 @@ namespace SIPSorcery.Net
             TransactionId = transactionId;
         }
 
+        /// <summary>
+        /// Writes the XOR address attribute, its header and value, to a buffer.
+        /// </summary>
+        /// <param name="buffer">The buffer to write to.</param>
+        /// <param name="startIndex">The index in the buffer to write the attribute at.</param>
+        /// <returns>The number of bytes the attribute takes, its header and value.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is past the end of
+        /// <paramref name="buffer"/>.</exception>
+        /// <exception cref="ArgumentException">The buffer has no room for the attribute at
+        /// <paramref name="startIndex"/>.</exception>
         public override int ToByteBuffer(byte[] buffer, int startIndex)
         {
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex), (UInt16)base.AttributeType);
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex + 2), AddressAttributeLength);
+            return WriteTo(new MemoryBufferWriter<byte>(buffer.AsMemory(startIndex)));
+        }
 
-            buffer[startIndex + 4] = 0x00;
-            buffer[startIndex + 5] = (byte)Family;
+        /// <summary>
+        /// Writes the XOR address attribute, its header and value, to a buffer writer.
+        /// </summary>
+        /// <remarks>
+        /// The attribute is written to a single span, asked for at its full length with one
+        /// <see cref="IBufferWriter{T}.GetSpan(int)"/> before anything is written, and committed with one
+        /// <see cref="IBufferWriter{T}.Advance(int)"/>.
+        /// </remarks>
+        /// <param name="writer">The writer to write the attribute to. Its memory may hold stale data, so the
+        /// reserved byte, and the rest of an IPv6 address that can't be XOR'ed without a transaction ID, are
+        /// zeroed.</param>
+        /// <returns>The number of bytes the attribute takes, its header and value.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        public override int WriteTo(IBufferWriter<byte> writer)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
 
+            var length = STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + PaddedLength;
+            var attribute = writer.GetSpan(length).Slice(0, length);
+
+            BinaryPrimitives.WriteUInt16BigEndian(attribute, (ushort)base.AttributeType);
+            BinaryPrimitives.WriteUInt16BigEndian(attribute.Slice(2), AddressAttributeLength);
+
+            attribute[4] = 0x00;
+            attribute[5] = (byte)Family;
+
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP2_1_OR_GREATER
+            // The address is written to the stack rather than to a new array. 16 bytes holds an IPv6 address.
+            Span<byte> addressBytes = stackalloc byte[16];
+            Address.TryWriteBytes(addressBytes, out var addressLength);
+            ReadOnlySpan<byte> address = addressBytes.Slice(0, addressLength);
+#else
             var address = Address.GetAddressBytes();
+#endif
 
-            UInt16 xorPort = Convert.ToUInt16(Convert.ToUInt16(Port) ^ (UInt16)(STUNHeader.MAGIC_COOKIE >> 16));
-            UInt32 xorAddress = BinaryPrimitives.ReadUInt32BigEndian(address) ^ STUNHeader.MAGIC_COOKIE;
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex + 6), xorPort);
-            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(startIndex + 8), xorAddress);
+            var xorPort = Convert.ToUInt16(Convert.ToUInt16(Port) ^ (ushort)(STUNHeader.MAGIC_COOKIE >> 16));
+            var xorAddress = BinaryPrimitives.ReadUInt32BigEndian(address) ^ STUNHeader.MAGIC_COOKIE;
+            BinaryPrimitives.WriteUInt16BigEndian(attribute.Slice(6), xorPort);
+            BinaryPrimitives.WriteUInt32BigEndian(attribute.Slice(8), xorAddress);
 
-            if (Family == STUNAttributeConstants.IPv6AddressFamily[0] && TransactionId != null)
+            var addressRemainder = attribute.Slice(12);
+            if (Family == STUNAttributeConstants.IPv6AddressFamily[0] && TransactionId is not null)
             {
-                Buffer.BlockCopy(
-                            BitConverter.GetBytes(BitConverter.ToUInt32(address, 04) ^ BitConverter.ToUInt32(TransactionId, 0))
-                    .Concat(BitConverter.GetBytes(BitConverter.ToUInt32(address, 08) ^ BitConverter.ToUInt32(TransactionId, 4)))
-                    .Concat(BitConverter.GetBytes(BitConverter.ToUInt32(address, 12) ^ BitConverter.ToUInt32(TransactionId, 8)))
-                    .ToArray(),
-                0, buffer, startIndex + 12, 12);
+                // The last 12 bytes of an IPv6 address are XOR'ed with the transaction ID.
+                for (var i = 0; i < STUNHeader.TRANSACTION_ID_LENGTH; i++)
+                {
+                    addressRemainder[i] = (byte)(address[4 + i] ^ TransactionId[i]);
+                }
+            }
+            else
+            {
+                addressRemainder.Clear();
             }
 
-            return STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + PaddedLength;
+            writer.Advance(length);
+            return length;
         }
 
         public override string ToString()

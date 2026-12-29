@@ -264,14 +264,14 @@ namespace SIPSorcery.Net.UnitTests
                 a => a.AttributeType == STUNAttributeTypesEnum.ErrorCode);
             Assert.NotNull(errorAttr);
             Assert.True(errorAttr.Value.Length >= 4);
-            int errorCode = errorAttr.Value[2] * 100 + errorAttr.Value[3];
+            var errorCode = errorAttr.Value.Span[2] * 100 + errorAttr.Value.Span[3];
             Assert.Equal(401, errorCode);
 
             // Should contain REALM
             var realmAttr = response.Attributes.FirstOrDefault(
                 a => a.AttributeType == STUNAttributeTypesEnum.Realm);
             Assert.NotNull(realmAttr);
-            Assert.Equal(TEST_REALM, Encoding.UTF8.GetString(realmAttr.Value));
+            Assert.Equal(TEST_REALM, Encoding.UTF8.GetString(realmAttr.Value.ToArray()));
 
             // Should contain NONCE
             var nonceAttr = response.Attributes.FirstOrDefault(
@@ -299,7 +299,7 @@ namespace SIPSorcery.Net.UnitTests
             Assert.Equal(STUNMessageTypesEnum.AllocateErrorResponse, response1.Header.MessageType);
 
             var nonceAttr = response1.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.Nonce);
-            var nonce = Encoding.UTF8.GetString(nonceAttr.Value);
+            var nonce = Encoding.UTF8.GetString(nonceAttr.Value.ToArray());
 
             // Step 2: Send authenticated allocate
             var request2 = BuildAuthenticatedAllocateRequest(hmacKey, TEST_USERNAME, TEST_REALM, nonce);
@@ -344,7 +344,7 @@ namespace SIPSorcery.Net.UnitTests
             await SendStunMessage(stream, request1);
             var response1 = await ReceiveStunMessage(stream);
             var nonce = Encoding.UTF8.GetString(
-                response1.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value);
+                response1.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value.ToArray());
 
             // Send with wrong credentials
             var request2 = BuildAuthenticatedAllocateRequest(wrongKey, TEST_USERNAME, TEST_REALM, nonce);
@@ -358,7 +358,7 @@ namespace SIPSorcery.Net.UnitTests
             // RFC 5389 section 10.2.2: the failed integrity check is a 401 carrying REALM and NONCE.
             // A bare 401 made the library's own client alternate between two requests forever.
             var errorAttr = response2.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.ErrorCode);
-            Assert.Equal(401, errorAttr.Value[2] * 100 + errorAttr.Value[3]);
+            Assert.Equal(401, errorAttr.Value.Span[2] * 100 + errorAttr.Value.Span[3]);
             Assert.Contains(response2.Attributes, a => a.AttributeType == STUNAttributeTypesEnum.Realm);
             Assert.Contains(response2.Attributes, a => a.AttributeType == STUNAttributeTypesEnum.Nonce);
         }
@@ -840,7 +840,7 @@ namespace SIPSorcery.Net.UnitTests
             var indication = await receive;
             Assert.Equal(STUNMessageTypesEnum.DataIndication, indication.Header.MessageType);
             Assert.Equal("from-a-live-peer", Encoding.UTF8.GetString(
-                indication.Attributes.Single(a => a.AttributeType == STUNAttributeTypesEnum.Data).Value));
+                indication.Attributes.Single(a => a.AttributeType == STUNAttributeTypesEnum.Data).Value.ToArray()));
         }
 
         /// <summary>
@@ -986,7 +986,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             var challenge = await UdpRequest(client, serverEndPoint, BuildAllocateRequest());
             var nonce = Encoding.UTF8.GetString(
-                challenge.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value);
+                challenge.Attributes.First(a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value.ToArray());
 
             var response = await UdpRequest(client, serverEndPoint,
                 BuildAuthenticatedAllocateRequest(hmacKey, TEST_USERNAME, TEST_REALM, nonce), hmacKey);
@@ -1039,7 +1039,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var nonceAttr = response1.Attributes.First(
                 a => a.AttributeType == STUNAttributeTypesEnum.Nonce);
-            var nonce = Encoding.UTF8.GetString(nonceAttr.Value);
+            var nonce = Encoding.UTF8.GetString(nonceAttr.Value.ToArray());
 
             // Step 2: Authenticated request
             var request2 = BuildAuthenticatedAllocateRequest(hmacKey, TEST_USERNAME, TEST_REALM, nonce);

@@ -48,7 +48,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             var attr = new STUNErrorCodeAttribute(401, "Unauthorized");
 
-            Assert.NotNull(attr.Value);
+            Assert.False(attr.Value.IsEmpty);
 
             // Value should be: 2 reserved bytes + 1 class + 1 number + reason phrase
             var expectedLength = 4 + Encoding.UTF8.GetByteCount("Unauthorized");

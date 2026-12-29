@@ -14,8 +14,10 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace SIPSorcery.Net
 {
@@ -37,16 +39,17 @@ namespace SIPSorcery.Net
         /// </remarks>
         //[Obsolete("Provided for backward compatibility with RFC3489 clients.")]
         public STUNAddressAttribute(byte[] attributeValue)
-            : base(STUNAttributeTypesEnum.MappedAddress, attributeValue)
+            : this(STUNAttributeTypesEnum.MappedAddress, attributeValue.AsMemory())
         {
-            if (attributeValue == null || attributeValue.Length < ADDRESS_ATTRIBUTE_IPV4_LENGTH)
-            {
-                throw new ArgumentException($"A STUN address attribute value must be at least {ADDRESS_ATTRIBUTE_IPV4_LENGTH} bytes.", nameof(attributeValue));
-            }
+        }
 
-            Port = BinaryPrimitives.ReadUInt16BigEndian(attributeValue.AsSpan(2));
-
-            Address = new IPAddress(new byte[] { attributeValue[4], attributeValue[5], attributeValue[6], attributeValue[7] });
+        /// <summary>
+        /// Parses an IPv4 address attribute from memory.
+        /// </summary>
+        /// <param name="attributeValue">The raw value, which must remain valid while the attribute is used.</param>
+        public STUNAddressAttribute(ReadOnlyMemory<byte> attributeValue)
+            : this(STUNAttributeTypesEnum.MappedAddress, attributeValue)
+        {
         }
 
         /// <summary>
@@ -59,16 +62,27 @@ namespace SIPSorcery.Net
         /// </remarks>
         //[Obsolete("Provided for backward compatibility with RFC3489 clients.")]
         public STUNAddressAttribute(STUNAttributeTypesEnum attributeType, byte[] attributeValue)
+            : this(attributeType, attributeValue.AsMemory())
+        {
+        }
+
+        /// <summary>
+        /// Parses an IPv4 address attribute of the specified type from memory.
+        /// </summary>
+        /// <param name="attributeType">The STUN address attribute type.</param>
+        /// <param name="attributeValue">The raw value, which must remain valid while the attribute is used.</param>
+        public STUNAddressAttribute(STUNAttributeTypesEnum attributeType, ReadOnlyMemory<byte> attributeValue)
             : base(attributeType, attributeValue)
         {
-            if (attributeValue == null || attributeValue.Length < ADDRESS_ATTRIBUTE_IPV4_LENGTH)
+            if (attributeValue.Length < ADDRESS_ATTRIBUTE_IPV4_LENGTH)
             {
                 throw new ArgumentException($"A STUN address attribute value must be at least {ADDRESS_ATTRIBUTE_IPV4_LENGTH} bytes.", nameof(attributeValue));
             }
 
-            Port = BinaryPrimitives.ReadUInt16BigEndian(attributeValue.AsSpan(2));
+            var value = attributeValue.Span;
+            Port = BinaryPrimitives.ReadUInt16BigEndian(value.Slice(2));
 
-            Address = new IPAddress(new byte[] { attributeValue[4], attributeValue[5], attributeValue[6], attributeValue[7] });
+            Address = new IPAddress(new byte[] { value[4], value[5], value[6], value[7] });
         }
 
         /// <summary>
@@ -90,17 +104,59 @@ namespace SIPSorcery.Net
             //base.Length = ADDRESS_ATTRIBUTE_LENGTH;
         }
 
+        /// <summary>
+        /// Writes the IPv4 address attribute, its header and value, to a buffer.
+        /// </summary>
+        /// <param name="buffer">The buffer to write to.</param>
+        /// <param name="startIndex">The index in the buffer to write the attribute at.</param>
+        /// <returns>The number of bytes the attribute takes, its header and value.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> is past the end of
+        /// <paramref name="buffer"/>.</exception>
+        /// <exception cref="ArgumentException">The buffer has no room for the attribute at
+        /// <paramref name="startIndex"/>.</exception>
         public override int ToByteBuffer(byte[] buffer, int startIndex)
         {
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex), (UInt16)base.AttributeType);
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex + 2), ADDRESS_ATTRIBUTE_IPV4_LENGTH);
+            return WriteTo(new MemoryBufferWriter<byte>(buffer.AsMemory(startIndex)));
+        }
 
-            buffer[startIndex + 5] = (byte)Family;
+        /// <summary>
+        /// Writes the IPv4 address attribute, its header and value, to a buffer writer.
+        /// </summary>
+        /// <remarks>
+        /// The attribute is written to a single span, asked for at its full length with one
+        /// <see cref="IBufferWriter{T}.GetSpan(int)"/> before anything is written, and committed with one
+        /// <see cref="IBufferWriter{T}.Advance(int)"/>.
+        /// </remarks>
+        /// <param name="writer">The writer to write the attribute to. Its memory may hold stale data, so the
+        /// reserved byte is zeroed.</param>
+        /// <returns>The number of bytes the attribute takes, its header and value.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        public override int WriteTo(IBufferWriter<byte> writer)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
 
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(startIndex + 6), Convert.ToUInt16(Port));
-            Buffer.BlockCopy(Address.GetAddressBytes(), 0, buffer, startIndex + 8, 4);
+            var length = STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + ADDRESS_ATTRIBUTE_IPV4_LENGTH;
+            var attribute = writer.GetSpan(length).Slice(0, length);
 
-            return STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + ADDRESS_ATTRIBUTE_IPV4_LENGTH;
+            BinaryPrimitives.WriteUInt16BigEndian(attribute, (ushort)base.AttributeType);
+            BinaryPrimitives.WriteUInt16BigEndian(attribute.Slice(2), ADDRESS_ATTRIBUTE_IPV4_LENGTH);
+
+            attribute[4] = 0x00;
+            attribute[5] = (byte)Family;
+
+            BinaryPrimitives.WriteUInt16BigEndian(attribute.Slice(6), Convert.ToUInt16(Port));
+#if NETSTANDARD2_1_OR_GREATER || NETCOREAPP2_1_OR_GREATER
+            // The address is written to the stack rather than to a new array. 16 bytes holds an IPv6 address, of which,
+            // as before, only the first 4 bytes are written.
+            Span<byte> addressBytes = stackalloc byte[16];
+            Address.TryWriteBytes(addressBytes, out _);
+            addressBytes.Slice(0, 4).CopyTo(attribute.Slice(8));
+#else
+            Address.GetAddressBytes().AsSpan(0, 4).CopyTo(attribute.Slice(8));
+#endif
+
+            writer.Advance(length);
+            return length;
         }
 
         public override string ToString()

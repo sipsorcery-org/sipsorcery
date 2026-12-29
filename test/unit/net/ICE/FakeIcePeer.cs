@@ -185,7 +185,7 @@ namespace SIPSorcery.Net.UnitTests
         public static ulong Tiebreaker(STUNMessage check) =>
             BinaryPrimitives.ReadUInt64BigEndian(check.Attributes.First(x =>
                 x.AttributeType == STUNAttributeTypesEnum.IceControlling ||
-                x.AttributeType == STUNAttributeTypesEnum.IceControlled).Value);
+                x.AttributeType == STUNAttributeTypesEnum.IceControlled).Value.Span);
 
         /// <summary>The error code of an error response, or 0 for any other message.</summary>
         public static int ErrorCode(STUNMessage response) =>
@@ -235,7 +235,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 var username = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
                 bool valid = username != null &&
-                    Encoding.UTF8.GetString(username.Value) == $"{User}:{_channel.LocalIceUser}" &&
+                    Encoding.UTF8.GetString(username.Value.ToArray()) == $"{User}:{_channel.LocalIceUser}" &&
                     message.CheckIntegrity(Encoding.UTF8.GetBytes(Password));
 
                 if (!valid)

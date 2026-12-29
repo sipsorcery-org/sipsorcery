@@ -329,9 +329,9 @@ namespace SIPSorcery.Net.UnitTests.Golden
             {
                 var channel = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.ChannelNumber);
                 var peer = message.Attributes.OfType<STUNXORAddressAttribute>().FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.XORPeerAddress);
-                if (channel?.Value?.Length >= 2 && peer != null)
+                if (channel?.Value.Length >= 2 && peer != null)
                 {
-                    _channels[(ushort)((channel.Value[0] << 8) | channel.Value[1])] = peer.GetIPEndPoint();
+                    _channels[(ushort)((channel.Value.Span[0] << 8) | channel.Value.Span[1])] = peer.GetIPEndPoint();
                 }
             }
 
@@ -427,10 +427,11 @@ namespace SIPSorcery.Net.UnitTests.Golden
             if (type == STUNMessageTypesEnum.SendIndication || type == STUNMessageTypesEnum.DataIndication)
             {
                 var peer = message.Attributes.OfType<STUNXORAddressAttribute>().FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.XORPeerAddress);
-                var data = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Data)?.Value;
-                if (peer != null && IsStun(data))
+                var data = message.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Data);
+                var dataBytes = data?.Value.ToArray();
+                if (peer != null && IsStun(dataBytes))
                 {
-                    var inner = STUNMessage.ParseSTUNMessage(data, data.Length);
+                    var inner = STUNMessage.ParseSTUNMessage(dataBytes, dataBytes.Length);
                     if (inner != null)
                     {
                         _transcript.RecordRelayed(Name, peer.GetIPEndPoint(), fromChannel, inner, type.ToString());

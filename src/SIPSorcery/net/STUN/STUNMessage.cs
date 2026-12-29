@@ -14,14 +14,22 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
+#if NET6_0_OR_GREATER
+using HmacSha1Key = System.ReadOnlySpan<byte>;
+#else
+// HMACSHA1 only takes its key as an array on these frameworks, so the key is carried as one, to avoid copying it.
+using HmacSha1Key = byte[];
+#endif
 
 namespace SIPSorcery.Net
 {
@@ -30,6 +38,10 @@ namespace SIPSorcery.Net
         private const int FINGERPRINT_XOR = 0x5354554e;
         private const int MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH = 20;
         private const int FINGERPRINT_ATTRIBUTE_CRC32_LENGTH = 4;
+#if NET6_0_OR_GREATER
+        // ICE passwords are at most 256 characters, see https://tools.ietf.org/html/rfc8445#section-5.3.
+        private const int StackallocKeyMaxLength = 256;
+#endif
 
         private static readonly ILogger logger = LogFactory.CreateLogger<STUNMessage>();
 
@@ -145,7 +157,7 @@ namespace SIPSorcery.Net
                     //logger.LogDebug($"STUNMessage supplied fingerprint attribute: {fingerprintAttribute.Value.HexStr()}.");
                     //logger.LogDebug($"STUNMessage calculated fingerprint attribute: {fingerPrint.HexStr()}.");
 
-                    if (fingerprintAttribute.Value.HexStr() == fingerPrint.HexStr())
+                    if (fingerprintAttribute.Value.Span.SequenceEqual(fingerPrint))
                     {
                         stunMessage.isFingerprintValid = true;
                     }
@@ -162,67 +174,273 @@ namespace SIPSorcery.Net
             return ToByteBuffer(messageIntegrityKey.NotNullOrBlank() ? System.Text.Encoding.UTF8.GetBytes(messageIntegrityKey) : null, addFingerprint);
         }
 
+        /// <summary>
+        /// Serialises the message to a buffer writer, using a string key for the MESSAGE-INTEGRITY attribute.
+        /// </summary>
+        /// <param name="writer">The writer to serialise the message to.</param>
+        /// <param name="messageIntegrityKey">The key, UTF-8 encoded, to add a MESSAGE-INTEGRITY attribute with, or null or blank for none.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The number of bytes written.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
+        public int WriteToStringKey(IBufferWriter<byte> writer, ReadOnlySpan<char> messageIntegrityKey, bool addFingerprint)
+        {
+            // Blank as NotNullOrBlank defines it, which, unlike IsWhiteSpace, counts control characters.
+            if (messageIntegrityKey.Trim(TypeExtensions.WhiteSpaceChars).IsEmpty)
+            {
+                return WriteTo(writer, null, addFingerprint);
+            }
+
+#if NET6_0_OR_GREATER
+            // The key is encoded to the stack, or to a pooled array when it's long, rather than to a new array.
+            var keyLength = Encoding.UTF8.GetByteCount(messageIntegrityKey);
+            byte[] rented = null;
+            Span<byte> key = keyLength <= StackallocKeyMaxLength
+                ? stackalloc byte[StackallocKeyMaxLength]
+                : (rented = ArrayPool<byte>.Shared.Rent(keyLength));
+            key = key.Slice(0, keyLength);
+
+            try
+            {
+                Encoding.UTF8.GetBytes(messageIntegrityKey, key);
+                return WriteTo(writer, key, addFingerprint);
+            }
+            finally
+            {
+                // The key is a password, so it's cleared before the memory is reused.
+                key.Clear();
+
+                if (rented is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
+#else
+            return WriteTo(writer, Encoding.UTF8.GetBytes(messageIntegrityKey.ToArray()), addFingerprint);
+#endif
+        }
+
+#if !NET6_0_OR_GREATER
+        /// <summary>
+        /// Serialises the message to a buffer writer, using a string key for the MESSAGE-INTEGRITY attribute.
+        /// </summary>
+        /// <remarks>
+        /// Not every one of these frameworks can encode a span without copying it. Callers in this library that hold the
+        /// key in a string bind to this overload rather than the <see cref="ReadOnlySpan{T}"/> one, so the key isn't copied.
+        /// </remarks>
+        /// <param name="writer">The writer to serialise the message to.</param>
+        /// <param name="messageIntegrityKey">The key, UTF-8 encoded, to add a MESSAGE-INTEGRITY attribute with, or null or blank for none.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The number of bytes written.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
+        internal int WriteToStringKey(IBufferWriter<byte> writer, string messageIntegrityKey, bool addFingerprint)
+        {
+            return WriteTo(writer, messageIntegrityKey.NotNullOrBlank() ? Encoding.UTF8.GetBytes(messageIntegrityKey) : null, addFingerprint);
+        }
+#endif
+
+        /// <summary>
+        /// Serialises the message to a byte array.
+        /// </summary>
+        /// <param name="messageIntegrityKey">The key to add a MESSAGE-INTEGRITY attribute with, or null or empty for none.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The serialised message.</returns>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
         public byte[] ToByteBuffer(byte[] messageIntegrityKey, bool addFingerprint)
         {
-            UInt16 attributesLength = 0;
-            foreach (STUNAttribute attribute in Attributes)
+            // The array is allocated at the exact message length, so the writer never has to grow it.
+            var buffer = new byte[GetMessageLength(messageIntegrityKey is { Length: > 0 }, addFingerprint)];
+            WriteTo(new MemoryBufferWriter<byte>(buffer), messageIntegrityKey, addFingerprint);
+            return buffer;
+        }
+
+        /// <summary>
+        /// Serialises the message to a buffer writer.
+        /// </summary>
+        /// <remarks>
+        /// The whole message is written to a single block of memory, asked for at its full length with one
+        /// <see cref="IBufferWriter{T}.GetMemory(int)"/> before anything is written so the writer never has to grow,
+        /// and committed with one <see cref="IBufferWriter{T}.Advance(int)"/>. The attributes are written to it
+        /// through a <see cref="MemoryBufferWriter{T}"/>.
+        /// </remarks>
+        /// <param name="writer">The writer to serialise the message to.</param>
+        /// <param name="messageIntegrityKey">The key to add a MESSAGE-INTEGRITY attribute with, or empty for none. A null
+        /// array converts to an empty span.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The number of bytes written.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
+        public int WriteTo(IBufferWriter<byte> writer, ReadOnlySpan<byte> messageIntegrityKey, bool addFingerprint)
+        {
+            // An empty key would authenticate nothing, so it's taken for no key, as a blank string key is.
+            var addMessageIntegrity = !messageIntegrityKey.IsEmpty;
+#if NET6_0_OR_GREATER
+            return WriteTo(writer, messageIntegrityKey, addMessageIntegrity, addFingerprint);
+#else
+            return WriteTo(writer, addMessageIntegrity ? messageIntegrityKey.ToArray() : null, addMessageIntegrity, addFingerprint);
+#endif
+        }
+
+#if !NET6_0_OR_GREATER
+        /// <summary>
+        /// Serialises the message to a buffer writer, with the MESSAGE-INTEGRITY key in an array.
+        /// </summary>
+        /// <remarks>
+        /// HMACSHA1 only takes its key as an array on this framework. Callers in this library that hold the key in an
+        /// array bind to this overload rather than the <see cref="ReadOnlySpan{T}"/> one, so the key isn't copied.
+        /// </remarks>
+        /// <param name="writer">The writer to serialise the message to.</param>
+        /// <param name="messageIntegrityKey">The key to add a MESSAGE-INTEGRITY attribute with, or null or empty for none.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The number of bytes written.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
+        internal int WriteTo(IBufferWriter<byte> writer, byte[] messageIntegrityKey, bool addFingerprint)
+        {
+            return WriteTo(writer, messageIntegrityKey, messageIntegrityKey is { Length: > 0 }, addFingerprint);
+        }
+#endif
+
+        /// <summary>
+        /// Serialises the message to a buffer writer.
+        /// </summary>
+        /// <param name="writer">The writer to serialise the message to.</param>
+        /// <param name="messageIntegrityKey">The key to add the MESSAGE-INTEGRITY attribute with.</param>
+        /// <param name="addMessageIntegrity">Whether to add a MESSAGE-INTEGRITY attribute.</param>
+        /// <param name="addFingerprint">Whether to add a FINGERPRINT attribute.</param>
+        /// <returns>The number of bytes written.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="writer"/> is null.</exception>
+        /// <exception cref="InvalidOperationException">The attributes are too long for a STUN message, or an attribute
+        /// writes a different number of bytes than its header and padded length.</exception>
+        private int WriteTo(IBufferWriter<byte> writer, HmacSha1Key messageIntegrityKey, bool addMessageIntegrity, bool addFingerprint)
+        {
+            ArgumentNullException.ThrowIfNull(writer);
+
+            var messageLength = GetMessageLength(addMessageIntegrity, addFingerprint);
+
+            // The writer's memory may hold stale data, so every byte of the message is written below.
+            var memory = writer.GetMemory(messageLength).Slice(0, messageLength);
+            var buffer = memory.Span;
+
+            var fingerprintLength = addFingerprint ? STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + FINGERPRINT_ATTRIBUTE_CRC32_LENGTH : 0;
+            var integrityLength = addMessageIntegrity ? STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH : 0;
+            var attributesLength = messageLength - STUNHeader.STUN_HEADER_LENGTH - fingerprintLength;
+
+            BinaryPrimitives.WriteUInt16BigEndian(buffer, (ushort)Header.MessageType);
+            BinaryPrimitives.WriteUInt16BigEndian(buffer.Slice(2), (ushort)attributesLength);
+            BinaryPrimitives.WriteUInt32BigEndian(buffer.Slice(4), STUNHeader.MAGIC_COOKIE);
+
+            Header.TransactionId.AsSpan(0, STUNHeader.TRANSACTION_ID_LENGTH).CopyTo(buffer.Slice(8));
+
+            var attributesWriter = new MemoryBufferWriter<byte>(memory.Slice(STUNHeader.STUN_HEADER_LENGTH));
+            foreach (var attr in Attributes)
             {
-                attributesLength += Convert.ToUInt16(STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + attribute.PaddedLength);
+                attr.WriteTo(attributesWriter);
             }
 
-            if (messageIntegrityKey != null)
+            // The message is sized from each attribute's header and padded length. An attribute that wrote a different
+            // number of bytes would misplace MESSAGE-INTEGRITY and FINGERPRINT, and leave bytes of the writer's memory,
+            // possibly from an earlier message, unwritten at the end of the message.
+            if (attributesWriter.WrittenCount != attributesLength - integrityLength)
             {
-                attributesLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH;
+                throw new InvalidOperationException("A STUN attribute wrote a different number of bytes than its header and padded length.");
             }
 
-            int messageLength = STUNHeader.STUN_HEADER_LENGTH + attributesLength;
-
-            byte[] buffer = new byte[messageLength];
-
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(0), (UInt16)Header.MessageType);
-            BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(2), attributesLength);
-            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(4), STUNHeader.MAGIC_COOKIE);
-
-            Buffer.BlockCopy(Header.TransactionId, 0, buffer, 8, STUNHeader.TRANSACTION_ID_LENGTH);
-
-            int attributeIndex = 20;
-            foreach (STUNAttribute attr in Attributes)
-            {
-                attributeIndex += attr.ToByteBuffer(buffer, attributeIndex);
-            }
+            var attributeIndex = STUNHeader.STUN_HEADER_LENGTH + attributesWriter.WrittenCount;
 
             //logger.LogDebug($"Pre HMAC STUN message: {ByteBufferInfo.HexStr(buffer, attributeIndex)}");
 
-            if (messageIntegrityKey != null)
+            if (addMessageIntegrity)
             {
-                var integrityAttibtue = new STUNAttribute(STUNAttributeTypesEnum.MessageIntegrity, new byte[MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH]);
-
-                HMACSHA1 hmacSHA = new HMACSHA1(messageIntegrityKey);
-                byte[] hmac = hmacSHA.ComputeHash(buffer, 0, attributeIndex);
-
-                integrityAttibtue.Value = hmac;
-                attributeIndex += integrityAttibtue.ToByteBuffer(buffer, attributeIndex);
+                var integrityAttribute = buffer.Slice(attributeIndex, STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH);
+                BinaryPrimitives.WriteUInt16BigEndian(integrityAttribute, (ushort)STUNAttributeTypesEnum.MessageIntegrity);
+                BinaryPrimitives.WriteUInt16BigEndian(integrityAttribute.Slice(2), MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH);
+                ComputeHmacSha1(messageIntegrityKey, buffer.Slice(0, attributeIndex), integrityAttribute.Slice(STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH));
+                attributeIndex += integrityAttribute.Length;
             }
 
             if (addFingerprint)
             {
                 // The fingerprint attribute length has not been included in the length in the STUN header so adjust it now.
-                attributesLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + FINGERPRINT_ATTRIBUTE_CRC32_LENGTH;
-                messageLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + FINGERPRINT_ATTRIBUTE_CRC32_LENGTH;
+                BinaryPrimitives.WriteUInt16BigEndian(buffer.Slice(2), (ushort)(attributesLength + fingerprintLength));
 
-                    BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(2), attributesLength);
-
-                var fingerprintAttribute = new STUNAttribute(STUNAttributeTypesEnum.FingerPrint, new byte[FINGERPRINT_ATTRIBUTE_CRC32_LENGTH]);
-                uint crc = Crc32.Compute(buffer) ^ FINGERPRINT_XOR;
-                var fingerPrint = new byte[4];
-                BinaryPrimitives.WriteUInt32BigEndian(fingerPrint, crc);
-                fingerprintAttribute.Value = fingerPrint;
-
-                Array.Resize(ref buffer, messageLength);
-                fingerprintAttribute.ToByteBuffer(buffer, attributeIndex);
+                var crc = Crc32.Compute(buffer.Slice(0, attributeIndex)) ^ FINGERPRINT_XOR;
+                var fingerprintAttribute = buffer.Slice(attributeIndex, fingerprintLength);
+                BinaryPrimitives.WriteUInt16BigEndian(fingerprintAttribute, (ushort)STUNAttributeTypesEnum.FingerPrint);
+                BinaryPrimitives.WriteUInt16BigEndian(fingerprintAttribute.Slice(2), FINGERPRINT_ATTRIBUTE_CRC32_LENGTH);
+                BinaryPrimitives.WriteUInt32BigEndian(fingerprintAttribute.Slice(STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH), crc);
             }
 
-            return buffer;
+            writer.Advance(messageLength);
+            return messageLength;
+        }
+
+        /// <summary>
+        /// Gets the length the message takes once serialised.
+        /// </summary>
+        /// <param name="hasMessageIntegrity">Whether a MESSAGE-INTEGRITY attribute is added.</param>
+        /// <param name="addFingerprint">Whether a FINGERPRINT attribute is added.</param>
+        /// <returns>The length of the serialised message, header included.</returns>
+        /// <exception cref="InvalidOperationException">The attributes are too long for the message length field.</exception>
+        private int GetMessageLength(bool hasMessageIntegrity, bool addFingerprint)
+        {
+            var attributesLength = 0;
+            foreach (var attribute in Attributes)
+            {
+                attributesLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + attribute.PaddedLength;
+            }
+
+            if (hasMessageIntegrity)
+            {
+                attributesLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + MESSAGE_INTEGRITY_ATTRIBUTE_HMAC_LENGTH;
+            }
+
+            if (addFingerprint)
+            {
+                attributesLength += STUNAttribute.STUNATTRIBUTE_HEADER_LENGTH + FINGERPRINT_ATTRIBUTE_CRC32_LENGTH;
+            }
+
+            if (attributesLength is > ushort.MaxValue)
+            {
+                throw new InvalidOperationException("The STUN message attributes are too long for the message length field.");
+            }
+
+            return STUNHeader.STUN_HEADER_LENGTH + attributesLength;
+        }
+
+        /// <summary>
+        /// Computes an HMAC-SHA1 into a span, without copying the data where the framework allows it.
+        /// </summary>
+        /// <param name="key">The HMAC key.</param>
+        /// <param name="data">The data to authenticate.</param>
+        /// <param name="destination">The span to write the 20 byte HMAC to.</param>
+        private static void ComputeHmacSha1(HmacSha1Key key, ReadOnlySpan<byte> data, Span<byte> destination)
+        {
+#if NET6_0_OR_GREATER
+            HMACSHA1.HashData(key, data, destination);
+#elif NETSTANDARD2_1_OR_GREATER || NETCOREAPP2_1_OR_GREATER
+            using var hmacSHA = new HMACSHA1(key);
+            hmacSHA.TryComputeHash(data, destination, out _);
+#else
+            // HMACSHA1 only hashes arrays on this framework.
+            using var hmacSHA = new HMACSHA1(key);
+            var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+            try
+            {
+                data.CopyTo(rented);
+                hmacSHA.ComputeHash(rented, 0, data.Length).CopyTo(destination);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+#endif
         }
 
         public override string ToString()
@@ -310,7 +528,7 @@ namespace SIPSorcery.Net
                 HMACSHA1 hmacSHA = new HMACSHA1(messageIntegrityKey);
                 byte[] calculatedHmac = hmacSHA.ComputeHash(_receivedBuffer, 0, preImageLength);
 
-                isHmacValid = messageIntegrityAttribute.Value.HexStr() == calculatedHmac.HexStr();
+                isHmacValid = messageIntegrityAttribute.Value.Span.SequenceEqual(calculatedHmac);
             }
 
             return isHmacValid;

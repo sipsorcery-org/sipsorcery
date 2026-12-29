@@ -66,6 +66,7 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -77,6 +78,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
@@ -2393,16 +2395,18 @@ namespace SIPSorcery.Net
                 candidatePair.RecordNominationCheck(candidatePair.RequestTransactionID);
             }
 
-            byte[] stunReqBytes = stunRequest.ToByteBufferStringKey(RemoteIcePassword, true);
+            // The request is written to a pooled buffer, whose ownership is transferred to the send.
+            var stunReqWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            stunRequest.WriteToStringKey(stunReqWriter, RemoteIcePassword, true);
 
             if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
             {
-                candidatePair.Relay.SendTo(candidatePair.RemoteCandidate.DestinationEndPoint, stunReqBytes, false);
+                candidatePair.Relay.SendTo(candidatePair.RemoteCandidate.DestinationEndPoint, stunReqWriter.WrittenMemory, stunReqWriter, false);
             }
             else
             {
                 IPEndPoint remoteEndPoint = candidatePair.RemoteCandidate.DestinationEndPoint;
-                var sendResult = base.Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunReqBytes);
+                var sendResult = base.Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunReqWriter.WrittenMemory, stunReqWriter);
 
                 if (sendResult != SocketError.Success)
                 {
@@ -2756,16 +2760,16 @@ namespace SIPSorcery.Net
                 return true;
             }
 
-            if (roleAttribute.Value == null || roleAttribute.Value.Length != 8)
+            if (roleAttribute.Value.Length != 8)
             {
                 // RFC 8445 Section 16.1: the attribute holds a 64 bit tiebreaker.
                 logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a {AttributeType} attribute of {Length} bytes, rejecting.",
-                    remoteEndPoint, roleAttribute.AttributeType, roleAttribute.Value?.Length ?? 0);
+                    remoteEndPoint, roleAttribute.AttributeType, roleAttribute.Value.Length);
                 SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
                 return false;
             }
 
-            ulong remoteTiebreaker = BinaryPrimitives.ReadUInt64BigEndian(roleAttribute.Value);
+            ulong remoteTiebreaker = BinaryPrimitives.ReadUInt64BigEndian(roleAttribute.Value.Span);
 
             if (IceTiebreaker >= remoteTiebreaker)
             {
@@ -2809,27 +2813,30 @@ namespace SIPSorcery.Net
             var response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
             response.Header.TransactionId = bindingRequest.Header.TransactionId;
             response.Attributes.Add(new STUNErrorCodeAttribute(ChecklistEntry.ROLE_CONFLICT_ERROR_CODE, "Role Conflict"));
-            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
+            var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            response.WriteToStringKey(responseWriter, LocalIcePassword, true);
+            SendBindingResponse(response, responseWriter, remoteEndPoint, wasRelayed, relayServer);
         }
 
         /// <summary>
         /// Sends a response to a binding request, through our TURN relay if the request came through it.
         /// </summary>
         /// <param name="response">The response, for the <see cref="OnStunMessageSent"/> event.</param>
-        /// <param name="responseBytes">The response's bytes.</param>
+        /// <param name="responseWriter">The writer holding the response's bytes. Its ownership is transferred
+        /// to this method, which disposes of it once the bytes have been sent.</param>
         /// <param name="remoteEndPoint">The end point the request came from.</param>
         /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
         /// <param name="relayServer">The TURN server the request was relayed by.</param>
-        private void SendBindingResponse(STUNMessage response, byte[] responseBytes, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
+        private void SendBindingResponse(STUNMessage response, ArrayPoolBufferWriter<byte> responseWriter, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
         {
-            if (wasRelayed && relayServer != null)
+            if (wasRelayed && relayServer is not null)
             {
-                relayServer.Allocation.SendTo(remoteEndPoint, responseBytes, false);
+                relayServer.Allocation.SendTo(remoteEndPoint, responseWriter.WrittenMemory, responseWriter, false);
                 OnStunMessageSent?.Invoke(response, remoteEndPoint, true);
             }
             else
             {
-                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseBytes);
+                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseWriter.WrittenMemory, responseWriter);
                 OnStunMessageSent?.Invoke(response, remoteEndPoint, false);
             }
         }
@@ -3176,21 +3183,18 @@ namespace SIPSorcery.Net
             STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
             stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
             stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
-            SendBindingResponse(stunResponse, stunResponse.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
+            var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            stunResponse.WriteToStringKey(responseWriter, LocalIcePassword, true);
+            SendBindingResponse(stunResponse, responseWriter, remoteEndPoint, wasRelayed, relayServer);
         }
 
         /// <summary>
         /// The remote username fragment in a binding request's USERNAME, the part after the colon (RFC 8445
         /// Section 7.2.2), or null if it has none.
         /// </summary>
-        private static string GetRemoteUsernameFragment(byte[] usernameValue)
+        private static string GetRemoteUsernameFragment(ReadOnlyMemory<byte> usernameValue)
         {
-            if (usernameValue == null)
-            {
-                return null;
-            }
-
-            string username = Encoding.UTF8.GetString(usernameValue);
+            var username = Encoding.UTF8.GetString(usernameValue.Span);
             int colonIndex = username.IndexOf(':');
             return colonIndex >= 0 ? username.Substring(colonIndex + 1) : null;
         }
@@ -3204,7 +3208,9 @@ namespace SIPSorcery.Net
             STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
             stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
             stunErrResponse.Attributes.Add(new STUNErrorCodeAttribute(errorCode, reasonPhrase));
-            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, true));
+            var responseWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            stunErrResponse.WriteTo(responseWriter, null, true);
+            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseWriter.WrittenMemory, responseWriter);
 
             OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
         }
@@ -3213,14 +3219,14 @@ namespace SIPSorcery.Net
         /// Checks the USERNAME of a received binding request as per RFC 8445 Section 7.3. It must consist
         /// of two values separated by a colon, the first of which is the local ICE username fragment.
         /// </summary>
-        private bool IsLocalIceUsername(byte[] usernameValue)
+        private bool IsLocalIceUsername(ReadOnlyMemory<byte> usernameValue)
         {
-            if (usernameValue == null || string.IsNullOrEmpty(LocalIceUser))
+            if (usernameValue.IsEmpty || string.IsNullOrEmpty(LocalIceUser))
             {
                 return false;
             }
 
-            string username = Encoding.UTF8.GetString(usernameValue);
+            var username = Encoding.UTF8.GetString(usernameValue.Span);
             int colonIndex = username.IndexOf(':');
 
             return colonIndex == LocalIceUser.Length &&
@@ -3311,18 +3317,20 @@ namespace SIPSorcery.Net
         /// Sends a request to a STUN or TURN server, with credentials if the server has asked for them, from
         /// the RTP socket or over the TCP or TLS connection to it. Every request to a server goes through
         /// here; data for a peer goes through
-        /// <see cref="TurnClientAllocation.SendTo"/>.
+        /// <see cref="TurnClientAllocation.SendTo(IPEndPoint, ReadOnlyMemory{byte}, IDisposable, bool)"/>.
         /// </summary>
         /// <param name="iceServer">The server.</param>
         /// <param name="request">The request, without credentials, which are added to it.</param>
         /// <returns>The result of the send, not the server's response.</returns>
         private SocketError SendToServer(IceServer iceServer, STUNMessage request)
         {
-            byte[] requestBytes = iceServer.GetAuthenticatedStunRequest(request);
+            // The request is written to a pooled buffer, whose ownership is transferred to the send.
+            var requestWriter = new ArrayPoolBufferWriter<byte>(BufferUtils.PooledWriterInitialCapacity);
+            iceServer.WriteAuthenticatedStunRequest(requestWriter, request);
 
             var sendResult = iceServer.Protocol == ProtocolType.Tcp ?
-                                SendOverTCP(iceServer, requestBytes) :
-                                base.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, requestBytes);
+                                SendOverTCP(iceServer, requestWriter.WrittenMemory, requestWriter) :
+                                base.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, requestWriter.WrittenMemory, requestWriter);
 
             if (sendResult != SocketError.Success)
             {
@@ -3348,19 +3356,38 @@ namespace SIPSorcery.Net
         /// connection couldn't be made, or has been lost. Like a datagram's, success says nothing
         /// about whether the message arrives.</returns>
         protected virtual SocketError SendOverTCP(IceServer iceServer, byte[] buffer)
+            => SendOverTCP(iceServer, buffer.AsMemory(), null);
+
+        /// <summary>Copies and sends data to an ICE server over TCP or TLS.</summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The data to copy and send.</param>
+        /// <returns>The result of queueing the send.</returns>
+        protected SocketError SendOverTCP(IceServer iceServer, ReadOnlySpan<byte> buffer)
         {
-            return _iceServerConnections.Send(iceServer, buffer, false);
+            var (memory, owner) = BufferUtils.RentCopy(buffer);
+            return SendOverTCP(iceServer, memory, owner);
         }
+
+        /// <summary>Sends data to an ICE server, taking ownership of its buffer owner.</summary>
+        /// <param name="iceServer">The server.</param>
+        /// <param name="buffer">The data to send.</param>
+        /// <param name="memoryOwner">The optional buffer owner.</param>
+        /// <returns>The result of queueing the send.</returns>
+        protected virtual SocketError SendOverTCP(IceServer iceServer, ReadOnlyMemory<byte> buffer, IDisposable memoryOwner)
+            => _iceServerConnections.Send(iceServer, buffer, memoryOwner, false);
 
         SocketError ITurnAllocationHost.SendToServer(IceServer server, STUNMessage request) => SendToServer(server, request);
 
-        SocketError ITurnAllocationHost.SendRelayed(IceServer server, byte[] message, bool isMedia, STUNMessage indication)
+        bool ITurnAllocationHost.ReportsSentIndications => OnStunMessageSent is not null;
+
+        SocketError ITurnAllocationHost.SendRelayed(IceServer server, ReadOnlyMemory<byte> message, IDisposable memoryOwner, bool isMedia, STUNMessage indication)
         {
             var relayEndPoint = server.ServerEndPoint;
 
+            // The owner is transferred to the send, which releases it once the message has gone.
             var sendResult = server.Protocol == ProtocolType.Tcp ?
-                _iceServerConnections.Send(server, message, isMedia) :
-                base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, message);
+                _iceServerConnections.Send(server, message, memoryOwner, isMedia) :
+                base.Send(RTPChannelSocketsEnum.RTP, relayEndPoint, message, memoryOwner);
 
             if (sendResult != SocketError.Success)
             {
@@ -3538,7 +3565,7 @@ namespace SIPSorcery.Net
             try
             {
                 Socket sendSocket = (Socket)ar.AsyncState;
-                int bytesSent = sendSocket.EndSendTo(ar);
+                var bytesSent = sendSocket.EndSendToFromMemory(ar);
             }
             catch (SocketException sockExcp)
             {
@@ -3562,8 +3589,10 @@ namespace SIPSorcery.Net
         /// DTLS or STUN, which can't. RTP and RTCP have a first byte of 128 to 191 (RFC 7983); RTCP's
         /// second byte, its packet type, is 192 to 223 (RFC 5761 Section 4).
         /// </summary>
-        internal static bool IsRtp(byte[] packet) =>
-            packet != null && packet.Length >= RTPHeader.MIN_HEADER_LEN &&
+        internal static bool IsRtp(byte[] packet) => IsRtp(packet.AsSpan());
+
+        private static bool IsRtp(ReadOnlySpan<byte> packet) =>
+            packet.Length >= RTPHeader.MIN_HEADER_LEN &&
             packet[0] >= 128 && packet[0] <= 191 &&
             !(packet[1] >= 192 && packet[1] <= 223);
 
@@ -3622,24 +3651,38 @@ namespace SIPSorcery.Net
         /// <returns>The result of initiating the send. This result does not reflect anything about
         /// whether the remote party received the packet or not.</returns>
         public override SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer)
+            => Send(sendOn, dstEndPoint, buffer.AsMemory(), null);
+
+        /// <inheritdoc />
+        public override SocketError Send(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, ReadOnlyMemory<byte> buffer, IDisposable memoryOwner)
         {
             // The pair in use is read once. A renomination can move it while this runs, from another
             // thread, and a second read could give a pair that isn't relayed (with no ICE server) or is
             // relayed by another server.
-            var nominatedEntry = NominatedEntry;
-            var relay = nominatedEntry?.Relay;
-            var remoteEndPoint = nominatedEntry?.RemoteCandidate?.DestinationEndPoint;
+            IIceRelay relay;
+            IPEndPoint remoteEndPoint;
+            try
+            {
+                var nominatedEntry = NominatedEntry;
+                relay = nominatedEntry?.Relay;
+                remoteEndPoint = nominatedEntry?.RemoteCandidate?.DestinationEndPoint;
+            }
+            catch
+            {
+                using var owner = memoryOwner;
+                throw;
+            }
 
             if (relay != null && remoteEndPoint != null &&
                 remoteEndPoint.Address.Equals(dstEndPoint.Address) &&
                 remoteEndPoint.Port == dstEndPoint.Port)
             {
                 // A TURN relay channel is being used to communicate with the remote peer.
-                return relay.SendTo(dstEndPoint, buffer, IsRtp(buffer));
+                return relay.SendTo(dstEndPoint, buffer, memoryOwner, IsRtp(buffer.Span));
             }
             else
             {
-                return base.Send(sendOn, dstEndPoint, buffer);
+                return base.Send(sendOn, dstEndPoint, buffer, memoryOwner);
             }
         }
     }

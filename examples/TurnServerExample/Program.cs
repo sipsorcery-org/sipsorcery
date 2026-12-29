@@ -111,13 +111,13 @@ namespace TurnServerExample
             var challenge = await ReceiveStun(stream);
             var errorAttr = challenge.Attributes.FirstOrDefault(
                 a => a.AttributeType == STUNAttributeTypesEnum.ErrorCode);
-            int errorCode = errorAttr.Value[2] * 100 + errorAttr.Value[3];
+            var errorCode = errorAttr.Value.Span[2] * 100 + errorAttr.Value.Span[3];
             Console.WriteLine($"[Client] Got {errorCode} challenge with REALM and NONCE.");
 
             // Extract nonce from the challenge
             var nonce = Encoding.UTF8.GetString(
                 challenge.Attributes.First(
-                    a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value);
+                    a => a.AttributeType == STUNAttributeTypesEnum.Nonce).Value.Span);
 
             Console.WriteLine("[Client] Sending authenticated Allocate...");
             var authReq = new STUNMessage(STUNMessageTypesEnum.Allocate);
@@ -203,7 +203,7 @@ namespace TurnServerExample
                         a => a.AttributeType == STUNAttributeTypesEnum.Data);
                     if (dataAttr != null)
                     {
-                        Console.WriteLine($"[Client] Received via relay: \"{Encoding.UTF8.GetString(dataAttr.Value)}\"\n");
+                        Console.WriteLine($"[Client] Received via relay: \"{Encoding.UTF8.GetString(dataAttr.Value.Span)}\"\n");
                     }
                 }
             }
