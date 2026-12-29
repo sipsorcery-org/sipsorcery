@@ -328,7 +328,11 @@ namespace SIPSorcery.Net
             if (!isRemote)
             {
                 Ssrc = Convert.ToUInt32(Crypto.GetRandomInt(0, Int32.MaxValue));
-                m_seqNum = Convert.ToUInt16(Crypto.GetRandomInt(0, UInt16.MaxValue));
+
+                // RFC 4568 section 6.4: the first sequence number SHOULD be below 2^15. If it wrapped before the
+                // receiver had accepted a packet, the receiver's SRTP rollover counter would be one behind ours, and
+                // it would reject everything after that.
+                m_seqNum = Convert.ToUInt16(Crypto.GetRandomInt(0, short.MaxValue));
 
                 // RFC 3550 section 5.1: the initial timestamp SHOULD be random, as the sequence number is.
                 Timestamp = Crypto.GetRandomUInt();
