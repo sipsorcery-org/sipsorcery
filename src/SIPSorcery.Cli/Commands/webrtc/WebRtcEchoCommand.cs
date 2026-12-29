@@ -600,7 +600,8 @@ public sealed class WebRtcEchoCommand : CommandBase
         if (turnServer?.Uri != null && turnServer.Protocol == ProtocolType.Tcp)
         {
             transport = turnServer.Uri.Scheme == STUNSchemesEnum.turns ? "tls" : "tcp";
-            localEndPoint = iceChannel.RtpTcpSocketByUri.TryGetValue(turnServer.Uri, out var tcpSocket)
+            // A connection that has been lost has a closed socket until an ICE restart makes a new one.
+            localEndPoint = iceChannel.RtpTcpSocketByUri.TryGetValue(turnServer.Uri, out var tcpSocket) && tcpSocket.Connected
                 ? tcpSocket.LocalEndPoint as IPEndPoint
                 : null;
         }

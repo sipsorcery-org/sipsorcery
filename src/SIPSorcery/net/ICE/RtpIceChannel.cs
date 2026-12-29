@@ -575,13 +575,16 @@ namespace SIPSorcery.Net
         public Func<string, Task<IPAddress[]>> MdnsGetAddresses;
 
         /// <summary>
-        /// The socket for each STUN or TURN server reached over TCP or TLS, by the server's URI.
+        /// The socket for each STUN or TURN server reached over TCP or TLS, by the server's URI. A server's is
+        /// replaced when it's connected to again, as after a failed attempt or by an ICE restart, and the last
+        /// one is closed.
         /// </summary>
         public Dictionary<STUNUri, Socket> RtpTcpSocketByUri => _iceServerConnections.Sockets;
 
         /// <summary>
         /// The receiver for each STUN or TURN server reached over TCP, by the server's URI, once gathering
-        /// has started. A server reached over TLS has none, its stream having a read loop instead. It's the
+        /// has started. A server's is replaced along with its socket, see <see cref="RtpTcpSocketByUri"/>. A
+        /// server reached over TLS has none, its stream having a read loop instead. It's the
         /// dictionary the channel's connections use, for subclasses.
         /// </summary>
         protected Dictionary<STUNUri, IceTcpReceiver> m_rtpTcpReceiverByUri;
@@ -1165,9 +1168,10 @@ namespace SIPSorcery.Net
         /// has it (RFC 8656 Section 8.3), as when it has expired, the server has restarted, or this end's
         /// address has changed, and a new one is allocated. A TURN server whose Allocate is still to be
         /// answered is kept too, and goes on with it, as the allocation it makes would refuse a new one.
-        /// Every TURN server is used at once, so each one that hasn't failed is kept like this. The other
-        /// ICE servers start afresh: a STUN server's binding is done again, and a server that failed
-        /// before is tried again.
+        /// Every TURN server is used at once, so each one that hasn't failed is kept like this, unless it's
+        /// reached over TCP or TLS and the connection has been lost: the allocation belongs to that
+        /// connection's 5-tuple (RFC 8656 Section 3.2). The other ICE servers start afresh: a STUN server's binding is done again, and a
+        /// server that failed before is tried again, over a new connection if it's reached over TCP or TLS.
         /// </remarks>
         private void RestartIceServers()
         {
@@ -1175,8 +1179,16 @@ namespace SIPSorcery.Net
             lock (_iceServerResolver)
             {
                 var turnServers = _iceServerResolver.IceServers.Values
-                    .Where(x => x.Error == SocketError.Success && x.IsTurn)
+                    .Where(x => x.Error == SocketError.Success && x.IsTurn &&
+                        (x.Protocol != ProtocolType.Tcp || _iceServerConnections.IsUsable(x._uri)))
                     .ToList();
+
+                // Before the connections are renewed, so that what's still sent through these can't go to
+                // the new ones.
+                foreach (var replaced in _iceServerResolver.IceServers.Values.Except(turnServers))
+                {
+                    replaced.IsReplaced = true;
+                }
 
                 lock (_serverCandidatesLock)
                 {
@@ -1184,7 +1196,7 @@ namespace SIPSorcery.Net
                 }
 
                 _iceServerResolver.InitialiseIceServers(_iceServers, _policy, turnServers);
-                _iceServerConnections.Restart();
+                _iceServerConnections.Restart(turnServers);
 
                 foreach (var turnServer in turnServers)
                 {

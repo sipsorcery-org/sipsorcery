@@ -22,7 +22,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -186,6 +185,19 @@ namespace SIPSorcery.Net.UnitTests
             return true;
         }
 
+        /// <summary>Whether the far end has closed a connection, once what it sent first is read.</summary>
+        private static bool IsClosed(Socket socket)
+        {
+            try
+            {
+                return socket.Poll(0, SelectMode.SelectRead) && socket.Receive(new byte[4096]) == 0;
+            }
+            catch (SocketException)
+            {
+                return true;
+            }
+        }
+
         private static async Task<byte[]> ReadAsync(Stream stream, int count)
         {
             var got = new byte[count];
@@ -233,10 +245,18 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.True(connections.IsConnecting(iceServer._uri, out timedOut));
                 Assert.True(timedOut);
 
-                // An ICE restart waits for it afresh.
-                connections.Restart();
+                // An ICE restart that keeps the server waits for it afresh.
+                connections.Restart(new[] { iceServer });
                 Assert.True(connections.IsConnecting(iceServer._uri, out timedOut));
                 Assert.False(timedOut);
+
+                // One that doesn't ends the attempt, and the next send makes another.
+                using var first = await listener.AcceptSocketAsync();
+                connections.Restart(new IceServer[0]);
+                Assert.False(connections.IsConnecting(iceServer._uri, out _));
+                Assert.True(await Until(() => IsClosed(first)), "The first attempt wasn't ended.");
+                Assert.Equal(SocketError.Success, connections.Send(iceServer, Message(), false));
+                using var second = await listener.AcceptSocketAsync();
             }
             finally
             {
@@ -295,9 +315,8 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A connection that's refused is reported once, and the next send tries again. Only on Windows can
-        /// that work: elsewhere .NET won't connect a socket again after a failed attempt, so it fails, and
-        /// is reported, again.
+        /// A connection that's refused is reported once, and the next send tries again, with a new socket as
+        /// except on Windows .NET won't connect one again after a failed attempt.
         /// </summary>
         [Fact]
         public async Task ARefusedConnectionIsReportedOnceThenTriedAgain()
@@ -327,12 +346,6 @@ namespace SIPSorcery.Net.UnitTests
                 var message = Message();
                 Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
 
-                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                {
-                    Assert.True(await Until(() => connections.TryTakeFailure(iceServer._uri, out error)), "The second attempt wasn't reported.");
-                    return;
-                }
-
                 Assert.True(await Until(() => listener.Poll(0, SelectMode.SelectRead)), "It wasn't tried again.");
                 using var server = listener.Accept();
                 using var stream = new NetworkStream(server, false);
@@ -345,12 +358,14 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
-        /// A connection the server closes, or resets, is lost for good: every send after says so.
+        /// A connection the server closes, or resets, is lost: every send after says so, until an ICE restart.
+        /// The next send then makes a new one, and what the server sends on it is passed on, but nothing the
+        /// restart replaced can send on it.
         /// </summary>
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public async Task ALostConnectionIsNotMadeAgain(bool reset)
+        public async Task ALostConnectionIsMadeAgainByARestart(bool reset)
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
@@ -358,13 +373,15 @@ namespace SIPSorcery.Net.UnitTests
             listener.Start();
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-            var connections = Create((r, p, e, b) => { }, () => false, $"turn:127.0.0.1:{port}?transport=tcp");
+            var received = new TaskCompletionSource<UdpReceiver>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var connections = Create((r, p, e, b) => received.TrySetResult(r), () => false, $"turn:127.0.0.1:{port}?transport=tcp");
 
             try
             {
                 connections.StartReceivers();
                 var iceServer = Server(connections, port);
                 var message = Message();
+                Assert.True(connections.IsUsable(iceServer._uri));
                 Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
 
                 var server = await listener.AcceptTcpClientAsync();
@@ -378,6 +395,24 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.True(await Until(() => connections.Send(iceServer, message, false) == SocketError.NotConnected), "The connection wasn't found to be lost.");
                 Assert.Equal(SocketError.NotConnected, connections.Send(iceServer, message, false));
                 Assert.False(listener.Pending());
+                Assert.False(connections.IsUsable(iceServer._uri));
+
+                var firstReceiver = Assert.Single(connections.Receivers).Value;
+                iceServer.IsReplaced = true;
+                connections.Restart(new IceServer[0]);
+
+                var newServer = Server(connections, port);
+                Assert.Equal(SocketError.Success, connections.Send(newServer, message, false));
+                using var second = await listener.AcceptTcpClientAsync();
+                Assert.Equal(message, await ReadAsync(second.GetStream(), message.Length));
+                Assert.Equal(SocketError.NotConnected, connections.Send(iceServer, message, false));
+
+                second.GetStream().Write(message, 0, message.Length);
+                Assert.Same(received.Task, await Task.WhenAny(received.Task, Task.Delay(_timeout)));
+                Assert.NotSame(firstReceiver, await received.Task);
+                Assert.Equal(newServer._uri, connections.GetServerUri(await received.Task));
+                Assert.Null(connections.GetServerUri(firstReceiver));
+                Assert.True(firstReceiver.IsClosed);
             }
             finally
             {

@@ -12,8 +12,8 @@ code and not by running it, it says so.
 **Where it's got to** (28 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
-TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Step 3
-is next. Running that fix on Linux found B7.
+TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
+that fix on Linux found B7, since fixed. Step 3 is next.
 
 ## Summary
 
@@ -185,7 +185,8 @@ None of these had been reproduced when they were listed; B6 and B7 have been.
 | B4 | `ProcessChecklist` runs can overlap: it's `async void`, started every 50 ms, and awaits an mDNS lookup for each relay pair of a remote candidate with a `.local` name. | 2183–2209 | 8 |
 | B5 | The DNS client for remote candidates with host names is a static field, replaced by every channel's constructor. | 137, 698–705 | 7 |
 | B6 | Once a server has answered anything, a request to it that isn't answered is sent every 50 ms for good: the 25-request timeout applies only to a server that has never answered (`CheckIceServer` tests `LastResponseReceivedAt == DateTime.MinValue`), and the 401 that asks for credentials is an answer. A TURN server that challenges and then goes quiet keeps gathering from completing until ICE connects or fails. Seen by running it (step 1). | `CheckIceServer` | in place, after step 1 |
-| B7 | A server reached over TCP or TLS that couldn't be connected to can't be tried again by an ICE restart except on Windows. The channel has one socket per server for its life, and elsewhere .NET refuses to connect a socket again after a failed attempt. A connection that was made and lost can't be made again on any platform. Seen by running it on Linux (the B3 fix). Each attempt needs a socket, and a receiver, of its own. | `IceServerConnections` | to be decided |
+| B7 | A server reached over TCP or TLS that couldn't be connected to can't be tried again by an ICE restart except on Windows. The channel has one socket per server for its life, and elsewhere .NET refuses to connect a socket again after a failed attempt. A connection that was made and lost can't be made again on any platform. Seen by running it on Linux (the B3 fix). Each attempt needs a socket, and a receiver, of its own. | `IceServerConnections` | fixed in place, after B3 |
+| B8 | A restart that finds a server has lost the allocation (a 437) allocates again, but keeps the channels bound on the old one. If the new pair has the same peer, its data goes in ChannelData on a channel the new allocation doesn't have, which the server discards, until the channel is next refreshed. Found by reading; not reproduced. | `IceServer.ForgetAllocation`, `GetUsableChannelBinding` | to be decided |
 
 Dead code, to go in the step that moves it: the Refresh branch in `ChecklistEntry.GotStunResponse`
 (493–506; a Refresh carries its server's transaction ID, so `IceServer` gets the response
@@ -406,10 +407,26 @@ stream is gone. Behaviour:
   and a handshake had none.
 - An attempt that fails is reported by the next check of the server, not by the send. An ICE restart
   tries again.
-  That can only succeed on Windows, as before (B7).
+  That could only succeed on Windows, as before (B7, fixed next).
 - A connection that was made and is lost is reported as `NotConnected` from then on. The code tried to
   connect the socket again, or do a second handshake on it, which can't work: Windows and Linux both
   refuse to connect a socket that has been connected, after a reset too.
+
+No transcript changed.
+
+**B7, fixed in `IceServerConnections`**, a PR of its own. Each attempt to connect after a server's
+first has a new socket and, for TCP, a new receiver. Behaviour:
+
+- An ICE restart keeps a server's connection only if it keeps the server: a TURN server that hasn't
+  failed, and whose connection hasn't been lost. Any other is started afresh, on a new connection. A
+  lost connection's allocation isn't kept either, as it belongs to that connection's 5-tuple.
+- What's still sent through a server the restart replaced, as on the pair in use before it, is
+  refused with `NotConnected`. It can't go to the new connection, which has another allocation.
+- An attempt still going, such as a hung handshake, is ended when the restart replaces its server.
+- `RtpTcpSocketByUri` and `m_rtpTcpReceiverByUri` hold the latest socket and receiver for a server.
+- A lost connection still isn't made again without a restart.
+- A connection that has died with nothing to show it, as when a network goes without a reset, is
+  only given up on when the restart's Refresh isn't answered. The restart after that replaces it.
 
 No transcript changed.
 
