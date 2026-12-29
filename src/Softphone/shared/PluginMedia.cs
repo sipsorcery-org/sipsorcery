@@ -216,7 +216,8 @@ public sealed class PluginMedia : IDisposable
             }
             else
             {
-                seq = (ushort)Random.Shared.Next(ushort.MaxValue);
+                // RFC 4568 section 6.4: below 2^15, so it cannot wrap before an SRTP receiver has accepted a packet.
+                seq = (ushort)Random.Shared.Next(1 << 15);
                 ts = (uint)Random.Shared.Next();
             }
             if (!_firstSent) { marker = 1; _firstSent = true; }
