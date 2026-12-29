@@ -30,7 +30,7 @@ This repository is the home of the **SIPSorcery** project - a comprehensive real
 
 The packages below are ongoing attempts to port a number of C based video codecs. While none of the efforts are yet deemded production ready the idea is that they will eventually make the reliance on FFmpeg optional.
 
-Some performance mesaurements of the various codecs can be found [below](#video-pipeline-capacity).
+Some performance measurements of the various codecs can be found [below](#video-pipeline-capacity).
 
 | Package | Version | Downloads | Description | README | [1080p FPS](#video-pipeline-capacity) (decode / encode) |
 |---------|---------|-----------|-------------|---------|---------|
