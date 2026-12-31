@@ -702,6 +702,8 @@ namespace SIPSorcery.Net
             onnegotiationneeded += CancelOnNegotiationNeededTask;
 
             sctp = new RTCSctpTransport(SCTP_DEFAULT_PORT, SCTP_DEFAULT_PORT, _rtpIceChannel.RTPPort);
+            sctp.RTCSctpAssociation.SetRetransmissionTimeouts(
+                _configuration.X_SctpRtoInitialMs, _configuration.X_SctpRtoMinimumMs, _configuration.X_SctpRtoMaximumMs);
             sctp.OnReceiveFailed += OnDtlsReceiveFailed;
 
             onnegotiationneeded?.Invoke();

@@ -415,6 +415,25 @@ namespace SIPSorcery.Net
         public int X_GatherTimeoutMs = 30000;
 
         /// <summary>
+        /// Optional. How long data channels wait for sent data to be acknowledged before there is a round trip time:
+        /// RTO.Initial in RFC 9260 Section 6.3.1. See <see cref="SctpAssociation.SetRetransmissionTimeouts"/>.
+        /// </summary>
+        public int X_SctpRtoInitialMs = SctpDataSender.RTO_INITIAL_SECONDS * 1000;
+
+        /// <summary>
+        /// Optional. The least time data channels wait for sent data to be acknowledged before they take it as lost:
+        /// RTO.Min in RFC 9260, which recommends the default of 1 second. A smaller value, for example 200, shortens
+        /// the pauses after lost packets for real time data. See <see cref="SctpAssociation.SetRetransmissionTimeouts"/>.
+        /// </summary>
+        public int X_SctpRtoMinimumMs = SctpDataSender.RTO_MIN_SECONDS * 1000;
+
+        /// <summary>
+        /// Optional. The longest that wait can become, as it doubles each time it expires: RTO.Max in RFC 9260.
+        /// See <see cref="SctpAssociation.SetRetransmissionTimeouts"/>.
+        /// </summary>
+        public int X_SctpRtoMaximumMs = SctpDataSender.RTO_MAX_SECONDS * 1000;
+
+        /// <summary>
         /// Optional. Checks the certificate of a STUN or TURN server reached over TLS, a stuns: or
         /// turns: URL in <see cref="iceServers"/>. Left null, a certificate is accepted only if it is
         /// valid for the host name in the URL and chains to a root this machine trusts

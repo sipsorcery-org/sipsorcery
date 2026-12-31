@@ -107,7 +107,7 @@ namespace SIPSorcery.Net
         /// <summary>
         /// Handles logic for sending DATA chunks (retransmits, windows management etc).
         /// </summary>
-        private SctpDataSender _dataSender;
+        internal SctpDataSender _dataSender;
 
         /// <summary>
         /// T1 init timer to monitor an INIT request sent to a remote peer.
@@ -385,6 +385,34 @@ namespace SIPSorcery.Net
                     CancelTimers();
                 }
             }
+        }
+
+        /// <summary>
+        /// Sets how long the sender waits for DATA to be acknowledged before it takes it as lost: RTO.Initial, RTO.Min
+        /// and RTO.Max of RFC9260 Section 6.3.1. Call it before the association is established.
+        /// </summary>
+        /// <param name="initialMilliseconds">The timeout until there is a round trip time.</param>
+        /// <param name="minimumMilliseconds">The least the timeout calculated from the round trip times can be. RFC9260
+        /// recommends 1 second. With less, a loss the peer can't report is noticed sooner, which suits real time data,
+        /// but a peer that delays its SACKs for longer (usually 200 ms) causes retransmissions that weren't needed.</param>
+        /// <param name="maximumMilliseconds">The most the timeout can be, however often it's doubled because
+        /// it expired again.</param>
+        public void SetRetransmissionTimeouts(int initialMilliseconds, int minimumMilliseconds, int maximumMilliseconds)
+        {
+            if (initialMilliseconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(initialMilliseconds), "The initial SCTP retransmission timeout must be more than zero.");
+            }
+            else if (minimumMilliseconds <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minimumMilliseconds), "The minimum SCTP retransmission timeout must be more than zero.");
+            }
+            else if (maximumMilliseconds < minimumMilliseconds)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maximumMilliseconds), "The maximum SCTP retransmission timeout can't be less than the minimum.");
+            }
+
+            _dataSender?.SetRetransmissionTimeouts(initialMilliseconds, minimumMilliseconds, maximumMilliseconds);
         }
 
         /// <summary>

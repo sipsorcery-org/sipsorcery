@@ -1033,6 +1033,7 @@ namespace SIPSorcery.Net
                         chunk.LastSentAt = DateTime.UtcNow;
                         chunk.SendCount += 1;
                         chunk.LastSendSequence = unchecked(++_sendSequence);
+                        RequestImmediateSackIfWindowFull(chunk);
 
                         // The retransmission needs three miss indications of its own to be resent again.
                         _missingChunks.TryRemove(chunk.TSN, out _);
@@ -1084,10 +1085,11 @@ namespace SIPSorcery.Net
                         dataChunk.LastSentAt = DateTime.UtcNow;
                         dataChunk.SendCount = 1;
                         dataChunk.LastSendSequence = unchecked(++_sendSequence);
+                        AddOutstanding(dataChunk);
+                        RequestImmediateSackIfWindowFull(dataChunk);
 
                         logger.LogTrace("SCTP sending data chunk for TSN {TSN}, data length {UserDataLength}, flags {ChunkFlags:X2}, send count {SendCount}{Probe}.", dataChunk.TSN, dataChunk.UserData.Length, dataChunk.ChunkFlags, dataChunk.SendCount, isZeroWindowProbe ? ", zero window probe" : string.Empty);
 
-                        AddOutstanding(dataChunk);
                         _sendDataChunk(dataChunk);
                         chunksSent++;
 
@@ -1131,6 +1133,16 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Sets the retransmission timeouts, see <see cref="SctpAssociation.SetRetransmissionTimeouts"/>.
+        /// </summary>
+        internal void SetRetransmissionTimeouts(int initialMilliseconds, int minimumMilliseconds, int maximumMilliseconds)
+        {
+            _rtoInitialMilliseconds = initialMilliseconds;
+            _rtoMinimumMilliseconds = minimumMilliseconds;
+            _rtoMaximumMilliseconds = maximumMilliseconds;
+        }
+
+        /// <summary>
         /// Determines how many milliseconds the send thread should wait before the next send attempt.
         /// </summary>
         private int GetSendWaitMilliseconds(DateTime now)
@@ -1164,6 +1176,13 @@ namespace SIPSorcery.Net
                 wait = _rtoInitialMilliseconds;
             }
 
+            if (!_unconfirmedChunks.IsEmpty)
+            {
+                // The retransmission timer runs from when the earliest chunk in flight was sent, not from now.
+                double untilExpiry = CurrentRetransmissionTimeout - (DateTime.UtcNow - _unmarkedChunksSentFrom).TotalMilliseconds;
+                wait = Math.Min(wait, (int)Math.Ceiling(Math.Max(1, untilExpiry)));
+            }
+
             if (_peerSupportsForwardTsn && IsForwardTsnOutstanding())
             {
                 // Abandoned chunks are no longer outstanding so wake for the FORWARD TSN timer instead.
@@ -1190,6 +1209,19 @@ namespace SIPSorcery.Net
         }
 
         /// <summary>
+        /// Asks for the SACK of a chunk about to be sent without delay if nothing more can go until it arrives: the chunk
+        /// fills the congestion or receiver window (RFC9260 6.1), or it's the only packet allowed after a timeout. The
+        /// peer can otherwise delay it for 200 ms or more (RFC9260 6.2). Send thread only.
+        /// </summary>
+        private void RequestImmediateSackIfWindowFull(SctpDataChunk chunk)
+        {
+            if (_inRetransmitMode || FlightBytes >= _congestionWindow || ReceiverWindow == 0)
+            {
+                chunk.ChunkFlags |= SctpDataChunk.IMMEDIATE_SACK_FLAG;
+            }
+        }
+
+        /// <summary>
         /// Checks for an outstanding chunk, not marked for retransmission, that was sent more than RTO
         /// ago. The chunks are only looked through once the earliest of them could have been sent that
         /// long ago, so not on every pass of the send loop. Send thread only.
@@ -1198,6 +1230,7 @@ namespace SIPSorcery.Net
         {
             if (_unconfirmedChunks.IsEmpty)
             {
+                _unmarkedChunksSentFrom = now;
                 return false;
             }
 

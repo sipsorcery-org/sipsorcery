@@ -708,6 +708,91 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The retransmission timer runs from when the earliest chunk in flight was sent (RFC9260 6.3.2), whatever wakes
+        /// the send thread in between. It used to sleep a whole RTO from its latest pass, so with more data to send the
+        /// timer could expire almost twice as late.
+        /// </summary>
+        [Theory]
+        [InlineData(1)] // The congestion window is full, so the later data waits.
+        [InlineData(100)] // The later data goes at once.
+        public async Task LaterDataDoesNotDelayTheRetransmissionTimer(int windowChunks)
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            const int rtoMilliseconds = 1000;
+            var sent = new ConcurrentQueue<(uint tsn, int sendCount, DateTime at)>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue((chunk.TSN, chunk.SendCount, DateTime.UtcNow)), mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = rtoMilliseconds;
+            sender._rtoMinimumMilliseconds = rtoMilliseconds;
+            sender._congestionWindow = (uint)(windowChunks * mtu);
+            sender.StartSending();
+
+            sender.SendData(0, 0, new byte[mtu]);
+            await WaitUntilAsync(() => !sent.IsEmpty, TimeSpan.FromSeconds(5));
+            await Task.Delay(rtoMilliseconds * 8 / 10);
+            sender.SendData(0, 0, new byte[mtu]);
+
+            await WaitUntilAsync(() => sent.Any(x => x.tsn == initialTSN && x.sendCount == 2), TimeSpan.FromSeconds(10));
+            sender.Close();
+
+            double waited = (sent.First(x => x.tsn == initialTSN && x.sendCount == 2).at - sent.First().at).TotalMilliseconds;
+            Assert.InRange(waited, rtoMilliseconds - 5, rtoMilliseconds * 1.4);
+        }
+
+        /// <summary>
+        /// The chunk that fills the congestion or receiver window asks for its SACK without delay, with the I bit
+        /// (RFC9260 6.1), as nothing more can go until it arrives. The chunks before it don't.
+        /// </summary>
+        [Theory]
+        [InlineData(3, 100)]
+        [InlineData(100, 3)]
+        public async Task TheChunkThatFillsAWindowAsksForAnImmediateSack(int congestionWindowChunks, int receiverWindowChunks)
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            var sent = new ConcurrentQueue<bool>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue((chunk.ChunkFlags & SctpDataChunk.IMMEDIATE_SACK_FLAG) != 0), mtu, initialTSN, (uint)(receiverWindowChunks * mtu));
+            sender._rtoInitialMilliseconds = 60000;
+            sender._rtoMinimumMilliseconds = 60000;
+            sender._burstPeriodMilliseconds = 1;
+            sender._maxBurst = 100;
+            sender._congestionWindow = (uint)(congestionWindowChunks * mtu);
+            sender.StartSending();
+
+            sender.SendData(0, 0, new byte[5 * mtu]);
+            await WaitUntilAsync(() => sent.Count == 3, TimeSpan.FromSeconds(5));
+            Assert.Equal(new[] { false, false, true }, sent);
+
+            // Both windows have room for what's left.
+            sender.GotSack(new SctpSackChunk(initialTSN + 2, (uint)(receiverWindowChunks * mtu)));
+            await WaitUntilAsync(() => sent.Count == 5, TimeSpan.FromSeconds(5));
+            sender.Close();
+            Assert.Equal(new[] { false, false, true, false, false }, sent);
+        }
+
+        /// <summary>
+        /// After a timeout only one packet is in flight until data is acknowledged, so each asks for its SACK without
+        /// delay. A peer can otherwise delay it for 200 ms (RFC9260 6.2).
+        /// </summary>
+        [Fact]
+        public async Task ARetransmissionAfterATimeoutAsksForAnImmediateSack()
+        {
+            const ushort mtu = 100;
+            const uint initialTSN = 1000;
+            var sent = new ConcurrentQueue<(int sendCount, bool immediate)>();
+            var sender = new SctpDataSender("dummy", chunk => sent.Enqueue((chunk.SendCount, (chunk.ChunkFlags & SctpDataChunk.IMMEDIATE_SACK_FLAG) != 0)), mtu, initialTSN, 1 << 20);
+            sender._rtoInitialMilliseconds = 100;
+            sender._rtoMinimumMilliseconds = 100;
+            sender.StartSending();
+
+            sender.SendData(0, 0, new byte[mtu / 2]);
+            await WaitUntilAsync(() => sent.Count >= 2, TimeSpan.FromSeconds(5));
+            sender.Close();
+
+            Assert.Equal(new[] { (1, false), (2, true) }, sent.Take(2));
+        }
+
+        /// <summary>
         /// Runs something that may never return, without keeping the test run waiting for it.
         /// </summary>
         private static void AssertReturns(Action action)

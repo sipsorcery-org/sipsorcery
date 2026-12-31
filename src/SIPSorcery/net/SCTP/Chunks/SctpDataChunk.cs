@@ -41,6 +41,12 @@ namespace SIPSorcery.Net
         public const int FIXED_PARAMETERS_LENGTH = 12;
 
         /// <summary>
+        /// The (I)mmediate bit in the chunk flags, which asks the receiver not to delay its SACK
+        /// (RFC7053, RFC9260 3.3.1).
+        /// </summary>
+        internal const byte IMMEDIATE_SACK_FLAG = 0x08;
+
+        /// <summary>
         /// The (U)nordered bit, if set to true, indicates that this is an
         /// unordered DATA chunk.
         /// </summary>
