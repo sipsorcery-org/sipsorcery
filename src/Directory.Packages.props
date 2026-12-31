@@ -29,7 +29,7 @@
     <PackageVersion Include="Microsoft.Extensions.AI.Abstractions"          Version="11.1.0" />
     <PackageVersion Include="Microsoft.Extensions.AI.OpenAI"                Version="11.1.0" />
     <PackageVersion Include="Microsoft.ML.OnnxRuntime.DirectML"             Version="1.24.4" />
-    <PackageVersion Include="Microsoft.SourceLink.GitHub"                   Version="10.0.400" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub"                   Version="11.0.101" />
     <PackageVersion Include="Microsoft.Web.WebView2"                        Version="1.0.4314.35" />
     <PackageVersion Include="NAudio"                                        Version="3.0.0" />
     <!-- NAudio 3.0 ships two asset groups: net9.0 and net9.0-windows10.0.19041. A project on a
@@ -39,17 +39,16 @@
          it directly restores those types without forcing every consumer up to 19041. -->
     <PackageVersion Include="NAudio.WinMM"                                  Version="3.0.0" />
     <PackageVersion Include="org.k2fsa.sherpa.onnx"                         Version="1.13.5" />
-    <PackageVersion Include="Polyfill"                                      Version="11.4.5" />
-    <PackageVersion Include="Serilog.Sinks.Console"                         Version="6.1.1" />
+    <PackageVersion Include="Polyfill"                                      Version="12.2.0" />
+    <PackageVersion Include="Serilog.Sinks.Console"                         Version="6.1.2" />
     <PackageVersion Include="SharpGLTF.Core"                                Version="1.0.6" />
     <PackageVersion Include="SIPSorcery.WebSocketSharp"                     Version="0.0.1" />
     <PackageVersion Include="SIPSorceryMedia.Encoders"                      Version="10.0.4" />
     <PackageVersion Include="SkiaSharp"                                     Version="4.151.1" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux"                  Version="4.151.1" />
-    <PackageVersion Include="System.CommandLine"                            Version="2.0.11" />
-    <PackageVersion Include="System.Drawing.Common"                         Version="10.0.11" />
+    <PackageVersion Include="System.CommandLine"                            Version="2.0.16" />
+    <PackageVersion Include="System.Drawing.Common"                         Version="10.0.16" />
     <PackageVersion Include="System.Memory"                                 Version="4.6.3" />
-    <PackageVersion Include="System.Net.WebSockets.Client"                  Version="4.3.2" />
 
   </ItemGroup>
 
@@ -59,7 +58,7 @@
        8.0.x so .NET 8/9 apps aren't forced onto .NET 10 logging/DiagnosticSource (issue #1933).
        The rest of the Microsoft.Extensions logging family, and Serilog.Extensions.Logging which
        depends on it, must follow the same split: their 10.x versions require Abstractions
-       >= 10.0.11 and would otherwise fail restore with NU1109 (downgrade) on older TFMs. -->
+       >= 10.0.16 and would otherwise fail restore with NU1109 (downgrade) on older TFMs. -->
   <ItemGroup Condition="$(TargetFramework.StartsWith('net11'))">
     <PackageVersion Include="Microsoft.Extensions.Http"                     Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging"                  Version="11.0.1" />
@@ -69,17 +68,17 @@
   </ItemGroup>
 
   <ItemGroup Condition="$(TargetFramework.StartsWith('net10'))">
-    <PackageVersion Include="Microsoft.Extensions.Http"                     Version="10.0.11" />
-    <PackageVersion Include="Microsoft.Extensions.Logging"                  Version="10.0.11" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions"     Version="10.0.11" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console"          Version="10.0.11" />
+    <PackageVersion Include="Microsoft.Extensions.Http"                     Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging"                  Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions"     Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console"          Version="10.0.16" />
     <PackageVersion Include="Serilog.Extensions.Logging"                    Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup Condition="!$(TargetFramework.StartsWith('net10')) And !$(TargetFramework.StartsWith('net11'))">
     <PackageVersion Include="Microsoft.Extensions.Http"                     Version="8.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging"                  Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions"     Version="8.0.2" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions"     Version="8.0.3" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console"          Version="8.0.1" />
     <PackageVersion Include="Serilog.Extensions.Logging"                    Version="8.0.0" />
   </ItemGroup>
