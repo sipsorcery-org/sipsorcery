@@ -201,7 +201,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// An authenticated request can arrive after a known candidate is published but before
-        /// UpdateChecklist inserts its pair. Both ordinary and translated sources must succeed,
+        /// its pair is added. Both ordinary and translated sources must succeed,
         /// and a repeated request must reuse the pair without creating a peer-reflexive candidate.
         /// </summary>
         [Theory]
@@ -216,7 +216,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 var sourceEndPoint = (IPEndPoint)source.Client.LocalEndPoint;
                 var candidate = PublishKnownRemoteCandidate(channel, sourceEndPoint, translateSource);
-                Assert.Empty(channel._checklist);
+                Assert.Empty(channel._checklist.GetEntries());
                 var replies = new List<STUNMessageTypesEnum>();
                 channel.OnStunMessageSent += (message, _, _) => replies.Add(message.Header.MessageType);
                 var request = CreateBindingRequest(channel, validIntegrity: true);
@@ -225,7 +225,7 @@ namespace SIPSorcery.Net.UnitTests
                 await channel.ProcessStunMessage(request, sourceEndPoint, wasRelayed: false);
 
                 Assert.Equal(new[] { STUNMessageTypesEnum.BindingSuccessResponse, STUNMessageTypesEnum.BindingSuccessResponse }, replies);
-                Assert.Same(candidate, Assert.Single(channel._checklist).RemoteCandidate);
+                Assert.Same(candidate, Assert.Single(channel._checklist.GetEntries()).RemoteCandidate);
                 Assert.Single(channel._remoteCandidates.GetAll());
                 Assert.Null(channel.NominatedEntry);
             }
@@ -261,7 +261,7 @@ namespace SIPSorcery.Net.UnitTests
                 var reply = Assert.Single(replies);
                 Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, reply.Header.MessageType);
                 Assert.Equal(expectedErrorCode, GetErrorCode(reply));
-                Assert.Empty(channel._checklist);
+                Assert.Empty(channel._checklist.GetEntries());
                 Assert.Single(channel._remoteCandidates.GetAll());
                 Assert.Null(channel.NominatedEntry);
             }
@@ -313,7 +313,7 @@ namespace SIPSorcery.Net.UnitTests
                 var reply = Assert.Single(replies);
                 Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, reply.Header.MessageType);
                 Assert.Equal(expectedErrorCode, GetErrorCode(reply));
-                Assert.Empty(channel._checklist);
+                Assert.Empty(channel._checklist.GetEntries());
                 Assert.Null(channel.NominatedEntry);
             }
             finally

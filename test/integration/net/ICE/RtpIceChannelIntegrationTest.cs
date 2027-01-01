@@ -134,7 +134,7 @@ namespace SIPSorcery.Net.IntegrationTests
             var remoteCandidate2 = RTCIceCandidate.Parse("candidate:408132417 1 udp 2113937150 192.168.11.51 51268 typ host generation 0 ufrag CI7o network-cost 999");
             rtpIceChannel.AddRemoteCandidate(remoteCandidate2);
 
-            foreach (var entry in rtpIceChannel._checklist)
+            foreach (var entry in rtpIceChannel._checklist.GetEntries())
             {
                 logger.LogDebug("checklist entry priority {Priority}.", entry.Priority);
             }
@@ -168,12 +168,12 @@ namespace SIPSorcery.Net.IntegrationTests
 
             await Task.Delay(500);
 
-            foreach (var entry in rtpIceChannel._checklist)
+            foreach (var entry in rtpIceChannel._checklist.GetEntries())
             {
                 logger.LogDebug("checklist entry: {LocalCandidate}->{RemoteCandidate}", entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
             }
 
-            Assert.Single(rtpIceChannel._checklist);
+            Assert.Single(rtpIceChannel._checklist.GetEntries());
         }
 
         /// <summary>
@@ -204,7 +204,7 @@ namespace SIPSorcery.Net.IntegrationTests
 
             await Task.Delay(2000);
 
-            var checklistEntry = rtpIceChannel._checklist.Single();
+            var checklistEntry = rtpIceChannel._checklist.GetEntries().Single();
 
             logger.LogDebug("Checklist entry state {State}, last check sent at {LastCheckSentAt}.", checklistEntry.State, checklistEntry.LastCheckSentAt);
 
@@ -240,16 +240,16 @@ namespace SIPSorcery.Net.IntegrationTests
             // whose entries have all failed running (RFC 8838 Section 8), until the failed timeout.
             rtpIceChannel.SetRemoteEndOfCandidates(null);
 
-            logger.LogDebug("ICE session retry interval {RTO}ms.", rtpIceChannel.RTO);
+            logger.LogDebug("ICE session retry interval {RTO}ms.", rtpIceChannel._checks.RTO);
 
             await Task.Delay(1000);
 
-            rtpIceChannel._checklist.Single().FirstCheckSentAt = DateTime.UtcNow.Subtract(TimeSpan.FromSeconds(RtpIceChannel.FAILED_TIMEOUT_PERIOD));
+            rtpIceChannel._checklist.GetEntries().Single().FirstCheckSentAt = DateTime.UtcNow.Subtract(TimeSpan.FromSeconds(RtpIceChannel.FAILED_TIMEOUT_PERIOD));
 
             await Task.Delay(1000);
 
-            Assert.Equal(ChecklistEntryState.Failed, rtpIceChannel._checklist.Single().State);
-            Assert.Equal(ChecklistState.Failed, rtpIceChannel._checklistState);
+            Assert.Equal(ChecklistEntryState.Failed, rtpIceChannel._checklist.GetEntries().Single().State);
+            Assert.Equal(ChecklistState.Failed, rtpIceChannel._checklist.State);
             Assert.Equal(RTCIceConnectionState.failed, rtpIceChannel.IceConnectionState);
         }
 

@@ -596,7 +596,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.NotSame(before, channel._connectivityChecksTimer);
 
                 // What the callback from before the restart does once it has found the channel connected.
-                channel.SendCheckOnConnectedPair(nominated, before);
+                channel._checks.CheckConnectedPair(nominated);
 
                 Assert.NotEqual(RTCIceConnectionState.connected, channel.IceConnectionState);
                 Assert.DoesNotContain(RTCIceConnectionState.connected, states);

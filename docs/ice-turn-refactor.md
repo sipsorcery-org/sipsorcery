@@ -17,7 +17,8 @@ that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for t
 servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made one receive path
 for relayed packets. I6 was then fixed in place. Step 6 moved
 gathering into `IceGatherer`, and step 7 the remote candidates into
-`IceRemoteCandidates`. Step 8 is next.
+`IceRemoteCandidates`. Step 8 split the checklist, the checks and the nomination into classes of their
+own, and fixed B4. Step 9 is next.
 
 ## Summary
 
@@ -33,7 +34,7 @@ gathering into `IceGatherer`, and step 7 the remote candidates into
   [Section 1.5](#15-where-todays-behaviour-breaks-the-standards) lists four conflicts, with the
   clause and the step that fixes each, and [section 1.6](#16-bugs-found-by-reading) five bugs
   found on the way.
-- **What.** Six internal classes, with `RtpIceChannel` kept as the public face:
+- **What.** Seven internal classes, with `RtpIceChannel` kept as the public face:
   1. `IceServerConnections`: the TCP and TLS connections to STUN and TURN servers;
   2. `TurnClientAllocation`: one per TURN server, everything TURN: the allocation, permissions
      per peer address, channel bindings, framing both ways, refreshes;
@@ -41,7 +42,8 @@ gathering into `IceGatherer`, and step 7 the remote candidates into
   4. `IceRemoteCandidates`: the remote candidates, their ICE generations, end-of-candidates,
      the source address filter, DNS and mDNS;
   5. `IceChecklist`: the candidate pairs and their lock;
-  6. `IceConnectivityChecks`: checks, binding requests and responses, nomination, role conflicts;
+  6. `IceConnectivityChecks`: checks, binding requests and responses, role conflicts;
+  7. `IceNomination`: which pair to nominate, and which of the remote peer's nominations to use;
 
   and `TurnClient` rebuilt on `TurnClientAllocation`.
 
@@ -223,7 +225,8 @@ IceGatherer   IceRemoteCandidates  IceChecklist ◄── IceConnectivityChecks 
 | `IceGatherer` | Host candidates; each server's state machine (DNS, Binding to a STUN server, the allocation for a TURN server); gathering state; gathering again on restart | 1.1 rows 3–4 | 550 |
 | `IceRemoteCandidates` | The remote candidates, which ICE generation each is from, end-of-candidates, the known end point snapshot, DNS and mDNS resolution | 1.1 row 5, the resolution half of `UpdateChecklist` | 400 |
 | `IceChecklist` | The pairs and `_checklistLock`; adding, sorting, pruning; finding a pair for a response or a request; timeouts and failure; `IsAuthenticatedRemoteEndPoint`; the snapshot | 1.1 row 6 | 450 |
-| `IceConnectivityChecks` | Sending checks, binding requests and responses, nomination (controlling, the relayed-pair wait, renomination), role conflicts | 1.1 rows 7–9 | 1,000 |
+| `IceConnectivityChecks` | Sending checks, binding requests and responses, role conflicts, the connection state | 1.1 rows 7–9 | 1,000 |
+| `IceNomination` | Choosing the pair: controlling, the relayed-pair wait, renomination. It sends nothing | 1.1 rows 7–9 | 200 |
 
 `TurnAllocation` is taken: the server's public class (TurnServer.cs:112), in the same namespace.
 Hence `TurnClientAllocation`. `IceServer` keeps what any server has: the URI, credentials, end
@@ -573,6 +576,25 @@ that read `_checklist`, `_checklistState`, `_localChecklistCandidate` and
 `_relayChecklistCandidates` read them through the checklist (section 4). B4: a guard so one
 checklist run is in progress at a time. If `IceConnectivityChecks` comes out over 1,000 lines,
 nomination (about 250) goes into a class of its own.
+
+Done. `RtpIceChannel` is 1,434 lines, `IceChecklist` 686, `IceConnectivityChecks` 979 and `IceNomination` 210.
+The channel is over the estimate by what it keeps: the TURN framing for `Send`, the server lookups, the
+restart, and the public members that forward. The checks reach the channel through `IIceChecksHost`, as an
+allocation does through `ITurnAllocationHost`.
+
+B4 was reproduced: while five candidates' mDNS lookups were waiting, five runs of the checklist were held,
+and each sent a check as the lookups were answered. A guard alone would have made one run wait for the
+lookup and hold up every other pair's checks. So a run doesn't wait for anything now: a candidate with a
+host name is paired when its lookup is done, and a later run checks the pair. There's one lookup for each
+candidate, for all its pairs, where there was one for each pair. Runs don't overlap: one that comes while
+another is in progress isn't made, and a restart waits for the one in progress.
+
+The locks changed, as section 1.4 asks. The checklist's lock is private to `IceChecklist`, and no check is
+sent, and no event raised, while it's held. A run holds a lock of its own, which only a restart waits for,
+and sends under it. The failed event is raised once that's released. Choosing a pair to nominate has a lock
+too, so that two checks succeeding at once on two threads don't each nominate one.
+
+No transcript changed. The interop checks by hand (section 4) are still to do.
 
 **Step 9 – `TurnClient` on the allocation.** The SIP-call TURN client becomes a thin wrapper:
 `GetRelayEndPoint`, `CreatePermission` and its timers go through a `TurnClientAllocation` over

@@ -61,16 +61,16 @@ namespace SIPSorcery.Net.UnitTests
             {
                 channel.AddRemoteCandidate(peer.Candidate());
 
-                await WaitFor(() => channel._checklist.ToArray().Any(x => x?.State == ChecklistEntryState.Failed), "the pair failed");
+                await WaitFor(() => channel._checklist.GetEntries().Any(x => x?.State == ChecklistEntryState.Failed), "the pair failed");
                 await Task.Delay(SETTLE_MILLISECONDS);
 
                 Assert.Equal(RTCIceConnectionState.checking, channel.IceConnectionState);
-                Assert.Equal(ChecklistState.Running, channel._checklistState);
+                Assert.Equal(ChecklistState.Running, channel._checklist.State);
 
                 channel.SetRemoteEndOfCandidates(null);
 
                 await WaitFor(() => channel.IceConnectionState == RTCIceConnectionState.failed, "failed after end-of-candidates");
-                Assert.Equal(ChecklistState.Failed, channel._checklistState);
+                Assert.Equal(ChecklistState.Failed, channel._checklist.State);
             }
             finally
             {
@@ -97,7 +97,7 @@ namespace SIPSorcery.Net.UnitTests
             {
                 channel.AddRemoteCandidate(failing.Candidate());
 
-                await WaitFor(() => channel._checklist.ToArray().Any(x => x?.State == ChecklistEntryState.Failed), "the pair failed");
+                await WaitFor(() => channel._checklist.GetEntries().Any(x => x?.State == ChecklistEntryState.Failed), "the pair failed");
                 await Task.Delay(SETTLE_MILLISECONDS);
                 Assert.Equal(RTCIceConnectionState.checking, channel.IceConnectionState);
 
@@ -143,7 +143,7 @@ namespace SIPSorcery.Net.UnitTests
                 channel.SetRemoteEndOfCandidates(null);
 
                 Assert.True(await Task.WhenAny(resolving.Task, Task.Delay(5000)) == resolving.Task, "The mDNS name wasn't looked up within 5 s.");
-                await WaitFor(() => channel._checklist.ToArray().Any(x => x?.State == ChecklistEntryState.Failed), "the first pair failed");
+                await WaitFor(() => channel._checklist.GetEntries().Any(x => x?.State == ChecklistEntryState.Failed), "the first pair failed");
                 await Task.Delay(SETTLE_MILLISECONDS);
 
                 Assert.Equal(RTCIceConnectionState.checking, channel.IceConnectionState);

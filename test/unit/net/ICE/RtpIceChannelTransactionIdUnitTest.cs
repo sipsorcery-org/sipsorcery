@@ -90,7 +90,7 @@ namespace SIPSorcery.Net.UnitTests
 
             for (int i = 0; i < 3; i++)
             {
-                channel.SendCheckOnConnectedPair(channel.NominatedEntry, channel._connectivityChecksTimer);
+                channel._checks.CheckConnectedPair(channel.NominatedEntry);
             }
             await WaitFor(() => peer.Checks.Count >= before + 3, "three checks for consent received");
 
@@ -118,8 +118,8 @@ namespace SIPSorcery.Net.UnitTests
             peer.AnswerDelay = (_, _) => -1;
             int before = peer.Checks.Count;
 
-            channel.SendCheckOnConnectedPair(entry, channel._connectivityChecksTimer);
-            channel.SendCheckOnConnectedPair(entry, channel._connectivityChecksTimer);
+            channel._checks.CheckConnectedPair(entry);
+            channel._checks.CheckConnectedPair(entry);
             await WaitFor(() => peer.Checks.Count >= before + 2, "two checks for consent received");
 
             var earlier = peer.Checks.Skip(before).First();
@@ -177,7 +177,7 @@ namespace SIPSorcery.Net.UnitTests
             await WaitFor(() => entry.TurnPermissionsResponseAt > grantedAt, "the refresh answered");
 
             int before = peer.Checks.Count;
-            channel.SendCheckOnConnectedPair(entry, channel._connectivityChecksTimer);
+            channel._checks.CheckConnectedPair(entry);
             await WaitFor(() => peer.Checks.Count > before, "a check for consent after the refresh");
 
             var refreshIds = refreshes.Select(TransactionId).ToList();
@@ -215,7 +215,6 @@ namespace SIPSorcery.Net.UnitTests
 
             var relayed = new ChecklistEntry(relayCandidate, remoteCandidate, true);
             var direct = new ChecklistEntry(hostCandidate, remoteCandidate, true);
-            var nominatedEntry = typeof(RtpIceChannel).GetProperty(nameof(RtpIceChannel.NominatedEntry));
 
             var media = new byte[20];
             media[0] = 0x80;
@@ -228,7 +227,7 @@ namespace SIPSorcery.Net.UnitTests
                 bool relay = true;
                 while (!stop.IsCancellationRequested)
                 {
-                    nominatedEntry.SetValue(channel, relay ? relayed : direct);
+                    channel._checklist.NominatedEntry = relay ? relayed : direct;
                     relay = !relay;
                 }
             });
