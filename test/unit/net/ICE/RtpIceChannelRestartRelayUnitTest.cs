@@ -688,12 +688,17 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// Stands between the channel and a TURN server, on a TCP or TLS connection of its own, which it can
-        /// drop. Its port is taken from the start, and refuses connections until <see cref="Start"/>.
+        /// drop. Its port refuses connections until <see cref="Start"/>.
         /// </summary>
+        /// <remarks>
+        /// The port has no socket on it until then. One that's bound but not listening refuses connections too,
+        /// except on macOS, which drops the attempt and answers nothing.
+        /// </remarks>
         private sealed class DroppingProxy : IDisposable
         {
             private readonly Socket _listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             private readonly X509Certificate2 _certificate;
+            private readonly int _port;
             private readonly int _serverPort;
             private readonly ConcurrentBag<Socket> _sockets = new ConcurrentBag<Socket>();
             private int _accepted;
@@ -701,9 +706,14 @@ namespace SIPSorcery.Net.UnitTests
             public DroppingProxy(int serverPort, bool tls)
             {
                 _serverPort = serverPort;
-                _listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                int port = ((IPEndPoint)_listener.LocalEndPoint).Port;
-                Url = tls ? $"turns:127.0.0.1:{port}" : $"turn:127.0.0.1:{port}?transport=tcp";
+
+                using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    _port = ((IPEndPoint)probe.LocalEndPoint).Port;
+                }
+
+                Url = tls ? $"turns:127.0.0.1:{_port}" : $"turn:127.0.0.1:{_port}?transport=tcp";
 
                 if (tls)
                 {
@@ -719,6 +729,7 @@ namespace SIPSorcery.Net.UnitTests
 
             public void Start()
             {
+                _listener.Bind(new IPEndPoint(IPAddress.Loopback, _port));
                 _listener.Listen(5);
                 _ = Task.Run(() =>
                 {

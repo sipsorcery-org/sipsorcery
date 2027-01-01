@@ -1,6 +1,6 @@
 # RestartAllocatesAgainWhenTheServerLostTheAllocation
 
-The channel, connected to the peer through a TURN server over UDP, restarts ICE after the server has restarted and lost the allocation.
+The channel, connected to the peer through a TURN server over UDP, restarts ICE after the server has restarted and lost the allocation. The pair in use gets a permission on the new one.
 
 ## connect
 
@@ -27,3 +27,5 @@ turn-udp
   <- RefreshErrorResponse t7 ERROR-CODE=437
   -> Allocate t8 REQUESTED-TRANSPORT=UDP REQUESTED-ADDRESS-FAMILY=IPv4 credentials
   <- AllocateSuccessResponse t8 LIFETIME=600 XOR-RELAYED-ADDRESS=turn-udp.relay XOR-MAPPED-ADDRESS=channel
+  -> CreatePermission t9 XOR-PEER-ADDRESS=peer credentials
+  <- CreatePermissionSuccessResponse t9

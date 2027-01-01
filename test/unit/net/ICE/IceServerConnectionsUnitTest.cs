@@ -322,10 +322,14 @@ namespace SIPSorcery.Net.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            // A port that's free: bound, so nothing else takes it, but not listening.
-            using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            int port = ((IPEndPoint)listener.LocalEndPoint).Port;
+            // A port with no socket on it. One that's bound but not listening refuses too, and couldn't be taken
+            // by anything else, except on macOS, which drops the connection attempt and answers nothing.
+            int port;
+            using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                port = ((IPEndPoint)probe.LocalEndPoint).Port;
+            }
 
             var connections = Create((r, p, e, b) => { }, () => false, $"turn:127.0.0.1:{port}?transport=tcp");
 
@@ -341,6 +345,8 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.Equal(SocketError.ConnectionRefused, error);
                 Assert.False(connections.TryTakeFailure(iceServer._uri, out _));
 
+                using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
                 listener.Listen(1);
                 var message = Message();
                 Assert.Equal(SocketError.Success, connections.Send(iceServer, message, false));
