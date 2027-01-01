@@ -124,7 +124,6 @@ namespace SIPSorcery.Net
         private const int ICE_UFRAG_LENGTH = 6;
         private const int ICE_PASSWORD_LENGTH = 28;
         private const int MAX_CHECKLIST_ENTRIES = 25;       // Maximum number of entries that can be added to the checklist of candidate pairs.
-        private const string MDNS_TLD = ".local";           // Top Level Domain name for multicast lookups as per RFC6762.
         private const int CONNECTED_CHECK_PERIOD = 3;       // The period in seconds to send STUN connectivity checks once connected.
         private const int RENOMINATION_CHECK_INTERVAL_MS = 500; // Minimum spacing of the checks that verify an entry the remote peer nominates once connected.
         private const int RENOMINATION_CHECK_GRACE_MS = 1000;   // How long an entry that has answered before keeps its claim while a check on it is unanswered.
@@ -137,8 +136,10 @@ namespace SIPSorcery.Net
         public const string SDP_MID = "0";
         public const int SDP_MLINE_INDEX = 0;
 
-        private static DnsClient.LookupClient _dnsLookupClient;
-
+        /// <summary>
+        /// The name servers that resolve remote candidates' host names, other than mDNS ones, or null for the
+        /// system's. A channel uses the ones set when it's made.
+        /// </summary>
         public static List<DnsClient.NameServer> DefaultNameServers { get; set; }
 
         /// <summary>
@@ -275,36 +276,10 @@ namespace SIPSorcery.Net
             }
         }
 
-        internal ConcurrentBag<RTCIceCandidate> _remoteCandidates = new ConcurrentBag<RTCIceCandidate>();
-
-        // Precomputed, normalised snapshot of the known remote candidate endpoints, read by the
-        // per-packet IsKnownRemoteEndPoint filter. The candidate set is read-heavy (per packet) and
-        // write-rare (only during ICE negotiation), so the IPv4-mapped IPv6 normalisation is done
-        // once here whenever the set or a candidate's resolved endpoint changes; the hot path is then
-        // a lock-free hash lookup. The set is immutable once published and rebuilt under the lock.
-        private readonly object _remoteCandidatesSnapshotLock = new object();
-        private volatile HashSet<IPEndPoint> _knownRemoteEndPoints = new HashSet<IPEndPoint>();
-
         /// <summary>
-        /// A queue of remote ICE candidates that have been added to the session and that
-        /// are waiting to be processed to determine if they will create a new checklist entry.
+        /// The remote candidates and credentials, for the current ICE generation and those before a restart.
         /// </summary>
-        private ConcurrentQueue<RTCIceCandidate> _pendingRemoteCandidates = new ConcurrentQueue<RTCIceCandidate>();
-
-        /// <summary>
-        /// The remote candidates of the ICE generations before a restart: every one known when the
-        /// restart's checklist starts. That checklist doesn't pair them (RFC 8445 Section 9), while
-        /// <see cref="_remoteCandidates"/> keeps them for the source address filter, as media goes on over
-        /// the pair in use until the restart nominates another. Compared by reference, RTCIceCandidate
-        /// having no equality of its own. Guarded by <see cref="_checklistLock"/>.
-        /// </summary>
-        private readonly HashSet<RTCIceCandidate> _previousGenerationRemoteCandidates = new HashSet<RTCIceCandidate>();
-
-        /// <summary>
-        /// The remote candidates being paired by <see cref="UpdateChecklist"/>, which can wait on an mDNS
-        /// or DNS lookup. The checklist isn't failed while any are (RFC 8838 Section 8).
-        /// </summary>
-        private int _remoteCandidatesBeingPaired;
+        internal readonly IceRemoteCandidates _remoteCandidates;
 
         /// <summary>
         /// The state of the checklist as the ICE checks are carried out.
@@ -437,27 +412,8 @@ namespace SIPSorcery.Net
         /// </summary>
         public string LocalIcePassword { get; private set; }
 
-        public string RemoteIceUser { get; private set; }
-        public string RemoteIcePassword { get; private set; }
-
-        /// <summary>
-        /// Set by <see cref="Restart"/> until the remote peer's credentials for the restart are set.
-        /// Until then the remote credentials are the ones from before the restart, which the remote
-        /// peer no longer accepts, and the new ones that replace them are part of this restart rather
-        /// than one of the remote peer's.
-        /// </summary>
-        private volatile bool _restartAwaitingRemoteCredentials;
-
-        /// <summary>
-        /// The remote username fragments from before an ICE restart.
-        /// </summary>
-        private readonly ConcurrentDictionary<string, bool> _previousRemoteIceUsers = new ConcurrentDictionary<string, bool>();
-
-        /// <summary>
-        /// Set once the remote peer has indicated end-of-candidates for the current ICE generation
-        /// (RFC 8838 Section 14). An ICE restart clears it.
-        /// </summary>
-        private volatile bool _remoteEndOfCandidates;
+        public string RemoteIceUser => _remoteCandidates.UsernameFragment;
+        public string RemoteIcePassword => _remoteCandidates.Password;
 
         private bool _closed = false;
 
@@ -656,14 +612,8 @@ namespace SIPSorcery.Net
             _gatherer.OnCandidate += candidate => OnIceCandidate?.Invoke(candidate);
             _gatherer.OnStateChange += state => OnIceGatheringStateChange?.Invoke(state);
 
-            if (DefaultNameServers != null)
-            {
-                _dnsLookupClient = new DnsClient.LookupClient(DefaultNameServers.ToArray());
-            }
-            else
-            {
-                _dnsLookupClient = new DnsClient.LookupClient();
-            }
+            _remoteCandidates = new IceRemoteCandidates(component, DefaultNameServers);
+            _remoteCandidates.OnCandidateError += (candidate, error) => OnIceCandidateError?.Invoke(candidate, error);
         }
 
         /// <summary>
@@ -756,27 +706,7 @@ namespace SIPSorcery.Net
         {
             logger.LogDebug("RTP ICE Channel remote credentials set.");
 
-            bool isChange = RemoteIceUser != null &&
-                (username != RemoteIceUser || password != RemoteIcePassword);
-
-            // After Restart() the new remote credentials are this end's restart completing. Otherwise
-            // new remote credentials are the remote peer restarting ICE (RFC 9429 Section 5.10).
-            bool isRemoteRestart = isChange && !_restartAwaitingRemoteCredentials;
-            _restartAwaitingRemoteCredentials = false;
-
-            if (isChange && username != RemoteIceUser)
-            {
-                _previousRemoteIceUsers.TryAdd(RemoteIceUser, true);
-            }
-
-            if (isChange)
-            {
-                // New remote credentials are a new ICE generation, with candidates of its own.
-                _remoteEndOfCandidates = false;
-            }
-
-            RemoteIceUser = username;
-            RemoteIcePassword = password;
+            bool isRemoteRestart = _remoteCandidates.SetCredentials(username, password);
 
             if (isRemoteRestart && IceConnectionState != RTCIceConnectionState.@new)
             {
@@ -825,89 +755,7 @@ namespace SIPSorcery.Net
         /// Adds a remote ICE candidate to the RTP ICE Channel.
         /// </summary>
         /// <param name="candidate">An ICE candidate from the remote party.</param>
-        public void AddRemoteCandidate(RTCIceCandidate candidate)
-        {
-            if (candidate == null || string.IsNullOrWhiteSpace(candidate.address))
-            {
-                // Note that the way ICE signals the end of the gathering stage is to send
-                // an empty candidate or "end-of-candidates" SDP attribute.
-                OnIceCandidateError?.Invoke(candidate, "Remote ICE candidate was empty.");
-            }
-            else if (candidate.component != Component)
-            {
-                // This occurs if the remote party made an offer and assumed we couldn't multiplex the audio and video streams.
-                // It will offer the same ICE candidates separately for the audio and video announcements.
-                OnIceCandidateError?.Invoke(candidate, "Remote ICE candidate has unsupported component.");
-            }
-            else if (candidate.sdpMLineIndex != 0)
-            {
-                // This implementation currently only supports audio and video multiplexed on a single channel.
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate only supports multiplexed media, excluding remote candidate with non-zero sdpMLineIndex of {candidate.sdpMLineIndex}.");
-            }
-            else if (candidate.protocol == RTCIceProtocol.tcp && candidate.tcpType == RTCIceTcpCandidateType.active)
-            {
-                // Active TCP candidates (RFC 6544) only make outbound connections and advertise the discard
-                // port 9 as a placeholder, so there is never anything to connect to. Browsers, e.g. Chrome,
-                // send these alongside their UDP candidates. Even with TCP support they could only be paired
-                // with a local passive candidate.
-                logger.LogDebug("RTP ICE Channel ignoring remote active TCP candidate {Candidate}.", candidate);
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate is an active TCP candidate, which has no listening port that can be connected to.");
-            }
-            else if (candidate.protocol != RTCIceProtocol.udp)
-            {
-                // This implementation currently only supports UDP for RTP communications.
-                logger.LogDebug("RTP ICE Channel ignoring remote {Protocol} candidate {Candidate}.", candidate.protocol, candidate);
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate has an unsupported transport protocol {candidate.protocol}.");
-            }
-            else if (IPAddress.TryParse(candidate.address, out var addr) &&
-                (IPAddress.Any.Equals(addr) || IPAddress.IPv6Any.Equals(addr)))
-            {
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate had a wildcard IP address {candidate.address}.");
-            }
-            else if (candidate.port <= 0 || candidate.port > IPEndPoint.MaxPort)
-            {
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate had an invalid port {candidate.port}.");
-            }
-            else if(IPAddress.TryParse(candidate.address, out var addrIPv6) &&
-                    addrIPv6.AddressFamily == AddressFamily.InterNetworkV6 &&
-                    !Socket.OSSupportsIPv6 &&
-                    NetServices.HasActiveIPv6Address())
-            {
-                OnIceCandidateError?.Invoke(candidate, $"Remote ICE candidate was for IPv6 but OS does not support {candidate.address}.");
-            }
-            else
-            {
-                // Have a remote candidate. Connectivity checks can start. Note because we support ICE trickle
-                // we may also still be gathering candidates. Connectivity checks and gathering can be done in parallel.
-
-                logger.LogDebug("RTP ICE Channel received remote candidate: {candidate}", candidate);
-
-                _remoteCandidates.Add(candidate);
-
-                if (IsBeforeRestartRemoteIceUser(candidate.usernameFragment))
-                {
-                    // A candidate of the remote peer's ICE generation from before a restart. It's kept
-                    // for the source address filter, but not paired (RFC 8445 Section 9).
-                    logger.LogDebug("RTP ICE Channel not pairing remote candidate {Candidate}, it's from before the ICE restart.", candidate.ToShortString());
-
-                    lock (_checklistLock)
-                    {
-                        _previousGenerationRemoteCandidates.Add(candidate);
-                    }
-                }
-                else
-                {
-                    lock (_checklistLock)
-                    {
-                        _previousGenerationRemoteCandidates.Remove(candidate);
-                    }
-
-                    _pendingRemoteCandidates.Enqueue(candidate);
-                }
-
-                RefreshRemoteCandidatesSnapshot();
-            }
-        }
+        public void AddRemoteCandidate(RTCIceCandidate candidate) => _remoteCandidates.Add(candidate);
 
         /// <summary>
         /// Returns true if <paramref name="remoteEP"/> matches the address and port of any known
@@ -929,25 +777,9 @@ namespace SIPSorcery.Net
         /// </summary>
         internal bool IsKnownRemoteEndPoint(IPEndPoint remoteEP)
         {
-            if (remoteEP == null)
-            {
-                return false;
-            }
-
             // The source translator (hairpin reconciliation, the same one used when canonicalising
             // peer-reflexive candidates) transforms the observed source, so it has to stay per packet.
-            // The candidate-side IPv4-mapped IPv6 normalisation (issue #1603) is precomputed in
-            // _knownRemoteEndPoints, so here only the incoming endpoint is normalised, and only when it
-            // is itself IPv4-mapped, before a lock-free O(1) lookup.
-            var effectiveRemoteEP = RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP;
-            var remoteAddr = effectiveRemoteEP.Address.IsIPv4MappedToIPv6
-                ? effectiveRemoteEP.Address.MapToIPv4()
-                : effectiveRemoteEP.Address;
-            var lookupEP = ReferenceEquals(remoteAddr, effectiveRemoteEP.Address)
-                ? effectiveRemoteEP
-                : new IPEndPoint(remoteAddr, effectiveRemoteEP.Port);
-
-            return _knownRemoteEndPoints.Contains(lookupEP);
+            return remoteEP != null && _remoteCandidates.IsKnownEndPoint(RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP);
         }
 
         /// <summary>
@@ -976,8 +808,8 @@ namespace SIPSorcery.Net
 
             // Matched the same way as a binding request (FindChecklistEntryForBindingRequest): on the
             // source as received, or as the hairpin translator maps it.
-            var receivedEP = NormaliseIPv4Mapped(remoteEP);
-            var canonicalEP = NormaliseIPv4Mapped(RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP);
+            var receivedEP = IceRemoteCandidates.NormaliseIPv4Mapped(remoteEP);
+            var canonicalEP = IceRemoteCandidates.NormaliseIPv4Mapped(RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP);
 
             lock (_checklistLock)
             {
@@ -994,7 +826,7 @@ namespace SIPSorcery.Net
                         continue;
                     }
 
-                    candidateEP = NormaliseIPv4Mapped(candidateEP);
+                    candidateEP = IceRemoteCandidates.NormaliseIPv4Mapped(candidateEP);
                     if (candidateEP.Equals(receivedEP) || candidateEP.Equals(canonicalEP))
                     {
                         return true;
@@ -1003,40 +835,6 @@ namespace SIPSorcery.Net
             }
 
             return false;
-        }
-
-        private static IPEndPoint NormaliseIPv4Mapped(IPEndPoint endPoint) =>
-            endPoint.Address.IsIPv4MappedToIPv6 ? new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port) : endPoint;
-
-        /// <summary>
-        /// Rebuilds the precomputed snapshot of normalised remote candidate endpoints read by
-        /// <see cref="IsKnownRemoteEndPoint"/>. Called when a remote candidate is added or its endpoint
-        /// is resolved (both rare). IPv4-mapped IPv6 candidate addresses are normalised to pure IPv4
-        /// here, once, so the per-packet check does not have to. The lock makes the rebuild and publish
-        /// atomic so a concurrent add cannot leave a stale snapshot.
-        /// </summary>
-        internal void RefreshRemoteCandidatesSnapshot()
-        {
-            lock (_remoteCandidatesSnapshotLock)
-            {
-                var endPoints = new HashSet<IPEndPoint>();
-
-                foreach (var candidate in _remoteCandidates)
-                {
-                    var candidateEP = candidate?.DestinationEndPoint;
-                    if (candidateEP == null)
-                    {
-                        continue;
-                    }
-
-                    var candidateAddr = candidateEP.Address.IsIPv4MappedToIPv6
-                        ? candidateEP.Address.MapToIPv4()
-                        : candidateEP.Address;
-                    endPoints.Add(new IPEndPoint(candidateAddr, candidateEP.Port));
-                }
-
-                _knownRemoteEndPoints = endPoints;
-            }
         }
 
         /// <summary>
@@ -1065,7 +863,7 @@ namespace SIPSorcery.Net
             LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
             LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
             _localChecklistCandidate.usernameFragment = LocalIceUser;
-            _restartAwaitingRemoteCredentials = true;
+            _remoteCandidates.AwaitRestartCredentials();
 
             _gatherer.UsernameFragment = LocalIceUser;
 
@@ -1167,14 +965,10 @@ namespace SIPSorcery.Net
             lock (_checklistLock)
             {
                 _checklist?.Clear();
-                _previousGenerationRemoteCandidates.UnionWith(_remoteCandidates);
+                _remoteCandidates.StartGeneration();
                 _checklistState = ChecklistState.Running;
                 _relayedSuccessAt = DateTime.MinValue;
             }
-
-            while (_pendingRemoteCandidates.TryDequeue(out _)) { }
-
-            _remoteEndOfCandidates = false;
         }
 
         /// <summary>
@@ -1182,7 +976,7 @@ namespace SIPSorcery.Net
         /// (RFC 8838 Section 14). Candidates it trickles after that are ignored. An ICE restart
         /// clears it.
         /// </summary>
-        internal bool RemoteEndOfCandidates => _remoteEndOfCandidates;
+        internal bool RemoteEndOfCandidates => _remoteCandidates.EndOfCandidates;
 
         /// <summary>
         /// Records the remote peer's end-of-candidates indication (RFC 8838 Section 14).
@@ -1200,51 +994,14 @@ namespace SIPSorcery.Net
         /// <param name="usernameFragment">The username fragment the indication is for, null if it
         /// doesn't say. An indication for credentials other than the current remote ones is
         /// ignored: it is for an ICE generation still to come.</param>
-        internal void SetRemoteEndOfCandidates(string usernameFragment)
-        {
-            if (usernameFragment != null && RemoteIceUser != null && usernameFragment != RemoteIceUser)
-            {
-                logger.LogDebug("RTP ICE Channel end-of-candidates indication for username fragment {UsernameFragment} ignored, the remote one is {RemoteIceUser}.",
-                    usernameFragment, RemoteIceUser);
-                return;
-            }
-
-            if (!_remoteEndOfCandidates)
-            {
-                logger.LogDebug("RTP ICE Channel remote end-of-candidates indication received, later remote candidates will be ignored.");
-                _remoteEndOfCandidates = true;
-            }
-        }
+        internal void SetRemoteEndOfCandidates(string usernameFragment) => _remoteCandidates.SetEndOfCandidates(usernameFragment);
 
         /// <summary>
         /// Whether a remote username fragment is one the remote peer used before an ICE restart. A
         /// candidate with it belongs to an earlier ICE generation. A username fragment that has not
         /// been seen yet may belong to a remote description still to be set.
         /// </summary>
-        internal bool IsPreviousRemoteIceUser(string usernameFragment) =>
-            usernameFragment != null && usernameFragment != RemoteIceUser &&
-            _previousRemoteIceUsers.ContainsKey(usernameFragment);
-
-        /// <summary>
-        /// Whether a remote username fragment is from the remote peer's ICE generation before a restart:
-        /// one it used before a restart, or, while a restart of this end waits for the remote peer's new
-        /// credentials, the one still in use, which the restart is replacing.
-        /// </summary>
-        private bool IsBeforeRestartRemoteIceUser(string usernameFragment) =>
-            IsPreviousRemoteIceUser(usernameFragment) ||
-            (_restartAwaitingRemoteCredentials && usernameFragment != null && usernameFragment == RemoteIceUser);
-
-        /// <summary>
-        /// The remote candidates of the current ICE generation, the ones the checklist may pair: all
-        /// those known but the ones from before an ICE restart.
-        /// </summary>
-        private List<RTCIceCandidate> GetGenerationRemoteCandidates()
-        {
-            lock (_checklistLock)
-            {
-                return _remoteCandidates.Where(x => !_previousGenerationRemoteCandidates.Contains(x)).ToList();
-            }
-        }
+        internal bool IsPreviousRemoteIceUser(string usernameFragment) => _remoteCandidates.IsPreviousUsernameFragment(usernameFragment);
 
         /// <summary>
         /// Whether the checklist has still to nominate an entry: before ICE first connects, and
@@ -1351,7 +1108,7 @@ namespace SIPSorcery.Net
         /// </summary>
         private async Task PairRelayCandidate(RTCIceCandidate relayCandidate)
         {
-            foreach (var remoteCandidate in GetGenerationRemoteCandidates())
+            foreach (var remoteCandidate in _remoteCandidates.GetGeneration())
             {
                 await UpdateChecklist(relayCandidate, remoteCandidate).ConfigureAwait(false);
             }
@@ -1382,64 +1139,17 @@ namespace SIPSorcery.Net
 
             // Counted from before the first await, so a candidate taken off the pending queue is always
             // either still queued or counted here while the checklist decides whether it has failed.
-            Interlocked.Increment(ref _remoteCandidatesBeingPaired);
+            _remoteCandidates.StartPairing();
 
             // This method is called in a fire and forget fashion so any exceptions need to be handled here.
             try
             {
-                // Attempt to resolve the remote candidate address.
-                if (!IPAddress.TryParse(remoteCandidate.address, out var remoteCandidateIPAddr))
-                {
-                    if (remoteCandidate.address.EndsWith(MDNS_TLD, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var addresses = await ResolveMdnsName(remoteCandidate).ConfigureAwait(false);
-                        if (addresses.Length == 0)
-                        {
-                            logger.LogWarning("RTP ICE channel MDNS resolver failed to resolve {RemoteCandidateAddress}.", remoteCandidate.address);
-                        }
-                        else
-                        {
-                            remoteCandidateIPAddr = addresses[0];
-                            logger.LogDebug("RTP ICE channel resolved MDNS hostname {RemoteCandidateAddress} to {RemoteCandidateIPAddr}.", remoteCandidate.address, remoteCandidateIPAddr);
-
-                            var remoteEP = new IPEndPoint(remoteCandidateIPAddr, remoteCandidate.port);
-                            remoteCandidate.SetDestinationEndPoint(remoteEP);
-                        }
-                    }
-                    else
-                    {
-                        // The candidate string can be a hostname or an IP address.
-                        var lookupResult = await _dnsLookupClient.QueryAsync(remoteCandidate.address, DnsClient.QueryType.A).ConfigureAwait(false);
-
-                        if (lookupResult.Answers.Count > 0)
-                        {
-                            remoteCandidateIPAddr = lookupResult.Answers.AddressRecords().FirstOrDefault()?.Address;
-                            logger.LogWarning("RTP ICE channel resolved remote candidate {RemoteCandidateAddress} to {RemoteCandidateIPAddr}.", remoteCandidate.address, remoteCandidateIPAddr);
-                        }
-                        else
-                        {
-                            logger.LogDebug("RTP ICE channel failed to resolve remote candidate {RemoteCandidateAddress}.", remoteCandidate.address);
-                        }
-
-                        if (remoteCandidateIPAddr != null)
-                        {
-                            var remoteEP = new IPEndPoint(remoteCandidateIPAddr, remoteCandidate.port);
-                            remoteCandidate.SetDestinationEndPoint(remoteEP);
-                        }
-                    }
-                }
-                else
-                {
-                    var remoteEP = new IPEndPoint(remoteCandidateIPAddr, remoteCandidate.port);
-                    remoteCandidate.SetDestinationEndPoint(remoteEP);
-                }
+                await _remoteCandidates.ResolveAsync(remoteCandidate, GetMdnsResolver()).ConfigureAwait(false);
 
                 // If the remote candidate is resolvable create a new checklist entry.
                 if (remoteCandidate.DestinationEndPoint != null)
                 {
-                    // The endpoint may have just been resolved (DNS / mDNS), so refresh the precomputed
-                    // snapshot the source filter reads against.
-                    RefreshRemoteCandidatesSnapshot();
+                    var remoteCandidateIPAddr = remoteCandidate.DestinationEndPoint.Address;
 
                     bool supportsIPv4 = true;
                     bool supportsIPv6 = false;
@@ -1468,7 +1178,7 @@ namespace SIPSorcery.Net
 
                     lock (_checklistLock)
                     {
-                        if (_previousGenerationRemoteCandidates.Contains(remoteCandidate))
+                        if (_remoteCandidates.IsPreviousGeneration(remoteCandidate))
                         {
                             // An ICE restart came while the candidate's name was being resolved. It's from the
                             // ICE generation before the restart, so it isn't paired (RFC 8445 Section 9).
@@ -1510,7 +1220,7 @@ namespace SIPSorcery.Net
             }
             finally
             {
-                Interlocked.Decrement(ref _remoteCandidatesBeingPaired);
+                _remoteCandidates.EndPairing();
             }
         }
 
@@ -1616,26 +1326,23 @@ namespace SIPSorcery.Net
             if (!_closed && (IceConnectionState == RTCIceConnectionState.@new ||
                 IceConnectionState == RTCIceConnectionState.checking))
             {
-                while (_pendingRemoteCandidates.Count() > 0)
+                while (_remoteCandidates.TryTakePending(out var candidate))
                 {
-                    if (_pendingRemoteCandidates.TryDequeue(out var candidate))
+                    if (_policy != RTCIceTransportPolicy.relay)
                     {
-                        if (_policy != RTCIceTransportPolicy.relay)
-                        {
-                            // The reason not to wait for this operation is that the ICE candidate can
-                            // contain a hostname and require a DNS lookup. There's nothing that can be done
-                            // if the DNS lookup fails so initiate the task and then keep going with
-                            // adding any other pending candidates and move on with processing the check list.
-                            _ = UpdateChecklist(_localChecklistCandidate, candidate);
-                        }
+                        // The reason not to wait for this operation is that the ICE candidate can
+                        // contain a hostname and require a DNS lookup. There's nothing that can be done
+                        // if the DNS lookup fails so initiate the task and then keep going with
+                        // adding any other pending candidates and move on with processing the check list.
+                        _ = UpdateChecklist(_localChecklistCandidate, candidate);
+                    }
 
-                        // A checklist entry for each relay candidate as well.
-                        foreach (var relayChecklistCandidate in _gatherer.RelayCandidates)
-                        {
-                            // The local relay candidate has already been checked and any hostnames 
-                            // resolved when the ICE servers were checked.
-                            await UpdateChecklist(relayChecklistCandidate, candidate).ConfigureAwait(false);
-                        }
+                    // A checklist entry for each relay candidate as well.
+                    foreach (var relayChecklistCandidate in _gatherer.RelayCandidates)
+                    {
+                        // The local relay candidate has already been checked and any hostnames
+                        // resolved when the ICE servers were checked.
+                        await UpdateChecklist(relayChecklistCandidate, candidate).ConfigureAwait(false);
                     }
                 }
 
@@ -1736,7 +1443,7 @@ namespace SIPSorcery.Net
                                     // of the ICE check is a failure, once no more candidates are to come (RFC 8838 Section 8).
                                     if (_checklist.All(x => x.State == ChecklistEntryState.Failed))
                                     {
-                                        if (AreRemoteCandidatesComplete)
+                                        if (_remoteCandidates.IsComplete)
                                         {
                                             logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
                                             FailChecklist();
@@ -1764,17 +1471,6 @@ namespace SIPSorcery.Net
                 }
             }
         }
-
-        /// <summary>
-        /// Whether the remote peer has no more candidates to give for the checklist: it has sent its
-        /// end-of-candidates indication, and the ones it gave have all been paired, none waiting on an
-        /// mDNS or DNS lookup. Until then a Trickle ICE agent keeps a checklist whose entries have all
-        /// failed running (RFC 8838 Section 8).
-        /// </summary>
-        private bool AreRemoteCandidatesComplete =>
-            _remoteEndOfCandidates &&
-            _pendingRemoteCandidates.IsEmpty &&
-            Volatile.Read(ref _remoteCandidatesBeingPaired) == 0;
 
         /// <summary>
         /// Whether the checks have run for <see cref="FAILED_TIMEOUT_PERIOD"/>, after which the checklist
@@ -2072,7 +1768,7 @@ namespace SIPSorcery.Net
                         OnIceConnectionStateChange?.Invoke(IceConnectionState);
                     }
 
-                    if (_restartAwaitingRemoteCredentials)
+                    if (_remoteCandidates.IsAwaitingRestartCredentials)
                     {
                         // The remote peer nominated a pair of this end's restart before its answer
                         // with the new remote credentials has been set. A check with the old ones
@@ -2618,7 +2314,7 @@ namespace SIPSorcery.Net
                 {
                     // Answered with a 487 Role Conflict (RFC 8445 Section 7.3.1.1), the request goes no further.
                 }
-                else if (IsBeforeRestartRemoteIceUser(GetRemoteUsernameFragment(usernameAttribute.Value)))
+                else if (_remoteCandidates.IsBeforeRestart(GetRemoteUsernameFragment(usernameAttribute.Value)))
                 {
                     // A check of the remote peer's ICE generation from before a restart: its USERNAME has the
                     // remote username fragment the restart replaced. libwebrtc sends these from the ports it
@@ -2669,7 +2365,7 @@ namespace SIPSorcery.Net
 
                     // Only the current ICE generation's candidates: one from before a restart at the same end
                     // point is the remote peer reusing it, and gets a peer reflexive candidate of this generation.
-                    var generationRemoteCandidates = matchingChecklistEntry == null ? GetGenerationRemoteCandidates() : null;
+                    var generationRemoteCandidates = matchingChecklistEntry == null ? _remoteCandidates.GetGeneration() : null;
 
                     if (matchingChecklistEntry == null &&
                         !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
@@ -2681,8 +2377,7 @@ namespace SIPSorcery.Net
                         peerRflxCandidate.SetAddressProperties(RTCIceProtocol.udp, remoteEndPoint.Address, (ushort)remoteEndPoint.Port, RTCIceCandidateType.prflx, null, 0);
                         peerRflxCandidate.SetDestinationEndPoint(remoteEndPoint);
                         logger.LogDebug("Adding peer reflex ICE candidate for {RemoteEndPoint}.", remoteEndPoint);
-                        _remoteCandidates.Add(peerRflxCandidate);
-                        RefreshRemoteCandidatesSnapshot();
+                        _remoteCandidates.AddPeerReflexive(peerRflxCandidate);
 
                         // Add a new entry to the check list for the new peer reflexive candidate.
                         ChecklistEntry entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
@@ -3100,7 +2795,10 @@ namespace SIPSorcery.Net
             packet[0] >= 128 && packet[0] <= 191 &&
             !(packet[1] >= 192 && packet[1] <= 223);
 
-        private async Task<IPAddress[]> ResolveMdnsName(RTCIceCandidate candidate)
+        /// <summary>
+        /// The application's callback to resolve mDNS host names, or null to query for them.
+        /// </summary>
+        private Func<string, Task<IPAddress[]>> GetMdnsResolver()
         {
             if (MdnsGetAddresses != null)
             {
@@ -3109,39 +2807,20 @@ namespace SIPSorcery.Net
                     logger.LogWarning("RTP ICE channel has both {PrimaryResolver} and {SecondaryResolver} set. Only {SelectedResolver} will be used.",
                         nameof(MdnsGetAddresses), nameof(MdnsResolve), nameof(MdnsGetAddresses));
                 }
-                return await MdnsGetAddresses(candidate.address).ConfigureAwait(false);
+                return MdnsGetAddresses;
             }
-            if (MdnsResolve != null)
+
+            var mdnsResolve = MdnsResolve;
+            if (mdnsResolve == null)
             {
-                var address = await MdnsResolve(candidate.address).ConfigureAwait(false);
+                return null;
+            }
+
+            return async name =>
+            {
+                var address = await mdnsResolve(name).ConfigureAwait(false);
                 return address != null ? new IPAddress[] { address } : Array.Empty<IPAddress>();
-            }
-
-
-            // Default fallback: do an actual mDNS query via MdnsResolver.
-            // Dns.GetHostAddressesAsync delegates to the OS resolver which on Windows
-            // does not reliably handle .local lookups (depends on whether the OS-level
-            // mDNS resolver is enabled, the multicast packet round-trips through the
-            // firewall in time, etc.). Without a real mDNS query Chrome-published
-            // .local candidates almost never resolve and ICE never gets to a
-            // succeeded pair.
-            IPAddress[] addresses;
-            try
-            {
-                addresses = await MdnsResolver.ResolveAsync(candidate.address).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                logger.LogError(e, "Error resolving mDNS hostname {Name}", candidate.address);
-                return Array.Empty<IPAddress>();
-            }
-
-            if (addresses.Length == 0)
-            {
-                logger.LogWarning("RTP ICE channel mDNS resolver returned no answers for {CandidateAddress} within the timeout.", candidate.address);
-                OnIceCandidateError?.Invoke(candidate, $"mDNS hostname {candidate.address} did not resolve within the query timeout.");
-            }
-            return addresses;
+            };
         }
 
         /// <summary>

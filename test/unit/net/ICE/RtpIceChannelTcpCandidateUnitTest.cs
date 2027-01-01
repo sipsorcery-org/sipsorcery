@@ -50,7 +50,7 @@ namespace SIPSorcery.Net.UnitTests
 
             channel.AddRemoteCandidate(FromInit(candidateLine));
 
-            Assert.Empty(channel._remoteCandidates);
+            Assert.Empty(channel._remoteCandidates.GetAll());
             Assert.Single(errors);
             Assert.Contains("active TCP", errors[0]);
         }
@@ -64,7 +64,7 @@ namespace SIPSorcery.Net.UnitTests
 
             channel.AddRemoteCandidate(FromInit("candidate:1 1 tcp 1518280447 192.168.1.10 50000 typ host tcptype passive generation 0"));
 
-            Assert.Empty(channel._remoteCandidates);
+            Assert.Empty(channel._remoteCandidates.GetAll());
             Assert.Single(errors);
             Assert.Contains("unsupported transport protocol tcp", errors[0]);
         }
@@ -79,7 +79,7 @@ namespace SIPSorcery.Net.UnitTests
             channel.AddRemoteCandidate(FromInit("candidate:1031129414 1 udp 2122194687 100.122.148.20 51843 typ host generation 0 ufrag zISE network-id 1 network-cost 50"));
 
             Assert.Empty(errors);
-            var remote = Assert.Single(channel._remoteCandidates.ToList());
+            var remote = Assert.Single(channel._remoteCandidates.GetAll());
             Assert.Equal(RTCIceProtocol.udp, remote.protocol);
             Assert.Equal(51843, remote.port);
         }

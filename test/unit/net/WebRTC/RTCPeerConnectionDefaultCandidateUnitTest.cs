@@ -22,7 +22,6 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
-using System.Collections.Concurrent;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
@@ -230,7 +229,7 @@ a=rtpmap:96 VP8/90000";
                 Assert.Equal(SetDescriptionResultEnum.OK, answerer.setRemoteDescription(offerer.createOffer(new RTCOfferOptions())));
 
                 var iceChannel = typeof(RTCPeerConnection).GetField("_rtpIceChannel", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(answerer);
-                var remote = (ConcurrentBag<RTCIceCandidate>)iceChannel.GetType().GetField("_remoteCandidates", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(iceChannel);
+                var remote = ((RtpIceChannel)iceChannel)._remoteCandidates.GetAll();
 
                 Assert.NotEmpty(remote);
                 Assert.Equal(remote.Count, remote.Select(c => c.ToString()).Distinct().Count());

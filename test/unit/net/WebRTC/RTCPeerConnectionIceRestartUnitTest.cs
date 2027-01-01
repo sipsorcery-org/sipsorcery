@@ -134,7 +134,7 @@ namespace SIPSorcery.Net.UnitTests
                 bob.addIceCandidate(Candidate("192.0.2.11", Credentials(restartOffer).user));
                 bob.addIceCandidate(Candidate("192.0.2.12", "next"));
 
-                var remoteAddresses = IceChannel(bob)._remoteCandidates.Select(x => x.address).ToList();
+                var remoteAddresses = IceChannel(bob)._remoteCandidates.GetAll().Select(x => x.address).ToList();
                 Assert.DoesNotContain("192.0.2.10", remoteAddresses);
                 Assert.Contains("192.0.2.11", remoteAddresses);
                 Assert.Contains("192.0.2.12", remoteAddresses);

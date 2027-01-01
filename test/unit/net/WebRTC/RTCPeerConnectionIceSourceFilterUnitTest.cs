@@ -229,9 +229,7 @@ namespace SIPSorcery.Net.UnitTests
                 (ushort)remoteEP.Port,
                 type);
             candidate.SetDestinationEndPoint(remoteEP);
-            channel._remoteCandidates.Add(candidate);
-            // Mirror the production add path, which refreshes the copy-on-write snapshot the filter reads.
-            channel.RefreshRemoteCandidatesSnapshot();
+            channel._remoteCandidates.AddPeerReflexive(candidate);
         }
 
         /// <summary>

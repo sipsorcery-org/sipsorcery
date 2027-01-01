@@ -120,7 +120,7 @@ namespace SIPSorcery.Net.UnitTests
                 channel.AddRemoteCandidate(Remote("192.168.1.50", 5000));
 
                 Assert.Empty(errors);
-                Assert.Single(channel._remoteCandidates);
+                Assert.Single(channel._remoteCandidates.GetAll());
             }
             finally
             {
@@ -167,7 +167,7 @@ namespace SIPSorcery.Net.UnitTests
                 channel.AddRemoteCandidate(candidate);
 
                 Assert.NotEmpty(errors);
-                Assert.Empty(channel._remoteCandidates);
+                Assert.Empty(channel._remoteCandidates.GetAll());
             }
             finally
             {
@@ -190,7 +190,7 @@ namespace SIPSorcery.Net.UnitTests
                 channel.AddRemoteCandidate(null);
 
                 Assert.NotEmpty(errors);
-                Assert.Empty(channel._remoteCandidates);
+                Assert.Empty(channel._remoteCandidates.GetAll());
             }
             finally
             {
@@ -226,7 +226,7 @@ namespace SIPSorcery.Net.UnitTests
 
                 Assert.Equal(new[] { STUNMessageTypesEnum.BindingSuccessResponse, STUNMessageTypesEnum.BindingSuccessResponse }, replies);
                 Assert.Same(candidate, Assert.Single(channel._checklist).RemoteCandidate);
-                Assert.Single(channel._remoteCandidates);
+                Assert.Single(channel._remoteCandidates.GetAll());
                 Assert.Null(channel.NominatedEntry);
             }
             finally
@@ -262,7 +262,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.Equal(STUNMessageTypesEnum.BindingErrorResponse, reply.Header.MessageType);
                 Assert.Equal(expectedErrorCode, GetErrorCode(reply));
                 Assert.Empty(channel._checklist);
-                Assert.Single(channel._remoteCandidates);
+                Assert.Single(channel._remoteCandidates.GetAll());
                 Assert.Null(channel.NominatedEntry);
             }
             finally
@@ -379,8 +379,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var candidate = Remote(canonicalEndPoint.Address.ToString(), checked((ushort)canonicalEndPoint.Port));
             candidate.SetDestinationEndPoint(canonicalEndPoint);
-            channel._remoteCandidates.Add(candidate);
-            channel.RefreshRemoteCandidatesSnapshot();
+            channel._remoteCandidates.AddPeerReflexive(candidate);
             return candidate;
         }
 
