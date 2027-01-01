@@ -474,11 +474,16 @@ namespace SIPSorcery.Net.UnitTests
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete &&
                 channel.Candidates.Any(x => x.type == RTCIceCandidateType.relay && x.usernameFragment == channel.LocalIceUser),
                 "the relay candidate gathered again after the restart");
+
+            // The pair from before the restart is in use until the restart has one of its own, so its peer is
+            // given a permission on the new allocation, as soon as gathering is complete.
+            await WaitFor(() => transcript.Has(x => x.ToServer && !x.FromChannel && x.Type == STUNMessageTypesEnum.CreatePermissionSuccessResponse),
+                "granted a permission on the new allocation");
             transcript.Stop();
 
             Assert(transcript, nameof(RestartAllocatesAgainWhenTheServerLostTheAllocation),
                 "The channel, connected to the peer through a TURN server over UDP, restarts ICE after the server has restarted " +
-                "and lost the allocation.");
+                "and lost the allocation. The pair in use gets a permission on the new one.");
         }
 
         /// <summary>
