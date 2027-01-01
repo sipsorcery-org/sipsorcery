@@ -37,19 +37,6 @@ namespace SIPSorcery.Net
         private static readonly ILogger logger = LogFactory.CreateLogger<IceServer>();
 
         /// <summary>
-        /// A magic cookie to use as the prefix for STUN requests generated for ICE servers.
-        /// Allows quick matching of responses for ICE servers compared to responses for
-        /// ICE candidate connectivity checks;
-        /// </summary>
-        internal const string ICE_SERVER_TXID_PREFIX = "91245";
-
-        /// <summary>
-        /// The length of the magic cookie of server ID that are used as the prefix for
-        /// each ICE server transaction ID.
-        /// </summary>
-        internal const int ICE_SERVER_TXID_PREFIX_LENGTH = 6;
-
-        /// <summary>
         /// The minimum ICE server ID that can be set.
         /// </summary>
         internal const int MINIMUM_ICE_SERVER_ID = 0;
@@ -63,10 +50,25 @@ namespace SIPSorcery.Net
         internal const int MAXIMUM_ICE_SERVER_ID = 9;
 
         /// <summary>
-        /// The maximum number of requests to send to an ICE server without getting
-        /// a response, counted from its last response if it has answered.
+        /// How long to wait for a response to a request before sending it again over UDP. It doubles each
+        /// time (RFC 8489 Section 6.2.1).
         /// </summary>
-        internal const int MAX_REQUESTS = 25;
+        internal const int INITIAL_RTO_MILLISECONDS = 500;
+
+        /// <summary>
+        /// How long after it was first sent a request fails if it isn't answered. Over UDP it has been sent
+        /// 7 times by then, and the last waited for (Rc and Rm in RFC 8489 Section 6.2.1); over TCP and TLS
+        /// it's Ti (Section 6.2.2).
+        /// </summary>
+        internal const int REQUEST_TIMEOUT_MILLISECONDS = 39500;
+
+        /// <summary>
+        /// How long gathering waits for the response to a request, as it can't complete before every server
+        /// has given its candidates or been given up on. Shorter than the request's own limit, so that a
+        /// server that's down doesn't hold up an application that waits for gathering to complete. Over UDP
+        /// the request has been sent 4 times by then: at 0, 0.5, 1.5 and 3.5 s.
+        /// </summary>
+        internal const int GATHERING_TIMEOUT_MILLISECONDS = 5000;
 
         /// <summary>
         /// The maximum number of error responses before failing the ICE server checks.
@@ -123,6 +125,8 @@ namespace SIPSorcery.Net
         /// </summary>
         internal string TransactionID { get; private set; }
 
+        private string _previousTransactionID;
+
         /// <summary>
         /// The clock the server's times are taken from, UTC: its channel's, which a test can set.
         /// </summary>
@@ -143,6 +147,12 @@ namespace SIPSorcery.Net
         /// The timestamp the most recent binding request was sent at.
         /// </summary>
         internal DateTime LastRequestSentAt { get; set; }
+
+        /// <summary>
+        /// When the request awaiting a response was first sent, or, over TCP or TLS, when the connection it
+        /// waited for was made.
+        /// </summary>
+        internal DateTime RequestStartedAt { get; set; }
 
         /// <summary>
         /// The timestamp of the most recent response received from the ICE server.
@@ -415,19 +425,72 @@ namespace SIPSorcery.Net
         /// </summary>
         internal void GenerateNewTransactionID()
         {
-            TransactionID = ICE_SERVER_TXID_PREFIX + _id.ToString()
-                + Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH - ICE_SERVER_TXID_PREFIX_LENGTH);
+            _previousTransactionID = TransactionID;
+            TransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
         }
 
         /// <summary>
+        /// Records that a request with the current transaction ID is being sent, for the first time or again.
+        /// </summary>
+        internal void RequestSent()
+        {
+            LastRequestSentAt = Clock();
+
+            if (OutstandingRequestsSent == 0)
+            {
+                RequestStartedAt = LastRequestSentAt;
+            }
+
+            OutstandingRequestsSent += 1;
+        }
+
+        /// <summary>
+        /// Gives the request awaiting a response, if there is one, its time over again, for an ICE restart
+        /// that goes on with it. It keeps its transaction ID, as the answer may still come. Over UDP it's due
+        /// to be sent again; over TCP and TLS the connection still has it.
+        /// </summary>
+        internal void RestartRequest()
+        {
+            RequestStartedAt = Clock();
+
+            if (Protocol != ProtocolType.Tcp)
+            {
+                OutstandingRequestsSent = 0;
+            }
+        }
+
+        /// <summary>
+        /// Whether a request is due to be sent: none is awaiting a response, or the one that is should be sent
+        /// again. Over UDP that's after 500 ms, and then twice as long each time (RFC 8489 Section 6.2.1).
+        /// Over TCP and TLS, which deliver it, it's sent once (Section 6.2.2).
+        /// </summary>
+        internal bool IsRequestDue()
+        {
+            // Read once, as a response clears it on another thread.
+            int sent = OutstandingRequestsSent;
+
+            return sent == 0 ||
+                (Protocol != ProtocolType.Tcp &&
+                Clock().Subtract(LastRequestSentAt).TotalMilliseconds >= (double)INITIAL_RTO_MILLISECONDS * (1L << Math.Min(sent - 1, 30)));
+        }
+
+        /// <summary>
+        /// Whether the request awaiting a response, if there is one, has waited for as long as it's given.
+        /// </summary>
+        /// <param name="timeoutMilliseconds">How long it's given from when it was first sent.</param>
+        internal bool HasRequestTimedOut(int timeoutMilliseconds) =>
+            OutstandingRequestsSent > 0 && Clock().Subtract(RequestStartedAt).TotalMilliseconds >= timeoutMilliseconds;
+
+        /// <summary>
         /// Checks whether a STUN response transaction ID belongs to a request that was sent for
-        /// this ICE server entry.
+        /// this ICE server entry: the current one, or the one before it, a second answer to which, as
+        /// when it was sent again just before the first arrived, is recognised so as to be ignored.
         /// </summary>
         /// <param name="responseTxID">The transaction ID from the STUN response.</param>
         /// <returns>True if it dos match. False if not.</returns>
         internal bool IsTransactionIDMatch(string responseTxID)
         {
-            return responseTxID.StartsWith(ICE_SERVER_TXID_PREFIX + _id.ToString());
+            return responseTxID == TransactionID || responseTxID == _previousTransactionID;
         }
 
         /// <summary>
@@ -451,7 +514,6 @@ namespace SIPSorcery.Net
             {
                 // The STUN response is for a check sent to an ICE server.
                 LastResponseReceivedAt = Clock();
-                OutstandingRequestsSent = 0;
 
                 if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse ||
                     stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateErrorResponse ||
@@ -515,6 +577,9 @@ namespace SIPSorcery.Net
                 {
                     GenerateNewTransactionID();
                 }
+
+                // Last, as it makes the next request due, and the timer that sends it runs on another thread.
+                OutstandingRequestsSent = 0;
             }
 
             return candidatesAvailable;

@@ -1156,6 +1156,10 @@ namespace SIPSorcery.Net
                     {
                         turnServer.Allocation.StartConfirming();
                     }
+                    else
+                    {
+                        turnServer.RestartRequest();
+                    }
                 }
             }
         }
@@ -1593,7 +1597,7 @@ namespace SIPSorcery.Net
                 iceServer.Error = SocketError.TimedOut;
             }
             // The connection to a server reached over TCP or TLS is still being made, with the first request
-            // waiting for it. More requests would only wait with it, and count towards the limit below.
+            // waiting for it. The time the request has to be answered in starts once it's made.
             else if (iceServer.Protocol == ProtocolType.Tcp && _iceServerConnections.IsConnecting(iceServer._uri, out bool timedOut))
             {
                 if (timedOut)
@@ -1601,16 +1605,26 @@ namespace SIPSorcery.Net
                     logger.LogWarning("Connecting to ICE server {Uri} timed out.", iceServer._uri);
                     iceServer.Error = SocketError.TimedOut;
                 }
+                else
+                {
+                    iceServer.RequestStartedAt = UtcNow;
+                }
             }
             // The connection couldn't be made.
             else if (iceServer.Protocol == ProtocolType.Tcp && _iceServerConnections.TryTakeFailure(iceServer._uri, out var connectError))
             {
                 iceServer.Error = connectError;
             }
-            // Maximum number of requests have been sent to the ICE server without a response: since its last
-            // response, as a server that has answered, such as with a 401 asking for credentials, can still go
-            // quiet.
-            else if (iceServer.OutstandingRequestsSent >= IceServer.MAX_REQUESTS)
+            // The connection was made and has since been lost, and with it any request sent on it, which isn't
+            // sent again.
+            else if (iceServer.Protocol == ProtocolType.Tcp && !_iceServerConnections.IsUsable(iceServer._uri))
+            {
+                logger.LogWarning("The connection to ICE server {Uri} was lost.", iceServer._uri);
+                iceServer.Error = SocketError.NotConnected;
+            }
+            // The server hasn't answered the request in the time gathering gives it. Each request has its own,
+            // as a server that has answered, such as with a 401 asking for credentials, can still go quiet.
+            else if (iceServer.HasRequestTimedOut(IceServer.GATHERING_TIMEOUT_MILLISECONDS))
             {
                 logger.LogWarning("Connection attempt to ICE server {Uri} timed out after {RequestsSent} requests.", iceServer._uri, iceServer.OutstandingRequestsSent);
                 iceServer.Error = SocketError.TimedOut;
@@ -1620,6 +1634,11 @@ namespace SIPSorcery.Net
             {
                 logger.LogWarning("Connection attempt to ICE server {Uri} cancelled after {ErrorResponseCount} error responses.", iceServer._uri, iceServer.ErrorResponseCount);
                 iceServer.Error = SocketError.AccessDenied;
+            }
+            // The request sent may still be answered, and isn't due to be sent again.
+            else if (!iceServer.IsRequestDue())
+            {
+                // Do nothing.
             }
             // Confirm the TURN allocation an ICE restart keeps.
             else if (iceServer.Allocation.Confirming)
@@ -3299,8 +3318,7 @@ namespace SIPSorcery.Net
         /// socket send call and not the result code from the STUN response.</returns>
         private SocketError SendStunBindingRequest(IceServer iceServer)
         {
-            iceServer.OutstandingRequestsSent += 1;
-            iceServer.LastRequestSentAt = UtcNow;
+            iceServer.RequestSent();
 
             // Send a STUN binding request.
             STUNMessage stunRequest = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
