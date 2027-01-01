@@ -615,11 +615,11 @@ namespace SIPSorcery.Net.IntegrationTests
             logger.LogDebug("RTP ICE channel RTP socket local end point {RTPLocalEndPoint}.", rtpIceChannel.RTPLocalEndPoint);
             rtpIceChannel.StartGathering();
 
-            foreach(var pair in rtpIceChannel._iceServerResolver.IceServers)
+            foreach(var pair in rtpIceChannel._gatherer.Resolver.IceServers)
             {
                 logger.LogDebug("ICE server {ServerKey}, tx ID {TransactionID}", pair.Key, pair.Value._id);
 
-                Assert.Equal(1, rtpIceChannel._iceServerResolver.IceServers.Values.Count(x => x._id == pair.Value._id));
+                Assert.Equal(1, rtpIceChannel._gatherer.Resolver.IceServers.Values.Count(x => x._id == pair.Value._id));
             }
         }
     }

@@ -86,7 +86,7 @@ namespace SIPSorcery.Net.UnitTests
 
             Assert.NotNull(udpRelay);
             Assert.NotNull(tcpRelay);
-            Assert.Equal(2, channel._relayChecklistCandidates.Length);
+            Assert.Equal(2, channel._gatherer.RelayCandidates.Length);
             Assert.True(udpRelay.priority > tcpRelay.priority, $"UDP relay priority {udpRelay.priority} is not above TCP relay priority {tcpRelay.priority}.");
             Assert.NotEqual(udpRelay.foundation, tcpRelay.foundation);
             Assert.Equal(2, server.Allocations.Count);
@@ -111,7 +111,7 @@ namespace SIPSorcery.Net.UnitTests
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
 
             Assert.Null(RelayCandidate(channel, udp: true));
-            Assert.Single(channel._relayChecklistCandidates);
+            Assert.Single(channel._gatherer.RelayCandidates);
             Assert.Single(server.Allocations);
         }
 

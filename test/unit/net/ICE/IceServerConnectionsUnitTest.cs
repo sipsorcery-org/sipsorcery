@@ -448,7 +448,7 @@ namespace SIPSorcery.Net.UnitTests
                 using var client = await accept;
                 await ReadAsync(client.GetStream(), STUNHeader.STUN_HEADER_LENGTH);
 
-                var hangingServer = channel._iceServerResolver.IceServers.Values.Single(x => x._uri.Scheme == STUNSchemesEnum.turns);
+                var hangingServer = channel._gatherer.Resolver.IceServers.Values.Single(x => x._uri.Scheme == STUNSchemesEnum.turns);
                 Assert.Equal(SocketError.Success, hangingServer.Error);
 
                 var later = DateTime.UtcNow.AddSeconds(IceServerConnections.CONNECT_TIMEOUT_SECONDS + 1);
