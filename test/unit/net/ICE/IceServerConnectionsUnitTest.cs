@@ -74,10 +74,9 @@ namespace SIPSorcery.Net.UnitTests
 
                 var receiver = Assert.Single(connections.Receivers);
                 Assert.Equal(STUNSchemesEnum.turn, receiver.Key.Scheme);
-                Assert.Equal(receiver.Key, connections.GetServerUri(receiver.Value));
                 Assert.True(connections.IsReceiverFor(receiver.Key, receiver.Value));
                 Assert.False(connections.IsReceiverFor(connections.Sockets.Keys.Single(x => x.Scheme == STUNSchemesEnum.turns), receiver.Value));
-                Assert.Null(connections.GetServerUri(null));
+                Assert.False(connections.IsReceiverFor(connections.Receivers.Keys.First(), null));
             }
             finally
             {
@@ -151,7 +150,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.Same(received.Task, await Task.WhenAny(received.Task, Task.Delay(_timeout)));
                 var answer = await received.Task;
                 Assert.Equal(message, answer.Packet);
-                Assert.Equal(uri, connections.GetServerUri(answer.Receiver));
+                Assert.True(connections.IsReceiverFor(uri, answer.Receiver));
 
                 isClosed = true;
                 Assert.Equal(SocketError.Disconnecting, connections.Send(iceServer, message, false));
@@ -410,8 +409,8 @@ namespace SIPSorcery.Net.UnitTests
                 second.GetStream().Write(message, 0, message.Length);
                 Assert.Same(received.Task, await Task.WhenAny(received.Task, Task.Delay(_timeout)));
                 Assert.NotSame(firstReceiver, await received.Task);
-                Assert.Equal(newServer._uri, connections.GetServerUri(await received.Task));
-                Assert.Null(connections.GetServerUri(firstReceiver));
+                Assert.True(connections.IsReceiverFor(newServer._uri, await received.Task));
+                Assert.False(connections.IsReceiverFor(newServer._uri, firstReceiver));
                 Assert.True(firstReceiver.IsClosed);
             }
             finally

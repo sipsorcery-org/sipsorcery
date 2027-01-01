@@ -648,43 +648,62 @@ public class RTPChannel : IDisposable
             {
                 wasRelayed = true;
 
-                // TURN data indication. Extract the data payload and adjust the end point.
-                var dataIndication = STUNMessage.ParseSTUNMessage(packet, packet.Length);
-
-                // The guard above admits anything from RTPHeader.MIN_HEADER_LEN bytes, which is short of
-                // the 20 a STUN header needs, so the indication itself may not be parseable.
-                if (dataIndication == null)
+                if (!TryUnwrapDataIndication(ref remoteEndPoint, ref packet))
                 {
-                    logger.LogWarning("RTPChannel dropped a TURN data indication from {RemoteEndPoint} that was too short to parse.", remoteEndPoint);
-                    return;
-                }
-
-                var dataAttribute = dataIndication.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.Data).FirstOrDefault();
-                packet = dataAttribute?.Value;
-
-                var peerAddrAttribute = dataIndication.Attributes.Where(x => x.AttributeType == STUNAttributeTypesEnum.XORPeerAddress).FirstOrDefault();
-                remoteEndPoint = (peerAddrAttribute as STUNXORAddressAttribute)?.GetIPEndPoint();
-
-                // The length guard above was applied to the original data indication, not to the relayed
-                // payload extracted from it, so it is re-applied here. The payload is multiplexed exactly
-                // like a packet arriving directly, so the same reasoning bounds it: anything shorter cannot
-                // be a valid packet of any of the types below. A data indication with no DATA attribute, or
-                // with a zero length one (STUNAttribute.ParseMessageAttributes leaves Value null in that
-                // case), leaves the payload null and the discriminator byte reads below would throw.
-                //
-                // Checking only for null or empty let a 1 to 19 byte payload through to a STUN re-parse it
-                // was too short for, which threw on the null header that came back. A relayed payload is
-                // something a peer sending to the client's allocation controls, and on the TURN over TLS
-                // read loop that throw ended the loop for good. See GHSA-6848-qmp4-652w.
-                if (packet == null || packet.Length < RTPHeader.MIN_HEADER_LEN)
-                {
-                    logger.LogWarning("RTPChannel dropped a TURN data indication from {RemoteEndPoint} with a missing, empty or too short DATA attribute.", remoteEndPoint);
                     return;
                 }
             }
 
             DispatchReceivedPacket(localPort, remoteEndPoint, packet, wasRelayed);
         }
+    }
+
+    /// <summary>
+    /// Takes the data out of a TURN Data indication (RFC 8656 Section 11.4).
+    /// </summary>
+    /// <param name="remoteEndPoint">The TURN server it came from. Set to the peer the data came from.</param>
+    /// <param name="packet">The indication. Set to the data in it.</param>
+    /// <returns>False if it's to be dropped.</returns>
+    internal static bool TryUnwrapDataIndication(ref IPEndPoint remoteEndPoint, ref byte[] packet)
+    {
+        var dataIndication = STUNMessage.ParseSTUNMessage(packet, packet.Length);
+
+        // Anything from RTPHeader.MIN_HEADER_LEN bytes gets here, which is short of the 20 a STUN header
+        // needs, so the indication itself may not be parseable.
+        if (dataIndication == null)
+        {
+            logger.LogWarning("RTPChannel dropped a TURN data indication from {RemoteEndPoint} that was too short to parse.", remoteEndPoint);
+            return false;
+        }
+
+        // The length guard on received packets was applied to the data indication, not to the relayed
+        // payload in it, so it is re-applied here. The payload is multiplexed exactly like a packet arriving
+        // directly, so the same reasoning bounds it: anything shorter cannot be a valid packet of any of the
+        // types. A data indication with no DATA attribute, or with a zero length one
+        // (STUNAttribute.ParseMessageAttributes leaves Value null in that case), leaves the payload null and
+        // the discriminator byte reads in the dispatch would throw.
+        //
+        // Checking only for null or empty let a 1 to 19 byte payload through to a STUN re-parse it
+        // was too short for, which threw on the null header that came back. A relayed payload is
+        // something a peer sending to the client's allocation controls, and on the TURN over TLS
+        // read loop that throw ended the loop for good. See GHSA-6848-qmp4-652w.
+        var data = dataIndication.GetFirstAttribute(STUNAttributeTypesEnum.Data)?.Value;
+        if (data == null || data.Length < RTPHeader.MIN_HEADER_LEN)
+        {
+            logger.LogWarning("RTPChannel dropped a TURN data indication from {RemoteEndPoint} with a missing, empty or too short DATA attribute.", remoteEndPoint);
+            return false;
+        }
+
+        // Without the peer there's nobody for the data to be from, and it's discarded (RFC 8656 Section 11.4).
+        if (dataIndication.GetFirstAttribute(STUNAttributeTypesEnum.XORPeerAddress) is not STUNXORAddressAttribute peer)
+        {
+            logger.LogWarning("RTPChannel dropped a TURN data indication from {RemoteEndPoint} without an XOR-PEER-ADDRESS attribute.", remoteEndPoint);
+            return false;
+        }
+
+        remoteEndPoint = peer.GetIPEndPoint();
+        packet = data;
+        return true;
     }
 
     /// <summary>
@@ -695,7 +714,8 @@ public class RTPChannel : IDisposable
     /// <param name="remoteEndPoint">Where it came from: the peer, for a relayed packet.</param>
     /// <param name="packet">The packet, at least <see cref="RTPHeader.MIN_HEADER_LEN"/> bytes.</param>
     /// <param name="wasRelayed">True if a TURN server relayed it.</param>
-    internal void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] packet, bool wasRelayed)
+    /// <param name="relayedBy">The TURN server that relayed it, if that's known.</param>
+    internal void DispatchReceivedPacket(int localPort, IPEndPoint remoteEndPoint, byte[] packet, bool wasRelayed, IceServer relayedBy = null)
     {
         LastRtpDestination = remoteEndPoint;
 
@@ -713,7 +733,7 @@ public class RTPChannel : IDisposable
                 return;
             }
 
-            OnStunMessageReceived?.Invoke(stunMessage, remoteEndPoint, wasRelayed);
+            GotStunMessage(stunMessage, remoteEndPoint, wasRelayed, relayedBy);
         }
         else
         {
@@ -735,6 +755,19 @@ public class RTPChannel : IDisposable
     }
 
     protected void InvokeOnStunMessageReceived(STUNMessage stunMessage, IPEndPoint remoteEndPoint, bool wasRelayed)
+    {
+        GotStunMessage(stunMessage, remoteEndPoint, wasRelayed, null);
+    }
+
+    /// <summary>
+    /// Handles a STUN message received on the RTP socket, or relayed from a peer by a TURN server. Raises
+    /// <see cref="OnStunMessageReceived"/>.
+    /// </summary>
+    /// <param name="stunMessage">The message.</param>
+    /// <param name="remoteEndPoint">Where it came from: the peer, for a relayed message.</param>
+    /// <param name="wasRelayed">True if a TURN server relayed it.</param>
+    /// <param name="relayedBy">The TURN server that relayed it, if that's known.</param>
+    internal virtual void GotStunMessage(STUNMessage stunMessage, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayedBy)
     {
         OnStunMessageReceived?.Invoke(stunMessage, remoteEndPoint, wasRelayed);
     }
