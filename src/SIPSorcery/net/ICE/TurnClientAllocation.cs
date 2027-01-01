@@ -76,7 +76,7 @@ namespace SIPSorcery.Net
         /// How long to wait for a response to a CreatePermission before sending it again over UDP. It
         /// doubles each time (RFC 8489 Section 6.2.1).
         /// </summary>
-        internal const int INITIAL_RTO_MILLISECONDS = 500;
+        internal const int INITIAL_RTO_MILLISECONDS = IceServer.INITIAL_RTO_MILLISECONDS;
 
         /// <summary>The times a CreatePermission is sent over UDP in all: Rc in RFC 8489 Section 6.2.1.</summary>
         internal const int MAX_PERMISSION_REQUESTS = 7;
@@ -91,7 +91,7 @@ namespace SIPSorcery.Net
         /// How long to wait for a response over TCP or TLS, where a request is sent once: Ti in RFC 8489
         /// Section 6.2.2.
         /// </summary>
-        private const int RELIABLE_TIMEOUT_MILLISECONDS = 39500;
+        private const int RELIABLE_TIMEOUT_MILLISECONDS = IceServer.REQUEST_TIMEOUT_MILLISECONDS;
 
         /// <summary>
         /// How long after a channel is bound or refreshed it's refreshed again. A binding lasts 10 minutes
@@ -197,8 +197,7 @@ namespace SIPSorcery.Net
 
         private STUNMessage NewAllocationRequest(STUNMessageTypesEnum type)
         {
-            Server.OutstandingRequestsSent += 1;
-            Server.LastRequestSentAt = UtcNow;
+            Server.RequestSent();
 
             var request = new STUNMessage(type);
             request.Header.TransactionId = Encoding.ASCII.GetBytes(Server.TransactionID);
@@ -473,8 +472,20 @@ namespace SIPSorcery.Net
         {
             if (TimeToExpiry.Subtract(UtcNow) <= TimeSpan.FromMinutes(1))
             {
-                logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", Server._uri);
-                Server.Error = SendRefresh();
+                if (Server.HasRequestTimedOut(IceServer.REQUEST_TIMEOUT_MILLISECONDS))
+                {
+                    logger.LogWarning("TURN server {Uri} didn't answer a Refresh request, sent {Requests} times.", Server._uri, Server.OutstandingRequestsSent);
+
+                    // The next is another request, with an ID of its own.
+                    Server.GenerateNewTransactionID();
+                    Server.OutstandingRequestsSent = 0;
+                }
+
+                if (Server.IsRequestDue())
+                {
+                    logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", Server._uri);
+                    Server.Error = SendRefresh();
+                }
             }
 
             SendDueRequests();

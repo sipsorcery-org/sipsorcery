@@ -260,7 +260,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// A TURN server that asks for credentials and then doesn't answer the Allocate that has them. The
-        /// channel gives up on it after <see cref="IceServer.MAX_REQUESTS"/> requests since its last answer,
+        /// channel gives up on it after <see cref="IceServer.GATHERING_TIMEOUT_MILLISECONDS"/>,
         /// and gathering completes without a relay candidate.
         /// </summary>
         [Fact]
@@ -276,6 +276,8 @@ namespace SIPSorcery.Net.UnitTests
 
             transcript.Phase("gather");
             channel.StartGathering();
+            await WaitFor(() => turn.Dropped.IsCompleted, "the Allocate with the credentials lost");
+            _clock.Advance(TimeSpan.FromMilliseconds(IceServer.GATHERING_TIMEOUT_MILLISECONDS));
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
             transcript.Stop();
 

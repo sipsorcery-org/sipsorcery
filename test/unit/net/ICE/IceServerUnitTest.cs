@@ -23,6 +23,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Linq;
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -180,13 +181,15 @@ namespace SIPSorcery.Net.UnitTests
         // ---- Transaction id ----
 
         [Fact]
-        public void TransactionId_HasServerPrefixAndCorrectLength()
+        public void TransactionId_HasNoFixedPartAndCorrectLength()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var server = CreateTurnServer(id: 3);
 
-            Assert.StartsWith(IceServer.ICE_SERVER_TXID_PREFIX + "3", server.TransactionID);
+            // RFC 8489 Section 5: the whole of it is random.
+            var others = Enumerable.Range(0, 20).Select(_ => CreateTurnServer(id: 3).TransactionID).ToList();
+            Assert.All(Enumerable.Range(0, server.TransactionID.Length), i => Assert.Contains(others, x => x[i] != server.TransactionID[i]));
             Assert.Equal(STUNHeader.TRANSACTION_ID_LENGTH, server.TransactionID.Length);
         }
 
@@ -200,19 +203,25 @@ namespace SIPSorcery.Net.UnitTests
             server.GenerateNewTransactionID();
 
             Assert.NotEqual(first, server.TransactionID);
-            Assert.StartsWith(IceServer.ICE_SERVER_TXID_PREFIX + "1", server.TransactionID);
         }
 
         [Fact]
-        public void IsTransactionIDMatch_MatchesOwnPrefixOnly()
+        public void IsTransactionIDMatch_MatchesTheCurrentAndPreviousRequest()
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
             var server = CreateTurnServer(id: 2);
 
             Assert.True(server.IsTransactionIDMatch(server.TransactionID));
-            Assert.True(server.IsTransactionIDMatch(IceServer.ICE_SERVER_TXID_PREFIX + "2" + "abcdef"));
-            Assert.False(server.IsTransactionIDMatch(IceServer.ICE_SERVER_TXID_PREFIX + "7" + "abcdef"));
+            Assert.False(server.IsTransactionIDMatch(CreateTurnServer(id: 2).TransactionID));
+
+            var first = server.TransactionID;
+            server.GenerateNewTransactionID();
+            Assert.True(server.IsTransactionIDMatch(first));
+            Assert.True(server.IsTransactionIDMatch(server.TransactionID));
+
+            server.GenerateNewTransactionID();
+            Assert.False(server.IsTransactionIDMatch(first));
         }
 
         // ---- SetAuthenticationFields ----

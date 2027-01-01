@@ -9,13 +9,13 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (29 December 2026): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
+**Where it's got to** (1 January 2027): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
 that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
 servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made one receive path
-for relayed packets. Step 6 is next.
+for relayed packets. I6 was then fixed in place. Step 6 is next.
 
 ## Summary
 
@@ -167,7 +167,7 @@ The clauses were checked against the RFC text, except where marked.
 | I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
 | I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (merged) |
 | I5 | The allocation's Refresh goes out with the transaction ID of the Allocate that made it, and every later Refresh with it too: an ICE server's ID is renewed after an error or an alternate server, not after a success (`IceServer.GotStunResponse`). Found by step 1's `AllocationRefreshed` transcript. | RFC 8489 §5, as I1. | in place, after step 1 |
-| I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | open question 6 |
+| I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | in place, after step 5 |
 
 Not a conflict, but the model the standard has and the code doesn't: RFC 8656 keeps a
 permission per allocation and peer IP address, "(but not the port)" (§2, *Permission*), lasting
@@ -385,8 +385,7 @@ and is now t7. B6: `CheckIceServer` gives up after `MAX_REQUESTS` requests since
 answer, whether or not it has answered before; the counter was already reset by each answer. A
 new transcript, `TurnServerQuietAfterTheChallenge` (a TURN server that asks for credentials and
 then drops the Allocate that has them), never completed gathering before the fix and completes it
-now, with the server timed out. I6 waits for the classes that will own the retransmissions: the
-allocation in step 4, the gatherer in step 6.
+now, with the server timed out. I6 was fixed after step 5.
 
 **Step 2 – `IceServerConnections`.** Moves the sockets per URI from the constructor, the socket
 options (`ConfigureTurnTcpSocket`, `TrySetNotSentLowWaterMark`), starting and closing the
@@ -468,7 +467,7 @@ the 3,150 estimated; `IceServer` is 600 and `ChecklistEntry`'s file 551. What ca
   not by prefix (2.2).
 - `GotChannelData` stays in the channel, which checks where the data came from. The allocation gives
   the peer. Step 5 takes the rest.
-- I6 for Allocate and Refresh isn't fixed (open question 6).
+- I6 for Allocate and Refresh isn't fixed here, but after step 5.
 
 What changed for a relayed pair:
 
@@ -505,6 +504,27 @@ has the sockets, and ChannelData uses the same check of where it came from. Two 
   with no remote end point.
 
 No transcript changed.
+
+**I6, fixed in place**, a PR of its own. `IceServer` says when its request (Binding, Allocate or
+Refresh) is due to be sent again and when it has gone unanswered for too long:
+
+- Over UDP it's sent again after 500 ms, then twice as long each time, with the same ID. Over TCP and
+  TLS it's sent once. An answer that isn't a success, such as a 401, is still acted on at once.
+- Gathering gives up on a server 5 s after the request was first sent (`GATHERING_TIMEOUT_MILLISECONDS`),
+  by when it has been sent 4 times over UDP. It was 1.25 s, so an application that waits for gathering to
+  complete waits up to 3.75 s longer for a server that's down. Over TCP and TLS the 5 s start once the
+  connection is made.
+- The Refresh of the allocation in use is given the full 39.5 s, and then another is started, with a new
+  ID. It was sent every 2 s.
+- An ICE restart that goes on with an unanswered Allocate gives it its 5 s over again.
+- A server that closes its TCP or TLS connection while gathering is given up on at the next check. The
+  next send used to find that out.
+- The IDs are random throughout (RFC 8489 §5): `ICE_SERVER_TXID_PREFIX` is gone. A response is matched to
+  the server's current request, or to the one before, whose second answer is ignored.
+
+No transcript changed. Left as it was, from reading the code: the servers' checks stop when a pair
+connects, so a server that hasn't answered by then, nor does later, leaves the gathering state at
+gathering. With 5 s in place of 1.25 s that's likelier. It's for step 6, which takes the state machine.
 
 **Step 6 – `IceGatherer`.** Host candidates, the server state machine (`CheckIceServers`,
 `CheckIceServer`, `AddCandidatesForIceServer`, `CompleteGatheringIfDone`), `RestartIceServers`,
@@ -595,11 +615,8 @@ internal members of the new class, and changes the tests with them, not the othe
    change.
 5. **`EndSendToTCP`.** Unused since PR #2025 and kept for subclasses. Mark it obsolete now, to
    remove at the next major version? Suggest yes.
-6. **Retransmitting requests to servers (I6).** RFC 8489's timing for Binding, Allocate and Refresh
-   would take 39.5 s to give up on a dead server, where it's 1.25 s now, and gathering isn't complete
-   until then. Suggest a PR of its own, before step 6: the RFC's 500 ms doubling with the same ID, and
-   a shorter limit on gathering than on the transaction. The fixed prefix of these requests' IDs
-   (`ICE_SERVER_TXID_PREFIX`) isn't the random ID §5 asks for either, and could go with it.
+6. **Retransmitting requests to servers (I6).** Settled, before step 6: RFC 8489's timing, with 5 s for
+   gathering to wait for an answer.
 
 ## Appendix: behaviours to keep
 

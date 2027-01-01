@@ -283,6 +283,38 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// A Refresh that isn't answered is sent again as any request is: over UDP with a wait that doubles,
+        /// and over TCP not at all (RFC 8489 Section 6.2). After 39.5 s the next one is another transaction.
+        /// </summary>
+        [Theory]
+        [InlineData("turn:141.101.90.1:3478", new[] { 0, 0.5, 1.5, 3.5, 7.5, 15.5, 31.5, 39.5, 40 })]
+        [InlineData("turn:141.101.90.1:3478?transport=tcp", new[] { 0, 39.5 })]
+        public void UnansweredRefreshIsSentAgain(string uri, double[] expected)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var allocation = NewAllocation(uri);
+            allocation.TimeToExpiry = _now.AddMinutes(1);
+            var start = _now;
+            var sentAt = new List<double>();
+            List<STUNMessage> Refreshes() => _host.Requests.Where(x => x.Header.MessageType == STUNMessageTypesEnum.Refresh).ToList();
+
+            for (; _now <= start.AddSeconds(40.5); _now = _now.AddMilliseconds(50))
+            {
+                int before = Refreshes().Count;
+                allocation.KeepAlive(_peer);
+                if (Refreshes().Count > before)
+                {
+                    sentAt.Add(Math.Round((_now - start).TotalSeconds, 2));
+                }
+            }
+
+            Assert.Equal(expected, sentAt);
+            Assert.Equal(2, Refreshes().Select(TransactionID).Distinct().Count());
+            Assert.Single(Refreshes().Take(expected.Count(x => x < 39.5)).Select(TransactionID).Distinct());
+        }
+
+        /// <summary>
         /// Over TCP an unanswered ChannelBind isn't sent again, and is given up on when the last over UDP
         /// would have been: data goes on in Send indications.
         /// </summary>
