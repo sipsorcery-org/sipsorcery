@@ -282,7 +282,7 @@ namespace SIPSorcery.Net.UnitTests
             transcript.Stop();
 
             Xunit.Assert.DoesNotContain(channel.Candidates, x => x.type == RTCIceCandidateType.relay);
-            Xunit.Assert.Equal(SocketError.TimedOut, channel._iceServerResolver.IceServers.Values.Single().Error);
+            Xunit.Assert.Equal(SocketError.TimedOut, channel._gatherer.Resolver.IceServers.Values.Single().Error);
             Assert(transcript, nameof(TurnServerQuietAfterTheChallenge),
                 "The channel, with the relay policy, has a TURN server over UDP that asks for credentials and then " +
                 "doesn't answer the Allocate that has them.");
@@ -509,7 +509,7 @@ namespace SIPSorcery.Net.UnitTests
                 channel.Candidates.Any(x => x.type == RTCIceCandidateType.relay && x.usernameFragment == channel.LocalIceUser),
                 "the relay candidate gathered again after the restart");
 
-            channel._relayChecklistCandidates = new RTCIceCandidate[0];
+            channel._gatherer.RelayCandidates = new RTCIceCandidate[0];
 
             transcript.Phase("a check from peer2 through the relay", "peer2");
             await peer2.SendRequest(claimControlling: false, tiebreaker: 1, to: RelayEndPoint(channel));

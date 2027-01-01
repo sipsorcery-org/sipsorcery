@@ -91,7 +91,7 @@ namespace SIPSorcery.Net.UnitTests
 
             Advance(1);
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
-            Assert.Equal(SocketError.TimedOut, channel._iceServerResolver.IceServers.Values.Single().Error);
+            Assert.Equal(SocketError.TimedOut, channel._gatherer.Resolver.IceServers.Values.Single().Error);
             Assert.Equal(4, _requests.Count);
             Assert.Single(_requests.Select(TransactionID).Distinct());
         }
@@ -116,7 +116,7 @@ namespace SIPSorcery.Net.UnitTests
 
             Advance(1);
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
-            Assert.Equal(SocketError.TimedOut, channel._iceServerResolver.IceServers.Values.Single().Error);
+            Assert.Equal(SocketError.TimedOut, channel._gatherer.Resolver.IceServers.Values.Single().Error);
             Assert.Single(_requests);
         }
 
@@ -132,7 +132,7 @@ namespace SIPSorcery.Net.UnitTests
             var channel = NewChannel($"turn:127.0.0.1:{StartTcpServer(x => x.Dispose())}?transport=tcp");
 
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
-            Assert.Equal(SocketError.NotConnected, channel._iceServerResolver.IceServers.Values.Single().Error);
+            Assert.Equal(SocketError.NotConnected, channel._gatherer.Resolver.IceServers.Values.Single().Error);
         }
 
         /// <summary>
@@ -164,6 +164,31 @@ namespace SIPSorcery.Net.UnitTests
 
             Advance(1);
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
+        }
+
+        /// <summary>
+        /// A pair connects while a server hasn't answered. The server still has its 5 s, and gathering completes
+        /// once it's been given up on. Before, the server's checks stopped when the pair connected, and the
+        /// gathering state never changed.
+        /// </summary>
+        [Fact]
+        public async Task GatheringCompletesAfterConnecting()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var channel = NewChannel($"stun:127.0.0.1:{StartUdpServer()}");
+            channel.IsController = true;
+            channel.SetRemoteCredentials("peer", "peerpasswordpeerpassword");
+            var peer = Track(new FakeIcePeer(channel, "peer", "peerpasswordpeerpassword"));
+            channel.AddRemoteCandidate(peer.Candidate());
+
+            await WaitFor(() => channel.IceConnectionState == RTCIceConnectionState.connected, "connected");
+            await Task.Delay(SEVERAL_TICKS);
+            Assert.Equal(RTCIceGatheringState.gathering, channel.IceGatheringState);
+
+            Advance(5000);
+            await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
+            Assert.Equal(RTCIceConnectionState.connected, channel.IceConnectionState);
         }
 
         private static string TransactionID(byte[] request) => BitConverter.ToString(request, 8, 12);

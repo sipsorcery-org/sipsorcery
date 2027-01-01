@@ -533,8 +533,8 @@ namespace SIPSorcery.Net.UnitTests
         /// completed, or, between the restart creating its timer and starting it, Restart threw.
         /// </summary>
         /// <remarks>
-        /// The STUN server never answers, so gathering completes only once the timer has sent it every
-        /// request, at one each 50 ms, and timed it out: the restart's timer must run for that.
+        /// The STUN server never answers, so gathering completes only once the timer has given up on it,
+        /// after 5 s: the restart's timer must run for that.
         /// </remarks>
         [Fact]
         public async Task IceServerCheckFromBeforeARestartLeavesTheRestartsChecks()

@@ -73,7 +73,7 @@ namespace SIPSorcery.Net.UnitTests
 
                     Assert.True(await Completes(gathered), "Gathering didn't complete.");
 
-                    var iceServer = Assert.Single(channel._iceServerResolver.IceServers.Values);
+                    var iceServer = Assert.Single(channel._gatherer.Resolver.IceServers.Values);
                     Assert.NotEqual(SocketError.Success, iceServer.Error);
                     Assert.Null(iceServer.ServerReflexiveEndPoint);
                     Assert.False(server.BindingRequest.Task.IsCompleted, "A request was sent to a server whose certificate was refused.");
@@ -124,7 +124,7 @@ namespace SIPSorcery.Net.UnitTests
                     Assert.True(errorsSeen.Value.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors), $"The callback was given {errorsSeen}.");
                     Assert.Equal(certificate.Subject, subjectSeen);
 
-                    var iceServer = Assert.Single(channel._iceServerResolver.IceServers.Values);
+                    var iceServer = Assert.Single(channel._gatherer.Resolver.IceServers.Values);
                     Assert.Equal(SocketError.Success, iceServer.Error);
                     Assert.Equal(TlsStunServer.MappedEndPoint, iceServer.ServerReflexiveEndPoint);
                 }
@@ -171,7 +171,7 @@ namespace SIPSorcery.Net.UnitTests
                     Assert.False(IceServerConnections.IsIceServerCertificateValid(null, certificate, errors));
 
                     Assert.True(await Completes(gathered), "Gathering didn't complete.");
-                    Assert.NotEqual(SocketError.Success, Assert.Single(channel._iceServerResolver.IceServers.Values).Error);
+                    Assert.NotEqual(SocketError.Success, Assert.Single(channel._gatherer.Resolver.IceServers.Values).Error);
                     Assert.False(server.BindingRequest.Task.IsCompleted, "A request was sent to a server whose certificate was refused.");
                 }
                 finally
@@ -208,7 +208,7 @@ namespace SIPSorcery.Net.UnitTests
 
                     await Task.Delay(TimeSpan.FromSeconds(2));
 
-                    var iceServer = Assert.Single(channel._iceServerResolver.IceServers.Values);
+                    var iceServer = Assert.Single(channel._gatherer.Resolver.IceServers.Values);
                     Assert.Equal(SocketError.Success, iceServer.Error);
                     Assert.Equal(1, iceServer.OutstandingRequestsSent);
                     Assert.False(gathered.IsCompleted, "Gathering didn't wait for the handshake.");

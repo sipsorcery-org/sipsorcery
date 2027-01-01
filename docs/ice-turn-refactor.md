@@ -15,7 +15,8 @@ and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
 that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
 servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made one receive path
-for relayed packets. I6 was then fixed in place. Step 6 is next.
+for relayed packets. I6 was then fixed in place. Step 6 moved
+gathering into `IceGatherer`. Step 7 is next.
 
 ## Summary
 
@@ -278,7 +279,7 @@ pair's address, so `IceCandidatePairStats` and the diagnostics read the same val
 Today (1.2 item 4): ChannelBind, then ICE server, then checklist. After:
 
 1. A CreatePermission or ChannelBind response goes to the allocation whose request it answers.
-2. A response whose transaction ID has a server's prefix goes to that server: a Binding response
+2. A response whose transaction ID is that of a server's request goes to that server: a Binding response
    to the gatherer, an Allocate or Refresh response to the server's allocation.
 3. A binding request (from a peer, directly or through a relay) or a response to a check goes to
    `IceConnectivityChecks`.
@@ -524,12 +525,28 @@ Refresh) is due to be sent again and when it has gone unanswered for too long:
 
 No transcript changed. Left as it was, from reading the code: the servers' checks stop when a pair
 connects, so a server that hasn't answered by then, nor does later, leaves the gathering state at
-gathering. With 5 s in place of 1.25 s that's likelier. It's for step 6, which takes the state machine.
+gathering. With 5 s in place of 1.25 s that's likelier. Fixed in step 6.
 
 **Step 6 – `IceGatherer`.** Host candidates, the server state machine (`CheckIceServers`,
 `CheckIceServer`, `AddCandidatesForIceServer`, `CompleteGatheringIfDone`), `RestartIceServers`,
 and the Binding to a STUN server. It raises candidates and gathering state; the channel raises
 its events from them. The ICE servers timer stays the channel's.
+
+Done. `RtpIceChannel` is 3,179 lines and `IceGatherer` 625. It has the resolver too, the local candidates,
+the relay candidates the checklist pairs, and matching a response to a server. Requests go out through
+`ITurnAllocationHost`, as an allocation's do. The channel gives it a callback that pairs a new relay
+candidate with the remote ones, which step 7 or 8 can take. The locks are as they were, but private:
+the checks' was the resolver object.
+
+One thing changed, found while fixing I6. The servers' checks stopped when a pair connected, so a server
+that hadn't answered by then, and never did, left the gathering state at gathering for good (reproduced).
+They now go on until gathering is complete, as the W3C's `complete` and RFC 8838's end-of-candidates need:
+each server answers or is given up on. So a TURN server slower than the connection now makes its
+allocation, where before it could be abandoned between the 401 and the second Allocate; that makes open
+question 2, giving back allocations not in use, matter more. Refreshing the allocation in use still starts
+when the pair connects, and doesn't wait for the other servers.
+
+No transcript changed.
 
 **Step 7 – `IceRemoteCandidates`.** `AddRemoteCandidate`'s checks and queue, the previous
 generations and username fragments, end-of-candidates, `IsKnownRemoteEndPoint` and its
