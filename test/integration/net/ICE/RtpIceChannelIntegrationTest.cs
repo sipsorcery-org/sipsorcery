@@ -516,14 +516,14 @@ namespace SIPSorcery.Net.IntegrationTests
 
             // Want channel B to send checks to A so that it create peer reflexive candidates.
             int retries = 0;
-            while (rtpIceChannelA._remoteCandidates.Count == 0 && retries < 5)
+            while (rtpIceChannelA._remoteCandidates.GetAll().Count == 0 && retries < 5)
             {
                 logger.LogDebug("Waiting for channel A to acquire peer reflexive candidates.");
                 retries++;
                 await Task.Delay(500);
             }
 
-            Assert.True(rtpIceChannelA._remoteCandidates.Count > 0);
+            Assert.True(rtpIceChannelA._remoteCandidates.GetAll().Count > 0);
 
             logger.LogDebug("Adding remote candidates from B to A.");
 

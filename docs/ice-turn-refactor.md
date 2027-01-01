@@ -16,7 +16,8 @@ TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then 
 that fix on Linux found B7, since fixed (PR #2213). Step 3 made one sender for the requests to the
 servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made one receive path
 for relayed packets. I6 was then fixed in place. Step 6 moved
-gathering into `IceGatherer`. Step 7 is next.
+gathering into `IceGatherer`, and step 7 the remote candidates into
+`IceRemoteCandidates`. Step 8 is next.
 
 ## Summary
 
@@ -552,6 +553,19 @@ No transcript changed.
 generations and username fragments, end-of-candidates, `IsKnownRemoteEndPoint` and its
 snapshot, the name resolution from `UpdateChecklist`, `ResolveMdnsName`. B5: the DNS client
 becomes the instance's (or one shared, made once).
+
+Done. `RtpIceChannel` is 2,858 lines and `IceRemoteCandidates` 489. It has the remote credentials too, as
+the generations follow from them. Pairing stays in the channel for step 8: it takes the candidates waiting,
+and has their names resolved. The candidates have a lock of their own, where the previous generations used
+the checklist's. It's taken inside the checklist's where a pair is added and where a restart clears the
+checklist, so the two still can't overlap.
+
+B5 was reproduced: a channel's host names were looked up with the name servers of whichever channel was
+made last. Each channel now has its own client, for the `DefaultNameServers` when it was made. It's made on
+the first lookup, as most channels never have a host name that isn't mDNS. If a name already resolved
+can't be looked up again, for a second pair, the address found before is used, where that pair was lost.
+
+No transcript changed.
 
 **Step 8 – `IceChecklist` and `IceConnectivityChecks`.** The checklist with its lock; then the
 checks, binding requests, responses, nomination, renomination and role conflicts. The tests

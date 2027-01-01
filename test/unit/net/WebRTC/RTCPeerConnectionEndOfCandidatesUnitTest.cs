@@ -270,7 +270,7 @@ namespace SIPSorcery.Net.UnitTests
             };
 
         private static List<string> RemoteAddresses(RTCPeerConnection pc) =>
-            IceChannel(pc)._remoteCandidates.Select(x => x.address).ToList();
+            IceChannel(pc)._remoteCandidates.GetAll().Select(x => x.address).ToList();
 
         private static RtpIceChannel IceChannel(RTCPeerConnection pc) =>
             (RtpIceChannel)typeof(RTCPeerConnection)
