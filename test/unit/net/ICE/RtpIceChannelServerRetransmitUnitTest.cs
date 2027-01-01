@@ -38,7 +38,7 @@ namespace SIPSorcery.Net.UnitTests
 
         private readonly Microsoft.Extensions.Logging.ILogger logger;
         private readonly ConcurrentQueue<byte[]> _requests = new ConcurrentQueue<byte[]>();
-        private readonly List<Action> _close = new List<Action>();
+        private readonly ConcurrentStack<IDisposable> _disposables = new ConcurrentStack<IDisposable>();
         private long _clock = DateTime.UtcNow.Ticks;
 
         public RtpIceChannelServerRetransmitUnitTest(Xunit.Abstractions.ITestOutputHelper output)
@@ -48,9 +48,10 @@ namespace SIPSorcery.Net.UnitTests
 
         public void Dispose()
         {
-            foreach (var close in Enumerable.Reverse(_close))
+            // The last made first.
+            while (_disposables.TryPop(out var disposable))
             {
-                try { close(); } catch { }
+                disposable.Dispose();
             }
         }
 
@@ -128,7 +129,7 @@ namespace SIPSorcery.Net.UnitTests
         {
             logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
 
-            var channel = NewChannel($"turn:127.0.0.1:{StartTcpServer(x => x.Close())}?transport=tcp");
+            var channel = NewChannel($"turn:127.0.0.1:{StartTcpServer(x => x.Dispose())}?transport=tcp");
 
             await WaitFor(() => channel.IceGatheringState == RTCIceGatheringState.complete, "gathering complete");
             Assert.Equal(SocketError.NotConnected, channel._iceServerResolver.IceServers.Values.Single().Error);
@@ -169,20 +170,25 @@ namespace SIPSorcery.Net.UnitTests
 
         private void Advance(int milliseconds) => Interlocked.Add(ref _clock, TimeSpan.FromMilliseconds(milliseconds).Ticks);
 
+        private T Track<T>(T disposable) where T : IDisposable
+        {
+            _disposables.Push(disposable);
+            return disposable;
+        }
+
         private RtpIceChannel NewChannel(string url)
         {
             var servers = new List<RTCIceServer> { new RTCIceServer { urls = url, username = "user", credential = "password" } };
             var channel = new RtpIceChannel(IPAddress.Loopback, RTCIceComponent.rtp, servers);
             channel.Clock = () => new DateTime(Interlocked.Read(ref _clock), DateTimeKind.Utc);
-            _close.Add(() => channel.Close("normal"));
+            Track(new Closer(channel));
             channel.StartGathering();
             return channel;
         }
 
         private int StartUdpServer()
         {
-            var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            _close.Add(server.Close);
+            var server = Track(new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)));
             _ = Task.Run(async () =>
             {
                 while (true)
@@ -194,18 +200,17 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <param name="onRequest">Called with the connection when something has been received on it.</param>
-        private int StartTcpServer(Action<TcpClient> onRequest)
+        private int StartTcpServer(Action<NetworkStream> onRequest)
         {
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            _close.Add(listener.Stop);
+            var listener = Track(new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp));
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            listener.Listen(1);
             _ = Task.Run(async () =>
             {
-                var client = await listener.AcceptTcpClientAsync();
-                _close.Add(client.Close);
+                var client = Track(new NetworkStream(await listener.AcceptAsync(), ownsSocket: true));
                 var buffer = new byte[2048];
                 int length;
-                while ((length = await client.GetStream().ReadAsync(buffer, 0, buffer.Length)) > 0)
+                while ((length = await client.ReadAsync(buffer, 0, buffer.Length)) > 0)
                 {
                     // Requests sent together would be read together: each is told by its header's length.
                     for (int i = 0; i < length; i += 20 + (buffer[i + 2] << 8 | buffer[i + 3]))
@@ -215,7 +220,7 @@ namespace SIPSorcery.Net.UnitTests
                     onRequest(client);
                 }
             });
-            return ((IPEndPoint)listener.LocalEndpoint).Port;
+            return ((IPEndPoint)listener.LocalEndPoint).Port;
         }
 
         private static async Task WaitFor(Func<bool> condition, string what, int seconds = 10)
@@ -226,6 +231,16 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.True(DateTime.UtcNow < until, $"Not {what} within {seconds} s.");
                 await Task.Delay(20);
             }
+        }
+
+        /// <summary>Closes a channel when the test is done.</summary>
+        private sealed class Closer : IDisposable
+        {
+            private readonly RtpIceChannel _channel;
+
+            public Closer(RtpIceChannel channel) => _channel = channel;
+
+            public void Dispose() => _channel.Close("normal");
         }
     }
 }
