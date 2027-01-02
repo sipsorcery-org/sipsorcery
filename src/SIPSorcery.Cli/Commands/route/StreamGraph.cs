@@ -185,6 +185,7 @@ public sealed class StreamGraph
             try
             {
                 var ended = await Task.WhenAny(_source.Completion, sinksEnded).WaitAsync(linked.Token).ConfigureAwait(false);
+                await ended.ConfigureAwait(false);   // Throws if it ended because it failed.
                 return ended == _source.Completion ? "source ended" : "sink ended";
             }
             catch (OperationCanceledException)

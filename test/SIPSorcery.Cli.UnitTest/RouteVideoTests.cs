@@ -17,6 +17,9 @@
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
 //-----------------------------------------------------------------------------
 
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SIPSorcery.Cli.Commands.Route;
@@ -77,6 +80,60 @@ public class RouteVideoTests
             EdgeFactory.CreateSource("whep:http://localhost:9999/whep", new EdgeOptions(30, null, 30, VideoCodec: "nope"), Log));
 
         Assert.Contains("--video-codec", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("testpattern", null, null)]
+    [InlineData("testpattern", "av1.net", "av1")]
+    [InlineData("testcard", null, "vp8")]
+    [InlineData("TestCard", "ffmpeg", "vp8")]
+    [InlineData("testcard", "av1.net", "av1")]
+    [InlineData("whep:https://host/whep", null, null)]
+    public void The_default_codec_follows_the_source_and_encoder(string from, string? encoder, string? expected)
+        => Assert.Equal(expected, RouteVideo.GetDefaultCodec(from, encoder));
+
+    /// <summary>The test card runs on the library's own encoders.</summary>
+    [Theory]
+    [InlineData(null, VideoCodecsEnum.VP8)]
+    [InlineData("vp8", VideoCodecsEnum.VP8)]
+    [InlineData("vp9", VideoCodecsEnum.VP9)]
+    [InlineData("av1", VideoCodecsEnum.AV1)]
+    public async Task The_test_card_sends_video_and_music(string? codec, VideoCodecsEnum expected)
+    {
+        await using var source = EdgeFactory.CreateSource("testcard", new EdgeOptions(10, null, 30, VideoCodec: codec), Log);
+        var video = new TaskCompletionSource<MediaFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var audio = new TaskCompletionSource<MediaFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.OnFrame += x => (x.Kind == MediaKind.Video ? video : audio).TrySetResult(x);
+
+        await source.StartAsync(CancellationToken.None);
+
+        var frame = await video.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await audio.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(expected, frame.VideoFormat.Codec);
+        Assert.NotEmpty(frame.Payload);
+        Assert.Contains("testcard", source.Describe());
+    }
+
+    /// <summary>A source that fails ends the route with its error, not as one that finished.</summary>
+    [Fact]
+    public async Task A_source_that_fails_fails_the_route()
+    {
+        var graph = new StreamGraph(new FailingSource(), Array.Empty<ISinkNode>());
+
+        var ex = await Assert.ThrowsAsync<EdgeException>(() => graph.RunAsync(10, CancellationToken.None));
+
+        Assert.Equal("no encoder", ex.Message);
+    }
+
+    private sealed class FailingSource : ISourceNode
+    {
+        public event Action<MediaFrame>? OnFrame { add { } remove { } }
+        public Task Completion => Task.FromException(new EdgeException("no encoder"));
+        public long? ConnectTimeMs => null;
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public string Describe() => "failing";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     [Fact]
