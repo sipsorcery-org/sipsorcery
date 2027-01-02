@@ -206,7 +206,6 @@ public sealed class TestPatternSourceNode : ISourceNode
         {
             var card = new VideoTestCardSource(encoder);
             card.SetFrameRate(fps);
-            card.OnVideoSourceError += HandleVideoError;
             _source = card;
         }
         else
@@ -216,6 +215,7 @@ public sealed class TestPatternSourceNode : ISourceNode
             _source = pattern;
         }
 
+        _source.OnVideoSourceError += HandleVideoError;
         _source.RestrictFormats(f => f.Codec == _format.Codec);
         _source.OnVideoSourceEncodedSample += HandleEncoded;
 

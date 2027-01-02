@@ -80,6 +80,10 @@ namespace SIPSorcery.Media
         /// </summary>
         public event EncodedSampleDelegate OnVideoSourceEncodedSample;
 
+        /// <summary>
+        /// Raised when a frame can't be generated or encoded, for example because the encoder's native
+        /// libraries aren't installed. The source keeps trying with the next frame.
+        /// </summary>
         public event SourceErrorDelegate OnVideoSourceError;
 
         public VideoTestPatternSource(IVideoEncoder encoder)
@@ -110,7 +114,7 @@ namespace SIPSorcery.Media
                 testPatternStm.Read(_testI420Buffer, 0, _testI420Buffer.Length);
 #endif
                 testPatternStm.Close();
-                _sendTestPatternTimer = new Timer(GenerateTestPattern, null, Timeout.Infinite, Timeout.Infinite);
+                _sendTestPatternTimer = new Timer(GenerateTimedFrame, null, Timeout.Infinite, Timeout.Infinite);
                 _frameSpacing = 1000 / DEFAULT_FRAMES_PER_SECOND;
             }
         }
@@ -229,6 +233,23 @@ namespace SIPSorcery.Media
                 _frameSpacing = Convert.ToInt32(DateTime.Now.Subtract(lastGenerateTime).TotalMilliseconds);
                 GenerateTestPattern(null);
                 lastGenerateTime = DateTime.Now;
+            }
+        }
+
+        /// <summary>
+        /// The timer's callback. An exception on a timer thread would end the process, so it's logged and
+        /// passed to the application with <see cref="OnVideoSourceError"/> instead.
+        /// </summary>
+        private void GenerateTimedFrame(object state)
+        {
+            try
+            {
+                GenerateTestPattern(state);
+            }
+            catch (Exception excp)
+            {
+                logger.LogWarning(excp, "Exception generating a test pattern frame. {ErrorMessage}", excp.Message);
+                OnVideoSourceError?.Invoke($"Exception generating a test pattern frame. {excp.Message}");
             }
         }
 
