@@ -105,7 +105,7 @@ public sealed class RouteCommand : CommandBase
         string? Password,
         string AudioCodec,
         string? VideoCodec,
-        string VideoEncoder,
+        string? VideoEncoder,
         bool NoOpen,
         string? Url,
         string? ApiKey,
@@ -135,7 +135,8 @@ public sealed class RouteCommand : CommandBase
     {
         var fromOption = new Option<string>("--from", "-f")
         {
-            Description = "The source edge to pull a stream from: testpattern (a generated H264 pattern + PCMU music), " +
+            Description = "The source edge to pull a stream from: testpattern (a generated H264 pattern + music), " +
+                          "testcard (a generated card with colour bars, a clock and a frame counter, in VP8 + music; needs no ffmpeg), " +
                           "whep:<url> (a live WebRTC stream), sip:<uri> (place a SIP call and forward its audio, e.g. sip:music@iptel.org), " +
                           "livekit:<room> (subscribe to a LiveKit room; needs --url/--api-key/--api-secret) or " +
                           "cloudflare:<sessionId> (pull a Cloudflare Realtime SFU session published by the cloudflare sink; needs --app-id/--token). " +
@@ -175,7 +176,7 @@ public sealed class RouteCommand : CommandBase
 
         var fpsOption = new Option<int>("--fps")
         {
-            Description = "Frame rate for a generated source (testpattern) and for the --scope video.",
+            Description = "Frame rate for a generated source (testpattern, testcard) and for the --scope video.",
             DefaultValueFactory = _ => DEFAULT_FPS
         };
 
@@ -237,17 +238,18 @@ public sealed class RouteCommand : CommandBase
         var videoCodecOption = new Option<string?>(CodecSelection.VIDEO_OPTION)
         {
             Description = "Force the video codec the route's edges send and receive: exactly one of " +
-                          $"{CodecSelection.VideoNamesList}. Without it a sending edge uses h264 and a receiving " +
+                          $"{CodecSelection.VideoNamesList}. Without it a sending edge uses h264 (vp8 from testcard) and a receiving " +
                           "edge offers every supported codec. Pinned, the codec has to be negotiated or the run " +
                           "fails, which is what makes it useful for testing one codec end to end."
         };
 
-        var videoEncoderOption = new Option<string>(RouteVideo.ENCODER_OPTION)
+        var videoEncoderOption = new Option<string?>(RouteVideo.ENCODER_OPTION)
         {
-            Description = $"The encoder for the testpattern source's video: {RouteVideo.DEFAULT_ENCODER} (SIPSorceryMedia.FFmpeg, " +
-                          $"any codec, the default) or {RouteVideo.AV1_NET_ENCODER} (the managed SIPSorcery.AV1 encoder, no native " +
-                          $"deps). {RouteVideo.AV1_NET_ENCODER} only produces AV1, so it implies --video-codec av1.",
-            DefaultValueFactory = _ => RouteVideo.DEFAULT_ENCODER
+            Description = $"The encoder for the testpattern or testcard source's video: {RouteVideo.DEFAULT_ENCODER} (SIPSorceryMedia.FFmpeg, " +
+                          $"any codec) or {RouteVideo.AV1_NET_ENCODER} (the managed SIPSorcery.AV1 encoder, no native " +
+                          $"deps). {RouteVideo.AV1_NET_ENCODER} only produces AV1, so it implies --video-codec av1. " +
+                          $"Without it testpattern uses {RouteVideo.DEFAULT_ENCODER}, and testcard the library's own encoders for vp8, vp9 and av1 " +
+                          $"and {RouteVideo.DEFAULT_ENCODER} for h264 and h265."
         };
 
         var noOpenOption = new Option<bool>("--no-open")
@@ -415,7 +417,7 @@ public sealed class RouteCommand : CommandBase
                 parseResult.GetValue(passwordOption),
                 parseResult.GetValue(audioCodecOption)!,
                 parseResult.GetValue(videoCodecOption),
-                parseResult.GetValue(videoEncoderOption)!,
+                parseResult.GetValue(videoEncoderOption),
                 parseResult.GetValue(noOpenOption),
                 parseResult.GetValue(urlOption),
                 parseResult.GetValue(apiKeyOption),
@@ -567,19 +569,19 @@ public sealed class RouteCommand : CommandBase
     /// </summary>
     private static string? ResolveVideoCodecError(RouteArgs args)
     {
-        if (!RouteVideo.IsAv1Net(args.VideoEncoder) &&
-            !string.Equals(args.VideoEncoder?.Trim(), RouteVideo.DEFAULT_ENCODER, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(args.VideoEncoder) && !RouteVideo.IsAv1Net(args.VideoEncoder) &&
+            !string.Equals(args.VideoEncoder.Trim(), RouteVideo.DEFAULT_ENCODER, StringComparison.OrdinalIgnoreCase))
         {
             return $"Unknown {RouteVideo.ENCODER_OPTION} \"{args.VideoEncoder}\". Expected {RouteVideo.DEFAULT_ENCODER} or {RouteVideo.AV1_NET_ENCODER}.";
         }
 
         if (RouteVideo.IsAv1Net(args.VideoEncoder))
         {
-            // Only the generated test pattern is encoded here; every other source relays its frames
+            // Only a generated picture is encoded here; every other source relays its frames
             // as they arrive, so the encoder would be silently ignored.
-            if (!string.Equals(args.From.Trim(), "testpattern", StringComparison.OrdinalIgnoreCase))
+            if (!RouteVideo.IsGenerated(args.From))
             {
-                return $"{RouteVideo.ENCODER_OPTION} {RouteVideo.AV1_NET_ENCODER} encodes the generated test pattern, so it needs --from testpattern.";
+                return $"{RouteVideo.ENCODER_OPTION} {RouteVideo.AV1_NET_ENCODER} encodes a generated picture, so it needs --from testpattern or testcard.";
             }
             if (!string.IsNullOrWhiteSpace(args.VideoCodec) &&
                 !string.Equals(args.VideoCodec!.Trim(), "av1", StringComparison.OrdinalIgnoreCase))
@@ -606,9 +608,10 @@ public sealed class RouteCommand : CommandBase
         // A web sink auto-opens a browser for interactive use, but never when --json (a scripted run) or
         // --no-open is set.
         bool openBrowser = !args.NoOpen && !args.AsJson;
-        // The managed AV1 encoder only produces AV1, so it pins the codec when --video-codec was left out.
-        string? videoCodec = RouteVideo.IsAv1Net(args.VideoEncoder) && string.IsNullOrWhiteSpace(args.VideoCodec)
-            ? "av1"
+        // The sinks have to offer what the source sends, so a source or encoder with a codec of its own
+        // pins it for them all when --video-codec was left out.
+        string? videoCodec = string.IsNullOrWhiteSpace(args.VideoCodec)
+            ? RouteVideo.GetDefaultCodec(args.From, args.VideoEncoder)
             : args.VideoCodec;
         // Already validated, so this only builds the settings (null without --turn).
         TryGetRelay(args, out var relay, out _);

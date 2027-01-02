@@ -1,4 +1,4 @@
-﻿//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // Filename: Edges.cs
 //
 // Description: The v0.1 edges the "route" verb can attach to a stream graph, plus
@@ -23,6 +23,7 @@
 // 16 Nov 2026	Aaron Clauson	Wired the sip: sink, so a stream can be sent to a SIP phone.
 // 21 Nov 2026	Aaron Clauson	--video-encoder av1.net: the test pattern encoded by the managed
 //                              SIPSorcery.AV1 encoder instead of ffmpeg.
+// 02 Jan 2027	Aaron Clauson	Added the testcard source.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -37,8 +38,10 @@ using SIPSorcery.AV1;
 using SIPSorcery.Cli.Common;
 using SIPSorcery.Media;
 using SIPSorcery.SIP;
+using SIPSorcery.VP9;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.FFmpeg;
+using Vpx.Net;
 
 namespace SIPSorcery.Cli.Commands.Route;
 
@@ -64,7 +67,7 @@ public sealed record EdgeOptions(
     string? LiveKitApiSecret = null,
     string? CloudflareAppId = null,
     string BrowserSize = "640x360",
-    string VideoEncoder = RouteVideo.DEFAULT_ENCODER,
+    string? VideoEncoder = null,
     RelaySettings? Relay = null);
 
 /// <summary>Resolves the --audio-codec name to the audio format a source produces and a sink offers.</summary>
@@ -89,11 +92,34 @@ public static class RouteVideo
     /// <summary>The --video-encoder option name.</summary>
     public const string ENCODER_OPTION = "--video-encoder";
 
-    /// <summary>The native SIPSorceryMedia.FFmpeg encoder, any codec: the default.</summary>
+    /// <summary>The native SIPSorceryMedia.FFmpeg encoder, any codec: the test pattern's default.</summary>
     public const string DEFAULT_ENCODER = "ffmpeg";
 
     /// <summary>The managed SIPSorcery.AV1 (av1rt) encoder: AV1 only, no native dependencies.</summary>
     public const string AV1_NET_ENCODER = "av1.net";
+
+    /// <summary>The source that generates the library's test pattern image.</summary>
+    public const string TESTPATTERN_SOURCE = "testpattern";
+
+    /// <summary>The source that draws the library's test card.</summary>
+    public const string TESTCARD_SOURCE = "testcard";
+
+    /// <summary>True if a --from spec is for the source that draws the test card.</summary>
+    public static bool IsTestCard(string? from) => IsSource(from, TESTCARD_SOURCE);
+
+    /// <summary>True if a --from spec is for a source whose video is encoded here, rather than relayed.</summary>
+    public static bool IsGenerated(string? from) => IsTestCard(from) || IsSource(from, TESTPATTERN_SOURCE);
+
+    private static bool IsSource(string? from, string scheme) =>
+        string.Equals(from?.Split(':')[0].Trim(), scheme, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The codec every edge of a one-way route uses when --video-codec was left out, or null for each
+    /// edge to keep its own default. The managed AV1 encoder only produces AV1. The test card is sent
+    /// in VP8, so that it needs no native encoder.
+    /// </summary>
+    public static string? GetDefaultCodec(string? from, string? encoder) =>
+        IsAv1Net(encoder) ? "av1" : IsTestCard(from) ? "vp8" : null;
 
     public static bool TryResolveCodec(string? name, out VideoFormat format, out string? error) =>
         CodecSelection.TryResolveVideo(name, CodecSelection.VIDEO_OPTION, out format, out error);
@@ -120,6 +146,20 @@ public static class RouteVideo
                 KeyFrameInterval = Math.Max(1, fps),
             })
             : new FFmpegVideoEncoder();
+
+    /// <summary>
+    /// Creates the encoder for the test card: the library's own for the codec if there is one and no
+    /// --video-encoder was given, otherwise as for the test pattern. There is a key frame every second,
+    /// for the reason given for <see cref="CreateEncoder"/>.
+    /// </summary>
+    public static IVideoEncoder CreateTestCardEncoder(string? encoder, VideoCodecsEnum codec, int fps) =>
+        !string.IsNullOrWhiteSpace(encoder) ? CreateEncoder(encoder, fps) : codec switch
+        {
+            VideoCodecsEnum.VP8 => new VP8Codec { KeyframeIntervalFrames = Math.Max(1, fps) },
+            VideoCodecsEnum.VP9 => new VP9Codec(keyFrameInterval: Math.Max(1, fps)),
+            VideoCodecsEnum.AV1 => CreateEncoder(AV1_NET_ENCODER, fps),
+            _ => CreateEncoder(DEFAULT_ENCODER, fps),
+        };
 }
 
 /// <summary>
@@ -129,10 +169,12 @@ public static class RouteVideo
 /// frame fanned into the graph as a <see cref="MediaFrame"/>. The audio relays unchanged onto a whip:
 /// sink (repacketise, not transcode); a video-only sink (file/play/-) ignores the audio frames. Per
 /// stream the RTP timestamp is accumulated from the per frame duration so a sink gets a monotonic clock.
+/// The testcard source is the same with the library's VideoTestCardSource for the picture.
 /// </summary>
 public sealed class TestPatternSourceNode : ISourceNode
 {
-    private readonly VideoTestPatternSource _source;
+    private readonly string _name;
+    private readonly IVideoSource _source;
     private readonly AudioExtrasSource _audioSource;
     private readonly VideoFormat _format;
     private readonly AudioFormat _audioFormat;
@@ -140,24 +182,41 @@ public sealed class TestPatternSourceNode : ISourceNode
     private readonly ILogger _logger;
     private uint _timestamp;
     private uint _audioTimestamp;
+    private long _videoFrames;
 
     public event Action<MediaFrame>? OnFrame;
 
-    // A generator never ends on its own; the run is bounded by --duration / cancellation.
-    public Task Completion { get; } = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+    private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // A generator never ends on its own; the run is bounded by --duration / cancellation. It fails if the
+    // video can't be encoded at all.
+    public Task Completion => _completion.Task;
 
     public long? ConnectTimeMs => null;
 
-    public TestPatternSourceNode(int fps, AudioFormat audioFormat, VideoFormat videoFormat, IVideoEncoder encoder, ILogger logger)
+    public TestPatternSourceNode(int fps, AudioFormat audioFormat, VideoFormat videoFormat, IVideoEncoder encoder, ILogger logger, bool isTestCard = false)
     {
+        _name = isTestCard ? RouteVideo.TESTCARD_SOURCE : RouteVideo.TESTPATTERN_SOURCE;
         _fps = fps;
         _audioFormat = audioFormat;
         _format = videoFormat;
         _logger = logger;
 
-        _source = new VideoTestPatternSource(encoder);
+        if (isTestCard)
+        {
+            var card = new VideoTestCardSource(encoder);
+            card.SetFrameRate(fps);
+            card.OnVideoSourceError += HandleVideoError;
+            _source = card;
+        }
+        else
+        {
+            var pattern = new VideoTestPatternSource(encoder);
+            pattern.SetFrameRate(fps);
+            _source = pattern;
+        }
+
         _source.RestrictFormats(f => f.Codec == _format.Codec);
-        _source.SetFrameRate(fps);
         _source.OnVideoSourceEncodedSample += HandleEncoded;
 
         // The AudioEncoder only offers Opus when explicitly asked, so build it to match the format.
@@ -169,8 +228,22 @@ public sealed class TestPatternSourceNode : ISourceNode
 
     private void HandleEncoded(uint durationRtpUnits, byte[] sample)
     {
+        Interlocked.Increment(ref _videoFrames);
         _timestamp += durationRtpUnits;
         OnFrame?.Invoke(MediaFrame.ForVideo(sample, _timestamp, _format, durationRtpUnits));
+    }
+
+    /// <summary>
+    /// Ends the run if the first frame can't be encoded, as happens when the codec needs ffmpeg and it
+    /// isn't installed. Otherwise the music alone would look like a route that worked.
+    /// </summary>
+    private void HandleVideoError(string error)
+    {
+        if (Interlocked.Read(ref _videoFrames) == 0)
+        {
+            _completion.TrySetException(new EdgeException(
+                $"The {_name} source could not encode {_format.Codec}. {error} H264, H265 and {RouteVideo.ENCODER_OPTION} {RouteVideo.DEFAULT_ENCODER} need the ffmpeg libraries to be installed."));
+        }
     }
 
     private void HandleAudioEncoded(uint durationRtpUnits, byte[] sample)
@@ -185,11 +258,11 @@ public sealed class TestPatternSourceNode : ISourceNode
         _audioSource.SetAudioSourceFormat(_audioFormat);
         await _source.StartVideo().ConfigureAwait(false);
         await _audioSource.StartAudio().ConfigureAwait(false);
-        _logger.LogDebug("Test pattern source started: {VideoCodec} @ {Fps}fps + {Codec} music.", _format.Codec, _fps, _audioFormat.Codec);
+        _logger.LogDebug("{Source} source started: {VideoCodec} @ {Fps}fps + {Codec} music.", _name, _format.Codec, _fps, _audioFormat.Codec);
     }
 
     public string Describe() =>
-        $"testpattern {_format.Codec.ToString().ToLowerInvariant()} @ {_fps}fps + music ({_audioFormat.Codec.ToString().ToLowerInvariant()})";
+        $"{_name} {_format.Codec.ToString().ToLowerInvariant()} @ {_fps}fps + music ({_audioFormat.Codec.ToString().ToLowerInvariant()})";
 
     public async ValueTask DisposeAsync()
     {
@@ -197,7 +270,7 @@ public sealed class TestPatternSourceNode : ISourceNode
         _audioSource.OnAudioSourceEncodedSample -= HandleAudioEncoded;
         try { await _source.CloseVideo().ConfigureAwait(false); } catch { /* best effort */ }
         try { await _audioSource.CloseAudio().ConfigureAwait(false); } catch { /* best effort */ }
-        _source.Dispose();
+        (_source as IDisposable)?.Dispose();
     }
 }
 
@@ -254,9 +327,16 @@ public static class EdgeFactory
 
         switch (scheme)
         {
-            case "testpattern":
+            case RouteVideo.TESTPATTERN_SOURCE:
                 return new TestPatternSourceNode(options.Fps, ResolveAudioFormat(options), ResolveSendVideoFormat(options),
                     RouteVideo.CreateEncoder(options.VideoEncoder, options.Fps), logger);
+
+            case RouteVideo.TESTCARD_SOURCE:
+                var cardFormat = ResolveSendVideoFormat(string.IsNullOrWhiteSpace(options.VideoCodec)
+                    ? options with { VideoCodec = RouteVideo.GetDefaultCodec(spec, options.VideoEncoder) }
+                    : options);
+                return new TestPatternSourceNode(options.Fps, ResolveAudioFormat(options), cardFormat,
+                    RouteVideo.CreateTestCardEncoder(options.VideoEncoder, cardFormat.Codec, options.Fps), logger, isTestCard: true);
 
             case "whep":
                 if (string.IsNullOrWhiteSpace(rest))
@@ -298,7 +378,7 @@ public static class EdgeFactory
 
             case "whip":
                 throw new EdgeException(
-                    $"'{scheme}' as a --from source is not wired into route yet (sources: testpattern, browser[:port], whep:<url>, sip:<uri>, livekit[:room], cloudflare:<sessionId>). " +
+                    $"'{scheme}' as a --from source is not wired into route yet (sources: testpattern, testcard, browser[:port], whep:<url>, sip:<uri>, livekit[:room], cloudflare:<sessionId>). " +
                     "Use whep:<url> to receive a WHIP/WHEP stream today.");
 
             default:
@@ -307,7 +387,7 @@ public static class EdgeFactory
                 {
                     return CreateSipSource(spec, options, logger);
                 }
-                throw new EdgeException($"Unknown --from edge '{spec}'. Sources: testpattern, browser[:port], whep:<url>, sip:<uri>, livekit[:room], cloudflare:<sessionId>.");
+                throw new EdgeException($"Unknown --from edge '{spec}'. Sources: testpattern, testcard, browser[:port], whep:<url>, sip:<uri>, livekit[:room], cloudflare:<sessionId>.");
         }
     }
 

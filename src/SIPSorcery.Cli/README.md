@@ -322,6 +322,7 @@ sipsorcery sip options music@iptel.org --json
 # noun; --from / --to attach edges to it. The graph repacketises, it does not transcode -- frames
 # travel encoded from source to sink. See "The route verb" below.
 sipsorcery route --from testpattern --to out.h264 -d 10         # generate H264, record to Annex B
+sipsorcery route --from testcard --to web                      # a test card (colour bars, clock, frame counter) in VP8: needs no ffmpeg
 sipsorcery route --from testpattern --to play                  # generate H264, watch in ffplay
 sipsorcery route --from testpattern --to play --to out.h264    # tee: watch AND record at once
 sipsorcery route --from whep:https://b.siobud.com/api/whep --to out.ivf --token key  # record a live WebRTC stream
@@ -376,6 +377,7 @@ Edges:
 | Direction | Edge | Notes |
 |-----------|------|-------|
 | `--from`  | `testpattern` | A generated video pattern **+ music** (video codec via `--video-codec`: h264 default / vp8 / vp9 / h265 / av1; audio via `--audio-codec`: opus default / pcmu / pcma), so it can feed a `whip:` sink with audio and video. `--fps` sets the video rate. |
+| `--from`  | `testcard` | A 640x480 test card **+ music**, for judging a stream by eye: colour bars, a grey ramp, a dial that steps once per frame, a millisecond clock and a frame counter. VP8 by default, and VP8, VP9 and AV1 use the library's own encoders, so it needs no ffmpeg; `--video-codec h264` or `h265` does. Otherwise as for `testpattern`. |
 | `--from`  | `whep:<url>` | A live WebRTC ingress (full ICE/DTLS/SRTP). `--token` sets a bearer/stream key. Offers every supported video codec unless `--video-codec` pins one. |
 | `--from`  | `sip:<uri>` | Place a SIP call and forward its received audio. It offers **opus first, then a G.711 fallback**, so a modern endpoint is carried in opus end to end and a G.711-only gateway is **auto-transcoded** up to the graph codec (opus by default) — no flag needed either way. `sip:music@iptel.org`, `sips:…` or a bare `user@host`; `-u`/`--password` authenticate. |
 | `--from`  | `livekit:<room>` | Subscribe to a LiveKit **room** and emit the received H264 video + OPUS audio. Needs `--url`/`--api-key`/`--api-secret` (or `LIVEKIT_*` env). Mints its own subscribe-only token, so it only needs the room name + creds. Start the publisher first so the track is in the room when this joins. |
@@ -401,8 +403,8 @@ end will not accept **fails the run** instead of quietly negotiating something e
 unrecognised name is an argument error (exit 2) listing the valid values rather than a silent
 fall-through to the defaults.
 
-Left out, `--video-codec` leaves each edge on its own default: H264 for a sending edge, every
-supported codec for a receiving one. It does not apply to a two-way (`--duplex`) route, whose video
+Left out, `--video-codec` leaves each edge on its own default: H264 for a sending edge (VP8 when
+the source is `testcard`), every supported codec for a receiving one. It does not apply to a two-way (`--duplex`) route, whose video
 is always H264, nor to the H264 `--scope` video.
 
 ```bash
