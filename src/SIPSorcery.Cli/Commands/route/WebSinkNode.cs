@@ -346,7 +346,7 @@ public sealed class WebSinkNode : ISinkNode
             if (_relay.RelayOnly)
             {
                 // With no candidates at all the viewer could only time out.
-                try { pc.Close("no relay candidate"); } catch { /* best effort */ }
+                pc.Close("no relay candidate");
                 Respond(context, HttpStatusCode.BadGateway);
                 return;
             }
