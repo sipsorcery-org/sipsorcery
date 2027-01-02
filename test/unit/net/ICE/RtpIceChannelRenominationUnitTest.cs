@@ -198,7 +198,7 @@ namespace SIPSorcery.Net.UnitTests
                 }
                 Assert.True(IsDestination(channel, inUse), "moved while the path in use worked");
 
-                // Dies quietly: a periodic check (every CONNECTED_CHECK_PERIOD, 3 s) and its
+                // Dies quietly: a periodic check (every 4 to 6 s, CONSENT_CHECK_MAX_MS) and its
                 // grace pass before the peer nominates anything.
                 inUse.AnswersChecks = false;
                 await Task.Delay(4_500);

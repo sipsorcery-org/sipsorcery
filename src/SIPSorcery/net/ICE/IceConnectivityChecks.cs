@@ -47,9 +47,6 @@ internal interface IIceChecksHost
     /// <summary>The remote candidate's end point for the one a packet came from: see
     /// <see cref="RtpIceChannel.RemoteEndpointTranslator"/>.</summary>
     IPEndPoint TranslateRemoteEndPoint(IPEndPoint remoteEndPoint);
-
-    /// <summary>Calls <see cref="IceConnectivityChecks.Run"/> less often, now that a pair is connected.</summary>
-    void SlowChecks(int periodMilliseconds);
 }
 
 /// <summary>
@@ -62,8 +59,30 @@ internal interface IIceChecksHost
 /// </remarks>
 internal sealed class IceConnectivityChecks
 {
-    /// <summary>The period in seconds to send STUN connectivity checks once connected.</summary>
-    internal const int CONNECTED_CHECK_PERIOD = 3;
+    /// <summary>
+    /// The least and most time, in milliseconds, between two checks for consent on the connected pair. Each
+    /// interval is random, 0.8 to 1.2 times a period of 5 s, and never under 4 s (RFC 7675 Section 5.1).
+    /// </summary>
+    internal const int CONSENT_CHECK_MIN_MS = 4000;
+    internal const int CONSENT_CHECK_MAX_MS = 6000;
+
+    /// <summary>How often a connected pair is looked at, to see whether it still answers, in milliseconds.</summary>
+    private const int CONNECTED_RUN_PERIOD_MS = 1000;
+
+    /// <summary>How long a check for consent is given to be answered before it counts as unanswered.</summary>
+    private const int CONSENT_ANSWER_WAIT_MS = 1000;
+
+    /// <summary>
+    /// How many checks for consent in a row must go unanswered, as well as
+    /// <see cref="RtpIceChannel.DISCONNECTED_TIMEOUT_PERIOD"/> passing, for a pair to be disconnected. Checks
+    /// are up to 6 s apart, so time alone would do it for one lost packet with a remote peer that sends no
+    /// checks of its own, as an ICE lite one doesn't.
+    /// </summary>
+    internal const int DISCONNECTED_UNANSWERED_CHECKS = 2;
+
+    /// <summary>The same for a pair to fail, with <see cref="RtpIceChannel.FAILED_TIMEOUT_PERIOD"/>. The fourth
+    /// has gone unanswered after about 25 s at most, within the 30 s that consent lasts.</summary>
+    internal const int FAILED_UNANSWERED_CHECKS = 4;
 
     // RFC 8489 Section 14.8 error codes used in binding error responses.
     private const int STUN_ERROR_BAD_REQUEST = 400;
@@ -87,6 +106,12 @@ internal sealed class IceConnectivityChecks
     /// restart waits for it, so that the run can't fail the restart's checklist.
     /// </summary>
     private readonly object _runLock = new object();
+
+    /// <summary>When the next check for consent is due, by the channel's clock.</summary>
+    private DateTime _consentCheckDueAt = DateTime.MinValue;
+
+    /// <summary>Held to read and set <see cref="_consentCheckDueAt"/>, so that overlapping runs send one check.</summary>
+    private readonly object _consentLock = new object();
 
     private volatile bool _closed;
 
@@ -191,7 +216,7 @@ internal sealed class IceConnectivityChecks
             case RTCIceConnectionState.connected:
             case RTCIceConnectionState.disconnected:
                 // Periodic checks on the nominated peer.
-                return CheckConnectedPair(_checklist.NominatedEntry);
+                return RunConnected(_checklist.NominatedEntry);
 
             default:
                 logger.LogDebug("ICE RTP channel stopping connectivity checks in connection state {IceConnectionState}.", State);
@@ -350,7 +375,7 @@ internal sealed class IceConnectivityChecks
 
             entry.Nominated = true;
             entry.LastConnectedResponseAt = _clock();
-            _host.SlowChecks(CONNECTED_CHECK_PERIOD * 1000);
+            ScheduleConsentCheck();
             _checklist.Complete(entry);
             SetState(RTCIceConnectionState.connected);
         }
@@ -473,12 +498,42 @@ internal sealed class IceConnectivityChecks
     }
 
     /// <summary>
-    /// Builds and sends the connectivity check on a candidate pair that is set
-    /// as the current nominated, connected pair.
+    /// How long until <see cref="Run"/> is to be called again, in milliseconds, or null to go on as it is, every
+    /// <see cref="RtpIceChannel.Ta"/>, as no pair is connected.
     /// </summary>
-    /// <param name="candidatePair">The pair to send the connectivity check on.</param>
+    public int? NextRunDelay
+    {
+        get
+        {
+            if (State != RTCIceConnectionState.connected && State != RTCIceConnectionState.disconnected)
+            {
+                return null;
+            }
+
+            lock (_consentLock)
+            {
+                double untilDue = Math.Ceiling(_consentCheckDueAt.Subtract(_clock()).TotalMilliseconds);
+
+                // One that is overdue is waiting for the remote credentials of a restart.
+                return untilDue > 0 && untilDue < CONNECTED_RUN_PERIOD_MS ? (int)untilDue : CONNECTED_RUN_PERIOD_MS;
+            }
+        }
+    }
+
+    private void ScheduleConsentCheck()
+    {
+        lock (_consentLock)
+        {
+            _consentCheckDueAt = _clock().AddMilliseconds(Crypto.GetRandomInt(CONSENT_CHECK_MIN_MS, CONSENT_CHECK_MAX_MS));
+        }
+    }
+
+    /// <summary>
+    /// Sets the connection state from whether the connected pair still answers, and sends it a check for consent
+    /// if one is due.
+    /// </summary>
     /// <returns>False if the pair has failed, so there is nothing more to check.</returns>
-    public bool CheckConnectedPair(ChecklistEntry candidatePair)
+    internal bool RunConnected(ChecklistEntry candidatePair)
     {
         if (candidatePair == null)
         {
@@ -486,8 +541,7 @@ internal sealed class IceConnectivityChecks
             return true;
         }
 
-        if (_clock().Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > RtpIceChannel.FAILED_TIMEOUT_PERIOD &&
-            _clock().Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > RtpIceChannel.FAILED_TIMEOUT_PERIOD)
+        if (HasGoneQuiet(candidatePair, RtpIceChannel.FAILED_TIMEOUT_PERIOD, FAILED_UNANSWERED_CHECKS))
         {
             int duration = (int)_clock().Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
             logger.LogWarning("ICE RTP channel failed after {Duration:0.##}s {LocalCandidate}->{RemoteCandidate}.", duration, candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
@@ -496,8 +550,7 @@ internal sealed class IceConnectivityChecks
             return false;
         }
 
-        if (_clock().Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > RtpIceChannel.DISCONNECTED_TIMEOUT_PERIOD &&
-            _clock().Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > RtpIceChannel.DISCONNECTED_TIMEOUT_PERIOD)
+        if (HasGoneQuiet(candidatePair, RtpIceChannel.DISCONNECTED_TIMEOUT_PERIOD, DISCONNECTED_UNANSWERED_CHECKS))
         {
             if (State == RTCIceConnectionState.connected)
             {
@@ -526,6 +579,65 @@ internal sealed class IceConnectivityChecks
             return true;
         }
 
+        if (TakeConsentCheckDue())
+        {
+            SendConsentCheck(candidatePair);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether nothing has come from the remote peer on a pair, neither an answer nor a check of its own, for
+    /// longer than a timeout and through a number of our checks.
+    /// </summary>
+    private bool HasGoneQuiet(ChecklistEntry candidatePair, int timeoutSeconds, int unansweredLimit)
+    {
+        var now = _clock();
+
+        if (now.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds <= timeoutSeconds ||
+            now.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds <= timeoutSeconds)
+        {
+            return false;
+        }
+
+        if (_remoteCandidates.IsAwaitingRestartCredentials)
+        {
+            // No checks are being sent, so there are none to count.
+            return true;
+        }
+
+        int unanswered = candidatePair.UnansweredChecks;
+        if (now.Subtract(candidatePair.LastCheckSentAt).TotalMilliseconds < CONSENT_ANSWER_WAIT_MS)
+        {
+            // The last one may still be answered.
+            unanswered--;
+        }
+        return unanswered >= unansweredLimit;
+    }
+
+    /// <summary>True if a check for consent is due, and then sets when the next is.</summary>
+    private bool TakeConsentCheckDue()
+    {
+        lock (_consentLock)
+        {
+            double untilDue = _consentCheckDueAt.Subtract(_clock()).TotalMilliseconds;
+
+            // Further off than it was ever set means the clock has been put back.
+            if (untilDue > 0 && untilDue <= CONSENT_CHECK_MAX_MS)
+            {
+                return false;
+            }
+
+            ScheduleConsentCheck();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Builds and sends a check for consent on the connected pair.
+    /// </summary>
+    internal void SendConsentCheck(ChecklistEntry candidatePair)
+    {
         // Each check for consent has a transaction ID of its own and is sent once: one that
         // wasn't answered isn't sent again with its ID (RFC 7675 Section 5.1). An answer to an
         // earlier one still counts, as the pair keeps its recent IDs.
@@ -534,7 +646,6 @@ internal sealed class IceConnectivityChecks
         candidatePair.ChecksSent++;
 
         SendSTUNBindingRequest(candidatePair, false);
-        return true;
     }
 
     /// <summary>

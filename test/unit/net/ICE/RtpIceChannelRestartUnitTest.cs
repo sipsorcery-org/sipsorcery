@@ -498,9 +498,13 @@ namespace SIPSorcery.Net.UnitTests
                     }
                 };
 
-                // The remote peer goes quiet, and has been for longer than the failed timeout, so the next
-                // check on the pair (every 3 s once connected) fails it.
+                // The remote peer goes quiet, and has been for longer than the failed timeout and through enough
+                // checks, so the next look at the pair (each second once connected) fails it.
                 first.Answers = false;
+                for (int i = 0; i < IceConnectivityChecks.FAILED_UNANSWERED_CHECKS; i++)
+                {
+                    channel._checks.SendConsentCheck(channel.NominatedEntry);
+                }
                 var longAgo = DateTime.UtcNow.AddSeconds(-(RtpIceChannel.FAILED_TIMEOUT_PERIOD + 1));
                 channel.NominatedEntry.LastConnectedResponseAt = longAgo;
                 channel.NominatedEntry.LastBindingRequestReceivedAt = longAgo;
@@ -596,7 +600,7 @@ namespace SIPSorcery.Net.UnitTests
                 Assert.NotSame(before, channel._connectivityChecksTimer);
 
                 // What the callback from before the restart does once it has found the channel connected.
-                channel._checks.CheckConnectedPair(nominated);
+                channel._checks.RunConnected(nominated);
 
                 Assert.NotEqual(RTCIceConnectionState.connected, channel.IceConnectionState);
                 Assert.DoesNotContain(RTCIceConnectionState.connected, states);
@@ -622,8 +626,8 @@ namespace SIPSorcery.Net.UnitTests
             channel.NominatedEntry?.RemoteCandidate.DestinationEndPoint?.Port == peer.Port;
 
         /// <summary>
-        /// Waits for a condition. A connected channel checks its pair every 3 s
-        /// (CONNECTED_CHECK_PERIOD), so a wait for one of those checks needs longer than 5 s.
+        /// Waits for a condition. A connected channel checks its pair every 4 to 6 s
+        /// (CONSENT_CHECK_MAX_MS), so a wait for one of those checks needs longer than 5 s.
         /// </summary>
         private static async Task WaitFor(Func<bool> condition, string what, int seconds = 5)
         {

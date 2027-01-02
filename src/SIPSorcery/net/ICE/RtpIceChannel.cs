@@ -143,12 +143,15 @@ namespace SIPSorcery.Net
         private static readonly ILogger logger = LogFactory.CreateLogger<RtpIceChannel>();
 
         /// <summary>
-        /// The period in seconds after which a connection will be flagged as disconnected.
+        /// The period in seconds after which a connection will be flagged as disconnected, if nothing has come
+        /// from the remote peer and two checks in a row have gone unanswered. Checks are 4 to 6 s apart.
         /// </summary>
         public static int DISCONNECTED_TIMEOUT_PERIOD = 8;
 
         /// <summary>
-        /// The period in seconds after which a connection will be flagged as failed.
+        /// The period in seconds after which a connection will be flagged as failed: one being made, or one
+        /// that was connected, if nothing has come from the remote peer and four checks in a row have gone
+        /// unanswered.
         /// </summary>
         public static int FAILED_TIMEOUT_PERIOD = 16;
 
@@ -1040,6 +1043,25 @@ namespace SIPSorcery.Net
             if (!_checks.Run())
             {
                 own.Dispose();
+                return;
+            }
+
+            if (_checks.NextRunDelay is int delay)
+            {
+                lock (_timersLock)
+                {
+                    if (!_closed && !IsReplaced(own, _connectivityChecksTimer))
+                    {
+                        try
+                        {
+                            own.Change(delay, delay);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // A restart or close has stopped the timer and is still to replace it.
+                        }
+                    }
+                }
             }
         }
 
@@ -1227,9 +1249,6 @@ namespace SIPSorcery.Net
 
         IPEndPoint IIceChecksHost.TranslateRemoteEndPoint(IPEndPoint remoteEndPoint) =>
             RemoteEndpointTranslator?.Invoke(remoteEndPoint) ?? remoteEndPoint;
-
-        void IIceChecksHost.SlowChecks(int periodMilliseconds) =>
-            _connectivityChecksTimer.Change(periodMilliseconds, periodMilliseconds);
 
         /// <summary>
         /// Takes what a TURN server relays, in ChannelData or a Data indication, off the RTP socket or a TCP

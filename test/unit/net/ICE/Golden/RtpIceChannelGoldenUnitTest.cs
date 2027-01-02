@@ -595,12 +595,13 @@ namespace SIPSorcery.Net.UnitTests
             new IPEndPoint(IPAddress.Loopback, channel.Candidates.First(x => x.type == RTCIceCandidateType.relay).port);
 
         /// <summary>
-        /// Waits for the first check for consent on the connected pair to be answered, in a phase of its own,
+        /// Moves the clock on to the first check for consent on the connected pair and waits for its answer, in a phase of its own,
         /// and stops the transcript.
         /// </summary>
-        private static async Task ConsentCheck(IceTranscript transcript)
+        private async Task ConsentCheck(IceTranscript transcript)
         {
             transcript.Phase("consent check");
+            _clock.Advance(TimeSpan.FromMilliseconds(IceConnectivityChecks.CONSENT_CHECK_MAX_MS));
             await WaitFor(() => transcript.Has(x => !x.ToServer && !x.FromChannel && x.Type == STUNMessageTypesEnum.BindingSuccessResponse),
                 "a check for consent answered");
             transcript.Stop();

@@ -90,7 +90,7 @@ namespace SIPSorcery.Net.UnitTests
 
             for (int i = 0; i < 3; i++)
             {
-                channel._checks.CheckConnectedPair(channel.NominatedEntry);
+                channel._checks.SendConsentCheck(channel.NominatedEntry);
             }
             await WaitFor(() => peer.Checks.Count >= before + 3, "three checks for consent received");
 
@@ -118,8 +118,8 @@ namespace SIPSorcery.Net.UnitTests
             peer.AnswerDelay = (_, _) => -1;
             int before = peer.Checks.Count;
 
-            channel._checks.CheckConnectedPair(entry);
-            channel._checks.CheckConnectedPair(entry);
+            channel._checks.SendConsentCheck(entry);
+            channel._checks.SendConsentCheck(entry);
             await WaitFor(() => peer.Checks.Count >= before + 2, "two checks for consent received");
 
             var earlier = peer.Checks.Skip(before).First();
@@ -177,7 +177,7 @@ namespace SIPSorcery.Net.UnitTests
             await WaitFor(() => entry.TurnPermissionsResponseAt > grantedAt, "the refresh answered");
 
             int before = peer.Checks.Count;
-            channel._checks.CheckConnectedPair(entry);
+            channel._checks.SendConsentCheck(entry);
             await WaitFor(() => peer.Checks.Count > before, "a check for consent after the refresh");
 
             var refreshIds = refreshes.Select(TransactionId).ToList();
