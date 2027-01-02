@@ -89,6 +89,32 @@ namespace SIPSorcery.SIP.App.UnitTests
         }
 
         /// <summary>
+        /// An encoder that fails, as the FFmpeg one does without its libraries, is reported to the
+        /// application. Unhandled on the timer's thread, the exception would end the process.
+        /// </summary>
+        [Fact]
+        public async Task ReportsAnEncoderError()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+            logger.BeginScope(TestHelper.GetCurrentMethodName());
+
+            var encoder = new DummyVideoEncoder();
+            var source = new VideoTestPatternSource(encoder);
+            source.SetVideoSourceFormat(encoder.SupportedFormats[0]);
+
+            var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            source.OnVideoSourceError += message => reported.TrySetResult(message);
+            source.OnVideoSourceEncodedSample += (duration, sample) => { };
+
+            await source.StartVideo();
+            var first = await Task.WhenAny(reported.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            await source.CloseVideo();
+
+            Assert.Same(reported.Task, first);
+            Assert.Contains("Exception generating a test pattern frame.", await reported.Task);
+        }
+
+        /// <summary>
         /// An encoder that records being asked to encode after it was disposed, rather than throwing
         /// on a timer thread and ending the test run.
         /// </summary>
