@@ -34,6 +34,7 @@
 // 25 Jun 2026	Aaron Clauson	Created, Wexford, Ireland.
 // 27 Oct 2026	Aaron Clauson	Player page plays an audio-only route: attach tracks on unmute rather
 //                              than stalling on the empty video track, and unmute once playing.
+// 02 Jan 2027	Aaron Clauson	Optional TURN relay for the sink's side of the connection.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -46,9 +47,11 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.Cli.Common;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
 
@@ -58,12 +61,19 @@ public sealed class WebSinkNode : ISinkNode
 {
     private const string WHEP_PATH = "/whep";
 
+    /// <summary>
+    /// How long to wait for the relay candidates a viewer's answer needs. Requests are handled one at
+    /// a time, so a TURN server that never answers must not hold the page up for the library default.
+    /// </summary>
+    private const int RELAY_GATHER_TIMEOUT_MS = 10000;
+
     private readonly int _port;
     private readonly AudioFormat _audioFormat;
     private readonly VideoFormat _videoFormat;
     private readonly string? _token;
     private readonly bool _openBrowser;
     private readonly ILogger _logger;
+    private readonly RelaySettings? _relay;
     private readonly HttpListener _listener = new();
 
     // The set of currently connected browser viewers. Mutated by the accept loop (new POST /whep) and
@@ -88,7 +98,8 @@ public sealed class WebSinkNode : ISinkNode
         public volatile bool Connected;
     }
 
-    public WebSinkNode(int port, AudioFormat audioFormat, VideoFormat videoFormat, string? token, bool openBrowser, ILogger logger)
+    public WebSinkNode(int port, AudioFormat audioFormat, VideoFormat videoFormat, string? token, bool openBrowser, ILogger logger,
+        RelaySettings? relay = null)
     {
         _port = port;
         _audioFormat = audioFormat;
@@ -96,12 +107,25 @@ public sealed class WebSinkNode : ISinkNode
         _token = token;
         _openBrowser = openBrowser;
         _logger = logger;
+        _relay = relay;
     }
 
     public string Describe() => $"web ({_url})";
 
-    public Task StartAsync(CancellationToken ct)
+    public async Task StartAsync(CancellationToken ct)
     {
+        if (_relay != null)
+        {
+            // Each viewer gets its own servers. This is so bad Cloudflare credentials fail the route now,
+            // rather than when somebody opens the page.
+            var (_, relayError) = await _relay.GetServersAsync(_logger, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (relayError != null)
+            {
+                throw new EdgeException(relayError);
+            }
+        }
+
         // localhost only: a loopback prefix needs no urlacl/admin on Windows, browsers treat
         // http://localhost as a secure context (so WebRTC works without TLS), and it keeps the stream
         // off the LAN by default. Exposing it to other devices would be an explicit future opt-in.
@@ -127,8 +151,6 @@ public sealed class WebSinkNode : ISinkNode
         {
             TryOpenBrowser(_url);
         }
-
-        return Task.CompletedTask;
     }
 
     public void Write(MediaFrame frame)
@@ -260,7 +282,20 @@ public sealed class WebSinkNode : ISinkNode
         // m-line the browser offers that does not match the codec the sink answers with.
         _logger.LogDebug("web sink received viewer offer SDP:\n{Sdp}", offerSdp);
 
-        var pc = new RTCPeerConnection();
+        RTCConfiguration? config = null;
+        if (_relay != null)
+        {
+            var (servers, relayError) = await _relay.GetServersAsync(_logger, ct).ConfigureAwait(false);
+            if (servers == null)
+            {
+                _logger.LogWarning("web sink could not answer a viewer: {Error}", relayError);
+                Respond(context, HttpStatusCode.BadGateway);
+                return;
+            }
+            config = _relay.ToConfiguration(servers, RELAY_GATHER_TIMEOUT_MS);
+        }
+
+        var pc = config == null ? new RTCPeerConnection() : new RTCPeerConnection(config);
 
         // Send-only tracks the browser (a recvonly WHEP player) will receive: the graph's video (the
         // --video-codec, H264 by default) and the --audio-codec audio, offered as the exact formats the
@@ -276,6 +311,7 @@ public sealed class WebSinkNode : ISinkNode
             if (state == RTCPeerConnectionState.connected)
             {
                 viewer.Connected = true;
+                ReportRelayedPath(pc);
             }
             else if (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed ||
                      state == RTCPeerConnectionState.disconnected)
@@ -287,11 +323,12 @@ public sealed class WebSinkNode : ISinkNode
         };
 
         // The WHEP offer/answer is delegated to the library server helper. Host candidates are immediate on
-        // localhost, so there is nothing to wait for (waitForIceGathering: false).
+        // localhost, so there is nothing to wait for. Relay candidates have to come from the TURN server
+        // first, and the answer is the only chance to send them.
         string answerSdp;
         try
         {
-            answerSdp = await WhipWhepServer.AnswerAsync(pc, offerSdp, waitForIceGathering: false).ConfigureAwait(false);
+            answerSdp = await WhipWhepServer.AnswerAsync(pc, offerSdp, waitForIceGathering: _relay != null).ConfigureAwait(false);
         }
         catch (Exception excp)
         {
@@ -299,6 +336,20 @@ public sealed class WebSinkNode : ISinkNode
             try { pc.Close("bad offer"); } catch { /* best effort */ }
             Respond(context, HttpStatusCode.BadRequest);
             return;
+        }
+
+        if (_relay != null && !answerSdp.Contains(" typ relay", StringComparison.Ordinal))
+        {
+            _logger.LogWarning("web sink got no relay candidate from the TURN server(s) {Servers}: check the address and credentials.",
+                _relay.Describe());
+
+            if (_relay.RelayOnly)
+            {
+                // With no candidates at all the viewer could only time out.
+                try { pc.Close("no relay candidate"); } catch { /* best effort */ }
+                Respond(context, HttpStatusCode.BadGateway);
+                return;
+            }
         }
 
         _logger.LogDebug("web sink answer SDP to viewer:\n{Sdp}", answerSdp);
@@ -320,6 +371,20 @@ public sealed class WebSinkNode : ISinkNode
         context.Response.Close();
 
         _logger.LogDebug("web sink accepted a new viewer; {Count} now connected.", CountViewers());
+    }
+
+    /// <summary>With a TURN server configured, says whether a viewer's connection is going through it.</summary>
+    private void ReportRelayedPath(RTCPeerConnection pc)
+    {
+        var local = pc.GetRtpChannel()?.NominatedEntry?.LocalCandidate;
+        if (_relay == null || local == null)
+        {
+            return;
+        }
+
+        Console.Error.WriteLine(local.type == RTCIceCandidateType.relay
+            ? $"Web sink viewer connected through the TURN relay {local.address}:{local.port} ({local.IceServer?.Uri})."
+            : $"Web sink viewer connected directly ({local.type} candidate), not through the TURN relay; use --relay-only to force it.");
     }
 
     private void RemoveViewer(Viewer viewer)
@@ -356,11 +421,17 @@ public sealed class WebSinkNode : ISinkNode
     /// that actually carry media (an audio-only route leaves the negotiated video track empty). Single
     /// quoted JS braces are literal in the $$ raw string; {{...}} are the interpolation holes.
     /// </summary>
-    private string BuildPlayerPage()
+    internal string BuildPlayerPage()
     {
         string authHeader = string.IsNullOrWhiteSpace(_token)
             ? string.Empty
             : $", 'Authorization': 'Bearer {_token}'";
+
+        // The page never relays and is not given the TURN credentials. It does need to learn its public
+        // address, because a remote TURN server only accepts packets from the addresses in the offer.
+        string pcConfig = _relay == null
+            ? string.Empty
+            : $"{{ iceServers: [{{ urls: {JsonSerializer.Serialize(_relay.StunUrl)} }}] }}";
 
         return $$"""
             <!doctype html>
@@ -381,7 +452,7 @@ public sealed class WebSinkNode : ISinkNode
               <script>
                 const statusEl = document.getElementById('status');
                 const videoEl = document.getElementById('v');
-                const pc = new RTCPeerConnection();
+                const pc = new RTCPeerConnection({{pcConfig}});
                 pc.addTransceiver('video', { direction: 'recvonly' });
                 pc.addTransceiver('audio', { direction: 'recvonly' });
 

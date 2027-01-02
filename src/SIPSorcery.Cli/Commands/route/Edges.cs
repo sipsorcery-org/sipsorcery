@@ -34,6 +34,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.AV1;
+using SIPSorcery.Cli.Common;
 using SIPSorcery.Media;
 using SIPSorcery.SIP;
 using SIPSorceryMedia.Abstractions;
@@ -63,7 +64,8 @@ public sealed record EdgeOptions(
     string? LiveKitApiSecret = null,
     string? CloudflareAppId = null,
     string BrowserSize = "640x360",
-    string VideoEncoder = RouteVideo.DEFAULT_ENCODER);
+    string VideoEncoder = RouteVideo.DEFAULT_ENCODER,
+    RelaySettings? Relay = null);
 
 /// <summary>Resolves the --audio-codec name to the audio format a source produces and a sink offers.</summary>
 public static class RouteAudio
@@ -586,7 +588,7 @@ public static class EdgeFactory
                         throw new EdgeException($"The web sink port '{rest}' is not a valid port number (1-65535), e.g. --to web:8080.");
                     }
                 }
-                return new WebSinkNode(port, ResolveAudioFormat(options), ResolveSendVideoFormat(options), options.Token, options.OpenBrowser, logger);
+                return new WebSinkNode(port, ResolveAudioFormat(options), ResolveSendVideoFormat(options), options.Token, options.OpenBrowser, logger, options.Relay);
 
             case "livekit":
                 return CreateLiveKitSink(rest, options, logger);

@@ -457,6 +457,24 @@ sipsorcery route --from testpattern --to web                 # open http://local
 sipsorcery route --from sip:music@iptel.org --to web --scope
 ```
 
+`--turn` gives the CLI's side of the connection a TURN server, and `--relay-only` makes it the only path, which
+tests the relay with real media. The browser connects as normal: it uses the same server's address for STUN and
+is not given the credentials. Each viewer's path is printed on stderr when it connects. Add `--insecure` for a
+`turns:` server with a self signed certificate.
+
+```bash
+sipsorcery route --from testpattern --to web --turn "turn:turn.example.com;user;pass" --relay-only
+```
+
+With `--relay-only` and no `--turn`, Cloudflare TURN is used. The key comes from the `CLOUDFLARE_TURN_KEY_ID` and
+`CLOUDFLARE_API_TOKEN` environment variables (`--token` is not used for it, as on `route` that is the stream's
+token), and `--turn-transport` picks `tls` (the default), `udp` or `tcp`.
+
+```bash
+sipsorcery route --from testpattern --to web --relay-only
+sipsorcery route --from testpattern --to web --relay-only --turn-transport udp
+```
+
 #### The `sip:` sink (watch on a SIP phone)
 
 `--to sip:<uri>` places a SIP call and sends the stream down it, so any SIP phone can be the viewer. The
