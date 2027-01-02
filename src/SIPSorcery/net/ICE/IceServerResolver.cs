@@ -42,8 +42,8 @@ public class IceServerResolver
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
     /// <summary>
-    /// What sends for the TURN allocations on the servers made from here on: the RtpIceChannel. Null for a
-    /// TurnClient, which sends its own requests.
+    /// What sends for the TURN allocations on the servers made from here on: the RtpIceChannel or the
+    /// TurnClient.
     /// </summary>
     internal ITurnAllocationHost TurnHost { get; set; }
 

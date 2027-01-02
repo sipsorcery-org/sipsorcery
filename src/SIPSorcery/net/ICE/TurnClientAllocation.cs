@@ -29,7 +29,8 @@ using SIPSorcery.Sys;
 namespace SIPSorcery.Net
 {
     /// <summary>
-    /// What a <see cref="TurnClientAllocation"/> needs from the channel it's used by. None of these is
+    /// What a <see cref="TurnClientAllocation"/> needs from the ICE channel, or the <see cref="TurnClient"/>,
+    /// it's used by. None of these is
     /// called with the allocation's lock held.
     /// </summary>
     internal interface ITurnAllocationHost
@@ -64,7 +65,7 @@ namespace SIPSorcery.Net
     /// </summary>
     /// <remarks>
     /// The Allocate and Refresh requests use the server's own transaction ID, and are sent again by the
-    /// ICE channel's timer. The CreatePermission and ChannelBind requests have transactions of their own.
+    /// timer of the ICE channel or the <see cref="TurnClient"/>. The CreatePermission and ChannelBind requests have transactions of their own.
     /// The state is guarded by <see cref="_lock"/>, which isn't held while sending or calling the host.
     /// </remarks>
     internal sealed class TurnClientAllocation : IIceRelay
@@ -138,8 +139,7 @@ namespace SIPSorcery.Net
         public IceServer Server { get; }
 
         /// <summary>
-        /// The channel that sends for the allocation. Not set for the servers of a <see cref="TurnClient"/>,
-        /// which has requests of its own and only keeps the relay address and expiry here.
+        /// What sends for the allocation: the ICE channel, or the <see cref="TurnClient"/>.
         /// </summary>
         public ITurnAllocationHost Host { get; set; }
 
@@ -167,7 +167,7 @@ namespace SIPSorcery.Net
 
         private DateTime UtcNow => Server.Clock();
 
-        private bool IsReliable => Server.Protocol == ProtocolType.Tcp;
+        private bool IsReliable => Server.IsReliable;
 
         #region The allocation.
 
@@ -181,6 +181,52 @@ namespace SIPSorcery.Net
             request.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.RequestedTransport, STUNAttributeConstants.UdpTransportType));
             AddRequestedAddressFamily(request);
             return Host.SendToServer(Server, request);
+        }
+
+        /// <summary>
+        /// Sends the request for an allocation if it's due: for the first time, again, or changed by the
+        /// server's answer.
+        /// </summary>
+        public void AllocateIfDue()
+        {
+            StartAgainIfUnanswered("an Allocate");
+
+            // The relay address is set before a response makes the next request due, so is read after.
+            if (Server.IsRequestDue() && RelayEndPoint == null)
+            {
+                Server.Error = SendAllocate();
+            }
+        }
+
+        /// <summary>
+        /// Sends the request to refresh the allocation if it's due: in the last minute of its lifetime.
+        /// </summary>
+        public void RefreshIfDue()
+        {
+            if (TimeToExpiry.Subtract(UtcNow) > TimeSpan.FromMinutes(1))
+            {
+                return;
+            }
+
+            StartAgainIfUnanswered("a Refresh");
+
+            if (Server.IsRequestDue())
+            {
+                logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", Server._uri);
+                Server.Error = SendRefresh();
+            }
+        }
+
+        private void StartAgainIfUnanswered(string request)
+        {
+            if (Server.HasRequestTimedOut(IceServer.REQUEST_TIMEOUT_MILLISECONDS))
+            {
+                logger.LogWarning("TURN server {Uri} didn't answer {Request} request, sent {Requests} times.", Server._uri, request, Server.OutstandingRequestsSent);
+
+                // The next is another request, with an ID of its own.
+                Server.GenerateNewTransactionID();
+                Server.OutstandingRequestsSent = 0;
+            }
         }
 
         /// <summary>
@@ -265,7 +311,7 @@ namespace SIPSorcery.Net
 
             if (error == null)
             {
-                logger.LogWarning("ICE session received an error response for an Allocate request to {Uri}.", Server._uri);
+                logger.LogWarning("TURN client received an error response for an Allocate request to {Uri}.", Server._uri);
             }
             else if (IsChallenge(error))
             {
@@ -274,21 +320,21 @@ namespace SIPSorcery.Net
                 if (Server.ErrorResponseCount > 1)
                 {
                     // The first challenge is expected, as it's what asks for the credentials.
-                    logger.LogWarning("ICE session received an error response for an Allocate request to {Uri} from {remoteEP}.", Server._uri, remoteEndPoint);
+                    logger.LogWarning("TURN client received an error response for an Allocate request to {Uri} from {remoteEP}.", Server._uri, remoteEndPoint);
                 }
             }
             else if (response.GetFirstAttribute(STUNAttributeTypesEnum.AlternateServer) is STUNAddressAttribute alternate)
             {
                 Server.ServerEndPoint = new IPEndPoint(alternate.Address, alternate.Port);
 
-                logger.LogWarning("ICE session received an alternate respose for an Allocate request to {Uri}, changed server url to {ServerEndPoint}.", Server._uri, Server.ServerEndPoint);
+                logger.LogWarning("TURN client received an alternate respose for an Allocate request to {Uri}, changed server url to {ServerEndPoint}.", Server._uri, Server.ServerEndPoint);
 
                 Server.GenerateNewTransactionID();
                 Server.ErrorResponseCount = 1;
             }
             else
             {
-                logger.LogWarning("ICE session received an error response for an Allocate request to {Uri}, error {ErrorCode} {ReasonPhrase}.", Server._uri, error.ErrorCode, error.ReasonPhrase);
+                logger.LogWarning("TURN client received an error response for an Allocate request to {Uri}, error {ErrorCode} {ReasonPhrase}.", Server._uri, error.ErrorCode, error.ReasonPhrase);
             }
         }
 
@@ -340,7 +386,7 @@ namespace SIPSorcery.Net
             }
             else
             {
-                logger.LogWarning("ICE session received an error response for a Refresh request to {Uri}, error {ErrorCode} {ReasonPhrase}.", Server._uri, error.ErrorCode, error.ReasonPhrase);
+                logger.LogWarning("TURN client received an error response for a Refresh request to {Uri}, error {ErrorCode} {ReasonPhrase}.", Server._uri, error.ErrorCode, error.ReasonPhrase);
             }
         }
 
@@ -368,7 +414,7 @@ namespace SIPSorcery.Net
         /// Forgets an allocation the server no longer has (RFC 8656 Section 8.3), so that an Allocate is
         /// sent for a new one. The permissions and channels made on it went with it.
         /// </summary>
-        private void Forget()
+        public void Forget()
         {
             lock (_lock)
             {
@@ -399,6 +445,45 @@ namespace SIPSorcery.Net
         /// <inheritdoc/>
         public RelayPeerStatus Reach(IPEndPoint peer) => Reach(peer, false);
 
+        /// <summary>
+        /// Asks for a permission for a peer's address now, whether or not one is held or was refused, unless
+        /// a request for it is already awaiting an answer.
+        /// </summary>
+        /// <returns>The result of the send, not the server's response.</returns>
+        public SocketError RequestPermission(IPEndPoint peer)
+        {
+            STUNMessage request = null;
+            Permission permission;
+
+            lock (_lock)
+            {
+                permission = GetPermission(peer);
+
+                if (permission.TransactionID == null)
+                {
+                    request = StartPermissionRequest(permission, UtcNow);
+                }
+            }
+
+            return Send(permission, request);
+        }
+
+        /// <summary>
+        /// The permission for a peer's address, added if there isn't one. Must be called with the lock held.
+        /// </summary>
+        private Permission GetPermission(IPEndPoint peer)
+        {
+            var address = Normalise(peer.Address);
+
+            if (!_permissions.TryGetValue(address, out var permission))
+            {
+                permission = new Permission(new IPEndPoint(address, peer.Port));
+                _permissions.Add(address, permission);
+            }
+
+            return permission;
+        }
+
         private RelayPeerStatus Reach(IPEndPoint peer, bool askAgainIfRefused)
         {
             STUNMessage request = null;
@@ -408,13 +493,7 @@ namespace SIPSorcery.Net
             lock (_lock)
             {
                 var now = UtcNow;
-                var address = Normalise(peer.Address);
-
-                if (!_permissions.TryGetValue(address, out permission))
-                {
-                    permission = new Permission(new IPEndPoint(address, peer.Port));
-                    _permissions.Add(address, permission);
-                }
+                permission = GetPermission(peer);
 
                 bool isDue = permission.AnsweredAt == DateTime.MinValue ||
                     now.Subtract(permission.AnsweredAt).TotalSeconds > RtpIceChannel.REFRESH_PERMISSION_PERIOD;
@@ -440,13 +519,7 @@ namespace SIPSorcery.Net
             lock (_lock)
             {
                 var now = UtcNow;
-                var address = Normalise(peer.Address);
-
-                if (!_permissions.TryGetValue(address, out var permission))
-                {
-                    permission = new Permission(new IPEndPoint(address, peer.Port));
-                    _permissions.Add(address, permission);
-                }
+                var permission = GetPermission(peer);
 
                 wasReady = permission.GetStatus(now).State == RelayPeerState.Ready;
 
@@ -470,26 +543,16 @@ namespace SIPSorcery.Net
         /// <inheritdoc/>
         public RelayPeerStatus KeepAlive(IPEndPoint peer)
         {
-            if (TimeToExpiry.Subtract(UtcNow) <= TimeSpan.FromMinutes(1))
-            {
-                if (Server.HasRequestTimedOut(IceServer.REQUEST_TIMEOUT_MILLISECONDS))
-                {
-                    logger.LogWarning("TURN server {Uri} didn't answer a Refresh request, sent {Requests} times.", Server._uri, Server.OutstandingRequestsSent);
-
-                    // The next is another request, with an ID of its own.
-                    Server.GenerateNewTransactionID();
-                    Server.OutstandingRequestsSent = 0;
-                }
-
-                if (Server.IsRequestDue())
-                {
-                    logger.LogDebug("Sending TURN refresh request to ICE server {Uri}.", Server._uri);
-                    Server.Error = SendRefresh();
-                }
-            }
-
+            RefreshIfDue();
             SendDueRequests();
+            return KeepPeer(peer);
+        }
 
+        /// <summary>
+        /// Refreshes the permission and the channel for the peer in use, and makes them if need be.
+        /// </summary>
+        public RelayPeerStatus KeepPeer(IPEndPoint peer)
+        {
             // A server that refused the peer is asked again when a permission would have been refreshed.
             var status = Reach(peer, true);
 
@@ -587,15 +650,19 @@ namespace SIPSorcery.Net
             return request;
         }
 
-        private void Send(Permission permission, STUNMessage request)
+        private SocketError Send(Permission permission, STUNMessage request)
         {
-            if (request != null && Host.SendToServer(Server, request) != SocketError.Success)
+            var result = request == null ? SocketError.Success : Host.SendToServer(Server, request);
+
+            if (result != SocketError.Success)
             {
                 lock (_lock)
                 {
                     permission.SendFailed = true;
                 }
             }
+
+            return result;
         }
 
         /// <summary>
@@ -689,12 +756,12 @@ namespace SIPSorcery.Net
         {
             if (IsPrivatePeerOfPublicRelay(server?.Address, permission.Peer.Address))
             {
-                logger.LogDebug("ICE RTP channel TURN server {RemoteEndPoint} refused a permission for private peer {Peer} ({Error}): a public relay can't reach it, so its candidate pairs are failed.",
+                logger.LogDebug("TURN server {RemoteEndPoint} refused a permission for private peer {Peer} ({Error}): a public relay can't reach it, so its candidate pairs are failed.",
                     server, permission.Peer.Address, permission.Error);
             }
             else
             {
-                logger.LogWarning("ICE RTP channel TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
+                logger.LogWarning("TURN Create Permission error response {Error} was received from {RemoteEndPoint} for peer {Peer}.",
                     permission.Error, server, permission.Peer.Address);
             }
         }
@@ -756,7 +823,7 @@ namespace SIPSorcery.Net
                     else if (!sendAgain || channel.RequestsSent >= CHANNEL_MAX_REQUESTS)
                     {
                         channel.Failed = true;
-                        logger.LogWarning("ICE RTP channel TURN server {Uri} didn't answer {Requests} ChannelBind requests for channel 0x{ChannelNumber:X4} to peer {Peer}: relayed data goes on in Send indications.",
+                        logger.LogWarning("TURN server {Uri} didn't answer {Requests} ChannelBind requests for channel 0x{ChannelNumber:X4} to peer {Peer}: relayed data goes on in Send indications.",
                             Server._uri, channel.RequestsSent, (int)channel.Number, peer);
                         return;
                     }
@@ -790,7 +857,7 @@ namespace SIPSorcery.Net
             channel.RequestSentAt = now;
             channel.SendFailed = false;
 
-            logger.LogDebug("ICE RTP channel sending TURN ChannelBind request {Requests} for channel 0x{ChannelNumber:X4} to peer {Peer} to server {Uri}.",
+            logger.LogDebug("Sending TURN ChannelBind request {Requests} for channel 0x{ChannelNumber:X4} to peer {Peer} to server {Uri}.",
                 channel.RequestsSent, (int)channel.Number, channel.Peer, Server._uri);
 
             var request = new STUNMessage(STUNMessageTypesEnum.ChannelBind);
@@ -836,7 +903,7 @@ namespace SIPSorcery.Net
 
                 if (response.Header.MessageType == STUNMessageTypesEnum.ChannelBindSuccessResponse)
                 {
-                    logger.LogDebug("ICE RTP channel TURN channel 0x{ChannelNumber:X4} to peer {Peer} on {Uri} {Outcome}.",
+                    logger.LogDebug("TURN channel 0x{ChannelNumber:X4} to peer {Peer} on {Uri} {Outcome}.",
                         (int)channel.Number, channel.Peer, Server._uri,
                         channel.BoundAt == DateTime.MinValue ? "bound: relayed data now goes in ChannelData" : "refreshed");
                     channel.BoundAt = now;
@@ -855,7 +922,7 @@ namespace SIPSorcery.Net
                     else
                     {
                         channel.Failed = true;
-                        logger.LogWarning("ICE RTP channel TURN server {Uri} refused channel 0x{ChannelNumber:X4} for peer {Peer} ({ErrorCode} {Reason}): relayed data goes on in Send indications.",
+                        logger.LogWarning("TURN server {Uri} refused channel 0x{ChannelNumber:X4} for peer {Peer} ({ErrorCode} {Reason}): relayed data goes on in Send indications.",
                             Server._uri, (int)channel.Number, channel.Peer, error?.ErrorCode, error?.ReasonPhrase);
                     }
                 }

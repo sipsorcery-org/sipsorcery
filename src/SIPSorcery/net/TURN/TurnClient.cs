@@ -9,6 +9,7 @@
 //
 // History:
 // 14 Aug 2025  Aaron Clauson   Created, Wexford, Ireland.
+// 02 Jan 2027  Claude          Rebuilt on TurnClientAllocation, which ICE uses too.
 //
 // License: 
 // BSD 3-Clause "New" or "Revised" License and the additional
@@ -16,35 +17,44 @@
 //-----------------------------------------------------------------------------
 
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Buffers.Binary;
 using Microsoft.Extensions.Logging;
 using SIPSorcery.Sys;
 
 namespace SIPSorcery.Net;
 
-public class TurnClient
+/// <summary>
+/// Gets a relay address on a TURN server for a call without ICE, from the RTP channel's own socket, and keeps
+/// it until the channel closes. The requests, the permissions, the channel and the framing of the relayed data
+/// are <see cref="TurnClientAllocation"/>'s.
+/// </summary>
+/// <remarks>
+/// The server is only reached over UDP.
+/// </remarks>
+public class TurnClient : ITurnAllocationHost
 {
-    private const int MAX_ALLOCATE_ATTEMPTS = 5;
-
-    /// <summary>
-    /// The lifetime value used in refresh request.
-    /// </summary>
-    private const uint ALLOCATION_TIME_TO_EXPIRY_SECONDS = 600;
-
-    private const int ALLOCATE_RETRY_PERIOD_MILLISECONDS = 1000;
-
     private const int ALLOCATE_DEFAULT_TIMEOUT_MILLISECONDS = 5000;
 
-    private const int ALLOCATE_DEFAULT_LIFETIME_SECONDS = 600;
+    /// <summary>How often to look at whether the Allocate is due to be sent, and has been answered.</summary>
+    private const int ALLOCATE_CHECK_PERIOD_MILLISECONDS = 50;
 
-    private const int PERMISSION_DEFAULT_LIFETIME_SECONDS = 300;
+    /// <summary>
+    /// How often to look at whether the requests for permissions and the channel are due to be sent. It's the
+    /// first retransmission's wait.
+    /// </summary>
+    private const int KEEP_ALIVE_PERIOD_MILLISECONDS = IceServer.INITIAL_RTO_MILLISECONDS;
 
-    private const int GRACE_RENEWAL_SECONDS = 10;
+    /// <summary>
+    /// The allocation's own refresh is looked at once in this many times, so every 2 s, as ICE does. An allocation
+    /// with a lifetime of under a minute is refreshed each time.
+    /// </summary>
+    private const int ALLOCATION_REFRESH_TICKS = 4;
 
     private static readonly ILogger logger = LogFactory.CreateLogger<TurnClient>();
 
@@ -55,17 +65,23 @@ public class TurnClient
 
     private RTPChannel _rtpChannel;
 
-    private bool _allocateRequestSent = false;
-    private int _allocateRetries = 0;
+    /// <summary>The peers the application asked for permissions for, by address.</summary>
+    private readonly ConcurrentDictionary<IPAddress, IPEndPoint> _peers = new ConcurrentDictionary<IPAddress, IPEndPoint>();
 
-    private IPEndPoint _peerEndPoint;
+    /// <summary>The peer data was last sent to, which gets a channel.</summary>
+    private volatile IPEndPoint _mediaPeer;
 
-    private Timer _allocateRenewalTimer = null;
+    private readonly object _timerLock = new object();
+    private Timer _keepAliveTimer;
+    private int _ticks;
+    private bool _hasGivenUpRefreshing;
+    private int _lastChannelNumber = TurnChannelData.MIN_CHANNEL_NUMBER - 1;
 
-    private Timer _permissionsRenewalTimer = null;
+    /// <summary>The clock the allocation's times are taken from, UTC, which a test can set.</summary>
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
     /// <summary>
-    /// This event gets fired when a STUN message is sent by this channel.
+    /// This event gets fired when a request is sent to the TURN server.
     /// The event is for diagnostic purposes only.
     /// Parameters:
     ///  - STUNMessage: The STUN message that was sent.
@@ -76,20 +92,40 @@ public class TurnClient
 
     public TurnClient(string turnServerUrl)
     {
+        _iceServerResolver.Clock = () => Clock();
+        _iceServerResolver.TurnHost = this;
         _iceServerResolver.InitialiseIceServers([RTCIceServer.Parse(turnServerUrl)], RTCIceTransportPolicy.all);
     }
 
+    /// <summary>
+    /// Sets the RTP channel whose socket the relay is for. An allocation belongs to the socket it was made from
+    /// (RFC 8656 Section 3.2), so one made for another channel is forgotten.
+    /// </summary>
     public void SetRtpChannel(RTPChannel rtpChannel)
     {
-        if (_rtpChannel != null)
+        var previous = _rtpChannel;
+
+        if (previous != null)
         {
-            _rtpChannel.OnStunMessageReceived -= GotStunResponse;
-            _rtpChannel.OnClosed -= OnClosed;
+            Detach(previous);
+
+            if (previous != rtpChannel)
+            {
+                _iceServer?.Allocation.Forget();
+                _peers.Clear();
+                _mediaPeer = null;
+            }
         }
 
         _rtpChannel = rtpChannel;
-        _rtpChannel.OnStunMessageReceived += GotStunResponse;
+        _rtpChannel.TurnClient = this;
+        _rtpChannel.OnStunMessageReceived += GotStunMessage;
         _rtpChannel.OnClosed += OnClosed;
+
+        if (_iceServer?.RelayEndPoint != null)
+        {
+            StartKeepAlive();
+        }
     }
 
     /// <summary>
@@ -99,37 +135,45 @@ public class TurnClient
     {
         if (_iceServer?.RelayEndPoint != null)
         {
-            // Already resolved and allocated.
+            // Already resolved and allocated, perhaps by an answer that came after an earlier call gave up.
+            StartKeepAlive();
             return _iceServer.RelayEndPoint;
         }
 
         if (_iceServer == null)
         {
-            await _iceServerResolver.WaitForAllIceServersAsync(TimeSpan.FromMilliseconds(timeoutMilliseconds));
+            await _iceServerResolver.WaitForAllIceServersAsync(TimeSpan.FromMilliseconds(timeoutMilliseconds)).ConfigureAwait(false);
 
-            foreach (var iceServer in _iceServerResolver.IceServers)
+            var iceServer = _iceServerResolver.IceServers.Values.FirstOrDefault();
+
+            if (iceServer != null && !iceServer.IsUdp)
             {
-                _iceServer = iceServer.Value;
-                break;
+                logger.LogWarning("The TURN client only supports UDP, and will use it for {Uri}.", iceServer.Uri);
+                iceServer.UseUdp = true;
             }
+
+            _iceServer = iceServer;
         }
 
-        if(_iceServer == null)
+        if (_iceServer == null)
         {
             logger.LogWarning("No TURN server was available to allocate a relay endpoint.");
             return null;
         }
         else if (_iceServer.ServerEndPoint == null)
         {
-            logger.LogWarning("The TURN server end point was not available for {uri}.", _iceServer?.Uri);
+            logger.LogWarning("The TURN server end point was not available for {uri}.", _iceServer.Uri);
             return null;
         }
 
-        var start = DateTime.UtcNow;
+        // An Allocate from an earlier call that wasn't answered in time has its time over again.
+        _iceServer.RestartRequest();
+
+        var elapsed = Stopwatch.StartNew();
 
         while (_iceServer.RelayEndPoint == null && !cancellationToken.IsCancellationRequested)
         {
-            if ((int)DateTime.UtcNow.Subtract(start).TotalMilliseconds > timeoutMilliseconds)
+            if (elapsed.ElapsedMilliseconds > timeoutMilliseconds)
             {
                 logger.LogWarning("TURN allocate timed out.");
                 break;
@@ -142,386 +186,255 @@ public class TurnClient
                 break;
             }
 
-            if (!_allocateRequestSent ||
-                (DateTime.UtcNow.Subtract(_iceServer.LastRequestSentAt).TotalMilliseconds > 500 &&
-                 _iceServer.LastResponseReceivedAt < _iceServer.LastRequestSentAt))
-            {
-                if (_allocateRetries >= MAX_ALLOCATE_ATTEMPTS)
-                {
-                    logger.LogWarning("TURN allocate max retries reached.");
-                    break;
-                }
+            _iceServer.Allocation.AllocateIfDue();
 
-                var sendRes = SendTurnAllocateRequest(_iceServer);
-
-                _allocateRequestSent = true;
-                _allocateRetries++;
-
-                if (sendRes != SocketError.Success)
-                {
-                    logger.LogWarning("TURN allocate send error {Result}.", sendRes);
-                }
-            }
-
-            await Task.Delay(ALLOCATE_RETRY_PERIOD_MILLISECONDS, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(ALLOCATE_CHECK_PERIOD_MILLISECONDS, cancellationToken).ConfigureAwait(false);
         }
 
-        if(_iceServer.RelayEndPoint == null)
+        if (_iceServer.RelayEndPoint == null)
         {
             logger.LogWarning("TURN allocate failed to get a relay endpoint.");
         }
         else
         {
             logger.LogInformation("TURN allocate succeeded, relay endpoint is {relayEndPoint}.", _iceServer.RelayEndPoint);
+            StartKeepAlive();
         }
 
-        return _iceServer?.RelayEndPoint;
-    }
-
-    public SocketError CreatePermission(IPEndPoint remoteEndPoint)
-    {
-        _peerEndPoint = remoteEndPoint;
-
-        return SendTurnCreatePermissionsRequest(_iceServer, remoteEndPoint);
+        return _iceServer.RelayEndPoint;
     }
 
     /// <summary>
-    /// Handler for a STUN response received in response to an ICE server connectivity check.
-    /// Note that no STUN requests are expected to be received from an ICE server during the initial
-    /// connection to an ICE server. Requests will only arrive if a TURN relay is used and data
-    /// indications arrive but this will be at a later stage.
+    /// Asks the TURN server for a permission for a peer, without which it drops what the peer sends to the relay
+    /// address. Only the peer's address matters, not its port (RFC 8656 Section 9). The permission is refreshed
+    /// until the channel closes.
     /// </summary>
-    /// <param name="stunResponse">The STUN response received.</param>
-    /// <param name="remoteEndPoint">The remote end point the STUN response was received from.</param>
-    /// <returns>True if the STUN response resulted in new ICE candidates being available (which
-    /// will be either a "server reflexive" or "relay" candidate.</returns>
-    private void GotStunResponse(STUNMessage stunResponse, IPEndPoint remoteEndPoint, bool wasRelayed)
+    /// <returns>The result of the send, not the server's response.</returns>
+    public SocketError CreatePermission(IPEndPoint remoteEndPoint)
     {
-        string txID = Encoding.ASCII.GetString(stunResponse.Header.TransactionId);
-
-        // Ignore responses to old requests on the assumption they are retransmits.
-        if (_iceServer.TransactionID == txID)
+        if (_iceServer?.ServerEndPoint == null)
         {
-            // The STUN response is for a check sent to an ICE server.
-            _iceServer.LastResponseReceivedAt = DateTime.UtcNow;
-            _iceServer.OutstandingRequestsSent = 0;
-
-            if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateSuccessResponse)
-            {
-                logger.LogInformation("TURN client received a success response for an Allocate request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
-
-                _iceServer.ErrorResponseCount = 0;
-
-                logger.LogDebug("TURN allocate success response received for ICE server check to {Uri}.", _iceServer.Uri);
-
-                var mappedAddrAttr = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.XORMappedAddress);
-
-                if (mappedAddrAttr != null)
-                {
-                    _iceServer.ServerReflexiveEndPoint = (mappedAddrAttr as STUNXORAddressAttribute).GetIPEndPoint();
-                }
-
-                var mappedRelayAddrAttr = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.XORRelayedAddress);
-
-                if (mappedRelayAddrAttr != null)
-                {
-                    _iceServer.RelayEndPoint = (mappedRelayAddrAttr as STUNXORAddressAttribute).GetIPEndPoint();
-                }
-
-                var lifetime = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime);
-
-                ScheduleAllocateRefresh(lifetime);
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.AllocateErrorResponse)
-            {
-                logger.LogWarning("TURN client received an error response for an Allocate request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
-
-                _iceServer.ErrorResponseCount++;
-
-                var errCodeAttribute = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-                if (errCodeAttribute != null)
-                {
-                    var alternateServerAttribute = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.AlternateServer) as STUNAddressAttribute;
-
-                    if (errCodeAttribute.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE || errCodeAttribute.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE)
-                    {
-                        logger.LogWarning("TURN client error response code {errorCode} for an Allocate request to {Uri} from {remoteEP}.", errCodeAttribute.ErrorCode, _iceServer.Uri, remoteEndPoint);
-
-                        // Takes the nonce and realm and a new transaction ID. Only the first challenge,
-                        // to a request sent without credentials, resets the error count: a challenge to
-                        // credentials already sent counts, so a rejected credential isn't retried forever.
-                        _iceServer.HandleAuthenticationChallenge(stunResponse);
-
-                        if (_iceServer.ErrorResponseCount < IceServer.MAX_ERRORS)
-                        {
-                            SendTurnAllocateRequest(_iceServer);
-                        }
-                    }
-                    else if (alternateServerAttribute != null)
-                    {
-                        _iceServer.ServerEndPoint = new IPEndPoint(alternateServerAttribute.Address, alternateServerAttribute.Port);
-
-                        logger.LogWarning("TURN client received an alternate respose for an Allocate request to {Uri}, changed server url to {ServerEndPoint}.", _iceServer.Uri, _iceServer.ServerEndPoint);
-
-                        // Set a new transaction ID.
-                        _iceServer.GenerateNewTransactionID();
-
-                        _iceServer.ErrorResponseCount = 1;
-                    }
-                    else
-                    {
-                        logger.LogWarning("TURN client received an error response for an Allocate request to {Uri}, error {ErrorCode} {ReasonPhrase}.", _iceServer.Uri, errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase);
-                    }
-                }
-                else
-                {
-                    logger.LogWarning("TURN client received an error response for an Allocate request to {Uri}.", _iceServer.Uri);
-                }
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionSuccessResponse)
-            {
-                logger.LogInformation("TURN client received a success response for a CreatePermission request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
-
-                // A success clears the error budget, so stale nonce challenges to the permission
-                // and allocation refreshes of a long call don't add up to MAX_ERRORS.
-                _iceServer.ErrorResponseCount = 0;
-
-                var permissionLifetime = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime);
-                TimeSpan permissionDuration = TimeSpan.FromSeconds(PERMISSION_DEFAULT_LIFETIME_SECONDS);
-
-                if (permissionLifetime != null)
-                {
-                    permissionDuration = TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(permissionLifetime.Value));
-
-                    logger.LogDebug("TURN permission lifetime attribute value {lifetimeSeconds}s.", permissionDuration.TotalSeconds);
-                }
-                else
-                {
-                    logger.LogDebug("TURN permission using default lifetime of {lifetimeSeconds}s.", PERMISSION_DEFAULT_LIFETIME_SECONDS);
-                }
-
-                var renewalTime = DateTime.UtcNow.Add(permissionDuration).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS));
-                var renewalMilliseconds = GetTimerDueTimeMilliseconds(renewalTime.Subtract(DateTime.UtcNow));
-
-                logger.LogInformation("Scheduling TURN create permission refresh for server {RelayEndPoint} and peer {peer}, allocation expires in {renewalMilliseconds}ms, renew at {renewalTime}.", _iceServer.RelayEndPoint, _peerEndPoint, renewalMilliseconds, renewalTime.ToString("o"));
-
-                _permissionsRenewalTimer?.Dispose();
-                _permissionsRenewalTimer = new Timer((e) =>
-                {
-                    _iceServer.GenerateNewTransactionID();
-                    SendTurnCreatePermissionsRequest(_iceServer, _peerEndPoint);
-                }, null, renewalMilliseconds, -1);
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.CreatePermissionErrorResponse)
-            {
-                logger.LogWarning("TURN client received an error response for a Create Permission request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
-
-                _iceServer.ErrorResponseCount++;
-
-                var errCodeAttribute = stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.ErrorCode) as STUNErrorCodeAttribute;
-                if (errCodeAttribute != null)
-                {
-                    if (errCodeAttribute.ErrorCode == IceServer.STUN_UNAUTHORISED_ERROR_CODE || errCodeAttribute.ErrorCode == IceServer.STUN_STALE_NONCE_ERROR_CODE)
-                    {
-                        logger.LogWarning("TURN client error response code {errorCode} for a Create Permission request to {Uri} from {remoteEP}.", errCodeAttribute.ErrorCode, _iceServer.Uri, remoteEndPoint);
-
-                        // As for the Allocate: retry with the new nonce, but a rejected credential
-                        // counts towards MAX_ERRORS rather than being retried forever.
-                        _iceServer.HandleAuthenticationChallenge(stunResponse);
-
-                        if (_iceServer.ErrorResponseCount < IceServer.MAX_ERRORS)
-                        {
-                            SendTurnCreatePermissionsRequest(_iceServer, _peerEndPoint);
-                        }
-                    }
-                    else
-                    {
-                        logger.LogWarning("TURN client received an error response for a Create Permission request to {Uri}, error {ErrorCode} {ReasonPhrase}.", _iceServer.Uri, errCodeAttribute.ErrorCode, errCodeAttribute.ReasonPhrase);
-                    }
-                }
-                else
-                {
-                    logger.LogWarning("TURN client received an error response for a Create Permission request to {Uri}.", _iceServer.Uri);
-                }
-            }
-            else if (stunResponse.Header.MessageType == STUNMessageTypesEnum.RefreshSuccessResponse)
-            {
-                logger.LogInformation("TURN client received a success response for a Refresh request to {Uri} from {remoteEP}.", _iceServer.Uri, remoteEndPoint);
-
-                _iceServer.ErrorResponseCount = 0;
-
-                ScheduleAllocateRefresh(stunResponse.GetFirstAttribute(STUNAttributeTypesEnum.Lifetime));
-            }
-            else
-            {
-                logger.LogWarning("An unrecognised STUN {MessageType} response for an ICE server check was received from {RemoteEndPoint}.", stunResponse.Header.MessageType, remoteEndPoint);
-                _iceServer.ErrorResponseCount++;
-            }
+            logger.LogWarning("There is no TURN server to send a Create Permission request to.");
+            return SocketError.NotConnected;
         }
+
+        _peers[TurnClientAllocation.Normalise(remoteEndPoint.Address)] = remoteEndPoint;
+
+        return _iceServer.Allocation.RequestPermission(remoteEndPoint);
     }
 
-    private void ScheduleAllocateRefresh(STUNAttribute lifetimeAttribute)
+    /// <summary>Whether an end point is the TURN server's.</summary>
+    internal bool IsServer(IPEndPoint endPoint) => RTPChannel.IsSameEndPoint(endPoint, _iceServer?.ServerEndPoint);
+
+    /// <summary>
+    /// Sends data to a peer through the relay: in ChannelData once a channel is bound to it, until then in a Send
+    /// indication.
+    /// </summary>
+    internal SocketError SendTo(IPEndPoint peer, byte[] data)
     {
-        if(_rtpChannel == null || _rtpChannel.IsClosed)
+        if (!RTPChannel.IsSameEndPoint(peer, _mediaPeer))
         {
-            logger.LogWarning("RTP channel is not set or closed, cannot schedule TURN Allocate refresh.");
+            _mediaPeer = peer;
+        }
+
+        return _iceServer.Allocation.SendTo(peer, data, true);
+    }
+
+    /// <summary>
+    /// Takes the data out of TURN ChannelData (RFC 8656 Section 12.6). Only a channel this end bound is accepted,
+    /// and only from the TURN server: ChannelData says which peer data came from by its channel number alone.
+    /// </summary>
+    /// <param name="remoteEndPoint">Where it came from. Set to the peer the data came from.</param>
+    /// <param name="packet">The ChannelData. Set to the data in it.</param>
+    /// <returns>False if it's to be dropped.</returns>
+    internal bool TryUnwrapChannelData(ref IPEndPoint remoteEndPoint, ref byte[] packet)
+    {
+        if (!IsServer(remoteEndPoint) ||
+            !TurnChannelData.TryParse(packet, out var channelNumber, out var data) ||
+            data.Length < RTPHeader.MIN_HEADER_LEN ||
+            _iceServer.Allocation.GetChannelPeer(channelNumber) is not { } peer)
+        {
+            logger.LogDebug("TURN client dropped ChannelData from {RemoteEndPoint}: it wasn't from the TURN server, was too short, or its channel isn't bound.", remoteEndPoint);
+            return false;
+        }
+
+        remoteEndPoint = peer;
+        packet = data;
+        return true;
+    }
+
+    /// <summary>
+    /// Handles the TURN server's responses.
+    /// </summary>
+    private void GotStunMessage(STUNMessage message, IPEndPoint remoteEndPoint, bool wasRelayed)
+    {
+        // No response to a request of ours comes from a peer through the relay.
+        if (wasRelayed || _iceServer == null)
+        {
             return;
         }
 
-        if (lifetimeAttribute != null)
+        switch (message.Header.MessageType)
         {
-            var lifetimeSpan = TimeSpan.FromSeconds(BinaryPrimitives.ReadUInt32BigEndian(lifetimeAttribute.Value));
-
-            logger.LogDebug("TURN allocate lifetime attribute value {lifetimeSeconds}s.", lifetimeSpan.TotalSeconds);
-
-            _iceServer.TurnTimeToExpiry = DateTime.UtcNow + lifetimeSpan;
+            case STUNMessageTypesEnum.CreatePermissionSuccessResponse:
+            case STUNMessageTypesEnum.CreatePermissionErrorResponse:
+            case STUNMessageTypesEnum.ChannelBindSuccessResponse:
+            case STUNMessageTypesEnum.ChannelBindErrorResponse:
+                _iceServer.Allocation.GotPeerResponse(message, remoteEndPoint);
+                break;
+            default:
+                _iceServer.GotStunResponse(message, remoteEndPoint);
+                break;
         }
-        else
-        {
-            logger.LogDebug("TURN allocate using default lifetime of {lifetimeSeconds}s.", ALLOCATE_DEFAULT_LIFETIME_SECONDS);
+    }
 
-            _iceServer.TurnTimeToExpiry = DateTime.UtcNow + TimeSpan.FromSeconds(ALLOCATE_DEFAULT_LIFETIME_SECONDS);
+    private void StartKeepAlive()
+    {
+        lock (_timerLock)
+        {
+            if (_keepAliveTimer == null && _rtpChannel?.IsClosed == false)
+            {
+                _hasGivenUpRefreshing = false;
+                _keepAliveTimer = new Timer(_ => KeepAlive(), null, KEEP_ALIVE_PERIOD_MILLISECONDS, KEEP_ALIVE_PERIOD_MILLISECONDS);
+            }
         }
+    }
 
-        var renewalMilliseconds = GetTimerDueTimeMilliseconds(
-            _iceServer.TurnTimeToExpiry.Subtract(DateTime.UtcNow).Subtract(TimeSpan.FromSeconds(GRACE_RENEWAL_SECONDS)));
-        var renewalTime = _iceServer.TurnTimeToExpiry;
-
-        logger.LogInformation("Scheduling TURN client allocated refresh for server {RelayEndPoint} at {Uri}, allocation expires at {Expiry}.",
-            _iceServer.RelayEndPoint, _iceServer.Uri, renewalTime.ToString("o"));
-
-        _allocateRenewalTimer?.Dispose();
-        _allocateRenewalTimer = new Timer((e) =>
+    private void StopKeepAlive()
+    {
+        lock (_timerLock)
         {
-            _iceServer.GenerateNewTransactionID();
-            SendTurnRefreshRequest(_iceServer);
-        }, null, renewalMilliseconds, -1);
+            _keepAliveTimer?.Dispose();
+            _keepAliveTimer = null;
+        }
     }
 
     /// <summary>
-    /// Sends an allocate request to a TURN server.
+    /// Refreshes the allocation, its permissions and its channel when they're due to be, and sends again the
+    /// requests that haven't been answered.
     /// </summary>
-    /// <param name="iceServer">The TURN server to send the request to.</param>
-    /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-    private SocketError SendTurnAllocateRequest(IceServer iceServer)
+    private void KeepAlive()
     {
-        if (_rtpChannel == null || _rtpChannel.IsClosed)
+        try
         {
-            logger.LogWarning("RTP channel is not set or closed, cannot send TURN Allocate request.");
-            return SocketError.NotConnected;
+            var allocation = _iceServer.Allocation;
+
+            if (allocation.RelayEndPoint == null)
+            {
+                return;
+            }
+
+            if (Interlocked.Increment(ref _ticks) % ALLOCATION_REFRESH_TICKS == 0)
+            {
+                RefreshAllocation(allocation);
+            }
+
+            allocation.SendDueRequests();
+
+            foreach (var peer in _peers)
+            {
+                allocation.Reach(peer.Value);
+            }
+
+            var mediaPeer = _mediaPeer;
+            if (mediaPeer != null)
+            {
+                allocation.KeepPeer(mediaPeer);
+            }
         }
-
-        iceServer.OutstandingRequestsSent += 1;
-        iceServer.LastRequestSentAt = DateTime.UtcNow;
-
-        STUNMessage allocateRequest = new STUNMessage(STUNMessageTypesEnum.Allocate);
-        allocateRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-        allocateRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.RequestedTransport, STUNAttributeConstants.UdpTransportType));
-        allocateRequest.Attributes.Add(
-            new STUNAttribute(STUNAttributeTypesEnum.RequestedAddressFamily,
-            iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
-            STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
-
-        return SendToServer(iceServer, allocateRequest);
+        catch (Exception excp)
+        {
+            // An exception in a timer's callback would end the process.
+            logger.LogError(excp, "Exception refreshing the TURN allocation. {ErrorMessage}", excp.Message);
+        }
     }
 
     /// <summary>
-    /// Sends a create permissions request to a TURN server for a peer end point.
+    /// Refreshes the allocation, unless the server keeps refusing to: it's gone, and the remote party has been given
+    /// its address, so another would be no use to the call.
     /// </summary>
-    /// <param name="iceServer">The ICE server to send the request to.</param>
-    /// <param name="peerEndPoint">The peer end point to request the channel bind for.</param>
-    /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-    /// <remarks>
-    /// A TURN CreatePermission request is how a client tells the TURN server which peer IP addresses it is
-    /// allowed to exchange UDP with on a given allocation. The server installs (or refreshes) a “permission”
-    /// for each peer IP you include, and will only relay traffic to/from those peers; packets from any other
-    /// IPs are silently dropped. This prevents the relay from being abused to send data to arbitrary hosts.
-    /// </remarks>
-    private SocketError SendTurnCreatePermissionsRequest(IceServer iceServer, IPEndPoint peerEndPoint)
+    private void RefreshAllocation(TurnClientAllocation allocation)
     {
-        if(_rtpChannel == null || _rtpChannel.IsClosed)
+        if (_iceServer.ErrorResponseCount < IceServer.MAX_ERRORS)
         {
-            logger.LogWarning("RTP channel is not set or closed, cannot send TURN Create Permissions request.");
-            return SocketError.NotConnected;
+            allocation.RefreshIfDue();
         }
-
-        STUNMessage permissionsRequest = new STUNMessage(STUNMessageTypesEnum.CreatePermission);
-        permissionsRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-        permissionsRequest.Attributes.Add(new STUNXORAddressAttribute(STUNAttributeTypesEnum.XORPeerAddress, peerEndPoint.Port, peerEndPoint.Address, permissionsRequest.Header.TransactionId));
-
-        return SendToServer(iceServer, permissionsRequest);
-    }
-
-    /// <summary>
-    /// Sends a refresh request to a TURN server.
-    /// </summary>
-    /// <param name="iceServer">The TURN server to send the request to.</param>
-    /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-    /// <remarks>
-    /// A TURN Refresh request is how a client keeps an existing allocation alive—or deletes it.
-    /// It updates the allocation’s time-to-expiry, or, if you set LIFETIME=0, it tears the allocation down immediately.
-    /// </remarks>
-    private SocketError SendTurnRefreshRequest(IceServer iceServer)
-    {
-        iceServer.OutstandingRequestsSent += 1;
-        iceServer.LastRequestSentAt = DateTime.UtcNow;
-
-        STUNMessage refreshRequest = new STUNMessage(STUNMessageTypesEnum.Refresh);
-        refreshRequest.Header.TransactionId = Encoding.ASCII.GetBytes(iceServer.TransactionID);
-        refreshRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Lifetime, ALLOCATION_TIME_TO_EXPIRY_SECONDS));
-
-        refreshRequest.Attributes.Add(
-            new STUNAttribute(STUNAttributeTypesEnum.RequestedAddressFamily,
-            iceServer.ServerEndPoint.AddressFamily == AddressFamily.InterNetwork ?
-            STUNAttributeConstants.IPv4AddressFamily : STUNAttributeConstants.IPv6AddressFamily));
-
-        return SendToServer(iceServer, refreshRequest);
-    }
-
-    /// <summary>
-    /// Sends a request to the TURN server, with credentials if the server has asked for them.
-    /// </summary>
-    /// <param name="iceServer">The TURN server.</param>
-    /// <param name="request">The request, without credentials, which are added to it.</param>
-    /// <returns>The result from the socket send (not the response code from the TURN server).</returns>
-    private SocketError SendToServer(IceServer iceServer, STUNMessage request)
-    {
-        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, iceServer.ServerEndPoint, iceServer.GetAuthenticatedStunRequest(request));
-
-        if (sendResult != SocketError.Success)
+        else if (!_hasGivenUpRefreshing)
         {
-            logger.LogWarning("Error sending {MessageType} request to TURN server {Uri} at {ServerEndPoint}. {SendResult}.",
-                request.Header.MessageType, iceServer._uri, iceServer.ServerEndPoint, sendResult);
+            _hasGivenUpRefreshing = true;
+            logger.LogWarning("TURN server {Uri} refused to refresh the allocation {ErrorResponseCount} times, giving up on it.", _iceServer.Uri, _iceServer.ErrorResponseCount);
         }
-        else
-        {
-            OnStunMessageSent?.Invoke(request, iceServer.ServerEndPoint, false);
-        }
-
-        return sendResult;
     }
 
     private void OnClosed(string closeReason)
     {
         if (_rtpChannel != null)
         {
-            _rtpChannel.OnStunMessageReceived -= GotStunResponse;
-            _rtpChannel.OnClosed -= OnClosed;
+            Detach(_rtpChannel);
         }
-
-        _allocateRenewalTimer?.Dispose();
-        _permissionsRenewalTimer?.Dispose();
     }
 
-    private static int GetTimerDueTimeMilliseconds(TimeSpan dueTime)
+    private void Detach(RTPChannel rtpChannel)
     {
-        if (dueTime <= TimeSpan.Zero)
+        StopKeepAlive();
+        rtpChannel.OnStunMessageReceived -= GotStunMessage;
+        rtpChannel.OnClosed -= OnClosed;
+
+        if (rtpChannel.TurnClient == this)
         {
-            return 0;
+            rtpChannel.TurnClient = null;
+        }
+    }
+
+    SocketError ITurnAllocationHost.SendToServer(IceServer server, STUNMessage request)
+    {
+        var rtpChannel = _rtpChannel;
+
+        if (rtpChannel == null || rtpChannel.IsClosed)
+        {
+            logger.LogWarning("RTP channel is not set or closed, cannot send a TURN {MessageType} request.", request.Header.MessageType);
+            return SocketError.NotConnected;
         }
 
-        return dueTime.TotalMilliseconds >= int.MaxValue
-            ? int.MaxValue
-            : Convert.ToInt32(dueTime.TotalMilliseconds);
+        var sendResult = rtpChannel.Send(RTPChannelSocketsEnum.RTP, server.ServerEndPoint, server.GetAuthenticatedStunRequest(request));
+
+        if (sendResult != SocketError.Success)
+        {
+            logger.LogWarning("Error sending {MessageType} request to TURN server {Uri} at {ServerEndPoint}. {SendResult}.",
+                request.Header.MessageType, server._uri, server.ServerEndPoint, sendResult);
+        }
+        else
+        {
+            OnStunMessageSent?.Invoke(request, server.ServerEndPoint, false);
+        }
+
+        return sendResult;
+    }
+
+    SocketError ITurnAllocationHost.SendRelayed(IceServer server, byte[] message, bool isMedia, STUNMessage indication)
+    {
+        var sendResult = _rtpChannel.Send(RTPChannelSocketsEnum.RTP, server.ServerEndPoint, message);
+
+        if (sendResult != SocketError.Success)
+        {
+            logger.LogWarning("Error sending TURN relay request to TURN server at {ServerEndPoint}. {SendResult}.", server.ServerEndPoint, sendResult);
+        }
+
+        return sendResult;
+    }
+
+    bool ITurnAllocationHost.TryTakeChannelNumber(TurnClientAllocation allocation, out ushort channelNumber)
+    {
+        int number = Interlocked.Increment(ref _lastChannelNumber);
+        channelNumber = (ushort)number;
+        return number <= TurnChannelData.MAX_CHANNEL_NUMBER;
+    }
+
+    void ITurnAllocationHost.RelayPeerStateChanged(TurnClientAllocation allocation, IPAddress peer, RelayPeerStatus status)
+    {
+        if (status.State == RelayPeerState.Ready)
+        {
+            logger.LogInformation("TURN server {Uri} will relay data to and from peer {Peer}.", allocation.Server.Uri, peer);
+        }
     }
 }

@@ -1320,16 +1320,6 @@ namespace SIPSorcery.Net
             DispatchReceivedPacket(localPort, peer, data, true, allocation.Server);
         }
 
-        private static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b)
-        {
-            if (a == null || b == null || a.Port != b.Port)
-            {
-                return false;
-            }
-
-            return TurnClientAllocation.Normalise(a.Address).Equals(TurnClientAllocation.Normalise(b.Address));
-        }
-
         /// <summary>
         /// Ends an asynchronous send on a TCP socket to a TURN or STUN server.
         /// </summary>
