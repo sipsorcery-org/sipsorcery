@@ -269,7 +269,7 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>The channel's checklist entry for the peer's socket, from a copy of the checklist.</summary>
         private static ChecklistEntry EntryFor(RtpIceChannel channel, FakeIcePeer peer) =>
-            channel._checklist.ToArray().FirstOrDefault(x => x?.RemoteCandidate.DestinationEndPoint?.Port == peer.Port);
+            channel._checklist.GetEntries().FirstOrDefault(x => x?.RemoteCandidate.DestinationEndPoint?.Port == peer.Port);
 
         private static bool IsConnectedTo(RtpIceChannel channel, FakeIcePeer peer) =>
             channel.IceConnectionState == RTCIceConnectionState.connected &&

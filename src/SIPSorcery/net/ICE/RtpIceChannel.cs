@@ -114,7 +114,7 @@ namespace SIPSorcery.Net
     ///   action needs to be taken to update the status of the ICE server or checklist entry
     ///   check.
     /// </remarks>
-    public class RtpIceChannel : RTPChannel, ITurnAllocationHost
+    public class RtpIceChannel : RTPChannel, ITurnAllocationHost, IIceChecksHost
     {
         /// <summary>
         /// The letters of a local username fragment and password. Each letter carries log2(26), about 4.7, bits, so
@@ -123,16 +123,6 @@ namespace SIPSorcery.Net
         /// </summary>
         private const int ICE_UFRAG_LENGTH = 6;
         private const int ICE_PASSWORD_LENGTH = 28;
-        private const int MAX_CHECKLIST_ENTRIES = 25;       // Maximum number of entries that can be added to the checklist of candidate pairs.
-        private const int CONNECTED_CHECK_PERIOD = 3;       // The period in seconds to send STUN connectivity checks once connected.
-        private const int RENOMINATION_CHECK_INTERVAL_MS = 500; // Minimum spacing of the checks that verify an entry the remote peer nominates once connected.
-        private const int RENOMINATION_CHECK_GRACE_MS = 1000;   // How long an entry that has answered before keeps its claim while a check on it is unanswered.
-        private const int RENOMINATION_FIRST_CHECK_GRACE_MS = 250; // The same for an entry that never has: a working path answers well within it.
-        private const int RENOMINATION_FRESH_MS = CONNECTED_CHECK_PERIOD * 1000; // How recently a candidate must have answered to be moved to.
-        private const int STUN_ERROR_BAD_REQUEST = 400;      // RFC 8489 Section 14.8 error codes used in binding error responses.
-        private const int STUN_ERROR_UNAUTHENTICATED = 401;
-        private const int STUN_ERROR_FORBIDDEN = 403;
-        private const int STUN_ERROR_SERVER_ERROR = 500;
         public const string SDP_MID = "0";
         public const int SDP_MLINE_INDEX = 0;
 
@@ -148,7 +138,7 @@ namespace SIPSorcery.Net
         /// <remarks>
         /// See https://tools.ietf.org/html/rfc8445#section-14.
         /// </remarks>
-        private const int Ta = 50;
+        internal const int Ta = 50;
 
         private static readonly ILogger logger = LogFactory.CreateLogger<RtpIceChannel>();
 
@@ -206,11 +196,6 @@ namespace SIPSorcery.Net
         /// </summary>
         public static int TURN_TCP_SEND_BUFFER_SIZE = 8192;
 
-        private readonly RTCIceTransportPolicy _policy;
-
-        private DateTime _startedGatheringAt = DateTime.MinValue;
-        private DateTime _connectedAt = DateTime.MinValue;
-
         /// <summary>
         /// Gathers the local candidates, from the STUN and TURN servers too.
         /// </summary>
@@ -245,13 +230,17 @@ namespace SIPSorcery.Net
 
         public RTCIceGatheringState IceGatheringState => _gatherer.State;
 
-        public RTCIceConnectionState IceConnectionState { get; private set; } = RTCIceConnectionState.@new;
+        public RTCIceConnectionState IceConnectionState => _checks.State;
 
         /// <summary>
         /// True if we are the "controlling" ICE agent (we initiated the communications) or
         /// false if we are the "controlled" agent.
         /// </summary>
-        public bool IsController { get; internal set; }
+        public bool IsController
+        {
+            get => _checklist.IsController;
+            internal set => _checklist.IsController = value;
+        }
 
         /// <summary>
         /// Optional hook to normalize the source endpoint of received STUN binding requests
@@ -282,14 +271,14 @@ namespace SIPSorcery.Net
         internal readonly IceRemoteCandidates _remoteCandidates;
 
         /// <summary>
-        /// The state of the checklist as the ICE checks are carried out.
+        /// The candidate pairs, the one in use, and the ICE role.
         /// </summary>
-        internal ChecklistState _checklistState = ChecklistState.Running;
+        internal readonly IceChecklist _checklist;
 
         /// <summary>
-        /// The checklist of local and remote candidate pairs
+        /// The connectivity checks on the pairs, and the connection state.
         /// </summary>
-        internal List<ChecklistEntry> _checklist = new List<ChecklistEntry>();
+        internal readonly IceConnectivityChecks _checks;
 
         /// <summary>
         /// Whether the OS routing table has a route to an IPv6 remote candidate's address. A host with
@@ -300,35 +289,10 @@ namespace SIPSorcery.Net
         internal Func<IPAddress, bool> HasRouteToIPv6 = destination => NetServices.GetLocalAddressForRemote(destination) != null;
 
         /// <summary>
-        /// Lock to co-ordinate access to the _checklist.
-        /// </summary>
-        private readonly object _checklistLock = new object();
-
-        /// <summary>
-        /// For local candidates this implementation takes a shortcut to reduce complexity. 
-        /// The RTP socket will always be bound to one of:
-        ///  - IPAddress.IPv6Any [::], 
-        ///  - IPAddress.Any 0.0.0.0, or,
-        ///  - a specific single IP address. 
-        /// As such it's only necessary to create a single checklist entry to cover all local
-        /// Host type candidates.
-        /// Host candidates must still be generated, based on all local IP addresses, and
-        /// will need to be transmitted to the remote peer but they don't need to
-        /// be used when populating the checklist.
-        /// </summary>
-        internal readonly RTCIceCandidate _localChecklistCandidate;
-
-        /// <summary>
-        /// When a check on a relayed pair first succeeded while this agent was controlling and a better
-        /// relayed pair was still being checked, for <see cref="WaitForBetterRelayedPair"/>.
-        /// </summary>
-        private DateTime _relayedSuccessAt = DateTime.MinValue;
-
-        /// <summary>
         /// If the connectivity checks are successful this will hold the entry that was 
         /// nominated by the connection check process.
         /// </summary>
-        public ChecklistEntry NominatedEntry { get; private set; }
+        public ChecklistEntry NominatedEntry => _checklist.NominatedEntry;
 
         /// <summary>
         /// A copy of the ICE checklist as it is now: each candidate pair, its state, and the checks
@@ -337,13 +301,7 @@ namespace SIPSorcery.Net
         /// lock, so the list does not change as it is read; it is empty once the channel is closed.
         /// </summary>
         /// <returns>The candidate pairs, in the checklist's priority order.</returns>
-        public IReadOnlyList<IceCandidatePairStats> GetChecklistSnapshot()
-        {
-            lock (_checklistLock)
-            {
-                return _checklist.Select(x => new IceCandidatePairStats(x, x == NominatedEntry)).ToList();
-            }
-        }
+        public IReadOnlyList<IceCandidatePairStats> GetChecklistSnapshot() => _checklist.GetSnapshot();
 
         /// <summary>
         /// The RTP packets relayed through a TURN server reached over TCP or TLS that were dropped because
@@ -375,42 +333,15 @@ namespace SIPSorcery.Net
             set => _clock = value ?? throw new ArgumentNullException(nameof(value));
         }
 
-        /// <summary>The time now, UTC, by <see cref="Clock"/>.</summary>
-        private DateTime UtcNow => _clock();
-
-        /// <summary>
-        /// Retransmission timer for STUN transactions, measured in milliseconds.
-        /// </summary>
-        /// <remarks>
-        /// As specified in https://tools.ietf.org/html/rfc8445#section-14.
-        /// </remarks>
-        internal int RTO
-        {
-            get
-            {
-                if (IceGatheringState == RTCIceGatheringState.gathering)
-                {
-                    return Math.Max(500, Ta * Candidates.Count(x => x.type == RTCIceCandidateType.srflx || x.type == RTCIceCandidateType.relay));
-                }
-                else
-                {
-                    lock (_checklistLock)
-                    {
-                        return Math.Max(500, Ta * (_checklist.Count(x => x.State == ChecklistEntryState.Waiting) + _checklist.Count(x => x.State == ChecklistEntryState.InProgress)));
-                    }
-                }
-            }
-        }
-
         /// <summary>
         /// The local ICE username fragment. An ICE restart replaces it (RFC 8445 Section 9).
         /// </summary>
-        public string LocalIceUser { get; private set; }
+        public string LocalIceUser => _checks.LocalUsernameFragment;
 
         /// <summary>
         /// The local ICE password. An ICE restart replaces it (RFC 8445 Section 9).
         /// </summary>
-        public string LocalIcePassword { get; private set; }
+        public string LocalIcePassword => _checks.LocalPassword;
 
         public string RemoteIceUser => _remoteCandidates.UsernameFragment;
         public string RemoteIcePassword => _remoteCandidates.Password;
@@ -429,13 +360,6 @@ namespace SIPSorcery.Net
         /// still the channel's isn't overtaken by an ICE restart or <see cref="Close"/> doing it.
         /// </summary>
         private readonly object _timersLock = new object();
-
-        private DateTime _checklistStartedAt = DateTime.MinValue;
-        /// <summary>
-        /// The tiebreaker sent in the ICE-CONTROLLING or ICE-CONTROLLED attribute of our checks (RFC 8445
-        /// Section 16.1), held as a long for Interlocked: see <see cref="IceTiebreaker"/>.
-        /// </summary>
-        private long _iceTiebreaker;
 
         public event Action<RTCIceCandidate> OnIceCandidate;
         public event Action<RTCIceConnectionState> OnIceConnectionStateChange;
@@ -558,21 +482,18 @@ namespace SIPSorcery.Net
         {
             Component = component;
             iceServers = iceServers != null ? new List<RTCIceServer>(iceServers) : null;
-            _policy = policy;
             _readClock = () => _clock();
-            _iceTiebreaker = (long)Crypto.GetRandomULong();
 
-            LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
-            LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
+            string localIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
 
-            _localChecklistCandidate = new RTCIceCandidate(new RTCIceCandidateInit
+            var localCandidate = new RTCIceCandidate(new RTCIceCandidateInit
             {
                 sdpMid = SDP_MID,
                 sdpMLineIndex = SDP_MLINE_INDEX,
-                usernameFragment = LocalIceUser
+                usernameFragment = localIceUser
             });
 
-            _localChecklistCandidate.SetAddressProperties(
+            localCandidate.SetAddressProperties(
                 RTCIceProtocol.udp,
                 base.RTPLocalEndPoint.Address,
                 (ushort)base.RTPLocalEndPoint.Port,
@@ -607,13 +528,22 @@ namespace SIPSorcery.Net
                 PairRelayCandidate,
                 _readClock)
             {
-                UsernameFragment = LocalIceUser
+                UsernameFragment = localIceUser
             };
             _gatherer.OnCandidate += candidate => OnIceCandidate?.Invoke(candidate);
             _gatherer.OnStateChange += state => OnIceGatheringStateChange?.Invoke(state);
 
             _remoteCandidates = new IceRemoteCandidates(component, DefaultNameServers);
             _remoteCandidates.OnCandidateError += (candidate, error) => OnIceCandidateError?.Invoke(candidate, error);
+
+            _checklist = new IceChecklist(localCandidate, _remoteCandidates, CanReach, GetMdnsResolver, _readClock);
+
+            _checks = new IceConnectivityChecks(_checklist, _remoteCandidates, _gatherer, policy, this, _readClock)
+            {
+                LocalUsernameFragment = localIceUser,
+                LocalPassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH)
+            };
+            _checks.OnStateChange += state => OnIceConnectionStateChange?.Invoke(state);
         }
 
         /// <summary>
@@ -626,7 +556,7 @@ namespace SIPSorcery.Net
         {
             if (!_closed && IceGatheringState == RTCIceGatheringState.@new)
             {
-                _startedGatheringAt = UtcNow;
+                _checks.StartedAt = _clock();
 
                 // Start listening on the UDP socket.
                 base.Start();
@@ -725,12 +655,11 @@ namespace SIPSorcery.Net
                 // preserved since the DTLS negotiation will sill need to check the certificate fingerprint in
                 // supplied by the remote offer.
 
-                _checklistStartedAt = UtcNow;
+                _checklist.Start();
 
                 // Once the remote party's ICE credentials are known connection checking can 
                 // commence immediately as candidates trickle in.
-                IceConnectionState = RTCIceConnectionState.checking;
-                OnIceConnectionStateChange?.Invoke(IceConnectionState);
+                _checks.SetState(RTCIceConnectionState.checking);
             }
         }
 
@@ -743,6 +672,7 @@ namespace SIPSorcery.Net
             {
                 logger.LogDebug("RtpIceChannel for {RTPLocalEndPoint} closed.", base.RTPLocalEndPoint);
                 _closed = true;
+                _checks.Close();
                 StopTimers();
 
                 // The TCP and TLS send queues are left running: a peer connection closes this before its
@@ -806,35 +736,12 @@ namespace SIPSorcery.Net
                 return false;
             }
 
-            // Matched the same way as a binding request (FindChecklistEntryForBindingRequest): on the
+            // Matched the same way as a binding request (IceChecklist.FindForBindingRequest): on the
             // source as received, or as the hairpin translator maps it.
             var receivedEP = IceRemoteCandidates.NormaliseIPv4Mapped(remoteEP);
             var canonicalEP = IceRemoteCandidates.NormaliseIPv4Mapped(RemoteEndpointTranslator?.Invoke(remoteEP) ?? remoteEP);
 
-            lock (_checklistLock)
-            {
-                foreach (var entry in _checklist)
-                {
-                    if (entry.State != ChecklistEntryState.Succeeded && entry.BindingRequestsReceived == 0)
-                    {
-                        continue;
-                    }
-
-                    var candidateEP = entry.RemoteCandidate?.DestinationEndPoint;
-                    if (candidateEP == null)
-                    {
-                        continue;
-                    }
-
-                    candidateEP = IceRemoteCandidates.NormaliseIPv4Mapped(candidateEP);
-                    if (candidateEP.Equals(receivedEP) || candidateEP.Equals(canonicalEP))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
+            return _checklist.IsAuthenticated(receivedEP, canonicalEP);
         }
 
         /// <summary>
@@ -860,16 +767,16 @@ namespace SIPSorcery.Net
             // timer, not the ones StartGathering starts for the restart (see StartTimer).
             StopTimers();
 
-            LocalIceUser = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
-            LocalIcePassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
-            _localChecklistCandidate.usernameFragment = LocalIceUser;
+            _checks.LocalUsernameFragment = Crypto.GetRandomString(ICE_UFRAG_LENGTH);
+            _checks.LocalPassword = Crypto.GetRandomString(ICE_PASSWORD_LENGTH);
+            _checklist.LocalCandidate.usernameFragment = LocalIceUser;
             _remoteCandidates.AwaitRestartCredentials();
 
             _gatherer.UsernameFragment = LocalIceUser;
 
-            ResetChecklist();
+            _checks.Reset();
             _gatherer.Restart();
-            IceConnectionState = RTCIceConnectionState.@new;
+            _checks.ResetState();
 
             StartGathering();
         }
@@ -937,8 +844,8 @@ namespace SIPSorcery.Net
         /// </summary>
         private void RestartChecks()
         {
-            ResetChecklist();
-            _checklistStartedAt = UtcNow;
+            _checks.Reset();
+            _checklist.Start();
 
             if (IceGatheringState != RTCIceGatheringState.@new && !_closed)
             {
@@ -949,25 +856,7 @@ namespace SIPSorcery.Net
 
             if (IceConnectionState != RTCIceConnectionState.checking)
             {
-                IceConnectionState = RTCIceConnectionState.checking;
-                OnIceConnectionStateChange?.Invoke(IceConnectionState);
-            }
-        }
-
-        /// <summary>
-        /// Discards the checklist, any remote candidates still waiting to be added to it, and the
-        /// remote peer's end-of-candidates indication, for an ICE restart. The remote candidates known
-        /// so far are from before the restart, so the new checklist won't pair them, but they stay
-        /// known to the source address filter.
-        /// </summary>
-        private void ResetChecklist()
-        {
-            lock (_checklistLock)
-            {
-                _checklist?.Clear();
-                _remoteCandidates.StartGeneration();
-                _checklistState = ChecklistState.Running;
-                _relayedSuccessAt = DateTime.MinValue;
+                _checks.SetState(RTCIceConnectionState.checking);
             }
         }
 
@@ -1002,13 +891,6 @@ namespace SIPSorcery.Net
         /// been seen yet may belong to a remote description still to be set.
         /// </summary>
         internal bool IsPreviousRemoteIceUser(string usernameFragment) => _remoteCandidates.IsPreviousUsernameFragment(usernameFragment);
-
-        /// <summary>
-        /// Whether the checklist has still to nominate an entry: before ICE first connects, and
-        /// during an ICE restart, when the nominated entry is the one from before the restart.
-        /// </summary>
-        private bool IsNominationPending =>
-            NominatedEntry == null || _checklistState != ChecklistState.Completed;
 
         private void RefreshTurn(Timer own)
         {
@@ -1110,176 +992,37 @@ namespace SIPSorcery.Net
         {
             foreach (var remoteCandidate in _remoteCandidates.GetGeneration())
             {
-                await UpdateChecklist(relayCandidate, remoteCandidate).ConfigureAwait(false);
+                await _checklist.PairAsync(remoteCandidate, relayCandidate).ConfigureAwait(false);
             }
         }
 
         /// <summary>
-        /// Updates the checklist with new candidate pairs.
+        /// Whether a local candidate can send to an address: whether its socket, or its relay, has the address's
+        /// family and, for IPv6, the OS has a route to it.
         /// </summary>
-        /// <remarks>
-        /// From https://tools.ietf.org/html/rfc8445#section-6.1.2.2:
-        /// IPv6 link-local addresses MUST NOT be paired with other than link-local addresses.
-        /// </remarks>
-        /// <param name="localCandidate">The local candidate for the checklist entry.</param>
-        /// <param name="remoteCandidate">The remote candidate to attempt to create a new checklist
-        /// entry for.</param>
-        internal async Task UpdateChecklist(RTCIceCandidate localCandidate, RTCIceCandidate remoteCandidate)
+        private bool CanReach(RTCIceCandidate localCandidate, IPAddress address)
         {
-            if (localCandidate == null)
+            bool isIPv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
+
+            if (localCandidate.type == RTCIceCandidateType.relay)
             {
-                logger.LogError("{Method} the local candidate supplied to UpdateChecklist was null.", nameof(UpdateChecklist));
-                return;
-            }
-            else if (remoteCandidate == null)
-            {
-                logger.LogError("{Method} the remote candidate supplied to UpdateChecklist was null.", nameof(UpdateChecklist));
-                return;
+                return localCandidate.DestinationEndPoint.AddressFamily == address.AddressFamily;
             }
 
-            // Counted from before the first await, so a candidate taken off the pending queue is always
-            // either still queued or counted here while the checklist decides whether it has failed.
-            _remoteCandidates.StartPairing();
-
-            // This method is called in a fire and forget fashion so any exceptions need to be handled here.
-            try
+            if (!base.IsDualMode && RtpSocket.AddressFamily != address.AddressFamily)
             {
-                await _remoteCandidates.ResolveAsync(remoteCandidate, GetMdnsResolver()).ConfigureAwait(false);
-
-                // If the remote candidate is resolvable create a new checklist entry.
-                if (remoteCandidate.DestinationEndPoint != null)
-                {
-                    var remoteCandidateIPAddr = remoteCandidate.DestinationEndPoint.Address;
-
-                    bool supportsIPv4 = true;
-                    bool supportsIPv6 = false;
-
-                    if (localCandidate.type == RTCIceCandidateType.relay)
-                    {
-                        supportsIPv4 = localCandidate.DestinationEndPoint.AddressFamily == AddressFamily.InterNetwork;
-                        supportsIPv6 = localCandidate.DestinationEndPoint.AddressFamily == AddressFamily.InterNetworkV6;
-                    }
-                    else
-                    {
-                        supportsIPv4 = base.RtpSocket.AddressFamily == AddressFamily.InterNetwork || base.IsDualMode;
-                        supportsIPv6 = base.RtpSocket.AddressFamily == AddressFamily.InterNetworkV6 || base.IsDualMode;
-
-                        if (supportsIPv6 &&
-                            remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetworkV6 &&
-                            !remoteCandidateIPAddr.IsIPv4MappedToIPv6 &&
-                            !HasRouteToIPv6(remoteCandidateIPAddr))
-                        {
-                            // An IPv6 socket alone doesn't mean the remote IPv6 address can be reached. Without a route
-                            // every check on the pair fails with a network unreachable error, so don't create it.
-                            logger.LogDebug("RTP ICE Channel not pairing remote candidate {RemoteCandidate}, no route to its IPv6 address.", remoteCandidate.ToShortString());
-                            supportsIPv6 = false;
-                        }
-                    }
-
-                    lock (_checklistLock)
-                    {
-                        if (_remoteCandidates.IsPreviousGeneration(remoteCandidate))
-                        {
-                            // An ICE restart came while the candidate's name was being resolved. It's from the
-                            // ICE generation before the restart, so it isn't paired (RFC 8445 Section 9).
-                            logger.LogDebug("RTP ICE Channel not pairing remote candidate {RemoteCandidate}, it's from before an ICE restart.", remoteCandidate.ToShortString());
-                        }
-                        else if (remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetwork && supportsIPv4 ||
-                            remoteCandidateIPAddr.AddressFamily == AddressFamily.InterNetworkV6 && supportsIPv6)
-                        {
-                            ChecklistEntry entry = new ChecklistEntry(localCandidate, remoteCandidate, IsController) { Clock = _readClock };
-
-                            // Because only ONE checklist is currently supported each candidate pair can be set to
-                            // a "waiting" state. If an additional checklist is ever added then only one candidate
-                            // pair with the same foundation should be set to waiting across all checklists.
-                            // See https://tools.ietf.org/html/rfc8445#section-6.1.2.6 for a somewhat convoluted
-                            // explanation and example.
-                            entry.State = ChecklistEntryState.Waiting;
-
-                            AddChecklistEntry(entry);
-                        }
-
-                        // Finally sort the checklist to put it in priority order and if necessary remove lower 
-                        // priority pairs.
-                        _checklist.Sort();
-
-                        while (_checklist.Count > MAX_CHECKLIST_ENTRIES)
-                        {
-                            _checklist.RemoveAt(_checklist.Count - 1);
-                        }
-                    }
-                }
-                else
-                {
-                    logger.LogWarning("RTP ICE Channel could not create a check list entry for a remote candidate with no destination end point, {RemoteCandidate}.", remoteCandidate);
-                }
+                return false;
             }
-            catch (Exception excp)
+
+            if (isIPv6 && !address.IsIPv4MappedToIPv6 && !HasRouteToIPv6(address))
             {
-                logger.LogError(excp, "Exception in {Method}.", nameof(UpdateChecklist));
+                // An IPv6 socket alone doesn't mean the remote IPv6 address can be reached. Without a route
+                // every check on the pair fails with a network unreachable error, so don't create it.
+                logger.LogDebug("RTP ICE Channel not pairing a remote candidate at {Address}, no route to its IPv6 address.", address);
+                return false;
             }
-            finally
-            {
-                _remoteCandidates.EndPairing();
-            }
-        }
 
-        /// <summary>
-        /// Attempts to add a checklist entry. If there is already an equivalent entry in the checklist
-        /// the entry may not be added or may replace an existing entry.
-        /// </summary>
-        /// <param name="entry">The new entry to attempt to add to the checklist.</param>
-        private void AddChecklistEntry(ChecklistEntry entry)
-        {
-            // Check if there is already an entry that matches the remote candidate.
-            // Note: The implementation in this class relies binding the socket used for all
-            // local candidates on a SINGLE address (typically 0.0.0.0 or [::]). Consequently
-            // there is no need to check the local candidate when determining duplicates. As long
-            // as there is one checklist entry with each remote candidate the connectivity check will
-            // work. To put it another way the local candidate information is not used on the 
-            // "Nominated" pair.
-            //
-            // A relay candidate is the exception: it is its own base (RFC 8445 Section 5.1.1.2), so
-            // pairs of the same remote candidate with the relay candidates of different TURN servers
-            // aren't redundant (RFC 8445 Section 6.1.2.4). Each is kept and checked, so that a relay
-            // reached over UDP and one reached over TCP can both be tried.
-
-            var entryRemoteEP = entry.RemoteCandidate.DestinationEndPoint;
-
-            lock (_checklistLock)
-            {
-                var existingEntry = _checklist.Where(x =>
-                    x.LocalCandidate.type == entry.LocalCandidate.type
-                    && (entry.LocalCandidate.type != RTCIceCandidateType.relay || x.LocalCandidate.IceServer == entry.LocalCandidate.IceServer)
-                    && x.RemoteCandidate.DestinationEndPoint != null
-                    && x.RemoteCandidate.DestinationEndPoint.Address.Equals(entryRemoteEP.Address)
-                    && x.RemoteCandidate.DestinationEndPoint.Port == entryRemoteEP.Port
-                    && x.RemoteCandidate.protocol == entry.RemoteCandidate.protocol).SingleOrDefault();
-
-                if (existingEntry != null)
-                {
-                    // Don't replace an existing checklist entry if it's already acting as the nominated entry.
-                    if (!existingEntry.Nominated)
-                    {
-                        if (entry.Priority > existingEntry.Priority)
-                        {
-                            logger.LogDebug("Removing lower priority entry and adding candidate pair to checklist for: {RemoteCandidate}", entry.RemoteCandidate);
-                            _checklist.Remove(existingEntry);
-                            _checklist.Add(entry);
-                        }
-                        else
-                        {
-                            logger.LogDebug("Existing checklist entry has higher priority, NOT adding entry for: {RemoteCandidate}", entry.RemoteCandidate);
-                        }
-                    }
-                }
-                else
-                {
-                    // No existing entry.
-                    logger.LogDebug("Adding new candidate pair to checklist for: {LocalCandidate}->{RemoteCandidate}", entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
-                    _checklist.Add(entry);
-                }
-            }
+            return true;
         }
 
         /// <summary>
@@ -1294,497 +1037,9 @@ namespace SIPSorcery.Net
                 return;
             }
 
-            switch (IceConnectionState)
+            if (!_checks.Run())
             {
-                case RTCIceConnectionState.@new:
-                case RTCIceConnectionState.checking:
-                    ProcessChecklist();
-                    break;
-
-                case RTCIceConnectionState.connected:
-                case RTCIceConnectionState.disconnected:
-                    // Periodic checks on the nominated peer.
-                    SendCheckOnConnectedPair(NominatedEntry, own);
-                    break;
-
-                case RTCIceConnectionState.failed:
-                case RTCIceConnectionState.closed:
-                    logger.LogDebug("ICE RTP channel stopping connectivity checks in connection state {IceConnectionState}.", IceConnectionState);
-                    own.Dispose();
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// Processes the checklist and sends any required STUN requests to perform connectivity checks.
-        /// </summary>
-        /// <remarks>
-        /// The scheduling mechanism for ICE is specified in https://tools.ietf.org/html/rfc8445#section-6.1.4.
-        /// </remarks>
-        private async void ProcessChecklist()
-        {
-            if (!_closed && (IceConnectionState == RTCIceConnectionState.@new ||
-                IceConnectionState == RTCIceConnectionState.checking))
-            {
-                while (_remoteCandidates.TryTakePending(out var candidate))
-                {
-                    if (_policy != RTCIceTransportPolicy.relay)
-                    {
-                        // The reason not to wait for this operation is that the ICE candidate can
-                        // contain a hostname and require a DNS lookup. There's nothing that can be done
-                        // if the DNS lookup fails so initiate the task and then keep going with
-                        // adding any other pending candidates and move on with processing the check list.
-                        _ = UpdateChecklist(_localChecklistCandidate, candidate);
-                    }
-
-                    // A checklist entry for each relay candidate as well.
-                    foreach (var relayChecklistCandidate in _gatherer.RelayCandidates)
-                    {
-                        // The local relay candidate has already been checked and any hostnames
-                        // resolved when the ICE servers were checked.
-                        await UpdateChecklist(relayChecklistCandidate, candidate).ConfigureAwait(false);
-                    }
-                }
-
-                foreach (var iceServer in _gatherer.Resolver.IceServers.Values)
-                {
-                    iceServer.Allocation.SendDueRequests();
-                }
-
-                // The connection state will be set to checking when the remote ICE user and password are available.
-                // Until that happens there is no work to do.
-                if (IceConnectionState == RTCIceConnectionState.checking)
-                {
-                    lock (_checklistLock)
-                    {
-                        if (_checklist.Count > 0)
-                        {
-                            if (RemoteIceUser == null || RemoteIcePassword == null)
-                            {
-                                logger.LogWarning("ICE RTP channel checklist processing cannot occur as either the remote ICE user or password are not set.");
-                                IceConnectionState = RTCIceConnectionState.failed;
-                            }
-                            else
-                            {
-                                // The checklist gets sorted into priority order whenever a remote candidate and its corresponding candidate pairs
-                                // are added. At this point it can be relied upon that the checklist is correctly sorted by candidate pair priority.
-
-                                // Do a check for any timed out entries.
-                                var failedEntries = _checklist.Where(x => x.State == ChecklistEntryState.InProgress
-                                       && UtcNow.Subtract(x.FirstCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
-
-                                foreach (var failedEntry in failedEntries)
-                                {
-                                    logger.LogDebug("ICE RTP channel checks for checklist entry have timed out, state being set to failed: {LocalCandidate}->{RemoteCandidate}.", failedEntry.LocalCandidate.ToShortString(), failedEntry.RemoteCandidate.ToShortString());
-                                    failedEntry.State = ChecklistEntryState.Failed;
-                                }
-
-                                if (IsController && IsNominationPending && _relayedSuccessAt != DateTime.MinValue)
-                                {
-                                    // A relayed pair's nomination is being held for a better one (WaitForBetterRelayedPair):
-                                    // nominate the best that has succeeded once the better ones have failed or the wait is over.
-                                    ProcessNominateLogicAsController(null);
-                                }
-
-                                // Move on to checking for  checklist entries that need an initial check sent.
-                                var nextEntry = _checklist.Where(x => x.State == ChecklistEntryState.Waiting).FirstOrDefault();
-
-                                if (nextEntry != null)
-                                {
-                                    SendConnectivityCheck(nextEntry, false);
-                                    return;
-                                }
-
-                                var rto = RTO;
-                                // No waiting entries so check for ones requiring a retransmit.
-                                var retransmitEntry = _checklist.FirstOrDefault(x => x.State == ChecklistEntryState.InProgress
-                                    && UtcNow.Subtract(x.LastCheckSentAt).TotalMilliseconds > rto);
-
-                                if (retransmitEntry != null)
-                                {
-                                    SendConnectivityCheck(retransmitEntry, false);
-                                    return;
-                                }
-
-                                if (IceGatheringState == RTCIceGatheringState.complete)
-                                {
-                                    //Try force finalize process as probably we lost any RtpPacketResponse during process and we are unable to finalize process
-                                    if (IsNominationPending)
-                                    {
-                                        // Do a check for any timed out that has succeded
-                                        var failedNominatedEntries = _checklist.Where(x =>
-                                            x.State == ChecklistEntryState.Succeeded
-                                            && x.LastCheckSentAt > System.DateTime.MinValue
-                                            && UtcNow.Subtract(x.LastCheckSentAt).TotalSeconds > FAILED_TIMEOUT_PERIOD).ToList();
-
-                                        var requireReprocess = false;
-                                        foreach (var failedNominatedEntry in failedNominatedEntries)
-                                        {
-                                            //Recalculate logic when we lost a nominated entry
-                                            if (failedNominatedEntry.Nominated)
-                                            {
-                                                requireReprocess = true;
-                                            }
-
-                                            failedNominatedEntry.State = ChecklistEntryState.Failed;
-                                            failedNominatedEntry.Nominated = false;
-
-                                            logger.LogDebug("ICE RTP channel checks for succeded checklist entry have timed out, state being set to failed: {LocalCandidate}->{RemoteCandidate}.", failedNominatedEntry.LocalCandidate.ToShortString(), failedNominatedEntry.RemoteCandidate.ToShortString());
-                                        }
-
-                                        //Try nominate another entry
-                                        if (requireReprocess)
-                                        {
-                                            ProcessNominateLogicAsController(null);
-                                        }
-                                    }
-
-                                    // If this point is reached and all entries are in a failed state then the overall result
-                                    // of the ICE check is a failure, once no more candidates are to come (RFC 8838 Section 8).
-                                    if (_checklist.All(x => x.State == ChecklistEntryState.Failed))
-                                    {
-                                        if (_remoteCandidates.IsComplete)
-                                        {
-                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state.");
-                                            FailChecklist();
-                                        }
-                                        else if (HasChecklistTimedOut)
-                                        {
-                                            logger.LogDebug("ICE RTP channel connect failed as all checklist entries are in a failed state, and the remote peer sent no end-of-candidates indication within {FailedTimeout}s.",
-                                                FAILED_TIMEOUT_PERIOD);
-                                            FailChecklist();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        else if (HasChecklistTimedOut)
-                        {
-                            // No checklist entries were made available before the failed timeout.
-                            logger.LogWarning("ICE RTP channel failed to connect as no checklist entries became available within {ElapsedSeconds}s.", UtcNow.Subtract(_checklistStartedAt).TotalSeconds);
-
-                            // No point going to an ICE disconnected state as there was never a connection and therefore
-                            // nothing to monitor for a re-connection.
-                            FailChecklist();
-                        }
-                    }
-                }
-            }
-        }
-
-        /// <summary>
-        /// Whether the checks have run for <see cref="FAILED_TIMEOUT_PERIOD"/>, after which the checklist
-        /// fails without a connection, end-of-candidates indication or not.
-        /// </summary>
-        private bool HasChecklistTimedOut =>
-            _checklistStartedAt != DateTime.MinValue &&
-            UtcNow.Subtract(_checklistStartedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD;
-
-        /// <summary>
-        /// Sets the checklist and the connection failed. The caller holds <see cref="_checklistLock"/>.
-        /// </summary>
-        private void FailChecklist()
-        {
-            _checklistState = ChecklistState.Failed;
-            IceConnectionState = RTCIceConnectionState.failed;
-            OnIceConnectionStateChange?.Invoke(IceConnectionState);
-        }
-
-        /// <summary>
-        /// Sets the nominated checklist entry. This action completes the checklist processing and 
-        /// indicates the connection checks were successful.
-        /// </summary>
-        /// <param name="entry">The checklist entry that was nominated.</param>
-        private void SetNominatedEntry(ChecklistEntry entry)
-        {
-            if (IsNominationPending)
-            {
-                _connectedAt = UtcNow;
-                int duration = (int)_connectedAt.Subtract(_startedGatheringAt).TotalMilliseconds;
-
-                if (NominatedEntry == null)
-                {
-                    logger.LogDebug("ICE RTP channel connected after {Duration:0.##}ms {LocalCandidate}->{RemoteCandidate}.", duration, entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
-                }
-                else
-                {
-                    logger.LogDebug("ICE RTP channel restart connected {LocalCandidate}->{RemoteCandidate}, previously {PreviousRemoteCandidate}.", entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString(), NominatedEntry.RemoteCandidate.ToShortString());
-                }
-
-                entry.Nominated = true;
-                entry.LastConnectedResponseAt = UtcNow;
-                _checklistState = ChecklistState.Completed;
-                _connectivityChecksTimer.Change(CONNECTED_CHECK_PERIOD * 1000, CONNECTED_CHECK_PERIOD * 1000);
-                NominatedEntry = entry;
-                IceConnectionState = RTCIceConnectionState.connected;
-                OnIceConnectionStateChange?.Invoke(RTCIceConnectionState.connected);
-            }
-            else
-            {
-                // The nominated entry has been changed.
-                logger.LogDebug("ICE RTP channel remote nominated candidate changed from {OldCandidate} to {NewCandidate}.", NominatedEntry.RemoteCandidate.ToShortString(), entry.RemoteCandidate.ToShortString());
-
-                entry.Nominated = true;
-                entry.LastConnectedResponseAt = UtcNow;
-                NominatedEntry = entry;
-                OnIceConnectionStateChange?.Invoke(RTCIceConnectionState.connected);
-            }
-        }
-
-        /// <summary>
-        /// Once connected, moves the nominated entry to the highest priority entry the remote peer
-        /// has nominated and our own check has verified, if that is better than the one in use.
-        /// The entry in use is kept while it is verified and no verified nomination outranks it.
-        /// </summary>
-        private void SelectRemoteNominatedEntry()
-        {
-            ChecklistEntry best;
-
-            lock (_checklistLock)
-            {
-                best = _checklist
-                    .Where(x => x.RemoteNominated && IsFresh(x) && IsStillAnswering(x))
-                    .OrderByDescending(x => x.Priority)
-                    .FirstOrDefault();
-            }
-
-            var current = NominatedEntry;
-
-            if (best == null || current == null ||
-                best.RemoteCandidate.ToString() == current.RemoteCandidate.ToString() ||
-                (IsStillAnswering(current) && best.Priority <= current.Priority))
-            {
-                return;
-            }
-
-            logger.LogDebug("ICE RTP channel remote peer nominated a new candidate: {RemoteCandidate}.", best.RemoteCandidate.ToShortString());
-            SetNominatedEntry(best);
-        }
-
-        /// <summary>
-        /// Whether the entry has not stopped answering our checks: none is unanswered,
-        /// or the first unanswered one is still within its grace. An entry nobody has checked yet
-        /// keeps its benefit of the doubt; one that answered and has since died loses it
-        /// <see cref="RENOMINATION_CHECK_GRACE_MS"/> after the first check it leaves unanswered.
-        /// One that has never answered loses it sooner, <see cref="RENOMINATION_FIRST_CHECK_GRACE_MS"/>:
-        /// the first nomination is taken unchecked, and a dead one held for the full grace delays
-        /// DTLS by a retransmit (2.5 s, measured with Chrome on the Android emulator).
-        /// </summary>
-        private bool IsStillAnswering(ChecklistEntry entry) =>
-            entry.UnansweredSince == DateTime.MinValue ||
-            entry.LastResponseAt >= entry.UnansweredSince ||
-            UtcNow.Subtract(entry.UnansweredSince).TotalMilliseconds <
-                (entry.LastResponseAt == DateTime.MinValue ? RENOMINATION_FIRST_CHECK_GRACE_MS : RENOMINATION_CHECK_GRACE_MS);
-
-        /// <summary>
-        /// Whether a candidate answered a check of ours recently enough to move to. One that
-        /// answered once and has not been checked since may have died meanwhile: a phone's
-        /// mobile-data path, verified before it went back to Wi-Fi and turned mobile data off,
-        /// was moved to again and swallowed 5 s of audio, measured with Chrome on the Android
-        /// emulator. An entry the peer is nominating is checked on each nomination, so stays fresh.
-        /// </summary>
-        private bool IsFresh(ChecklistEntry entry) =>
-            entry.LastResponseAt != DateTime.MinValue &&
-            UtcNow.Subtract(entry.LastResponseAt).TotalMilliseconds < RENOMINATION_FRESH_MS;
-
-        /// <summary>
-        /// Checks an entry that takes part in a renomination, at most every
-        /// <see cref="RENOMINATION_CHECK_INTERVAL_MS"/>.
-        /// </summary>
-        private void RecheckForRenomination(ChecklistEntry entry)
-        {
-            if (UtcNow.Subtract(entry.LastCheckSentAt).TotalMilliseconds < RENOMINATION_CHECK_INTERVAL_MS)
-            {
-                return;
-            }
-
-            logger.LogDebug("ICE RTP channel checking candidate for a renomination: {RemoteCandidate}.", entry.RemoteCandidate.ToShortString());
-            SendConnectivityCheck(entry, false);
-        }
-
-        /// <summary>
-        /// Performs a connectivity check for a single candidate pair entry.
-        /// </summary>
-        /// <param name="candidatePair">The candidate pair to perform a connectivity check for.</param>
-        /// <param name="setUseCandidate">If true indicates we are acting as the "controlling" ICE agent
-        /// and are nominating this candidate as the chosen one.</param>
-        /// <remarks>As specified in https://tools.ietf.org/html/rfc8445#section-7.2.4.
-        /// 
-        /// Relay candidates are a special (and more difficult) case. The extra steps required to send packets via
-        /// a TURN server are:
-        /// - A Channel Bind request needs to be sent for each peer end point the channel will be used to
-        ///   communicate with.
-        /// - Packets need to be sent and received as TURN Channel Data messages.
-        /// </remarks>
-        /// 
-        private void SendConnectivityCheck(ChecklistEntry candidatePair, bool setUseCandidate)
-        {
-            if (_closed)
-            {
-                return;
-            }
-
-            if (candidatePair.FirstCheckSentAt == DateTime.MinValue)
-            {
-                candidatePair.FirstCheckSentAt = UtcNow;
-                candidatePair.State = ChecklistEntryState.InProgress;
-            }
-
-            candidatePair.MarkCheckSent();
-            candidatePair.ChecksSent++;
-            candidatePair.RequestTransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
-
-            if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
-            {
-                var status = candidatePair.Relay.Reach(candidatePair.RemoteCandidate.DestinationEndPoint);
-                candidatePair.SetRelayPeerStatus(status);
-
-                if (status.State != RelayPeerState.Ready)
-                {
-                    // Refused, so the pair has failed, or the TURN server has still to answer, and the pair
-                    // is checked once it has (see RelayPeerStateChanged) or times out.
-                    return;
-                }
-
-                IPEndPoint relayServerEP = candidatePair.LocalCandidate.IceServer.ServerEndPoint;
-                logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to relay at {RelayServerEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, relayServerEP, setUseCandidate);
-            }
-            else
-            {
-                IPEndPoint remoteEndPoint = candidatePair.RemoteCandidate.DestinationEndPoint;
-                logger.LogDebug("ICE RTP channel sending connectivity check for {LocalCandidate}->{RemoteCandidate} from {LocalEndPoint} to {RemoteEndPoint} (use candidate {SetUseCandidate}).", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString(), base.RTPLocalEndPoint, remoteEndPoint, setUseCandidate);
-            }
-
-            SendSTUNBindingRequest(candidatePair, setUseCandidate);
-        }
-
-        /// <summary>
-        /// Builds and sends a STUN binding request to a remote peer based on the candidate pair properties.
-        /// </summary>
-        /// <param name="candidatePair">The candidate pair identifying the remote peer to send the STUN Binding Request
-        /// to.</param>
-        /// <param name="setUseCandidate">Set to true to add a "UseCandidate" attribute to the STUN request.</param>
-        private void SendSTUNBindingRequest(ChecklistEntry candidatePair, bool setUseCandidate)
-        {
-            candidatePair.MarkBindingCheckSent();
-            STUNMessage stunRequest = new STUNMessage(STUNMessageTypesEnum.BindingRequest);
-            stunRequest.Header.TransactionId = Encoding.ASCII.GetBytes(candidatePair.RequestTransactionID);
-            stunRequest.AddUsernameAttribute($"{RemoteIceUser}:{LocalIceUser}");
-            stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Priority, BitConverter.GetBytes(candidatePair.LocalPriority)));
-
-            bool isController;
-            ulong tiebreaker;
-            lock (_checklistLock)
-            {
-                // A role conflict changes the role and the tiebreaker together (GotRoleConflictResponse).
-                isController = IsController;
-                tiebreaker = IceTiebreaker;
-            }
-            stunRequest.Attributes.Add(new STUNAttribute(
-                isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled,
-                NetConvert.GetBytes(tiebreaker)));
-
-            // A 487 Role Conflict answer is acted on by the role the check claimed (RFC 8445 Section 7.2.5.1).
-            candidatePair.RecordCheckRole(candidatePair.RequestTransactionID, isController);
-
-            if (setUseCandidate)
-            {
-                stunRequest.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.UseCandidate, null));
-                candidatePair.RecordNominationCheck(candidatePair.RequestTransactionID);
-            }
-
-            byte[] stunReqBytes = stunRequest.ToByteBufferStringKey(RemoteIcePassword, true);
-
-            if (candidatePair.LocalCandidate.type == RTCIceCandidateType.relay)
-            {
-                candidatePair.Relay.SendTo(candidatePair.RemoteCandidate.DestinationEndPoint, stunReqBytes, false);
-            }
-            else
-            {
-                IPEndPoint remoteEndPoint = candidatePair.RemoteCandidate.DestinationEndPoint;
-                var sendResult = base.Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunReqBytes);
-
-                if (sendResult != SocketError.Success)
-                {
-                    logger.LogWarning("Error sending STUN server binding request to {RemoteEndPoint}. {SendResult}.", remoteEndPoint, sendResult);
-                }
-                else
-                {
-                    OnStunMessageSent?.Invoke(stunRequest, remoteEndPoint, false);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Builds and sends the connectivity check on a candidate pair that is set
-        /// as the current nominated, connected pair.
-        /// </summary>
-        /// <param name="candidatePair">The pair to send the connectivity check on.</param>
-        /// <param name="own">The connectivity checks timer of the callback sending the check. It's stopped
-        /// if the pair has failed, and not the timer of an ICE restart that the application may start from
-        /// its handler for the failed state.</param>
-        internal void SendCheckOnConnectedPair(ChecklistEntry candidatePair, Timer own)
-        {
-            if (candidatePair == null)
-            {
-                logger.LogWarning("RTP ICE channel was requested to send a connectivity check on an empty candidate pair.");
-            }
-            else
-            {
-                if (UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > FAILED_TIMEOUT_PERIOD &&
-                    UtcNow.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > FAILED_TIMEOUT_PERIOD)
-                {
-                    int duration = (int)UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
-                    logger.LogWarning("ICE RTP channel failed after {Duration:0.##}s {LocalCandidate}->{RemoteCandidate}.", duration, candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
-
-                    IceConnectionState = RTCIceConnectionState.failed;
-                    OnIceConnectionStateChange?.Invoke(IceConnectionState);
-
-                    own.Dispose();
-                }
-                else
-                {
-                    if (UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD &&
-                        UtcNow.Subtract(candidatePair.LastBindingRequestReceivedAt).TotalSeconds > DISCONNECTED_TIMEOUT_PERIOD)
-                    {
-                        if (IceConnectionState == RTCIceConnectionState.connected)
-                        {
-                            int duration = (int)UtcNow.Subtract(candidatePair.LastConnectedResponseAt).TotalSeconds;
-                            logger.LogWarning("ICE RTP channel disconnected after {Duration:0.##}s {LocalCandidate}->{RemoteCandidate}.", duration, candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
-
-                            IceConnectionState = RTCIceConnectionState.disconnected;
-                            OnIceConnectionStateChange?.Invoke(IceConnectionState);
-                        }
-                    }
-                    else if (IceConnectionState == RTCIceConnectionState.disconnected)
-                    {
-                        // Only a disconnected pair connects again. The callback that called this found the channel
-                        // connected or disconnected, but an ICE restart may have set its state to new since, and
-                        // the pair from before the restart doesn't take the restart's state back.
-                        logger.LogDebug("ICE RTP channel has re-connected {LocalCandidate}->{RemoteCandidate}.", candidatePair.LocalCandidate.ToShortString(), candidatePair.RemoteCandidate.ToShortString());
-
-                        // Re-connected.
-                        IceConnectionState = RTCIceConnectionState.connected;
-                        OnIceConnectionStateChange?.Invoke(IceConnectionState);
-                    }
-
-                    if (_remoteCandidates.IsAwaitingRestartCredentials)
-                    {
-                        // The remote peer nominated a pair of this end's restart before its answer
-                        // with the new remote credentials has been set. A check with the old ones
-                        // would be rejected, so none is sent until then.
-                        return;
-                    }
-
-                    // Each check for consent has a transaction ID of its own and is sent once: one that
-                    // wasn't answered isn't sent again with its ID (RFC 7675 Section 5.1). An answer to an
-                    // earlier one still counts, as the pair keeps its recent IDs.
-                    candidatePair.RequestTransactionID = Crypto.GetRandomString(STUNHeader.TRANSACTION_ID_LENGTH);
-                    candidatePair.MarkCheckSent();
-                    candidatePair.ChecksSent++;
-
-                    SendSTUNBindingRequest(candidatePair, false);
-                }
+                own.Dispose();
             }
         }
 
@@ -1856,62 +1111,12 @@ namespace SIPSorcery.Net
                 // be created.
                 if (stunMessage.Header.MessageType == STUNMessageTypesEnum.BindingRequest)
                 {
-                    GotStunBindingRequest(stunMessage, remoteEndPoint, wasRelayed, wasRelayed ? GetRelayServer(relayedBy) : null);
+                    _checks.GotBindingRequest(stunMessage, remoteEndPoint, wasRelayed, wasRelayed ? GetRelayServer(relayedBy) : null);
                 }
                 else if (stunMessage.Header.MessageClass == STUNClassTypesEnum.ErrorResponse ||
                          stunMessage.Header.MessageClass == STUNClassTypesEnum.SuccessResponse)
                 {
-                    // Correlate with request using transaction ID as per https://tools.ietf.org/html/rfc8445#section-7.2.5.
-                    var matchingChecklistEntry = GetChecklistEntryForStunResponse(stunMessage.Header.TransactionId);
-
-                    if (matchingChecklistEntry == null)
-                    {
-                        if (IceConnectionState != RTCIceConnectionState.connected)
-                        {
-                            // If the channel is connected a mismatched txid can result if the connection is very busy, i.e. streaming 1080p video,
-                            // it's likely to only be transient and does not impact the connection state.
-                            logger.LogWarning("ICE RTP channel received a STUN {MessageType} with a transaction ID that did not match a checklist entry.", stunMessage.Header.MessageType);
-                        }
-                    }
-                    else if (ChecklistEntry.IsRoleConflictResponse(stunMessage))
-                    {
-                        GotRoleConflictResponse(matchingChecklistEntry, stunMessage, remoteEndPoint);
-                    }
-                    else
-                    {
-                        matchingChecklistEntry.GotStunResponse(stunMessage, remoteEndPoint);
-
-                        if (matchingChecklistEntry.RemoteNominated &&
-                            IceConnectionState == RTCIceConnectionState.connected &&
-                            stunMessage.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
-                        {
-                            // The check that verifies an entry the remote peer nominated after connecting.
-                            SelectRemoteNominatedEntry();
-                        }
-
-                        if (_checklistState == ChecklistState.Running &&
-                            stunMessage.Header.MessageType == STUNMessageTypesEnum.BindingSuccessResponse)
-                        {
-                            if (matchingChecklistEntry.Nominated)
-                            {
-                                if (matchingChecklistEntry.IsNominationCheck(Encoding.ASCII.GetString(stunMessage.Header.TransactionId)))
-                                {
-                                    logger.LogDebug("ICE RTP channel remote peer nominated entry from binding response {RemoteCandidate}", matchingChecklistEntry.RemoteCandidate.ToShortString());
-
-                                    // This is the response to a connectivity check that had the "UseCandidate" attribute set.
-                                    SetNominatedEntry(matchingChecklistEntry);
-                                }
-
-                                // Otherwise it's a late answer to an earlier check on the pair, one without USE-CANDIDATE,
-                                // and the nomination waits for the answer to its own check (RFC 8445 Section 7.2.5.3.4).
-                            }
-                            else if (IsController)
-                            {
-                                logger.LogDebug("ICE RTP channel binding response state {State} as Controller for {RemoteCandidate}", matchingChecklistEntry.State, matchingChecklistEntry.RemoteCandidate.ToShortString());
-                                ProcessNominateLogicAsController(matchingChecklistEntry);
-                            }
-                        }
-                    }
+                    _checks.GotResponse(stunMessage, remoteEndPoint);
                 }
                 else
                 {
@@ -1924,632 +1129,7 @@ namespace SIPSorcery.Net
         /// The tiebreaker this agent claims its role with (RFC 8445 Section 16.1). A role conflict answered
         /// with a 487 changes it (RFC 8445 Section 7.2.5.1).
         /// </summary>
-        internal ulong IceTiebreaker => (ulong)Interlocked.Read(ref _iceTiebreaker);
-
-        /// <summary>
-        /// Acts on a 487 Role Conflict answer to one of our checks (RFC 8445 Section 7.2.5.1): the remote
-        /// peer claims the role the check claimed and its tiebreaker won. This agent takes the other role,
-        /// changes its tiebreaker, and checks the pair again claiming the new role. The pair isn't failed.
-        /// </summary>
-        /// <remarks>
-        /// The role and the tiebreaker change before the pair goes back to Waiting, the order the RFC gives,
-        /// and under the lock the checklist is processed with. A check sent on the pair between the two would
-        /// claim the old role, with the new tiebreaker.
-        /// </remarks>
-        /// <param name="entry">The checklist entry the check was sent on.</param>
-        /// <param name="response">The 487 error response.</param>
-        /// <param name="remoteEndPoint">The end point the response came from.</param>
-        private void GotRoleConflictResponse(ChecklistEntry entry, STUNMessage response, IPEndPoint remoteEndPoint)
-        {
-            // The role the check claimed, or the one held now for a check too old to be remembered.
-            bool checkWasControlling = entry.GetCheckRole(Encoding.ASCII.GetString(response.Header.TransactionId)) ?? IsController;
-
-            logger.LogDebug("ICE RTP channel role conflict response from {RemoteEndPoint} to a check claiming the {Role} role, taking the {NewRole} role.",
-                remoteEndPoint, checkWasControlling ? "controlling" : "controlled", checkWasControlling ? "controlled" : "controlling");
-
-            bool switched;
-            lock (_checklistLock)
-            {
-                Interlocked.Exchange(ref _iceTiebreaker, (long)Crypto.GetRandomULong());
-                switched = TakeRole(!checkWasControlling);
-
-                // The pair media is using, outside a restart, carries on: its next check claims the new role.
-                bool isInUse = entry == NominatedEntry && !IsNominationPending;
-
-                if (!isInUse)
-                {
-                    entry.GotStunResponse(response, remoteEndPoint);
-                }
-            }
-
-            if (switched)
-            {
-                NominateAfterRoleSwitch();
-            }
-        }
-
-        /// <summary>
-        /// Takes the controlling or the controlled role after a role conflict (RFC 8445 Sections 7.2.5.1 and
-        /// 7.3.1.1): see <see cref="TakeRole"/> and <see cref="NominateAfterRoleSwitch"/>.
-        /// </summary>
-        /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
-        private void SwitchRole(bool controlling)
-        {
-            if (TakeRole(controlling))
-            {
-                NominateAfterRoleSwitch();
-            }
-        }
-
-        /// <summary>
-        /// Takes the controlling or the controlled role. The pair priorities depend on the role, so they're
-        /// worked out again. Controlled, any nomination of ours not yet in use is withdrawn.
-        /// </summary>
-        /// <param name="controlling">True to take the controlling role, false the controlled one.</param>
-        /// <returns>True if the role changed, false if it was held already.</returns>
-        private bool TakeRole(bool controlling)
-        {
-            lock (_checklistLock)
-            {
-                if (IsController == controlling)
-                {
-                    return false;
-                }
-
-                IsController = controlling;
-
-                foreach (var entry in _checklist)
-                {
-                    entry.IsLocalController = controlling;
-
-                    if (!controlling && entry.Nominated && entry != NominatedEntry)
-                    {
-                        // A controlled agent doesn't nominate, so a nomination of ours still in progress is void.
-                        entry.Nominated = false;
-                    }
-                }
-
-                _checklist.Sort();
-            }
-
-            logger.LogDebug("ICE RTP channel switched to the {Role} role after a role conflict.", controlling ? "controlling" : "controlled");
-            return true;
-        }
-
-        /// <summary>
-        /// After a switch of role: controlling now, the pairs that have succeeded can be nominated.
-        /// </summary>
-        private void NominateAfterRoleSwitch()
-        {
-            if (IsController && IsNominationPending && _checklistState == ChecklistState.Running)
-            {
-                // Pairs that succeeded while controlled had no nomination considered for them.
-                ProcessNominateLogicAsController(null);
-            }
-        }
-
-        /// <summary>
-        /// Detects and repairs a role conflict from a binding request (RFC 8445 Section 7.3.1.1): the remote
-        /// peer claims the role this agent has. The agent with the larger tiebreaker keeps the role. When
-        /// that's this agent, the request is answered with a 487 Role Conflict and goes no further.
-        /// Otherwise this agent takes the other role and the request is processed.
-        /// </summary>
-        /// <param name="bindingRequest">The authenticated binding request.</param>
-        /// <param name="remoteEndPoint">The end point the request came from.</param>
-        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
-        /// <param name="relayServer">The TURN server that relayed it, to answer through.</param>
-        /// <returns>True if the request can be processed, false if it was answered with a 487.</returns>
-        private bool ResolveRoleConflict(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
-        {
-            bool isController = IsController;
-            var roleAttribute = bindingRequest.Attributes.FirstOrDefault(x =>
-                x.AttributeType == (isController ? STUNAttributeTypesEnum.IceControlling : STUNAttributeTypesEnum.IceControlled));
-
-            if (roleAttribute == null)
-            {
-                return true;
-            }
-
-            if (roleAttribute.Value == null || roleAttribute.Value.Length != 8)
-            {
-                // RFC 8445 Section 16.1: the attribute holds a 64 bit tiebreaker.
-                logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a {AttributeType} attribute of {Length} bytes, rejecting.",
-                    remoteEndPoint, roleAttribute.AttributeType, roleAttribute.Value?.Length ?? 0);
-                SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
-                return false;
-            }
-
-            ulong remoteTiebreaker = BinaryPrimitives.ReadUInt64BigEndian(roleAttribute.Value);
-
-            if (IceTiebreaker >= remoteTiebreaker)
-            {
-                if (isController)
-                {
-                    // Both controlling and ours is the larger tiebreaker: this agent stays controlling.
-                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too, answering 487.", remoteEndPoint);
-                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
-                    return false;
-                }
-
-                // Both controlled and ours is the larger tiebreaker: this agent becomes controlling.
-                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too.", remoteEndPoint);
-                SwitchRole(true);
-            }
-            else
-            {
-                if (!isController)
-                {
-                    // Both controlled and theirs is the larger tiebreaker: this agent stays controlled.
-                    logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlled role too, answering 487.", remoteEndPoint);
-                    SendRoleConflictResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
-                    return false;
-                }
-
-                // Both controlling and theirs is the larger tiebreaker: this agent becomes controlled.
-                logger.LogDebug("ICE RTP channel role conflict, binding request from {RemoteEndPoint} claims the controlling role too.", remoteEndPoint);
-                SwitchRole(false);
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Answers a binding request with a 487 Role Conflict (RFC 8445 Section 7.3.1.1). The request has
-        /// been authenticated, so the response carries a MESSAGE-INTEGRITY with the local password (RFC 8489
-        /// Section 9.1.4), as well as the FINGERPRINT ICE requires (RFC 8445 Section 7.2.2).
-        /// </summary>
-        private void SendRoleConflictResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
-        {
-            var response = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-            response.Header.TransactionId = bindingRequest.Header.TransactionId;
-            response.Attributes.Add(new STUNErrorCodeAttribute(ChecklistEntry.ROLE_CONFLICT_ERROR_CODE, "Role Conflict"));
-            SendBindingResponse(response, response.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
-        }
-
-        /// <summary>
-        /// Sends a response to a binding request, through our TURN relay if the request came through it.
-        /// </summary>
-        /// <param name="response">The response, for the <see cref="OnStunMessageSent"/> event.</param>
-        /// <param name="responseBytes">The response's bytes.</param>
-        /// <param name="remoteEndPoint">The end point the request came from.</param>
-        /// <param name="wasRelayed">True if the request came through our TURN relay.</param>
-        /// <param name="relayServer">The TURN server the request was relayed by.</param>
-        private void SendBindingResponse(STUNMessage response, byte[] responseBytes, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
-        {
-            if (wasRelayed && relayServer != null)
-            {
-                relayServer.Allocation.SendTo(remoteEndPoint, responseBytes, false);
-                OnStunMessageSent?.Invoke(response, remoteEndPoint, true);
-            }
-            else
-            {
-                Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, responseBytes);
-                OnStunMessageSent?.Invoke(response, remoteEndPoint, false);
-            }
-        }
-
-        /// <summary>
-        /// Whether to hold off nominating a relayed pair whose check has succeeded, as a relayed pair of
-        /// higher priority is still being checked: as when the relay reached over TCP answers first and the
-        /// one reached over UDP, preferred, is still to. It's held for up to
-        /// <see cref="RELAYED_NOMINATION_WAIT_MS"/> from the first such success, and the checklist processing
-        /// nominates the best pair that has succeeded once the better ones have failed or the wait is over.
-        /// Only relayed pairs wait, and only for relayed pairs: a direct pair is nominated as soon as it
-        /// succeeds, as before, and a relayed pair doesn't wait on direct pairs, whose checks to addresses
-        /// it can't reach can go on for <see cref="FAILED_TIMEOUT_PERIOD"/>.
-        /// </summary>
-        private bool WaitForBetterRelayedPair(ChecklistEntry entry)
-        {
-            if (!IsRelayed(entry))
-            {
-                return false;
-            }
-
-            bool betterBeingChecked;
-            lock (_checklistLock)
-            {
-                betterBeingChecked = _checklist.Any(x =>
-                    x.Priority > entry.Priority &&
-                    IsRelayed(x) &&
-                    (x.State == ChecklistEntryState.Waiting || x.State == ChecklistEntryState.InProgress));
-            }
-
-            if (!betterBeingChecked)
-            {
-                return false;
-            }
-
-            var now = UtcNow;
-            if (_relayedSuccessAt == DateTime.MinValue)
-            {
-                _relayedSuccessAt = now;
-                logger.LogDebug("ICE RTP channel holding off nominating relayed pair {LocalCandidate}->{RemoteCandidate} for up to {Wait} ms, as a relayed pair of higher priority is still being checked.",
-                    entry.LocalCandidate.ToShortString(), entry.RemoteCandidate.ToShortString(), RELAYED_NOMINATION_WAIT_MS);
-            }
-
-            return now.Subtract(_relayedSuccessAt).TotalMilliseconds < RELAYED_NOMINATION_WAIT_MS;
-        }
-
-        /// <summary>True if either of the pair's candidates is a relay.</summary>
-        private static bool IsRelayed(ChecklistEntry entry) =>
-            entry.LocalCandidate?.type == RTCIceCandidateType.relay || entry.RemoteCandidate?.type == RTCIceCandidateType.relay;
-
-        /// <summary>
-        /// Handles Nominate logic when Agent is the controller
-        /// </summary>
-        /// <param name="possibleMatchingCheckEntry">Optional initial ChecklistEntry.</param>
-        private void ProcessNominateLogicAsController(ChecklistEntry possibleMatchingCheckEntry)
-        {
-            if (IsController && (IsNominationPending || !NominatedEntry.Nominated || NominatedEntry.State != ChecklistEntryState.Succeeded))
-            {
-                lock (_checklistLock)
-                {
-                    _checklist.Sort();
-
-                    var findBetterOptionOrWait = possibleMatchingCheckEntry == null; //|| possibleMatchingCheckEntry.RemoteCandidate.type == RTCIceCandidateType.relay;
-                    var nominatedCandidate = _checklist.Find(
-                            x => x.Nominated
-                            && x.State == ChecklistEntryState.Succeeded
-                            && (x.LastCheckSentAt == DateTime.MinValue ||
-                                UtcNow.Subtract(x.LastCheckSentAt).TotalSeconds <= FAILED_TIMEOUT_PERIOD));
-
-                    //We already have a good candidate, discard our succeded candidate
-                    if (nominatedCandidate != null /*&& nominatedCandidate.RemoteCandidate.type != RTCIceCandidateType.relay*/)
-                    {
-                        possibleMatchingCheckEntry = null;
-                        findBetterOptionOrWait = false;
-                    }
-
-                    if (findBetterOptionOrWait)
-                    {
-                        //Search for another succeded non-nominated entries with better priority over our current object.
-                        var betterOptionEntry = _checklist.Find(x =>
-                           x.State == ChecklistEntryState.Succeeded &&
-                            !x.Nominated &&
-                            (possibleMatchingCheckEntry == null ||
-                             (x.Priority > possibleMatchingCheckEntry.Priority /*&& x.RemoteCandidate.type != RTCIceCandidateType.relay*/) ||
-                             possibleMatchingCheckEntry.State != ChecklistEntryState.Succeeded));
-
-                        if (betterOptionEntry != null)
-                        {
-                            possibleMatchingCheckEntry = betterOptionEntry;
-                            findBetterOptionOrWait = false; //possibleMatchingCheckEntry.RemoteCandidate.type == RTCIceCandidateType.relay;
-                        }
-
-                        //if we still need to find a better option, we will search for matching entries with high priority that still processing
-                        if (findBetterOptionOrWait)
-                        {
-                            var waitOptionEntry = _checklist.Find(x =>
-                                (x.State == ChecklistEntryState.InProgress || x.State == ChecklistEntryState.Waiting) &&
-                                 (possibleMatchingCheckEntry == null ||
-                                  (x.Priority > possibleMatchingCheckEntry.Priority /*&& x.RemoteCandidate.type != RTCIceCandidateType.relay*/) ||
-                                  possibleMatchingCheckEntry.State != ChecklistEntryState.Succeeded));
-
-                            if (waitOptionEntry != null)
-                            {
-                                possibleMatchingCheckEntry = null;
-                            }
-                        }
-                    }
-                }
-
-                //Nominate Candidate if we pass in all heuristic checks from previous algorithm
-                if (possibleMatchingCheckEntry != null && possibleMatchingCheckEntry.State == ChecklistEntryState.Succeeded &&
-                    !WaitForBetterRelayedPair(possibleMatchingCheckEntry))
-                {
-                    possibleMatchingCheckEntry.Nominated = true;
-                    SendConnectivityCheck(possibleMatchingCheckEntry, true);
-                }
-            }
-
-            /*if (IsController && !_checklist.Any(x => x.Nominated))
-            {
-                // If we are the controlling ICE agent it's up to us to decide when to nominate a candidate pair to use for the connection.
-                // For the lack of a more sophisticated approach use whichever pair gets the first successful STUN exchange. If needs be 
-                // the selection algorithm can improve over time.
-
-                //Find high priority succeded event
-                _checklist.Sort();
-                var matchingCheckEntry = _checklist.Find(x => x.State == ChecklistEntryState.Succeeded);
-
-                //We can nominate this entry (if exists)
-                if (matchingCheckEntry != null)
-                {
-                    matchingCheckEntry.Nominated = true;
-                    SendConnectivityCheck(matchingCheckEntry, true);
-                }
-            }*/
-        }
-
-        /// <summary>
-        /// Handles STUN binding requests received from remote candidates as part of the ICE connectivity checks.
-        /// </summary>
-        /// <param name="bindingRequest">The binding request received.</param>
-        /// <param name="remoteEndPoint">The end point the request was received from.</param>
-        /// <param name="wasRelayed">True of the request was relayed via a TURN server this ICE channel
-        /// has an allocation on (i.e. an ICE server that this channel is acting as the client with).</param>
-        /// <param name="relayServer">The TURN server that relayed it, which the answer goes back through
-        /// and whose relay candidate it's paired with. Null if it wasn't relayed.</param>
-        private void GotStunBindingRequest(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
-        {
-            if (_closed)
-            {
-                return;
-            }
-
-            if (_policy == RTCIceTransportPolicy.relay && !wasRelayed)
-            {
-                // If the policy is "relay only" then direct binding requests are not accepted.
-                logger.LogWarning("ICE RTP channel rejecting non-relayed STUN binding request from {RemoteEndPoint}.", remoteEndPoint);
-                SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_FORBIDDEN, "Forbidden");
-            }
-            else
-            {
-                var usernameAttribute = bindingRequest.Attributes.FirstOrDefault(x => x.AttributeType == STUNAttributeTypesEnum.Username);
-                bool hasMessageIntegrity = bindingRequest.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.MessageIntegrity);
-
-                // The relay candidate of the server that relayed it. Read once, as an ICE restart clears them.
-                var relayChecklistCandidate = wasRelayed ? _gatherer.GetRelayCandidate(relayServer) : null;
-
-                if (usernameAttribute == null || !hasMessageIntegrity)
-                {
-                    // RFC 8489 Section 9.1.3: a request without both USERNAME and MESSAGE-INTEGRITY is rejected with a 400.
-                    logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} was missing the USERNAME or MESSAGE-INTEGRITY attribute, rejecting.", remoteEndPoint);
-                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_BAD_REQUEST, "Bad Request");
-                }
-                else if (!IsLocalIceUsername(usernameAttribute.Value))
-                {
-                    // RFC 8445 Section 7.3: the USERNAME must be two values separated by a colon, the first being the
-                    // local username fragment. RFC 8489 Section 9.1.3: an invalid USERNAME is rejected with a 401.
-                    logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} had a USERNAME that did not match the local ICE username fragment, rejecting.", remoteEndPoint);
-                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
-                }
-                else if (!bindingRequest.CheckIntegrity(Encoding.UTF8.GetBytes(LocalIcePassword)))
-                {
-                    // RFC 8489 Section 9.1.3: a failed MESSAGE-INTEGRITY check is rejected with a 401.
-                    logger.LogWarning("ICE RTP channel STUN binding request from {RemoteEndPoint} failed an integrity check, rejecting.", remoteEndPoint);
-                    SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_UNAUTHENTICATED, "Unauthenticated");
-                }
-                else if (!ResolveRoleConflict(bindingRequest, remoteEndPoint, wasRelayed, relayServer))
-                {
-                    // Answered with a 487 Role Conflict (RFC 8445 Section 7.3.1.1), the request goes no further.
-                }
-                else if (_remoteCandidates.IsBeforeRestart(GetRemoteUsernameFragment(usernameAttribute.Value)))
-                {
-                    // A check of the remote peer's ICE generation from before a restart: its USERNAME has the
-                    // remote username fragment the restart replaced. libwebrtc sends these from the ports it
-                    // gathered before the restart, until it prunes them, and they don't answer checks with
-                    // the new credentials. It's answered, as media goes on over the pair in use until the
-                    // restart nominates another, but nothing from it joins the restart's checklist or
-                    // nominates a pair (RFC 8445 Section 9).
-                    logger.LogDebug("ICE RTP channel STUN binding request from {RemoteEndPoint} is from before an ICE restart, answering it without pairing it.", remoteEndPoint);
-                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
-                }
-                else if (wasRelayed && relayChecklistCandidate == null)
-                {
-                    // Relayed by the allocation an ICE restart keeps before the restart's relay candidate from it
-                    // is gathered, so there's no local candidate of this ICE generation to pair it with yet. It's
-                    // answered, and paired when the remote peer checks again.
-                    logger.LogDebug("ICE RTP channel relayed STUN binding request from {RemoteEndPoint} came before the relay candidate was gathered, answering it without pairing it.", remoteEndPoint);
-                    SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, relayServer);
-                }
-                else
-                {
-                    ChecklistEntry matchingChecklistEntry = null;
-
-                    if (wasRelayed)
-                    {
-                        // It came through the relay, so the TURN server has a permission for the peer: a pair
-                        // made for it below, or waiting on the server's answer, can be checked.
-                        relayChecklistCandidate.IceServer.Allocation.GotDataFrom(remoteEndPoint);
-                    }
-
-                    // Apply the source translator if one is set. This reconciles hairpin
-                    // scenarios where a peer reaches us through a TURN relay running on the
-                    // same machine: the observed source IP is a local interface address but
-                    // the corresponding remote candidate was advertised with the relay's
-                    // public IP. Without translation we'd treat the address as a new prflx
-                    // and end up with a phantom candidate that doesn't have a return path.
-                    var canonicalEndPoint = RemoteEndpointTranslator?.Invoke(remoteEndPoint) ?? remoteEndPoint;
-
-                    // Find the checklist entry for this remote candidate and update its status.
-                    lock (_checklistLock)
-                    {
-                        // The matching checklist entry is chosen as:
-                        // - The entry that has a remote candidate with an end point that matches the endpoint this STUN request came from,
-                        // - And if the STUN request was relayed through a TURN server then only match is the checklist local candidate is
-                        //   also a relay type. It is possible for the same remote end point to send STUN requests directly and via a TURN server.
-                        matchingChecklistEntry = FindChecklistEntryForBindingRequest(
-                            remoteEndPoint, canonicalEndPoint, relayChecklistCandidate);
-                    }
-
-                    // Only the current ICE generation's candidates: one from before a restart at the same end
-                    // point is the remote peer reusing it, and gets a peer reflexive candidate of this generation.
-                    var generationRemoteCandidates = matchingChecklistEntry == null ? _remoteCandidates.GetGeneration() : null;
-
-                    if (matchingChecklistEntry == null &&
-                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint)) &&
-                        !generationRemoteCandidates.Any(x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)))
-                    {
-                        // This STUN request has come from a socket not in the remote ICE candidates list.
-                        // Add a new remote peer reflexive candidate.
-                        RTCIceCandidate peerRflxCandidate = new RTCIceCandidate(new RTCIceCandidateInit());
-                        peerRflxCandidate.SetAddressProperties(RTCIceProtocol.udp, remoteEndPoint.Address, (ushort)remoteEndPoint.Port, RTCIceCandidateType.prflx, null, 0);
-                        peerRflxCandidate.SetDestinationEndPoint(remoteEndPoint);
-                        logger.LogDebug("Adding peer reflex ICE candidate for {RemoteEndPoint}.", remoteEndPoint);
-                        _remoteCandidates.AddPeerReflexive(peerRflxCandidate);
-
-                        // Add a new entry to the check list for the new peer reflexive candidate.
-                        ChecklistEntry entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
-                            peerRflxCandidate, IsController) { Clock = _readClock };
-                        entry.State = ChecklistEntryState.Waiting;
-
-                        AddChecklistEntry(entry);
-
-                        matchingChecklistEntry = entry;
-                    }
-                    else if (matchingChecklistEntry == null)
-                    {
-                        // A resolved known candidate can be visible before UpdateChecklist inserts its pair.
-                        // Reuse or create the pair for both untranslated and translated sources.
-                        var canonicalCandidate = generationRemoteCandidates.First(
-                            x => x.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint) ||
-                                 x.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint));
-
-                        ChecklistEntry entry;
-                        lock (_checklistLock)
-                        {
-                            entry = FindChecklistEntryForBindingRequest(
-                                remoteEndPoint, canonicalEndPoint, relayChecklistCandidate);
-                            if (entry == null)
-                            {
-                                entry = new ChecklistEntry(wasRelayed ? relayChecklistCandidate : _localChecklistCandidate,
-                                    canonicalCandidate, IsController) { Clock = _readClock };
-                                entry.State = ChecklistEntryState.Waiting;
-                                AddChecklistEntry(entry);
-                            }
-                        }
-                        matchingChecklistEntry = entry;
-                    }
-
-                    if (matchingChecklistEntry == null)
-                    {
-                        logger.LogWarning("ICE RTP channel STUN request matched a remote candidate but NOT a checklist entry.");
-                        SendBindingErrorResponse(bindingRequest, remoteEndPoint, STUN_ERROR_SERVER_ERROR, "Server Error");
-                    }
-                    else
-                    {
-                        // The UseCandidate attribute is only meant to be set by the "Controller" peer. This implementation
-                        // will accept it irrespective of the peer roles. If the remote peer wants us to use a certain remote
-                        // end point then so be it.
-                        if (bindingRequest.Attributes.Any(x => x.AttributeType == STUNAttributeTypesEnum.UseCandidate))
-                        {
-                            if (IceConnectionState != RTCIceConnectionState.connected)
-                            {
-                                // If we are the "controlled" agent and get a "use candidate" attribute that sets the matching candidate as nominated 
-                                // as per https://tools.ietf.org/html/rfc8445#section-7.3.1.5.
-                                logger.LogDebug("ICE RTP channel remote peer nominated entry from binding request: {RemoteCandidate}.", matchingChecklistEntry.RemoteCandidate.ToShortString());
-                                matchingChecklistEntry.RemoteNominated = true;
-                                SetNominatedEntry(matchingChecklistEntry);
-                            }
-                            else if (!matchingChecklistEntry.RemoteCandidate.IsEquivalent(NominatedEntry.RemoteCandidate))
-                            {
-                                // The remote peer nominates another entry. A controlling peer may nominate several
-                                // (Chrome keeps nominating every pair it rates at least as good as its selected one),
-                                // so switching on each nomination flips the destination between them, and switching
-                                // to one we cannot reach loses the media. Only entries verified by our own check
-                                // qualify, and the highest priority of those is used, as per
-                                // https://tools.ietf.org/html/rfc8445#section-8.1.1.
-                                //
-                                // Both ends of the choice are checked: the entry nominated, and the one in use,
-                                // which may be why the peer moved (a network change). One that stops answering
-                                // loses its claim (IsStillAnswering), so the peer's next nomination moves us off it.
-                                matchingChecklistEntry.RemoteNominated = true;
-                                RecheckForRenomination(matchingChecklistEntry);
-                                RecheckForRenomination(NominatedEntry);
-                                SelectRemoteNominatedEntry();
-                            }
-                        }
-
-                        matchingChecklistEntry.LastBindingRequestReceivedAt = UtcNow;
-                        matchingChecklistEntry.BindingRequestsReceived++;
-
-                        SendBindingSuccessResponse(bindingRequest, remoteEndPoint, wasRelayed, matchingChecklistEntry.LocalCandidate.IceServer);
-                    }
-                }
-            }
-        }
-
-        /// <summary>
-        /// Answers an authenticated binding request with a success response carrying the address it came
-        /// from (RFC 8445 Section 7.3.1.2).
-        /// </summary>
-        private void SendBindingSuccessResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, bool wasRelayed, IceServer relayServer)
-        {
-            STUNMessage stunResponse = new STUNMessage(STUNMessageTypesEnum.BindingSuccessResponse);
-            stunResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-            stunResponse.AddXORMappedAddressAttribute(remoteEndPoint.Address, remoteEndPoint.Port);
-            SendBindingResponse(stunResponse, stunResponse.ToByteBufferStringKey(LocalIcePassword, true), remoteEndPoint, wasRelayed, relayServer);
-        }
-
-        /// <summary>
-        /// The remote username fragment in a binding request's USERNAME, the part after the colon (RFC 8445
-        /// Section 7.2.2), or null if it has none.
-        /// </summary>
-        private static string GetRemoteUsernameFragment(byte[] usernameValue)
-        {
-            if (usernameValue == null)
-            {
-                return null;
-            }
-
-            string username = Encoding.UTF8.GetString(usernameValue);
-            int colonIndex = username.IndexOf(':');
-            return colonIndex >= 0 ? username.Substring(colonIndex + 1) : null;
-        }
-
-        /// <summary>
-        /// Sends a STUN binding error response. RFC 8489 Section 14.8 requires an error response to carry an
-        /// ERROR-CODE, and RFC 8445 Section 7.2.2 requires ICE responses to carry a FINGERPRINT.
-        /// </summary>
-        private void SendBindingErrorResponse(STUNMessage bindingRequest, IPEndPoint remoteEndPoint, int errorCode, string reasonPhrase)
-        {
-            STUNMessage stunErrResponse = new STUNMessage(STUNMessageTypesEnum.BindingErrorResponse);
-            stunErrResponse.Header.TransactionId = bindingRequest.Header.TransactionId;
-            stunErrResponse.Attributes.Add(new STUNErrorCodeAttribute(errorCode, reasonPhrase));
-            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, stunErrResponse.ToByteBuffer(null, true));
-
-            OnStunMessageSent?.Invoke(stunErrResponse, remoteEndPoint, false);
-        }
-
-        /// <summary>
-        /// Checks the USERNAME of a received binding request as per RFC 8445 Section 7.3. It must consist
-        /// of two values separated by a colon, the first of which is the local ICE username fragment.
-        /// </summary>
-        private bool IsLocalIceUsername(byte[] usernameValue)
-        {
-            if (usernameValue == null || string.IsNullOrEmpty(LocalIceUser))
-            {
-                return false;
-            }
-
-            string username = Encoding.UTF8.GetString(usernameValue);
-            int colonIndex = username.IndexOf(':');
-
-            return colonIndex == LocalIceUser.Length &&
-                string.CompareOrdinal(username, 0, LocalIceUser, 0, colonIndex) == 0;
-        }
-
-        // The caller holds _checklistLock so lookup and conditional insertion share one critical section.
-        private ChecklistEntry FindChecklistEntryForBindingRequest(
-            IPEndPoint remoteEndPoint, IPEndPoint canonicalEndPoint, RTCIceCandidate relayCandidate)
-        {
-            // A relayed request is matched only to an entry of the relay candidate of the server that
-            // relayed it, a direct one only to a direct entry: the same remote end point can reach us
-            // directly and through each relay.
-            return _checklist.FirstOrDefault(x =>
-                (x.RemoteCandidate.IsEquivalentEndPoint(RTCIceProtocol.udp, remoteEndPoint) ||
-                 x.RemoteCandidate.IsEquivalentEndPoint(RTCIceProtocol.udp, canonicalEndPoint)) &&
-                (relayCandidate == null ? x.LocalCandidate.type != RTCIceCandidateType.relay : x.LocalCandidate == relayCandidate));
-        }
-
-        /// <summary>
-        /// Attempts to get the matching checklist entry for the transaction ID in a STUN response.
-        /// </summary>
-        /// <param name="transactionID">The STUN response transaction ID.</param>
-        /// <returns>A checklist entry or null if there was no match.</returns>
-        private ChecklistEntry GetChecklistEntryForStunResponse(byte[] transactionID)
-        {
-            string txID = Encoding.ASCII.GetString(transactionID);
-            ChecklistEntry matchingChecklistEntry = null;
-
-            lock (_checklistLock)
-            {
-                matchingChecklistEntry = _checklist.Where(x => x.IsTransactionIDMatch(txID)).FirstOrDefault();
-            }
-
-            return matchingChecklistEntry;
-        }
+        internal ulong IceTiebreaker => _checklist.Tiebreaker;
 
         /// <summary>
         /// Sends a request to a STUN or TURN server, with credentials if the server has asked for them, from
@@ -2631,29 +1211,25 @@ namespace SIPSorcery.Net
         /// </summary>
         void ITurnAllocationHost.RelayPeerStateChanged(TurnClientAllocation allocation, IPAddress peer, RelayPeerStatus status)
         {
-            lock (_checklistLock)
-            {
-                foreach (var entry in _checklist)
-                {
-                    if (IsFor(entry))
-                    {
-                        entry.RelayPeerStateChanged(status);
-                    }
-                }
-
-                // The pair in use can be from before an ICE restart, and not on its checklist.
-                var nominatedEntry = NominatedEntry;
-                if (nominatedEntry != null && IsFor(nominatedEntry) && !_checklist.Contains(nominatedEntry))
-                {
-                    nominatedEntry.RelayPeerStateChanged(status);
-                }
-            }
-
-            bool IsFor(ChecklistEntry entry) =>
-                entry.Relay == allocation &&
-                entry.RemoteCandidate.DestinationEndPoint != null &&
-                TurnClientAllocation.Normalise(entry.RemoteCandidate.DestinationEndPoint.Address).Equals(peer);
+            _checklist.RelayPeerStateChanged(allocation, peer, status);
         }
+
+        IPEndPoint IIceChecksHost.LocalEndPoint => base.RTPLocalEndPoint;
+
+        SocketError IIceChecksHost.Send(IPEndPoint remoteEndPoint, byte[] packet) =>
+            base.Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, packet);
+
+        SocketError IIceChecksHost.SendToPeer(IPEndPoint remoteEndPoint, byte[] packet) =>
+            Send(RTPChannelSocketsEnum.RTP, remoteEndPoint, packet);
+
+        void IIceChecksHost.StunMessageSent(STUNMessage message, IPEndPoint remoteEndPoint, bool wasRelayed) =>
+            OnStunMessageSent?.Invoke(message, remoteEndPoint, wasRelayed);
+
+        IPEndPoint IIceChecksHost.TranslateRemoteEndPoint(IPEndPoint remoteEndPoint) =>
+            RemoteEndpointTranslator?.Invoke(remoteEndPoint) ?? remoteEndPoint;
+
+        void IIceChecksHost.SlowChecks(int periodMilliseconds) =>
+            _connectivityChecksTimer.Change(periodMilliseconds, periodMilliseconds);
 
         /// <summary>
         /// Takes what a TURN server relays, in ChannelData or a Data indication, off the RTP socket or a TCP

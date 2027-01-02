@@ -56,7 +56,7 @@ namespace SIPSorcery.Net.UnitTests
             try
             {
                 var candidate = Host(HOST_NAME);
-                await first.UpdateChecklist(first._localChecklistCandidate, candidate);
+                await first._checklist.PairAsync(candidate, first._checklist.LocalCandidate);
 
                 Assert.Equal(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 9000), candidate.DestinationEndPoint);
                 Assert.Equal(1, firstServer.Queries);

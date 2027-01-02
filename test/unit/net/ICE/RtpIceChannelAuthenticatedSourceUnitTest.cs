@@ -262,7 +262,7 @@ namespace SIPSorcery.Net.UnitTests
             var remote = new RTCIceCandidate(RTCIceProtocol.udp, remoteEndPoint.Address, (ushort)remoteEndPoint.Port, RTCIceCandidateType.prflx);
             remote.SetDestinationEndPoint(remoteEndPoint);
 
-            var entry = new ChecklistEntry(channel._localChecklistCandidate, remote, false)
+            var entry = new ChecklistEntry(channel._checklist.LocalCandidate, remote, false)
             {
                 State = state,
                 BindingRequestsReceived = bindingRequestsReceived

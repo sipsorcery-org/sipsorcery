@@ -253,11 +253,7 @@ namespace SIPSorcery.Net.UnitTests
 
             var entry = new ChecklistEntry(localCandidate, remoteCandidate, isLocalController: true);
 
-            var nominatedProp = typeof(RtpIceChannel).GetProperty(
-                "NominatedEntry",
-                BindingFlags.Instance | BindingFlags.Public);
-            Assert.NotNull(nominatedProp);
-            nominatedProp.SetValue(channel, entry);
+            channel._checklist.NominatedEntry = entry;
         }
     }
 }

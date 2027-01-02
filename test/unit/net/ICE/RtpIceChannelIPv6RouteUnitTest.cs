@@ -47,13 +47,8 @@ namespace SIPSorcery.Net.UnitTests
             };
         }
 
-        private static List<string> ChecklistAddresses(RtpIceChannel channel)
-        {
-            lock (channel._checklist)
-            {
-                return channel._checklist.Select(x => x.RemoteCandidate.address).ToList();
-            }
-        }
+        private static List<string> ChecklistAddresses(RtpIceChannel channel) =>
+            channel._checklist.GetEntries().Select(x => x.RemoteCandidate.address).ToList();
 
         /// <summary>
         /// The default channel binds to the IPv6 wildcard in dual mode, which is what pairs IPv6
@@ -77,8 +72,8 @@ namespace SIPSorcery.Net.UnitTests
                 return false;
             };
 
-            await channel.UpdateChecklist(channel._localChecklistCandidate, Remote(GLOBAL_IPV6_ADDRESS));
-            await channel.UpdateChecklist(channel._localChecklistCandidate, Remote(IPV4_ADDRESS));
+            await channel._checklist.PairAsync(Remote(GLOBAL_IPV6_ADDRESS), channel._checklist.LocalCandidate);
+            await channel._checklist.PairAsync(Remote(IPV4_ADDRESS), channel._checklist.LocalCandidate);
 
             Assert.Equal(new[] { IPV4_ADDRESS }, ChecklistAddresses(channel));
             Assert.Equal(new[] { IPAddress.Parse(GLOBAL_IPV6_ADDRESS) }, lookedUp);
@@ -95,7 +90,7 @@ namespace SIPSorcery.Net.UnitTests
 
             channel.HasRouteToIPv6 = _ => true;
 
-            await channel.UpdateChecklist(channel._localChecklistCandidate, Remote(GLOBAL_IPV6_ADDRESS));
+            await channel._checklist.PairAsync(Remote(GLOBAL_IPV6_ADDRESS), channel._checklist.LocalCandidate);
 
             Assert.Equal(new[] { GLOBAL_IPV6_ADDRESS }, ChecklistAddresses(channel));
         }
@@ -113,7 +108,7 @@ namespace SIPSorcery.Net.UnitTests
                 return false;
             };
 
-            await channel.UpdateChecklist(channel._localChecklistCandidate, Remote(IPV4_ADDRESS));
+            await channel._checklist.PairAsync(Remote(IPV4_ADDRESS), channel._checklist.LocalCandidate);
 
             Assert.Equal(new[] { IPV4_ADDRESS }, ChecklistAddresses(channel));
         }
