@@ -18,8 +18,8 @@ servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made
 for relayed packets. I6 was then fixed in place. Step 6 moved
 gathering into `IceGatherer`, and step 7 the remote candidates into
 `IceRemoteCandidates`. Step 8 split the checklist, the checks and the nomination into classes of their
-own, and fixed B4. Step 9 put `TurnClient` on `TurnClientAllocation`, the last of the steps. What's left
-is in the [open questions](#6-open-questions) and I3.
+own, and fixed B4. Step 9 put `TurnClient` on `TurnClientAllocation`, the last of the steps. I3 was fixed
+after it. What's left is in the [open questions](#6-open-questions).
 
 ## Summary
 
@@ -169,7 +169,7 @@ The clauses were checked against the RFC text, except where marked.
 |---|---|---|---|
 | I1 | `RefreshTurn` sends the nominated pair's CreatePermission refresh with the pair's current transaction ID (1660): the one an answered check leaves ready for the next check (IceChecklistEntry.cs:523), or the last unanswered check's. The next check for consent goes out with it, so a CreatePermission to the TURN server and a Binding request to the peer share one ID. | RFC 8489 §5: "the client MUST choose a new transaction ID for new transactions unless the new request is bit-wise identical to the previous request and sent from the same transport address to the same IP address". | 0 |
 | I2 | A check on the connected pair that isn't answered is sent again 3 s later with the same transaction ID, and so on until one is answered: `SendCheckOnConnectedPair` makes a new ID only if there's none (2653), and only an answer leaves a new one ready (IceChecklistEntry.cs:523). | RFC 7675 §5.1: "Each STUN binding request for consent MUST use a new STUN transaction identifier"; "Each STUN binding request for consent is transmitted once only." | 0 |
-| I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | after the refactor ([open question 3](#6-open-questions)) |
+| I3 | The connected pair is checked every 3 s exactly (`CONNECTED_CHECK_PERIOD`, 125). | RFC 7675 §5.1: "Implementations MUST NOT set the period between checks to less than 4 seconds"; "each interval MUST be randomized from between 0.8 and 1.2 times the basic period"; a default of 5 s "SHOULD" be used. | in place, after step 9 ([open question 3](#6-open-questions)) |
 | I4 | A TURNS or STUNS server's certificate is accepted whatever it is: the `SslStream` is made with `(sender, cert, chain, errors) => true` (4061–4062), since PR #1635 in May. | RFC 8489 §6.2.3: "the client MUST verify the certificate"; "The client MUST verify the identity of the server". RFC 8656 §3.1 refers TURN to it. | PR #2098 (merged) |
 | I5 | The allocation's Refresh goes out with the transaction ID of the Allocate that made it, and every later Refresh with it too: an ICE server's ID is renewed after an error or an alternate server, not after a success (`IceServer.GotStunResponse`). Found by step 1's `AllocationRefreshed` transcript. | RFC 8489 §5, as I1. | in place, after step 1 |
 | I6 | A request to a STUN or TURN server that isn't answered is sent again on every tick of the ICE servers timer, every 50 ms (`Ta`), with the same ID, 25 times in all (`IceServer.MAX_REQUESTS`), so a server is given up on after 1.25 s; over TCP and TLS as well as UDP (`CheckIceServer`). | RFC 8489 §6.2.1: "A client SHOULD retransmit a STUN request message starting with an interval of RTO", "doubling after each retransmission"; "the initial value for RTO SHOULD be greater than or equal to 500 ms"; "Rc SHOULD be configurable and SHOULD have a default of 7". §6.2.2: over TCP and TLS "there are no retransmissions at the STUN protocol level". | in place, after step 5 |
@@ -687,7 +687,16 @@ internal members of the new class, and changes the tests with them, not the othe
    lifetime of zero". Suggest yes, as a PR of its own after step 4: a Refresh with LIFETIME 0 for each allocation not
    used once ICE completes, and for all of them on `Close`, after the DTLS close and RTCP BYE that
    `Close` leaves queued (RtpIceChannel.cs:1040–1042).
-3. **The consent check timing (I3).** Moving to RFC 7675's 4 to 6 s, randomised, moves the
+3. **The consent check timing (I3).** Settled, after step 9. Each check goes 4 to 6 s after the last, at
+   random. The state is looked at every second, not only when a check is sent. The timeouts stay at 8 s and
+   16 s, but the pair must also have left 2 checks in a row unanswered to be disconnected, and 4 to fail:
+   with checks up to 6 s apart, one lost packet could otherwise disconnect a pair whose peer sends no
+   checks of its own (ICE lite). So a path that dies is disconnected 9 to 14 s after its last answer and
+   failed 17 to 26 s after, where it was about 9 s and 18 s. RFC 7675's consent lasts 30 s, and
+   libwebrtc gives up on writing after 15 s. The renomination freshness stays at 3 s, as a constant of its
+   own: a pair the peer is nominating is checked on each nomination, not by the checks for consent.
+   Left as it was: a check from the peer still counts as a sign of life, where RFC 7675 counts only answers
+   to our own. It was: moving to RFC 7675's 4 to 6 s, randomised, moves the
    renomination freshness (`RENOMINATION_FRESH_MS` is the period) and how soon the 8 s
    disconnected and 16 s failed timeouts see a dead path. Suggest a change of its own after
    step 8, with the timeouts checked against browsers'.

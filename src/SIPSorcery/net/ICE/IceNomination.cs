@@ -37,7 +37,7 @@ internal sealed class IceNomination
     private const int RENOMINATION_FIRST_CHECK_GRACE_MS = 250;
 
     /// <summary>How recently a candidate must have answered to be moved to.</summary>
-    private const int RENOMINATION_FRESH_MS = IceConnectivityChecks.CONNECTED_CHECK_PERIOD * 1000;
+    private const int RENOMINATION_FRESH_MS = 3000;
 
     private static readonly ILogger logger = LogFactory.CreateLogger<IceNomination>();
 

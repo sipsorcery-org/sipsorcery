@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using System.Buffers.Binary;
 using SIPSorcery.Sys;
@@ -288,6 +289,12 @@ namespace SIPSorcery.Net
         public DateTime UnansweredSince { get; set; } = DateTime.MinValue;
 
         /// <summary>
+        /// How many checks of ours have been sent on this entry since one was last answered.
+        /// </summary>
+        internal int UnansweredChecks => Volatile.Read(ref _unansweredChecks);
+        private int _unansweredChecks;
+
+        /// <summary>
         /// Every connectivity check sent on this entry, the periodic ones on a nominated entry
         /// included. Unlike <see cref="ChecksSent"/>, which goes back to zero when a check is
         /// answered, this only ever counts up. For diagnostics.
@@ -338,6 +345,7 @@ namespace SIPSorcery.Net
         {
             var now = Clock();
             TotalChecksSent++;
+            Interlocked.Increment(ref _unansweredChecks);
             if (UnansweredSince == DateTime.MinValue || LastResponseAt >= UnansweredSince)
             {
                 UnansweredSince = now;
@@ -502,6 +510,7 @@ namespace SIPSorcery.Net
             {
                 LastResponseAt = Clock();
                 ResponsesReceived++;
+                Interlocked.Exchange(ref _unansweredChecks, 0);
 
                 if (LastCheckSentAt != DateTime.MinValue && stunResponse.Header.TransactionId != null &&
                     Encoding.ASCII.GetString(stunResponse.Header.TransactionId) == RequestTransactionID)
