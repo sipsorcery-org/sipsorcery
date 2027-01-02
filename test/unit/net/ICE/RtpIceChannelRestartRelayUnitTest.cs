@@ -55,13 +55,13 @@ namespace SIPSorcery.Net.UnitTests
         private const string AFTER_PASSWORD = "restartedpasswordrestart";
 
         /// <summary>
-        /// How many times a TURN server start is tried on a free port, which something else can take
-        /// between the probe that found it and the server binding it.
+        /// How many times a TURN server start is tried, as the port chosen can be in use.
         /// </summary>
         private const int PORT_BIND_ATTEMPTS = 10;
 
         private readonly Microsoft.Extensions.Logging.ILogger logger;
         private readonly List<IDisposable> _disposables = new List<IDisposable>();
+        private readonly Random _random = new Random();
 
         public RtpIceChannelRestartRelayUnitTest(Xunit.Abstractions.ITestOutputHelper output)
         {
@@ -498,16 +498,11 @@ namespace SIPSorcery.Net.UnitTests
         {
             for (int attempt = 1; ; attempt++)
             {
-                int port;
-                // Found with a TCP socket if the server needs one: Windows reserves blocks of ports for TCP
-                // that it still hands out for UDP.
-                using (var probe = tcp ?
-                    new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) :
-                    new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
-                {
-                    probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                    port = ((IPEndPoint)probe.LocalEndPoint).Port;
-                }
+                // A random port below the ephemeral range, as the server may need it for both UDP and TCP.
+                // Probing with a socket bound to port 0 hands out ports in sequence, and on Windows that
+                // can run into the port ranges reserved there for one protocol but not the other, one
+                // attempt after another.
+                int port = _random.Next(20000, 45000);
 
                 try
                 {
@@ -515,7 +510,7 @@ namespace SIPSorcery.Net.UnitTests
                 }
                 catch (SocketException) when (attempt < PORT_BIND_ATTEMPTS)
                 {
-                    // The port went between the probe closing and the server binding it.
+                    // The port is in use.
                 }
             }
         }
