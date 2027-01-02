@@ -228,11 +228,14 @@ public class TurnClient : ITurnAllocationHost
 
     /// <summary>
     /// Sends data to a peer through the relay: in ChannelData once a channel is bound to it, until then in a Send
-    /// indication.
+    /// indication. The channel is for the peer RTP goes to.
     /// </summary>
     internal SocketError SendTo(IPEndPoint peer, byte[] data)
     {
-        if (!RTPChannel.IsSameEndPoint(peer, _mediaPeer))
+        // The one channel is for RTP. RTCP that isn't multiplexed goes to another port, and would take it each time.
+        bool isRtcp = data.Length > 1 && RTCPReportTypes.IsDefined(data[1]);
+
+        if (!isRtcp && !RTPChannel.IsSameEndPoint(peer, _mediaPeer))
         {
             _mediaPeer = peer;
         }

@@ -461,6 +461,129 @@ namespace SIPSorcery.Net.UnitTests
             public void Dispose() => _socket.Dispose();
         }
 
+        /// <summary>
+        /// RTCP goes through the same allocation as RTP, whether or not it's multiplexed: sent directly, it would
+        /// come from an address the remote party wasn't given, and show it ours.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task MediaStreamSendsRtcpThroughTheRelay(bool isRtcpMultiplexed)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var server = StartTurnServer(out int port);
+            using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            using var controlPeer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var rtcpPeer = isRtcpMultiplexed ? peer : controlPeer;
+            var session = new RTPSession(false, isRtcpMultiplexed, false);
+            session.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+
+            try
+            {
+                var client = await StartRelayedSession(session, port);
+                session.AudioStream.SetDestination((IPEndPoint)peer.Client.LocalEndPoint, (IPEndPoint)rtcpPeer.Client.LocalEndPoint);
+
+                var report = GetReceiverReport(session);
+                session.AudioStream.SendRtcpRaw(report);
+
+                var receive = rtcpPeer.ReceiveAsync();
+                Assert.Same(receive, await Task.WhenAny(receive, Task.Delay(5000)));
+                var received = await receive;
+                Assert.Equal(report, received.Buffer);
+                Assert.Equal(client.IceServer.RelayEndPoint.Port, received.RemoteEndPoint.Port);
+            }
+            finally
+            {
+                session.Close("test complete");
+            }
+        }
+
+        /// <summary>
+        /// RTCP the remote party sends to the relay address reaches the session as the remote party's.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task MediaStreamReceivesRtcpThroughTheRelay(bool isRtcpMultiplexed)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var server = StartTurnServer(out int port);
+            using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var peerEndPoint = (IPEndPoint)peer.Client.LocalEndPoint;
+            var session = new RTPSession(false, isRtcpMultiplexed, false);
+            session.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+            var receivedFrom = new TaskCompletionSource<IPEndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.OnReceiveReport += (from, media, report) => receivedFrom.TrySetResult(from);
+
+            try
+            {
+                var client = await StartRelayedSession(session, port);
+                session.AudioStream.SetDestination(peerEndPoint, peerEndPoint);
+
+                var report = GetReceiverReport(session);
+                await peer.SendAsync(report, report.Length, new IPEndPoint(IPAddress.Loopback, client.IceServer.RelayEndPoint.Port));
+
+                Assert.Same(receivedFrom.Task, await Task.WhenAny(receivedFrom.Task, Task.Delay(5000)));
+                Assert.Equal(peerEndPoint, await receivedFrom.Task);
+            }
+            finally
+            {
+                session.Close("test complete");
+            }
+        }
+
+        /// <summary>
+        /// The client keeps one channel, and it's RTP's: RTCP sent to a port of its own doesn't take it.
+        /// </summary>
+        [Fact]
+        public async Task RtcpDoesNotTakeTheChannelFromRtp()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var server = StartTurnServer(out int port);
+            var rtpPeer = new IPEndPoint(IPAddress.Loopback, 40000);
+            var session = new RTPSession(false, false, false);
+            session.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+
+            try
+            {
+                var client = await StartRelayedSession(session, port);
+                var allocation = client.IceServer.Allocation;
+                session.AudioStream.SetDestination(rtpPeer, new IPEndPoint(IPAddress.Loopback, 40001));
+
+                session.AudioStream.SendRtpRaw(new byte[160], 160, 0, 0);
+                session.AudioStream.SendRtcpRaw(GetReceiverReport(session));
+
+                await WaitFor(() => allocation.MediaChannelNumber != null, "a channel bound");
+                Assert.Equal(rtpPeer, allocation.GetChannelPeer(allocation.MediaChannelNumber.Value));
+            }
+            finally
+            {
+                session.Close("test complete");
+            }
+        }
+
+        /// <summary>
+        /// Starts a session whose audio is relayed, and waits until the peer, on the loopback address, is permitted.
+        /// </summary>
+        private static async Task<TurnClient> StartRelayedSession(RTPSession session, int turnPort)
+        {
+            var client = new TurnClient($"turn:127.0.0.1:{turnPort};{USERNAME};{PASSWORD}");
+            await session.AudioStream.UseTurn(client, IPAddress.Loopback, default);
+            await session.Start();
+            var allocation = client.IceServer.Allocation;
+            await WaitFor(() => allocation.Reach(new IPEndPoint(IPAddress.Loopback, 0)).State == RelayPeerState.Ready, "a permission for the peer");
+            return client;
+        }
+
+        /// <summary>A receiver report on the session's audio, by whose SSRC a received one is matched to it.</summary>
+        private static byte[] GetReceiverReport(RTPSession session) =>
+            new RTCPCompoundPacket(
+                new RTCPReceiverReport(1234, [new ReceptionReportSample(session.AudioStream.LocalTrack.Ssrc, 0, 0, 0, 0, 0, 0)]),
+                new RTCPSDesReport(1234, "peer")).GetBytes();
+
         private static TurnServer StartTurnServer(out int port)
         {
             for (int attempt = 1; ; attempt++)

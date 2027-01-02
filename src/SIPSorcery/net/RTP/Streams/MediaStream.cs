@@ -686,14 +686,14 @@ namespace SIPSorcery.Net
         public IPEndPoint ControlDestinationEndPoint { get; set; }
 
         /// <summary>
-        /// This endpoint is used when a relay server (TURN) is being used for the RTP session. All RTP packets
-        /// will be sent to the relay end point instead of the DestinationEndPoint.
+        /// This endpoint is used when a relay server (TURN) is being used for the RTP session. All RTP and RTCP
+        /// packets will be sent through the relay instead of directly to the DestinationEndPoint and the
+        /// ControlDestinationEndPoint.
         /// </summary>
         public TurnRelayEndPoint RtpRelayEndPoint { get; set; }
 
         /// <summary>
-        /// This endpoint is used when a relay server (TURN) is being used for the RTCP session. All RTCP packets
-        /// will be sent to the relay end point instead of the ControlDestinationEndPoint.
+        /// Not used: RTCP goes through the same relay as RTP, <see cref="RtpRelayEndPoint"/>.
         /// </summary>
         public IPEndPoint RelayControlDestinationEndPoint { get; set; }
 
@@ -1695,8 +1695,6 @@ namespace SIPSorcery.Net
             {
                 //logger.LogDebug("SendRtcpReport: {ReportBytes}", reportBytes.HexStr());
 
-                var sendOnSocket = RtpSessionConfig.IsRtcpMultiplexed ? RTPChannelSocketsEnum.RTP : RTPChannelSocketsEnum.Control;
-
                 var protectRtcpPacket = SecureContext?.ProtectRtcpPacket;
 
                 if (protectRtcpPacket == null)
@@ -1704,7 +1702,7 @@ namespace SIPSorcery.Net
                     logger.LogDebug("Sending key {MediaType} RTCP packet size {Size} to {EndPoint}.",
                         MediaType, reportBuffer.Length, ControlDestinationEndPoint);
 
-                    rtpChannel.Send(sendOnSocket, ControlDestinationEndPoint, reportBuffer);
+                    SendRtcpOnRtpChannel(reportBuffer);
                 }
                 else
                 {
@@ -1726,12 +1724,27 @@ namespace SIPSorcery.Net
                         //logger.LogDebug("Sending key {MediaType} RTCP packet size {Size} to {EndPoint}.",
                         //    MediaType, outBufLen, ControlDestinationEndPoint);
 
-                        rtpChannel.Send(sendOnSocket, ControlDestinationEndPoint, sendBuffer.AsSpan(0, outBufLen).ToArray());
+                        SendRtcpOnRtpChannel(sendBuffer.AsSpan(0, outBufLen).ToArray());
                     }
                 }
             }
 
             return true;
+        }
+
+        private void SendRtcpOnRtpChannel(byte[] rtcpBuffer)
+        {
+            if (IsUsingRelayEndPoint)
+            {
+                // The allocation belongs to the RTP socket, so RTCP goes from that one even if it has its own. It still
+                // goes to the remote party's RTCP port: only the port it comes from is shared with RTP.
+                rtpChannel.SendRelay(RTPChannelSocketsEnum.RTP, ControlDestinationEndPoint, rtcpBuffer, RtpRelayEndPoint.RelayServerEndPoint);
+            }
+            else
+            {
+                var sendOnSocket = RtpSessionConfig.IsRtcpMultiplexed ? RTPChannelSocketsEnum.RTP : RTPChannelSocketsEnum.Control;
+                rtpChannel.Send(sendOnSocket, ControlDestinationEndPoint, rtcpBuffer);
+            }
         }
 
         /// <summary>
