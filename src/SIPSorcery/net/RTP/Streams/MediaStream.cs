@@ -704,6 +704,39 @@ namespace SIPSorcery.Net
         public bool IsUsingRelayEndPoint => RtpRelayEndPoint != null;
 
         /// <summary>
+        /// Whether a SIP offer of ours asks for rtcp-mux for the stream (RFC 5761 section 5.1.1): the session has no RTCP
+        /// socket, the stream is relayed, or it's already agreed, so a re-offer (hold, say) keeps it. The SDP gives only
+        /// the relay's RTP port, so RTCP the remote party sent to the port after it would be lost. An answer of ours
+        /// agrees whenever it's offered.
+        /// </summary>
+        internal bool OffersRtcpMux => IsRtcpMultiplexed || IsUsingRelayEndPoint;
+
+        /// <summary>
+        /// Whether our last offer set as the local description had a=rtcp-mux for the stream. An answer can't agree
+        /// to it otherwise (RFC 5761 section 5.1.1).
+        /// </summary>
+        internal bool OfferedRtcpMux { get; set; }
+
+        /// <summary>
+        /// Whether the last exchange agreed rtcp-mux for the stream: the remote offer had it, which our answer always
+        /// takes, or our offer and the remote answer did.
+        /// </summary>
+        internal bool IsRtcpMuxAgreed { get; set; }
+
+        /// <summary>
+        /// Whether the stream's RTCP goes to and from the same ports as its RTP: agreed in the SDP, or the session
+        /// has no RTCP socket.
+        /// </summary>
+        internal bool IsRtcpMultiplexed => RtpSessionConfig.IsRtcpMultiplexed || IsRtcpMuxAgreed;
+
+        /// <summary>
+        /// Where RTCP goes for a remote RTP end point: the same one if it's multiplexed, otherwise the next port (RFC
+        /// 3550 section 11).
+        /// </summary>
+        private IPEndPoint GetControlEndPoint(IPEndPoint rtpEndPoint) =>
+            IsRtcpMultiplexed ? rtpEndPoint : new IPEndPoint(rtpEndPoint.Address, rtpEndPoint.Port + 1);
+
+        /// <summary>
         /// Default RTP event format that we support.
         /// </summary>
         public static SDPAudioVideoMediaFormat DefaultRTPEventFormat
@@ -1742,7 +1775,7 @@ namespace SIPSorcery.Net
             }
             else
             {
-                var sendOnSocket = RtpSessionConfig.IsRtcpMultiplexed ? RTPChannelSocketsEnum.RTP : RTPChannelSocketsEnum.Control;
+                var sendOnSocket = IsRtcpMultiplexed ? RTPChannelSocketsEnum.RTP : RTPChannelSocketsEnum.Control;
                 rtpChannel.Send(sendOnSocket, ControlDestinationEndPoint, rtcpBuffer);
             }
         }
@@ -2280,14 +2313,7 @@ namespace SIPSorcery.Net
                 logger.LogDebug("{MediaType} end point switched for RTP ssrc {Ssrc} from {ExpectedEndPoint} to {ReceivedOnEndPoint}.", MediaType, ssrc, expectedEndPoint, receivedOnEndPoint);
 
                 DestinationEndPoint = receivedOnEndPoint;
-                if (RtpSessionConfig.IsRtcpMultiplexed)
-                {
-                    ControlDestinationEndPoint = DestinationEndPoint;
-                }
-                else
-                {
-                    ControlDestinationEndPoint = new IPEndPoint(DestinationEndPoint.Address, DestinationEndPoint.Port + 1);
-                }
+                ControlDestinationEndPoint = GetControlEndPoint(DestinationEndPoint);
 
                 try
                 {

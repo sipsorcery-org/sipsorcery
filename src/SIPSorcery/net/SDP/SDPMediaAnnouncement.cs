@@ -1012,6 +1012,11 @@ namespace SIPSorcery.Net
             }
         }
 
+        /// <summary>
+        /// Whether the m-line has a=rtcp-mux (RFC 5761 section 5.1.1).
+        /// </summary>
+        internal bool HasRtcpMux => ExtraMediaAttributes.Exists(x => x?.Trim() == RTCPeerConnection.RTCP_MUX_ATTRIBUTE);
+
         public bool HasCryptoLine(SDPSecurityDescription.CryptoSuites cryptoSuite)
         {
             if (this.SecurityDescriptions == null)

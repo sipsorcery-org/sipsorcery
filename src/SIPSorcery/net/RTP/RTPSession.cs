@@ -1119,6 +1119,9 @@ namespace SIPSorcery.Net
             /// <summary>SDES: our keys in the SDP, per stream.</summary>
             public List<SdpLocalKeys> LocalKeys;
 
+            /// <summary>SIP: the streams whose m-lines have a=rtcp-mux. Null for WebRTC, which always has it.</summary>
+            public HashSet<MediaStream> RtcpMuxStreams;
+
             /// <summary>WebRTC: the ID and URI the SDP gives each local track's header extensions.</summary>
             public List<SdpHeaderExtensionChoice> HeaderExtensions;
 
@@ -1325,6 +1328,15 @@ namespace SIPSorcery.Net
             if (created.LocalKeys != null)
             {
                 InstallLocalKeys(created.LocalKeys);
+            }
+
+            if (created.Type == SdpType.offer && created.RtcpMuxStreams != null)
+            {
+                // RTCP stays where it is until the answer says (RFC 5761 section 5.1.1).
+                foreach (var stream in _mediaStreams.All)
+                {
+                    stream.OfferedRtcpMux = created.RtcpMuxStreams.Contains(stream);
+                }
             }
 
             // The remote answer to an offer is negotiated against the formats the offer had.
@@ -2592,6 +2604,7 @@ namespace SIPSorcery.Net
                 SdpBuilder.BuildAnswer(input, offer, profile, logger);
 
             created.LocalKeys = build.LocalKeys;
+            created.RtcpMuxStreams = build.RtcpMuxStreams;
 
             SetSdpAnnouncementVersion(build.Sdp);
 

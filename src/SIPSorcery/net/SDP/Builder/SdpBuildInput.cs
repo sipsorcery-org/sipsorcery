@@ -95,6 +95,9 @@ namespace SIPSorcery.Net
         /// <summary>The port the stream's m-line has when it's accepted (SIP).</summary>
         public int RtpPort { get; set; }
 
+        /// <summary>SIP: whether the stream's m-line asks for rtcp-mux in an offer.</summary>
+        public bool OffersRtcpMux { get; set; }
+
         /// <summary>Best-effort SDES: the offer and answer settled on plain RTP.</summary>
         public bool IsPlainRtpAgreed { get; set; }
 
@@ -142,6 +145,7 @@ namespace SIPSorcery.Net
                 Cname = stream.RtcpSession?.Cname,
                 MaximumBandwidth = track.MaximumBandwidth,
                 RtpPort = rtpPort,
+                OffersRtcpMux = stream.OffersRtcpMux,
                 IsPlainRtpAgreed = stream.IsPlainRtpAgreed,
                 UsesSecureProfile = stream.UsesSecureProfile,
                 LocalSecurityDescription = handler?.LocalSecurityDescription,
@@ -163,6 +167,9 @@ namespace SIPSorcery.Net
 
         /// <summary>SDES keys of ours, per stream, for the session to set up.</summary>
         public List<SdpLocalKeys> LocalKeys { get; } = new List<SdpLocalKeys>();
+
+        /// <summary>SIP: the streams whose m-lines have a=rtcp-mux.</summary>
+        public HashSet<MediaStream> RtcpMuxStreams { get; } = new HashSet<MediaStream>();
 
         /// <summary>
         /// The ID and URI each local header extension has in the SDP, for the session to set on the track's

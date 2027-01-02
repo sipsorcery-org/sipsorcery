@@ -450,6 +450,7 @@ a=sendrecv");
                 [nameof(SdpMediaNegotiation.ControlDestinationEndPoint)] = nameof(SdpMediaDecision.ControlDestination),
                 [nameof(SdpMediaNegotiation.Fec)] = nameof(SdpMediaDecision.Fec),
                 [nameof(SdpMediaNegotiation.Crypto)] = nameof(SdpMediaDecision.Crypto),
+                [nameof(SdpMediaNegotiation.IsRtcpMuxAgreed)] = nameof(SdpMediaDecision.IsRtcpMuxAgreed),
                 [nameof(SdpMediaNegotiation.CloseRtcp)] = nameof(SdpMediaDecision.ClosesRtcp),
                 // Kept for an answer created after the codec preferences change: the snapshot has the preferences.
                 [nameof(SdpMediaNegotiation.OfferAgreement)] = null,
@@ -519,6 +520,7 @@ a=sendrecv");
                     Remote = new SDPSecurityDescription(1, SDPSecurityDescription.CryptoSuites.AES_CM_128_HMAC_SHA1_32),
                 },
                 CloseRtcp = true,
+                IsRtcpMuxAgreed = true,
             };
 
             var accepted = SdpDescriptionRecording.BuildDecision(negotiation);
@@ -549,6 +551,7 @@ a=sendrecv");
             Assert.False(accepted.Crypto.KeysComplete);
             Assert.Equal("AES_CM_128_HMAC_SHA1_32", accepted.Crypto.CryptoSuite);
             Assert.True(accepted.ClosesRtcp);
+            Assert.True(accepted.IsRtcpMuxAgreed);
 
             negotiation.Declined = true;
             negotiation.Crypto = new SdpCryptoChoice();

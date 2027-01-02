@@ -187,8 +187,9 @@ Found by reading the code, not by running it.
     `OnRtpHeaderReceived`.
 - **RTCP feedback** is parsed per format (`SupportedRtcpFeedbackMessages`) and acted on for video
   only (NACK, PLI and FIR). The `transport-cc` and `goog-remb` feedback lines aren't acted on, and
-  transport-wide-cc follows the header extension. `a=rtcp-mux` isn't read from a remote SDP: the
-  WebRTC profile always writes it, and a SIP session uses `RtpSessionConfig.IsRtcpMultiplexed`.
+  transport-wide-cc follows the header extension. `a=rtcp-mux` is negotiated per stream on a SIP
+  session: an answer takes it whenever it's offered, and an offer asks for it where the stream is relayed
+  through TURN, `RtpSessionConfig.IsRtcpMultiplexed` is set, or it's already agreed. The WebRTC profile always writes it, and doesn't check that the remote SDP has it.
   `a=rtcp-rsize` isn't supported.
 - **The WebRTC objects.** `RTCRtpTransceiver` has `mid`, `kind`, `Stream` and
   `setCodecPreferences`, but no `direction` or `currentDirection`, and the preferences can't be
@@ -604,6 +605,7 @@ public sealed class SdpMediaDecision
     public FecSnapshot Fec { get; }
     public string Crypto { get; }                   // unchanged, plain, srtp:<suite>; keys complete or not
     public bool ClosesRtcp { get; }
+    public bool IsRtcpMuxAgreed { get; }
     public string Destination { get; }             // null when unchanged
 }
 ```

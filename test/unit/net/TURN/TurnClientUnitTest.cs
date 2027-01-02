@@ -25,6 +25,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using SIPSorcery.SIP.App;
 using SIPSorcery.UnitTests;
 using SIPSorceryMedia.Abstractions;
 using Xunit;
@@ -531,6 +532,61 @@ namespace SIPSorcery.Net.UnitTests
             finally
             {
                 session.Close("test complete");
+            }
+        }
+
+        /// <summary>
+        /// A relayed call whose SDP agrees rtcp-mux gets RTCP both ways through the relay's one port, whichever side
+        /// offers. The remote party has the default settings when it answers; to offer rtcp-mux it has to ask for it.
+        /// </summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task NegotiatedRtcpMuxGetsRtcpBothWaysThroughTheRelay(bool relayedOffers)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            using var server = StartTurnServer(out int port);
+            var relayed = new RTPSession(false, false, false);
+            var remote = new RTPSession(false, !relayedOffers, false, IPAddress.Loopback);
+            relayed.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+            remote.addTrack(new MediaStreamTrack(SDPWellKnownMediaFormatsEnum.PCMU));
+            var relayedReceived = new TaskCompletionSource<IPEndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var remoteReceived = new TaskCompletionSource<IPEndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            relayed.OnReceiveReport += (from, media, report) => relayedReceived.TrySetResult(from);
+            remote.OnReceiveReport += (from, media, report) => remoteReceived.TrySetResult(from);
+
+            try
+            {
+                var client = await StartRelayedSession(relayed, port);
+                await remote.Start();
+
+                var (offerer, answerer) = relayedOffers ? (relayed, remote) : (remote, relayed);
+                var offer = offerer.CreateOffer(null);
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetLocalDescription(SdpType.offer, offer));
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetRemoteDescription(SdpType.offer, SDP.ParseSDPDescription(offer.ToString())));
+                var answer = answerer.CreateAnswer(null);
+                Assert.Equal(SetDescriptionResultEnum.OK, answerer.SetLocalDescription(SdpType.answer, answer));
+                Assert.Equal(SetDescriptionResultEnum.OK, offerer.SetRemoteDescription(SdpType.answer, SDP.ParseSDPDescription(answer.ToString())));
+
+                var relayEndPoint = new IPEndPoint(IPAddress.Loopback, client.IceServer.RelayEndPoint.Port);
+                var remoteEndPoint = new IPEndPoint(IPAddress.Loopback, remote.AudioStream.GetRTPChannel().RTPPort);
+                Assert.True(relayed.AudioStream.IsRtcpMuxAgreed);
+                Assert.Equal(remoteEndPoint, relayed.AudioStream.ControlDestinationEndPoint);
+                Assert.Equal(relayEndPoint, remote.AudioStream.ControlDestinationEndPoint);
+
+                relayed.AudioStream.SendRtcpRaw(GetReceiverReport(remote));
+                Assert.Same(remoteReceived.Task, await Task.WhenAny(remoteReceived.Task, Task.Delay(5000)));
+                Assert.Equal(relayEndPoint, await remoteReceived.Task);
+
+                remote.AudioStream.SendRtcpRaw(GetReceiverReport(relayed));
+                Assert.Same(relayedReceived.Task, await Task.WhenAny(relayedReceived.Task, Task.Delay(5000)));
+                Assert.Equal(remoteEndPoint, await relayedReceived.Task);
+            }
+            finally
+            {
+                relayed.Close("test complete");
+                remote.Close("test complete");
             }
         }
 

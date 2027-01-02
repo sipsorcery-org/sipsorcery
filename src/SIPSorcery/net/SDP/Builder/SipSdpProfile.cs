@@ -2,7 +2,7 @@
 // Filename: SipSdpProfile.cs
 //
 // Description: The SIP side of SdpBuilder: one connection address, a port per
-// stream, b=TIAS and SDES.
+// stream, b=TIAS, rtcp-mux and SDES.
 //
 // License:
 // BSD 3-Clause "New" or "Revised" License, see included LICENSE.md file.
@@ -19,8 +19,8 @@ namespace SIPSorcery.Net
 {
     /// <summary>
     /// SIP offers and answers (<see cref="RTPSession"/>): the session's connection address, each
-    /// stream's own RTP port, b=TIAS, and SDES crypto lines (mandatory or best effort). No header
-    /// extensions or grouping.
+    /// stream's own RTP port, b=TIAS, rtcp-mux where it's wanted or offered, and SDES crypto lines
+    /// (mandatory or best effort). No header extensions or grouping.
     /// </summary>
     internal sealed class SipSdpProfile : ISdpTransportProfile
     {
@@ -83,6 +83,13 @@ namespace SIPSorcery.Net
             if (stream.MaximumBandwidth > 0)
             {
                 announcement.TIASBandwidth = stream.MaximumBandwidth;
+            }
+
+            // RFC 5761 section 5.1.1: an answer has it only if the offer did, and ours whenever it did.
+            if (rtpPort != 0 && (isAnswer ? previous?.HasRtcpMux == true : stream.OffersRtcpMux))
+            {
+                announcement.AddExtra(RTCPeerConnection.RTCP_MUX_ATTRIBUTE);
+                result.RtcpMuxStreams.Add(stream.Stream);
             }
 
             if (offerSdes)
