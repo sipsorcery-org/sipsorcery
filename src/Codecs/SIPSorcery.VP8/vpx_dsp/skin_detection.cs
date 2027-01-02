@@ -73,7 +73,9 @@ internal static unsafe partial class skin_detection_dsp
   if (y < y_low || y > y_high) {
     return 0;
   } else if (MODEL_MODE == 0) {
+#pragma warning disable CS0162 // kept from libvpx, chosen by MODEL_MODE
     return ((vpx_evaluate_skin_color_difference(cb, cr, 0) < skin_threshold[0]) ? 1 : 0);
+#pragma warning restore CS0162
   } else {
     int i = 0;
     // Exit on grey.

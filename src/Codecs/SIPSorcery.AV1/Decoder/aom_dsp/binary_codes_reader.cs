@@ -70,9 +70,6 @@ internal static unsafe partial class binary_codes_reader
     i = i + 1;
     mk += a;
   }
-
-  Debug.Assert(0 != 0);
-  return 0;
 }
 
     internal static uint16_t aom_read_primitive_refsubexpfin_(aom_reader* r, uint16_t n, uint16_t k, uint16_t @ref)

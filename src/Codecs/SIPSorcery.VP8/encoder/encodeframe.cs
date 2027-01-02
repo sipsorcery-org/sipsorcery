@@ -87,8 +87,10 @@ internal static unsafe partial class encodeframe
     /* Or use an alternative. */
     mb_activity = (uint)(vp8_encode_intra(x, use_dc_pred));
   } else {
+#pragma warning disable CS0162 // kept from libvpx, chosen by ALT_ACT_MEASURE
     /* Original activity measure from Tim T's code. */
     mb_activity = tt_activity_measure(x);
+#pragma warning restore CS0162
   }
 
   if (mb_activity < VP8_ACTIVITY_AVG_MIN) mb_activity = VP8_ACTIVITY_AVG_MIN;
