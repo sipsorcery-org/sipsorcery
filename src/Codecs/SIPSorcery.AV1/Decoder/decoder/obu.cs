@@ -1067,8 +1067,10 @@ internal static unsafe partial class obu
       }
       case OBU_TILE_LIST:
         if (CONFIG_NORMAL_TILE_MODE) {
+#pragma warning disable CS0162 // kept from libaom, chosen by CONFIG_NORMAL_TILE_MODE
           pbi->error.error_code = AOM_CODEC_UNSUP_BITSTREAM;
           return -1;
+#pragma warning restore CS0162
         }
 
         // This OBU type is purely for the large scale tile coding mode.

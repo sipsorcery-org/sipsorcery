@@ -129,9 +129,6 @@ internal static unsafe partial class bitreader_buffer
     i = i + 1;
     mk += a;
   }
-
-  Debug.Assert(0 != 0);
-  return 0;
 }
 
     private static uint16_t aom_rb_read_primitive_refsubexpfin(aom_read_bit_buffer* rb, uint16_t n, uint16_t k, uint16_t @ref)

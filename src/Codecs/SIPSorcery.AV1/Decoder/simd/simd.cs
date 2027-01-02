@@ -268,17 +268,19 @@ internal static unsafe class simd
     public static Vector128<byte> Zip64Hi(Vector128<byte> a, Vector128<byte> b) => Sse2.IsSupported ? Sse2.UnpackHigh(a.AsInt64(), b.AsInt64()).AsByte()
         : Vector128.Create(a.GetUpper(), b.GetUpper());
 
+#pragma warning disable CA1857 // n is a constant at every call, so 2 * n and 8 - n are too once inlined
     /// <summary>The 8 lanes moved up n places, zeros coming in at the bottom. n is a constant, 1 to 7.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector128<short> LanesUp(Vector128<short> v, [ConstantExpected] byte n) => Sse2.IsSupported ? Sse2.ShiftLeftLogical128BitLane(v, (byte)(2 * n))
+    public static Vector128<short> LanesUp(Vector128<short> v, [ConstantExpected(Min = (byte)1, Max = (byte)7)] byte n) => Sse2.IsSupported ? Sse2.ShiftLeftLogical128BitLane(v, (byte)(2 * n))
         : AdvSimd.IsSupported ? AdvSimd.ExtractVector128(Vector128<short>.Zero, v, (byte)(8 - n))
         : Vector128.Shuffle(v, Vector128.Create((short)0, 1, 2, 3, 4, 5, 6, 7) - Vector128.Create((short)n));
 
     /// <summary>The 8 lanes moved down n places, zeros coming in at the top. n is a constant, 1 to 7.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector128<short> LanesDown(Vector128<short> v, [ConstantExpected] byte n) => Sse2.IsSupported ? Sse2.ShiftRightLogical128BitLane(v, (byte)(2 * n))
+    public static Vector128<short> LanesDown(Vector128<short> v, [ConstantExpected(Min = (byte)1, Max = (byte)7)] byte n) => Sse2.IsSupported ? Sse2.ShiftRightLogical128BitLane(v, (byte)(2 * n))
         : AdvSimd.IsSupported ? AdvSimd.ExtractVector128(v, Vector128<short>.Zero, n)
         : Vector128.Shuffle(v, Vector128.Create((short)0, 1, 2, 3, 4, 5, 6, 7) + Vector128.Create((short)n));
+#pragma warning restore CA1857
 
     /// <summary>Transposes 4 rows of 4 32-bit lanes in place.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

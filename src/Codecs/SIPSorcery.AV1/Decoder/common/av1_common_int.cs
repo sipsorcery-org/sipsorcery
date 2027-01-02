@@ -757,10 +757,10 @@ internal static unsafe partial class av1_common_int
     {
   switch (tx_dim) {
     case 128:
-    case 64: return TX_64X64; break;
-    case 32: return TX_32X32; break;
-    case 16: return TX_16X16; break;
-    case 8: return TX_8X8; break;
+    case 64: return TX_64X64;
+    case 32: return TX_32X32;
+    case 16: return TX_16X16;
+    case 8: return TX_8X8;
     default: return TX_4X4;
   }
 }
@@ -774,31 +774,31 @@ internal static unsafe partial class av1_common_int
   if (width < height) {
     if (width + width == height) {
       switch (width) {
-        case 4: return TX_4X8; break;
-        case 8: return TX_8X16; break;
-        case 16: return TX_16X32; break;
-        case 32: return TX_32X64; break;
+        case 4: return TX_4X8;
+        case 8: return TX_8X16;
+        case 16: return TX_16X32;
+        case 32: return TX_32X64;
       }
     } else {
       switch (width) {
-        case 4: return TX_4X16; break;
-        case 8: return TX_8X32; break;
-        case 16: return TX_16X64; break;
+        case 4: return TX_4X16;
+        case 8: return TX_8X32;
+        case 16: return TX_16X64;
       }
     }
   } else {
     if (height + height == width) {
       switch (height) {
-        case 4: return TX_8X4; break;
-        case 8: return TX_16X8; break;
-        case 16: return TX_32X16; break;
-        case 32: return TX_64X32; break;
+        case 4: return TX_8X4;
+        case 8: return TX_16X8;
+        case 16: return TX_32X16;
+        case 32: return TX_64X32;
       }
     } else {
       switch (height) {
-        case 4: return TX_16X4; break;
-        case 8: return TX_32X8; break;
-        case 16: return TX_64X16; break;
+        case 4: return TX_16X4;
+        case 8: return TX_32X8;
+        case 16: return TX_64X16;
       }
     }
   }
