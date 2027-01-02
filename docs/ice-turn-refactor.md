@@ -625,8 +625,8 @@ allocation without a `TurnClient`. What changed for a SIP call through a relay:
 `TurnClient` has only ever used UDP. It now logs a warning for a `turns:` or `transport=tcp` URI, and still uses
 UDP for it. RTCP on a relayed SIP call went straight to the remote party, not through the relay
 (`MediaStream.SendRtcpReport`): found here by reading, and fixed after this step. It now goes through RTP's
-allocation. The remote party's RTCP is still lost if it sends it to the port after the relay's, as rtcp-mux isn't
-negotiated on a SIP call.
+allocation. The SDP gives only the relay's RTP port, so a relayed stream now asks for rtcp-mux (RFC 5761 section
+5.1.1). The remote party's RTCP is still lost if it doesn't agree, and sends it to the port after the relay's.
 
 ## 4. Testing
 

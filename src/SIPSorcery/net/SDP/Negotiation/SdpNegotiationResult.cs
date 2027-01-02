@@ -116,6 +116,12 @@ namespace SIPSorcery.Net
         /// <summary>The RTCP end point to send to, or null to keep the stream's.</summary>
         public IPEndPoint ControlDestinationEndPoint { get; set; }
 
+        /// <summary>
+        /// rtcp-mux is agreed (RFC 5761 section 5.1.1): the remote offer has it and our answer will, or our offer had it
+        /// and the remote answer does.
+        /// </summary>
+        public bool IsRtcpMuxAgreed { get; set; }
+
         /// <summary>Video: the RED, ULPFEC and media payload types to protect with, or null for no FEC.</summary>
         public SdpFecChoice Fec { get; set; }
 

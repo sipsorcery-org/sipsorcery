@@ -468,10 +468,17 @@ namespace SIPSorcery.Net
                 // RFC 3264 section 8.2: a stream that's no longer used stops its RTCP too.
                 media.CloseRtcp = status == MediaStreamStatusEnum.Inactive;
 
+                // RFC 5761 section 5.1.1. Our answer takes it whenever it's offered: RTCP is received on the RTP socket
+                // anyway. An answer can't have it if our offer didn't; our WebRTC offers always do. Each description
+                // decides it again, so a re-offer without it ends it, and when a call forks the answer set last has the
+                // say (section 5.1.2).
+                media.IsRtcpMuxAgreed = announcement.HasRtcpMux &&
+                    (sdpType == SdpType.offer || stream.OfferedRtcpMux || ours.IsWebRtc);
+
                 IPEndPoint rtcpEndPoint = null;
                 if (media.RemoteStatus != MediaStreamStatusEnum.Inactive && status != MediaStreamStatusEnum.Inactive)
                 {
-                    if (ours.IsRtcpMultiplexed)
+                    if (ours.IsRtcpMultiplexed || media.IsRtcpMuxAgreed)
                     {
                         rtcpEndPoint = rtpEndPoint;
                     }

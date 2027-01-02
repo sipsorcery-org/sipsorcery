@@ -186,6 +186,8 @@ namespace SIPSorcery.Net
                     logger.LogWarning("Remote {SdpMediaType} announcement contained an invalid port number {Port}.", media.Kind, announcement.Port);
                 }
 
+                stream.IsRtcpMuxAgreed = media.IsRtcpMuxAgreed;
+
                 // With ICE the ICE layer sets the destination once it's connected, and the negotiator leaves
                 // it alone on renegotiation. For SIP the SDP's address is the destination.
                 if (media.DestinationEndPoint != null)

@@ -186,6 +186,12 @@ namespace SIPSorcery.Net
 
         /// <summary>The RTCP end point to send to, or null to keep the stream's.</summary>
         public string ControlDestination { get; internal set; }
+
+        /// <summary>
+        /// Both descriptions have a=rtcp-mux for the stream, or will once an offer is answered: RTCP goes to the RTP
+        /// end point (RFC 5761 section 5.1.1).
+        /// </summary>
+        public bool IsRtcpMuxAgreed { get; internal set; }
     }
 
     /// <summary>

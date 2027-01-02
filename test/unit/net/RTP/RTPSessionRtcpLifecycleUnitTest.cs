@@ -379,7 +379,8 @@ namespace SIPSorcery.Net.UnitTests
 
         /// <summary>
         /// Plain RTPSession.CreateOffer does NOT emit a=rtcp-mux by
-        /// default — it is a WebRTC-specific concept. Confirms the
+        /// default: only a relayed stream or a session with no RTCP
+        /// socket asks for it (RTPSessionRtcpMuxUnitTest). Confirms the
         /// asymmetry between the two surfaces so a refactor that
         /// accidentally adds rtcp-mux to the plain offer gets flagged.
         /// </summary>

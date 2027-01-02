@@ -32,6 +32,7 @@ namespace SIPSorcery.Net
 
         public bool IsMediaMultiplexed { get; }
 
+        /// <summary>The session has no RTCP socket, so RTCP is multiplexed whether or not it's agreed.</summary>
         public bool IsRtcpMultiplexed { get; }
 
         /// <summary>Mandatory SDES: every stream is SRTP, keyed by the SDP's crypto lines.</summary>
@@ -139,6 +140,9 @@ namespace SIPSorcery.Net
 
         public IPEndPoint ControlDestinationEndPoint { get; }
 
+        /// <summary>Whether our last offer had a=rtcp-mux for the stream.</summary>
+        public bool OfferedRtcpMux { get; }
+
         /// <summary>
         /// The codec preferences of the stream's transceiver that still apply, or null for none
         /// (<see cref="SdpCodecPreferences.Current"/>).
@@ -167,6 +171,7 @@ namespace SIPSorcery.Net
             Srtp = handler == null ? null : SdpSrtpSnapshot.TakeSnapshot(handler);
             DestinationEndPoint = stream.DestinationEndPoint;
             ControlDestinationEndPoint = stream.ControlDestinationEndPoint;
+            OfferedRtcpMux = stream.OfferedRtcpMux;
         }
 
         public static SdpStreamSnapshot TakeSnapshot(MediaStream stream) => new SdpStreamSnapshot(stream);

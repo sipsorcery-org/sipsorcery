@@ -197,6 +197,7 @@ namespace SIPSorcery.Net
                 ClosesRtcp = media.CloseRtcp,
                 Destination = media.DestinationEndPoint?.ToString(),
                 ControlDestination = media.ControlDestinationEndPoint?.ToString(),
+                IsRtcpMuxAgreed = media.IsRtcpMuxAgreed,
             };
         }
 

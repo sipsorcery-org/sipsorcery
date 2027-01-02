@@ -61,6 +61,12 @@ namespace SIPSorcery.Net
         /// If true RTCP reports will be multiplexed with RTP on a single channel.
         /// If false (standard mode) then a separate socket is used to send and receive RTCP reports.
         /// </summary>
+        /// <remarks>
+        /// If true there is no RTCP socket, so RTCP is multiplexed whatever the remote party's SDP says. A SIP offer
+        /// then has a=rtcp-mux (RFC 5761 section 5.1.1). If false RTCP is still multiplexed once the SDP agrees it: an
+        /// answer takes a=rtcp-mux whenever the offer has it, and an offer asks for it on a stream relayed through TURN,
+        /// as the relay has only one port.
+        /// </remarks>
         public bool IsRtcpMultiplexed { get; set; }
 
         /// <summary>
