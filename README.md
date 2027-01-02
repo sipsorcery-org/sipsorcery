@@ -91,7 +91,7 @@ The diagram below is a high level overview of a Real-time audio and video call b
 
 ## Installation
 
-The library should work with .NET Framework >= 4.6.1 and all .NET Core and .NET versions. The demo applications initially targetted .NET Core 3.1 and are updated to later .NET versions as time and interest permit. The library is available via NuGet.
+The library should work with .NET Framework >= 4.6.1 and all .NET Core and .NET versions. See [SIPSorcery.csproj](src/SIPSorcery/SIPSorcery.csproj) for the library target frameworks. The demos originally targeted .NET Core 3.1. Before running a demo, check its own `.csproj` file for the framework version it requires. The library is available via NuGet.
 
 ````bash
 dotnet add package SIPSorcery
