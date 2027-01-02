@@ -120,6 +120,10 @@ public sealed class RouteCommand : CommandBase
         string? AzureKey,
         string? AzureRegion,
         string? Mic,
+        string[] Turn,
+        bool RelayOnly,
+        string TurnTransport,
+        bool Insecure,
         int TimeoutSeconds,
         bool AsJson,
         bool Verbose);
@@ -330,6 +334,31 @@ public sealed class RouteCommand : CommandBase
                           "PulseAudio source on Linux (default: default)."
         };
 
+        var turnOption = new Option<string[]>("--turn")
+        {
+            Description = "For a one-way web sink: a TURN server for the CLI's side of the connection, format " +
+                          "\"turn:host[:port];username;password\". May be specified multiple times. The browser connects " +
+                          "as normal and is not given the credentials.",
+            Arity = ArgumentArity.ZeroOrMore
+        };
+
+        var relayOnlyOption = new Option<bool>("--relay-only")
+        {
+            Description = "Only use relay candidates for the CLI's side of the connection, so the media has to go through " +
+                          "the --turn server. Without it a direct path usually wins. With no --turn server Cloudflare TURN is " +
+                          "used, with the key from the CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_API_TOKEN environment variables."
+        };
+
+        // Not --transport, as on the other Cloudflare TURN verbs: here that could mean any of the edges.
+        var turnTransportOption = new Option<string>("--turn-transport")
+        {
+            Description = "How --relay-only connects to Cloudflare TURN: tls (turns:443), udp or tcp (turn:3478). A --turn " +
+                          "server has its transport in its URL.",
+            DefaultValueFactory = _ => "tls"
+        };
+
+        var insecureOption = IceServerTls.CreateInsecureOption();
+
         var command = new Command("route",
             "Route media from a --from edge to one or more --to edges: one-way by default, or both ways between two " +
             "endpoints with --duplex (implied when either end is an agent).");
@@ -363,6 +392,10 @@ public sealed class RouteCommand : CommandBase
         command.Options.Add(azureKeyOption);
         command.Options.Add(azureRegionOption);
         command.Options.Add(micOption);
+        command.Options.Add(turnOption);
+        command.Options.Add(relayOnlyOption);
+        command.Options.Add(turnTransportOption);
+        command.Options.Add(insecureOption);
         AddCommonOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => RunAsync(
@@ -398,6 +431,10 @@ public sealed class RouteCommand : CommandBase
                 parseResult.GetValue(azureKeyOption),
                 parseResult.GetValue(azureRegionOption),
                 parseResult.GetValue(micOption),
+                parseResult.GetValue(turnOption) ?? [],
+                parseResult.GetValue(relayOnlyOption),
+                parseResult.GetValue(turnTransportOption)!,
+                parseResult.GetValue(insecureOption),
                 parseResult.GetValue(TimeoutOption),
                 parseResult.GetValue(JsonOption),
                 parseResult.GetValue(VerboseOption)),
@@ -434,9 +471,31 @@ public sealed class RouteCommand : CommandBase
             : await RunOneWayAsync(args, stdoutClaimed, logger, ct).ConfigureAwait(false);
     }
 
+    private static bool TryGetRelay(RouteArgs args, out RelaySettings? relay, out string? error)
+    {
+        // Only from the environment: --token is the bearer token of the route's own edges.
+        string? keyId = null;
+        string? token = null;
+        CloudflareTurn.ResolveCredentials(ref keyId, ref token);
+
+        return RelaySettings.TryParse(args.Turn, args.RelayOnly, args.Insecure, keyId, token, args.TurnTransport, out relay, out error);
+    }
+
     /// <summary>Checks the option combinations up front, for a clean error before any edge is built.</summary>
     private static string? ValidateArguments(RouteArgs args, bool duplex)
     {
+        if (args.Turn.Length > 0 || args.RelayOnly)
+        {
+            if (duplex || !args.To.Any(IsWeb))
+            {
+                return "The --turn and --relay-only options are for a one-way route to a web sink, e.g. --from testpattern --to web.";
+            }
+            if (!TryGetRelay(args, out _, out string? relayError))
+            {
+                return relayError;
+            }
+        }
+
         if (duplex)
         {
             if (args.To.Length != 1)
@@ -551,9 +610,11 @@ public sealed class RouteCommand : CommandBase
         string? videoCodec = RouteVideo.IsAv1Net(args.VideoEncoder) && string.IsNullOrWhiteSpace(args.VideoCodec)
             ? "av1"
             : args.VideoCodec;
+        // Already validated, so this only builds the settings (null without --turn).
+        TryGetRelay(args, out var relay, out _);
         var edgeOptions = new EdgeOptions(args.Fps, args.Token, args.TimeoutSeconds, args.Scope, args.ScopeMode, args.ScopeSize,
             args.FfmpegPath, args.Username, args.Password, args.AudioCodec, videoCodec, openBrowser, args.Url,
-            args.ApiKey, args.ApiSecret, args.AppId, args.BrowserSize, args.VideoEncoder);
+            args.ApiKey, args.ApiSecret, args.AppId, args.BrowserSize, args.VideoEncoder, relay);
 
         // Build the edges. A bad spec is an argument error before anything starts.
         ISourceNode source;
