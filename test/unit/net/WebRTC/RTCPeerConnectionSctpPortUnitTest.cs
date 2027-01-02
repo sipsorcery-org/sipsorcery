@@ -57,6 +57,31 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The data channel retransmission timeouts are the RFC 9260 values (3 seconds, not 1, for the initial one, as in
+        /// RFC 4960) unless the configuration sets them.
+        /// </summary>
+        [Fact]
+        public void ConfigurationSetsTheSctpRetransmissionTimeouts()
+        {
+            static (int, int, int) Timeouts(RTCPeerConnection pc)
+            {
+                var sender = pc.sctp.RTCSctpAssociation._dataSender;
+                return (sender._rtoInitialMilliseconds, sender._rtoMinimumMilliseconds, sender._rtoMaximumMilliseconds);
+            }
+
+            using var standard = new RTCPeerConnection();
+            using var realTime = new RTCPeerConnection(new RTCConfiguration
+            {
+                X_SctpRtoInitialMs = 1000,
+                X_SctpRtoMinimumMs = 200,
+                X_SctpRtoMaximumMs = 400
+            });
+
+            Assert.Equal((3000, 1000, 60000), Timeouts(standard));
+            Assert.Equal((1000, 200, 400), Timeouts(realTime));
+        }
+
+        /// <summary>
         /// While the remote description has an SCTP port of zero, the SCTP transport isn't started
         /// when DTLS connects (RFC 8841 Sections 10.3 and 10.4).
         /// </summary>

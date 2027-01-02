@@ -306,6 +306,21 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// Retransmission timeouts that can't work are refused.
+        /// </summary>
+        [Theory]
+        [InlineData(0, 1000, 60000)]
+        [InlineData(1000, 0, 60000)]
+        [InlineData(1000, 200, 100)]
+        public void InvalidRetransmissionTimeoutsAreRefused(int initial, int minimum, int maximum)
+        {
+            var transport = new MockB2BSctpTransport(new BlockingCollection<byte[]>(), new BlockingCollection<byte[]>());
+            var assoc = new SctpAssociation(transport, null, 5000, 5000, 1400, 0);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => assoc.SetRetransmissionTimeouts(initial, minimum, maximum));
+        }
+
+        /// <summary>
         /// Aborting an association that was never set up, nor started, sends nothing: there's no association for the
         /// ABORT to end. The abort is still reported.
         /// </summary>
