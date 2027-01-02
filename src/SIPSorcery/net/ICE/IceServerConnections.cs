@@ -195,7 +195,10 @@ internal sealed class IceServerConnections
     /// </summary>
     private Socket CreateSocket(STUNUri uri)
     {
-        NetServices.CreateRtpSocket(false, ProtocolType.Tcp, _bindAddress, _bindPort, _portRange, true, true, out var socket, out _);
+        // An even port is only for RTP. Asking for one takes the port after an odd one the system gives, and
+        // Windows gives that port out next. The connection after this one can then have the same port, and a
+        // server that still remembers it there, as Cloudflare's does, leaves the new one unanswered.
+        NetServices.CreateRtpSocket(false, ProtocolType.Tcp, _bindAddress, _bindPort, _portRange, false, true, out var socket, out _);
 
         if (socket == null)
         {
