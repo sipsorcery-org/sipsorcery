@@ -52,6 +52,9 @@ public class RTPChannel : IDisposable
     private bool m_isClosed;
     private readonly IPEndPointMap<IPEndPoint> m_mapToIPv6 = IPEndPointMap.ToIPv6();
 
+    private volatile IPEndPoint m_relayServer;
+    private volatile TurnClient m_turnClient;
+
 #if NET8_0_OR_GREATER
     // For the non-blocking sends of a channel with a receive loop: one for each socket, as each sends to an end point
     // of its own.
@@ -81,6 +84,26 @@ public class RTPChannel : IDisposable
     /// asked to send, so it never gets a rented one.
     /// </summary>
     private bool CanSendRented => GetType() == typeof(RTPChannel);
+
+    /// <summary>
+    /// The TURN client whose allocation is made from this channel's RTP socket, for a call without ICE. Null if
+    /// there isn't one.
+    /// </summary>
+    internal TurnClient TurnClient
+    {
+        get => m_turnClient;
+        set => m_turnClient = value;
+    }
+
+    /// <summary>
+    /// The TURN server last relayed through with <see cref="SendRelay"/>, for an application that makes its
+    /// allocation without a <see cref="Net.TurnClient"/>.
+    /// </summary>
+    internal IPEndPoint RelayServer
+    {
+        get => m_relayServer;
+        set => m_relayServer = value;
+    }
 
     public Socket RtpSocket { get; private set; }
 
@@ -485,13 +508,22 @@ public class RTPChannel : IDisposable
     }
 
     /// <summary>
-    /// Sends a packet via a TURN relay server.
+    /// Sends a packet via a TURN relay server. If a <see cref="Net.TurnClient"/> has the allocation the packet goes
+    /// in ChannelData once the client has bound a channel to the peer, otherwise it goes in a Send indication.
     /// </summary>
     /// <param name="dstEndPoint">The peer destination end point.</param>
     /// <param name="buffer">The data to send to the peer.</param>
     /// <param name="relayEndPoint">The TURN server end point to send the relayed request to.</param>
     public SocketError SendRelay(RTPChannelSocketsEnum sendOn, IPEndPoint dstEndPoint, byte[] buffer, IPEndPoint relayEndPoint)
     {
+        var turnClient = m_turnClient;
+        if (sendOn == RTPChannelSocketsEnum.RTP && turnClient != null && turnClient.IsServer(relayEndPoint))
+        {
+            return turnClient.SendTo(dstEndPoint, buffer);
+        }
+
+        m_relayServer = relayEndPoint;
+
         STUNMessage sendReq = new STUNMessage(STUNMessageTypesEnum.SendIndication);
         sendReq.AddXORPeerAddressAttribute(dstEndPoint.Address, dstEndPoint.Port);
         sendReq.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, buffer));
@@ -648,7 +680,24 @@ public class RTPChannel : IDisposable
             {
                 wasRelayed = true;
 
+                // It names the peer its data came from, so anyone else sending one straight to the RTP socket
+                // could pass their data off as the peer's.
+                if (!IsRelayServer(remoteEndPoint))
+                {
+                    logger.LogDebug("RTPChannel dropped a TURN data indication from {RemoteEndPoint}, which isn't its TURN server.", remoteEndPoint);
+                    return;
+                }
+
                 if (!TryUnwrapDataIndication(ref remoteEndPoint, ref packet))
+                {
+                    return;
+                }
+            }
+            else if (TurnChannelData.IsChannelData(packet[0]) && m_turnClient is { } turnClient)
+            {
+                wasRelayed = true;
+
+                if (!turnClient.TryUnwrapChannelData(ref remoteEndPoint, ref packet))
                 {
                     return;
                 }
@@ -657,6 +706,20 @@ public class RTPChannel : IDisposable
             DispatchReceivedPacket(localPort, remoteEndPoint, packet, wasRelayed);
         }
     }
+
+    /// <summary>
+    /// Whether an end point is the TURN server this channel relays through: the TURN client's, or the one last given
+    /// to <see cref="SendRelay"/>.
+    /// </summary>
+    private bool IsRelayServer(IPEndPoint endPoint) =>
+        m_turnClient?.IsServer(endPoint) == true || IsSameEndPoint(endPoint, m_relayServer);
+
+    /// <summary>
+    /// Whether two end points are the same, an IPv4 address and its mapping to IPv6 counting as one.
+    /// </summary>
+    internal static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b) =>
+        a != null && b != null && a.Port == b.Port &&
+        TurnClientAllocation.Normalise(a.Address).Equals(TurnClientAllocation.Normalise(b.Address));
 
     /// <summary>
     /// Takes the data out of a TURN Data indication (RFC 8656 Section 11.4).

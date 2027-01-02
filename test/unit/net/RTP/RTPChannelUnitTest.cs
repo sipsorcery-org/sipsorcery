@@ -284,7 +284,16 @@ namespace SIPSorcery.Net.UnitTests
         {
             public TestableRTPChannel() : base(false, IPAddress.Loopback) { }
 
-            public void Receive(byte[] packet) => OnRTPPacketReceived(null, RTPPort, new IPEndPoint(IPAddress.Loopback, 9), packet);
+            /// <summary>Where the packets received come from, which is the TURN server.</summary>
+            public IPEndPoint From { get; } = new IPEndPoint(IPAddress.Loopback, 9);
+
+            public void Receive(byte[] packet)
+            {
+                RelayServer = From;
+                ReceiveWithoutRelay(packet);
+            }
+
+            public void ReceiveWithoutRelay(byte[] packet) => OnRTPPacketReceived(null, RTPPort, From, packet);
         }
 
         /// <summary>
@@ -422,6 +431,41 @@ namespace SIPSorcery.Net.UnitTests
 
                 Assert.Equal(hasPeerAddress ? 1 : 0, count);
                 Assert.Equal(hasPeerAddress ? peer : null, from);
+            }
+            finally
+            {
+                channel.Close("normal");
+            }
+        }
+
+        /// <summary>
+        /// A Data indication names the peer its data is from, so one that isn't from the TURN server in use, as
+        /// when there isn't one, is dropped: it could pass its data off as the remote party's.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void RtpChannelDataIndicationOnlyFromTheTurnServer(bool hasServer)
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var dataIndication = new STUNMessage(STUNMessageTypesEnum.DataIndication);
+            dataIndication.Attributes.Add(new STUNAttribute(STUNAttributeTypesEnum.Data, new byte[] { 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }));
+            dataIndication.AddXORPeerAddressAttribute(IPAddress.Parse("203.0.113.5"), 5000);
+
+            var channel = new TestableRTPChannel();
+
+            try
+            {
+                int count = 0;
+                channel.OnRTPDataReceived += (lep, rep, pkt) => count++;
+                channel.RelayServer = hasServer ? new IPEndPoint(IPAddress.Parse("198.51.100.7"), 3478) : null;
+
+                channel.ReceiveWithoutRelay(dataIndication.ToByteBuffer(null, false));
+                Assert.Equal(0, count);
+
+                channel.Receive(dataIndication.ToByteBuffer(null, false));
+                Assert.Equal(1, count);
             }
             finally
             {

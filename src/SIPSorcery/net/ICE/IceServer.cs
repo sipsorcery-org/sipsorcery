@@ -220,6 +220,16 @@ namespace SIPSorcery.Net
         internal bool IsUdp => _uri.Scheme != STUNSchemesEnum.turns && _uri.Scheme != STUNSchemesEnum.stuns && Protocol == ProtocolType.Udp;
 
         /// <summary>
+        /// Set by a <see cref="TurnClient"/>, which sends to every server over UDP, whatever its URI says.
+        /// </summary>
+        internal bool UseUdp { get; set; }
+
+        /// <summary>
+        /// True if the server is reached over TCP or TLS, which deliver a request without it being sent again.
+        /// </summary>
+        internal bool IsReliable => Protocol == ProtocolType.Tcp && !UseUdp;
+
+        /// <summary>
         /// If requests to the server need to be authenticated this is the nonce to set. 
         /// Normally the nonce will come from the server in a 401 Unauthorized response.
         /// </summary>
@@ -453,7 +463,7 @@ namespace SIPSorcery.Net
         {
             RequestStartedAt = Clock();
 
-            if (Protocol != ProtocolType.Tcp)
+            if (!IsReliable)
             {
                 OutstandingRequestsSent = 0;
             }
@@ -470,7 +480,7 @@ namespace SIPSorcery.Net
             int sent = OutstandingRequestsSent;
 
             return sent == 0 ||
-                (Protocol != ProtocolType.Tcp &&
+                (!IsReliable &&
                 Clock().Subtract(LastRequestSentAt).TotalMilliseconds >= (double)INITIAL_RTO_MILLISECONDS * (1L << Math.Min(sent - 1, 30)));
         }
 

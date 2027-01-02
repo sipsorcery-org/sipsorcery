@@ -9,7 +9,7 @@ of that commit; PR #2094 (ICE passwords from a cryptographic random generator), 
 moves `RtpIceChannel.cs` from line 126 on down by five. Where something was found by reading the
 code and not by running it, it says so.
 
-**Where it's got to** (1 January 2027): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
+**Where it's got to** (2 January 2027): step 0 (PR #2122) fixed I1, I2, B1 and B2 in place.
 Step 1 (PR #2125) added the golden transcripts and the clock, and the transcripts found I5, I6
 and B6; I5 and B6 were then fixed in place (PR #2127). PR #2098, merged, fixed I4. Step 2 moved the
 TCP and TLS connections into `IceServerConnections` (PR #2204), and B3 was then fixed in it. Running
@@ -18,7 +18,8 @@ servers. Step 4, `TurnClientAllocation`, is done, with a fix for B8. Step 5 made
 for relayed packets. I6 was then fixed in place. Step 6 moved
 gathering into `IceGatherer`, and step 7 the remote candidates into
 `IceRemoteCandidates`. Step 8 split the checklist, the checks and the nomination into classes of their
-own, and fixed B4. Step 9 is next.
+own, and fixed B4. Step 9 put `TurnClient` on `TurnClientAllocation`, the last of the steps. What's left
+is in the [open questions](#6-open-questions) and I3.
 
 ## Summary
 
@@ -306,7 +307,7 @@ waiting. Each new class takes the channel's clock.
 | `IceServer`, `IceServerResolver` (public classes) | Members unchanged; `TurnTimeToExpiry` forwards |
 | `ChecklistEntry` (public class): `TurnPermissionsRequestSent`, `TurnPermissionsResponseAt`, `TurnPermissionError` | Kept, set from the allocation |
 | `IceCandidatePairStats`, `RTCIceCandidate.IceServer` | Unchanged |
-| `TurnClient`, `RTPChannel.SendRelay`, `RTPChannel.OnStunMessageReceived` | Unchanged. `RtpIceChannel` still raises `OnStunMessageReceived` for every STUN message, relayed or not |
+| `TurnClient`, `RTPChannel.SendRelay`, `RTPChannel.OnStunMessageReceived` | Members unchanged; the first two send through the allocation since step 9. `RtpIceChannel` still raises `OnStunMessageReceived` for every STUN message, relayed or not |
 
 `RtpIceChannel` isn't sealed, so an application may subclass it. Nothing in this repository
 does. An override of `SendOverTCP` or `OnRTPPacketReceived` sees the same calls, from different
@@ -594,11 +595,36 @@ sent, and no event raised, while it's held. A run holds a lock of its own, which
 and sends under it. The failed event is raised once that's released. Choosing a pair to nominate has a lock
 too, so that two checks succeeding at once on two threads don't each nominate one.
 
-No transcript changed. The interop checks by hand (section 4) are still to do.
+No transcript changed. The interop checks by hand (section 4) were done after it was merged, and passed.
 
 **Step 9 – `TurnClient` on the allocation.** The SIP-call TURN client becomes a thin wrapper:
 `GetRelayEndPoint`, `CreatePermission` and its timers go through a `TurnClientAllocation` over
 the RTP channel. `MediaStream`'s relayed sends use it. `TurnClient`'s public API stays.
+
+Done. `TurnClient` is 440 lines and builds no requests: it runs the timer, and sends for the allocation through
+`ITurnAllocationHost`, as `RtpIceChannel` does. An `RTPChannel` knows its `TurnClient`, so that
+`RTPChannel.SendRelay`, which `MediaStream` and applications call, goes through the allocation, and ChannelData
+received is unwrapped. `SendRelay` still builds a Send indication of its own for an application that makes its
+allocation without a `TurnClient`. What changed for a SIP call through a relay:
+
+- Once data has been sent to the peer a channel is bound, and the media goes in ChannelData (open question 4).
+  Until then, or if the server refuses it, it goes in Send indications as before. Binding a channel needs a
+  permission for the address the media goes to, so one is asked for, as well as for the address the
+  application gave.
+- A Refresh answered with a 438 is made again with the new nonce. `TurnClient` didn't handle a Refresh error at
+  all, so a server whose nonces expire dropped the allocation when its lifetime ran out, 10 minutes into a call.
+  After three refusals in a row it stops asking: the remote party has the relay address, so another is no use.
+- An Allocate is sent again at RFC 8489's times, not each second, and a CreatePermission, which was sent once, is
+  sent again until it's answered.
+- The allocation is refreshed in the last minute of its lifetime, not the last 10 seconds, and every peer that
+  `CreatePermission` was called for has its permission refreshed, not only the last.
+- A client given another RTP channel makes another allocation, as one belongs to the socket it was made from.
+- A plain `RTPChannel` takes a Data indication only from its TURN server, as step 5 did for ICE. Anyone could send
+  one naming the remote party as its peer.
+
+`TurnClient` has only ever used UDP. It now logs a warning for a `turns:` or `transport=tcp` URI, and still uses
+UDP for it. RTCP on a relayed SIP call still goes straight to the remote party, not through the relay
+(`MediaStream.SendRtcpReport`): found here by reading, and not changed.
 
 ## 4. Testing
 
@@ -614,7 +640,7 @@ What there is today, in `test/unit/net/ICE` unless marked:
 Not covered before step 1: TURNS end to end (`TurnServer` has no TLS); `RefreshTurn` and the
 channel refresh running on their timers, which take minutes (the responses to them are unit
 tested); and `TurnClient` beyond refused credentials. Step 1's transcripts cover the first two;
-`TurnClient` waits for step 9.
+`TurnClientUnitTest`, in step 9, covers `TurnClient`.
 
 The tests reach into the channel: `_checklist` 17 times, `_remoteCandidates` 12,
 `_localChecklistCandidate` 5, `_relayChecklistCandidates` 4, `_checklistState` 3, the timers,
@@ -663,7 +689,7 @@ internal members of the new class, and changes the tests with them, not the othe
    renomination freshness (`RENOMINATION_FRESH_MS` is the period) and how soon the 8 s
    disconnected and 16 s failed timeouts see a dead path. Suggest a change of its own after
    step 8, with the timeouts checked against browsers'.
-4. **Channel bindings for SIP calls.** After step 9 the SIP TURN path could bind channels too,
+4. **Channel bindings for SIP calls.** Settled: yes, in step 9. After step 9 the SIP TURN path could bind channels too,
    as ICE does: 4 bytes of overhead a packet instead of 36. Suggest yes, as the step's behaviour
    change.
 5. **`EndSendToTCP`.** Unused since PR #2025 and kept for subclasses. Mark it obsolete now, to
