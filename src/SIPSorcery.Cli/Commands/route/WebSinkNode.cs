@@ -346,7 +346,7 @@ public sealed class WebSinkNode : ISinkNode
             if (_relay.RelayOnly)
             {
                 // With no candidates at all the viewer could only time out.
-                try { pc.Close("no relay candidate"); } catch { /* best effort */ }
+                pc.Close("no relay candidate");
                 Respond(context, HttpStatusCode.BadGateway);
                 return;
             }
@@ -416,8 +416,8 @@ public sealed class WebSinkNode : ISinkNode
     }
 
     /// <summary>
-    /// The auto-connecting WHEP player page. It offers two recvonly transceivers, waits for ICE
-    /// gathering to complete, POSTs the offer to /whep and applies the answer, then plays the tracks
+    /// The auto-connecting WHEP player page. It offers two recvonly transceivers, waits for the
+    /// ICE candidates it needs, POSTs the offer to /whep and applies the answer, then plays the tracks
     /// that actually carry media (an audio-only route leaves the negotiated video track empty). Single
     /// quoted JS braces are literal in the $$ raw string; {{...}} are the interpolation holes.
     /// </summary>
@@ -507,11 +507,18 @@ public sealed class WebSinkNode : ISinkNode
                 (async () => {
                   try {
                     const offer = await pc.createOffer();
-                    await pc.setLocalDescription(offer);
-                    await new Promise((resolve) => {
-                      if (pc.iceGatheringState === 'complete') { resolve(); return; }
+                    // Gathering only completes once every network interface has an answer from the STUN server
+                    // or has given up, which takes many seconds on a machine with VPN or virtual adapters. So
+                    // go as soon as the first m-line, which carries the whole bundle, has a public address.
+                    const gathered = new Promise((resolve) => {
                       pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') resolve(); });
+                      pc.addEventListener('icecandidate', (e) => {
+                        if (e.candidate?.type === 'srflx' && e.candidate.sdpMLineIndex === 0) { setTimeout(resolve, 100); }
+                      });
+                      setTimeout(resolve, 3000);
                     });
+                    await pc.setLocalDescription(offer);
+                    await gathered;
                     const resp = await fetch('/whep', { method: 'POST', headers: { 'Content-Type': 'application/sdp'{{authHeader}} }, body: pc.localDescription.sdp });
                     if (!resp.ok) { statusEl.textContent = 'WHEP request failed: HTTP ' + resp.status; return; }
                     const answer = await resp.text();

@@ -78,10 +78,9 @@ public sealed record RelaySettings(IReadOnlyList<RTCIceServer> TurnServers, bool
         }
 
         var servers = new List<RTCIceServer>();
-        foreach (string turn in turnServers)
+        // At most three fields, so a password can contain a semicolon.
+        foreach (string[] fields in turnServers.Select(x => x.Split(';', 3)))
         {
-            // At most three fields, so a password can contain a semicolon.
-            string[] fields = turn.Split(';', 3);
             string url = fields[0].Trim();
 
             if (fields.Length != 3 || !IsTurnUrl(url))
