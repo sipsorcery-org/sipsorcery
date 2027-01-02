@@ -87,6 +87,30 @@ namespace SIPSorcery.Net.UnitTests
         }
 
         /// <summary>
+        /// The sockets have whatever port the system gives, not an even one as RTP's have. On Windows
+        /// making the port even gave a new connection the one a connection just closed had, which a server
+        /// that remembered the old one left unanswered.
+        /// </summary>
+        [Fact]
+        public void SocketsArentHeldToEvenPorts()
+        {
+            logger.LogDebug("--> {MethodName}", TestHelper.GetCurrentMethodName());
+
+            var urls = Enumerable.Range(1, 20).Select(x => $"turns:127.0.0.1:{x}").ToArray();
+            var connections = Create((r, p, e, b) => { }, () => false, urls);
+
+            try
+            {
+                Assert.Equal(urls.Length, connections.Sockets.Count);
+                Assert.Contains(connections.Sockets.Values, x => ((IPEndPoint)x.LocalEndPoint).Port % 2 != 0);
+            }
+            finally
+            {
+                connections.Close("normal");
+            }
+        }
+
+        /// <summary>
         /// A channel with no servers has no connections, and nothing to start or close.
         /// </summary>
         [Fact]
